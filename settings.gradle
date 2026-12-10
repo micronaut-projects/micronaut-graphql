@@ -1,5 +1,9 @@
 pluginManagement {
     repositories {
+        maven {
+            name = providers.gradleProperty('mavenCentralMirrorName').get()
+            url = uri(providers.gradleProperty('mavenCentralMirrorUrl').get())
+        }
         gradlePluginPortal()
         mavenCentral()
     }
@@ -45,3 +49,13 @@ include 'docs-examples:hello-world-python'
 include 'test-suite-graal'
 include 'test-suite-serde'
 include 'test-suite-jackson'
+
+dependencyResolutionManagement {
+    repositories {
+        maven {
+            name = providers.gradleProperty('mavenCentralMirrorName').get()
+            url = uri(providers.gradleProperty('mavenCentralMirrorUrl').get())
+        }
+        mavenCentral()
+    }
+}
