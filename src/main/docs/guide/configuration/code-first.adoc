@@ -1,35 +1,10 @@
 When a module has no SDL files, the annotation processor derives the schema from the `@GraphQLApi` methods and every Java type they reach: the schema is code first. Adding an SDL file under `src/main/resources/graphql` switches the module to schema first, with no setting to change.
 
-[source,java]
-----
-@GraphQLApi
-public class CatalogApi {
+snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-first", tags="clazz"]
 
-    @Query
-    @GraphQLDescription("Lists the books, of one genre if given")
-    public @NonNull List<@NonNull Book> books(@Nullable Genre genre) { ... }
+snippet::io.micronaut.graphql.docs.Book[project-base="docs-examples/code-first", tags="clazz"]
 
-    @Query
-    public Optional<Book> book(@GraphQLId @NonNull String id) { ... }
-
-    @Query
-    public @NonNull Connection<Book> bookPage(@Nullable Integer first, @Nullable String after) { ... }
-
-    @Mutation
-    public @NonNull Book addBook(@NonNull BookInput input) { ... }
-
-    @Field
-    public @NonNull String summary(@Source Book book) { ... }
-}
-
-@Introspected
-@GraphQLDescription("A published book")
-public record Book(@GraphQLId @NonNull String id, @NonNull String title, @Nullable Genre genre,
-                   LocalDate published, long sold) { }
-
-@Introspected
-public record BookInput(@NonNull String title, @Nullable Genre genre) { }
-----
+snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/code-first", tags="clazz"]
 
 The processor writes the schema to `META-INF/graphql/schema.graphqls`, which the runtime loads like any other SDL file:
 
@@ -152,16 +127,9 @@ Each of these fails the build, reported on the element that reaches the type:
 
 A resolver that returns `Connection<T>` gets connection types for `T`. `Connection.of(...)` builds a connection from a list of items and a function that gives each item's cursor, and `DataConnections` builds one from a Micronaut Data page, which needs `micronaut-data-model` on the classpath:
 
-[source,java]
-----
-@Query
-public @NonNull Connection<Book> bookPage(@Nullable Integer first, @Nullable String after) {
-    Pageable pageable = DataConnections.pageable(first, after); // <1>
-    return DataConnections.of(bookRepository.findAll(pageable)); // <2>
-}
-----
-<1> Turns the `first` and `after` arguments into a `Pageable` that starts right after the `after` cursor, at any offset: a client can resume after any edge, and change `first` between pages.
-<2> Gives each item an offset cursor. `DataConnections.of(CursoredPage, Function)` builds a connection from a cursored page instead, encoding its cursors with the function.
+snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-first", tags="page"]
+
+`DataConnections.pageable` turns the `first` and `after` arguments into a `Pageable` that starts right after the `after` cursor, at any offset: a client can resume after any edge, and change `first` between pages. `DataConnections.of` gives each item an offset cursor. `DataConnections.of(CursoredPage, Function)` builds a connection from a cursored page instead, encoding its cursors with the function.
 
 ==== Libraries
 

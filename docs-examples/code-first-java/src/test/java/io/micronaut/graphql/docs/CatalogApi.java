@@ -59,8 +59,8 @@ public class CatalogApi {
     // tag::page[]
     @Query
     public @NonNull Connection<Book> bookPage(@Nullable Integer first, @Nullable String after) {
-        Pageable pageable = DataConnections.pageable(first, after); // <1>
-        return DataConnections.of(bookRepository.findAll(pageable)); // <2>
+        Pageable pageable = DataConnections.pageable(first, after);
+        return DataConnections.of(bookRepository.findAll(pageable));
     }
     // end::page[]
 

@@ -1,13 +1,6 @@
 Every request, whether it arrives over HTTP, over a <<graphql-ws, graphql-ws WebSocket>> or from your own code, is executed by the api:graphql.GraphQLExecutor[] bean. It runs the interceptors, executes the request against the `GraphQL` bean, and applies the timeout and the error rules below.
 
-[source,java]
-----
-@Inject GraphQLExecutor executor;
-
-ExecutionResult result = executor.execute(GraphQLRequest.builder("{ hello }").build())
-        .toCompletableFuture()
-        .join();
-----
+snippet::io.micronaut.graphql.docs.GraphQLExecutorTest[project-base="docs-examples/guide", tags="executor,execute"]
 
 [[interceptors]]
 === Interceptors
@@ -21,22 +14,7 @@ An api:graphql.GraphQLInterceptor[] bean sees every request before it is execute
 * answer the request itself, without calling `chain.proceed`, or change the result it returns;
 * set headers and cookies on `request.getHttpResponse()`, for an HTTP request.
 
-[source,java]
-----
-@Singleton
-public class TenantInterceptor implements GraphQLInterceptor {
-
-    @Override
-    public CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
-        Object tenant = request.getExtensions().get("tenant");
-        if (tenant == null) {
-            throw new HttpStatusException(HttpStatus.BAD_REQUEST, "A tenant is required");
-        }
-        request.configureExecutionInput(input -> input.graphQLContext(Map.of("tenant", tenant)));
-        return chain.proceed(request);
-    }
-}
-----
+snippet::io.micronaut.graphql.docs.TenantInterceptor[project-base="docs-examples/guide", tags="clazz"]
 
 The `GraphQLContext` of every request also holds the api:graphql.GraphQLRequest[] under the `GraphQLRequest` class, and the HTTP request under the `HttpRequest` class.
 
@@ -56,25 +34,7 @@ An exception thrown by a data fetcher is not reported to the client as it is, si
 
 Each reported error keeps the path and locations of the field that failed. A data fetcher can still return a `DataFetcherResult` with errors of its own, which are reported unchanged.
 
-[source,java]
-----
-@Singleton
-public class NotFoundResolver implements GraphQLExceptionResolver {
-
-    @Override
-    public GraphQLError resolve(Throwable exception, GraphQLError error) {
-        if (exception instanceof BookNotFoundException) {
-            return GraphQLError.newError()
-                    .message("No such book")
-                    .path(error.getPath())
-                    .locations(error.getLocations())
-                    .errorType(ErrorType.DataFetchingException)
-                    .build();
-        }
-        return null; // <1>
-    }
-}
-----
+snippet::io.micronaut.graphql.docs.NotFoundResolver[project-base="docs-examples/guide", tags="clazz"]
 <1> Leaves the exception to the next resolver.
 
 .src/main/resources/application.yml

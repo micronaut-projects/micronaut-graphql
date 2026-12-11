@@ -49,24 +49,6 @@ With `trusted-only`, a request may only execute a document of the manifests. It 
 
 To find trusted documents elsewhere, such as in a database, provide a bean of type `io.micronaut.graphql.persisted.PersistedDocumentStore`. Every store is asked, in order, and the manifests are one of them. A store returns a `CompletionStage` of the document, and is called on the thread that handles the request, which can be an event loop thread: a store that blocks must look the document up on another thread.
 
-[source,java]
-----
-@Singleton
-class DatabaseDocumentStore implements PersistedDocumentStore {
-
-    private final DocumentRepository repository;
-    private final ExecutorService blocking;
-
-    DatabaseDocumentStore(DocumentRepository repository, @Named(TaskExecutors.BLOCKING) ExecutorService blocking) {
-        this.repository = repository;
-        this.blocking = blocking;
-    }
-
-    @Override
-    public CompletionStage<@Nullable String> find(String id) {
-        return CompletableFuture.supplyAsync(() -> repository.findBody(id).orElse(null), blocking);
-    }
-}
-----
+snippet::io.micronaut.graphql.docs.DatabaseDocumentStore[project-base="docs-examples/guide", tags="clazz"]
 
 Requests over graphql-ws send their documents: with `trusted-only`, they too may only execute trusted documents.

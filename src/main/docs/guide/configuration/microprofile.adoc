@@ -10,32 +10,7 @@ dependency:microprofile-graphql-api[groupId="org.eclipse.microprofile.graphql",s
 
 The classes of the model are read through bean introspection, as in a code-first schema: annotate them with `@Serdeable`, or `@Introspected`, so that the processor can build their types and the runtime can read and build their values.
 
-[source,java]
-----
-@GraphQLApi
-public class HeroApi {
-
-    @Query
-    @Description("Every hero")
-    public List<Hero> getAllHeroes() { // <1>
-        return heroes;
-    }
-
-    @Query("superhero")
-    public Hero find(@Name("name") @NonNull String name) {
-        ...
-    }
-
-    public List<Team> teams(@Source List<Hero> heroes) { // <2>
-        ...
-    }
-
-    @Query
-    public String greet(@DefaultValue("Hello") String greeting) { // <3>
-        ...
-    }
-}
-----
+snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprofile", tags="clazz"]
 <1> The query `allHeroes`, named as MicroProfile GraphQL names it: by the annotation's value, by `@Name`, or by the method's name without a `get`, `set` or `is` prefix.
 <2> A method with a `@Source` parameter adds a field to the source's type. A list of sources makes it a `@Batched` field, which loads the field of all the objects at once. With `@Query` or `@Mutation` as well, it is also a root field, which takes the source as an argument.
 <3> The default value of an argument: the value itself for a string, and otherwise a number, a boolean or an enum constant.

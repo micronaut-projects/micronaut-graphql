@@ -21,5 +21,5 @@ import io.micronaut.serde.annotation.Serdeable;
 
 // tag::clazz[]
 @Serdeable
-public record Book(String id, String title, int pages, String authorId) { } // <5>
+public record Book(String id, String title, int pages, String authorId) { }
 // end::clazz[]

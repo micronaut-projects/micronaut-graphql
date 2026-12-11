@@ -12,15 +12,22 @@ Put the schema in `.graphqls` files under `src/main/resources/graphql`:
 type Query {
     books(first: Int): [Book!]!
     book(id: ID!): Book
+    partial: String
 }
 
 type Mutation {
     addBook(input: BookInput!): Book!
+    updateBook(id: ID!, patch: BookPatch!): Book!
+}
+
+type Subscription {
+    ticks: Int!
 }
 
 type Book {
     id: ID!
     title: String!
+    pages: Int!
     author: Author!
 }
 
@@ -30,42 +37,31 @@ type Author {
 
 input BookInput {
     title: String!
+    pages: Int!
     authorId: ID!
 }
+
+input BookPatch {
+    title: String
+    pages: Int
+}
+
+scalar Url
 ----
 
 and resolve its fields with the methods of a `@GraphQLApi` bean:
 
-[source,java]
-----
-@GraphQLApi // <1>
-public class LibraryApi {
-
-    @Query // <2>
-    public List<Book> books(@Nullable Integer first) { ... }
-
-    @Query
-    public @Nullable Book book(String id) { ... }
-
-    @Mutation
-    public Book addBook(BookInput input) { ... } // <3>
-
-    @Field // <4>
-    @Batched
-    public Map<Book, Author> author(@Source List<Book> books) { ... }
-}
-
-@Introspected
-public record Book(String id, String title, String authorId) { } // <5>
-
-@Introspected
-public record BookInput(String title, String authorId) { }
-----
+snippet::io.micronaut.graphql.docs.LibraryApi[project-base="docs-examples/guide", tags="clazz"]
 <1> A `@GraphQLApi` class is a singleton bean.
 <2> `@Query`, `@Mutation` and `@Subscription` bind a method to a field of the root type of that operation: the type the `schema` definition names, or else the type named `Query`, `Mutation` or `Subscription`, and any type an `extend schema` definition names. The field name is the method name, or the annotation's value. `@GraphQLQuery` is an alias of `@Query`, for classes that also use Micronaut Data's `@Query`.
 <3> Parameters bind to the field's arguments by name. An input object is built from the argument through bean introspection.
 <4> `@Field` binds a method to a field of an object type. The `@Source` parameter receives the object, and its type selects the GraphQL type: the class's simple name, or its `@GraphQLName`.
-<5> A field that no method resolves is read from the property of the same name. Annotate the types you return with `@Introspected`, so that the properties are read without reflection.
+
+A field that no method resolves is read from the property of the same name, such as the `title` of a `Book`. Annotate the types you return with `@Introspected`, or `@Serdeable`, so that the properties are read without reflection:
+
+snippet::io.micronaut.graphql.docs.Book[project-base="docs-examples/guide", tags="clazz"]
+
+snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/guide", tags="clazz"]
 
 When the application has `@GraphQLApi` beans and declares no `GraphQL` bean of its own, the module builds the `GraphQL` bean from the SDL files and the annotated methods. A `GraphQL` bean that you declare takes precedence, as described in <<graphql-bean, Configuring the GraphQL Bean>>.
 
@@ -116,13 +112,9 @@ Besides field arguments, a resolver method can take:
 
 Use `@Argument` to bind a parameter to an argument of another name. An argument or input field declared as `InputValue<T>` tells an omitted value from an explicit `null`, which a mutation that updates only the fields it is sent needs:
 
-[source,java]
-----
-@Introspected
-public record BookPatch(InputValue<String> title, InputValue<Integer> pages) { }
+snippet::io.micronaut.graphql.docs.BookPatch[project-base="docs-examples/guide", tags="clazz"]
 
-Integer pages = patch.pages().orElse(book.pages()); // an omitted value keeps the current one
-----
+snippet::io.micronaut.graphql.docs.LibraryApi[project-base="docs-examples/guide", tags="patch"]
 
 A method can return its value, a `CompletionStage`, or a reactive type. A type that gives one value, such as a `Mono`, gives the field's value, a list for a list field, and a list field collects all the items of a stream such as a `Flux`. A `Future` that is not a `CompletionStage` is rejected, as it cannot be awaited without blocking. A `@Subscription` method returns a `Publisher`, a `Flow.Publisher` or a Kotlin `Flow`. A Kotlin method can be a `suspend` function. Returning a Kotlin `Flow` requires `kotlinx-coroutines-reactive`.
 
@@ -169,17 +161,9 @@ The object type of a value returned for an interface or a union is the one its c
 
 A api:graphql.binding.RuntimeWiringConfigurer[] bean adds to the wiring of the schema: custom scalars, directives, and data fetchers or type resolvers that replace those of the annotated methods.
 
-[source,java]
-----
-@Singleton
-public class ScalarsConfigurer implements RuntimeWiringConfigurer {
+snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples/guide", tags="clazz"]
 
-    @Override
-    public void configure(RuntimeWiring.Builder builder) {
-        builder.scalar(ExtendedScalars.DateTime);
-    }
-}
-----
+The module already wires the scalars of the <<code-first, code-first mapping>>, such as `DateTime` and `Long`: a configurer adds the others the schema declares, such as `Url` here.
 
 ==== Printing the schema
 

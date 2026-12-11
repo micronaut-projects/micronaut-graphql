@@ -31,28 +31,7 @@ graphql:
 
 The `connection_init` message is passed to every api:graphql.ws.GraphQLWsConnectionInterceptor[] bean, in order, before the connection is acknowledged. An interceptor can authenticate the client from the message's payload, and keep what it learns in the `WebSocketSession`. The entries its publisher emits go into the payload of the `connection_ack` message. If its publisher fails, the connection is rejected and closed with code `4403`.
 
-[source,java]
-----
-@Singleton
-class TokenInterceptor implements GraphQLWsConnectionInterceptor {
-
-    private final TokenValidator validator;
-
-    TokenInterceptor(TokenValidator validator) {
-        this.validator = validator;
-    }
-
-    @Override
-    public Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
-        return Mono.from(validator.validate((String) payload.get("token")))
-                .switchIfEmpty(Mono.error(new IllegalArgumentException("Invalid token")))
-                .map(user -> {
-                    session.put("user", user);
-                    return Map.of();
-                });
-    }
-}
-----
+snippet::io.micronaut.graphql.docs.TokenInterceptor[project-base="docs-examples/guide", tags="clazz"]
 
 The `WebSocketSession` and the payload of the `connection_init` message are in the `GraphQLContext` of every operation of the connection. They are under the keys `GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY` and `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY`, so a resolver can read them with `@ContextValue`.
 
