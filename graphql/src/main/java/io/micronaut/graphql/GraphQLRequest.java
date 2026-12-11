@@ -192,6 +192,12 @@ public final class GraphQLRequest {
          */
         WEBSOCKET,
         /**
+         * An HTTP request whose response is a stream of server-sent events.
+         *
+         * @since 6.0.0
+         */
+        SSE,
+        /**
          * Any other source, such as a direct call to {@link GraphQLExecutor}.
          */
         OTHER

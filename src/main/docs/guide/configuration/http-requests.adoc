@@ -104,3 +104,42 @@ graphql:
 ----
 <1> Enables/disables batched requests. When disabled an array is rejected with `400 Bad Request`. Default `false`.
 <2> The maximum number of operations in a batch. Default `10`.
+
+[[http-sse]]
+=== Server-sent events
+
+A `POST` request with an `application/json` body can ask for its results as a stream of server-sent events. To get one, its `Accept` header names `text/event-stream` and prefers it at least as much as the JSON media types. The response follows the distinct connections mode of the https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md[GraphQL over Server-Sent Events protocol]. This is how a subscription can be run over HTTP. A query or a mutation gives a single result.
+
+[source]
+----
+POST /graphql
+Content-Type: application/json
+Accept: text/event-stream
+
+{"query": "subscription { bookAdded { title } }"}
+----
+
+Each result is a `next` event whose data is the GraphQL response, with any field errors in it. A `complete` event ends the stream:
+
+[source]
+----
+event: next
+data: {"data":{"bookAdded":{"title":"Dune"}}}
+
+event: complete
+data:
+----
+
+If the subscription's source fails, the stream ends with a `next` event that holds an error and then the `complete` event. The source's exception message is not sent. A request that is not executed gets a status code and a JSON body, as for a request that accepts `application/graphql-response+json`. Examples are a document that does not validate and a request an interceptor refuses. Closing the connection cancels the operation.
+
+.src/main/resources/application.yml
+[configuration]
+----
+graphql:
+  http:
+    sse:
+      enabled: true # <1>
+      keep-alive: 15s # <2>
+----
+<1> Enables/disables streams of server-sent events. When disabled, a request that accepts only `text/event-stream` gets `406 Not Acceptable`. Default `true`.
+<2> The interval at which a comment is sent on an open stream, so that proxies keep it open. Default none.

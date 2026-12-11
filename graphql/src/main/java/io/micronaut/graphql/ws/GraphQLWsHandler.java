@@ -20,6 +20,7 @@ import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.codec.CodecException;
@@ -31,6 +32,8 @@ import io.micronaut.websocket.annotation.OnError;
 import io.micronaut.websocket.annotation.OnMessage;
 import io.micronaut.websocket.annotation.OnOpen;
 import io.micronaut.websocket.annotation.ServerWebSocket;
+import jakarta.inject.Inject;
+import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,11 +43,19 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.util.context.ContextView;
 
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * WebSocket request handler for the graphql-ws protocol. Supports the 'graphql-transport-ws' WebSocket sub-protocol.
@@ -83,17 +94,41 @@ public class GraphQLWsHandler {
 
     private final GraphQLWsConfiguration configuration;
 
+    private final List<GraphQLWsConnectionInterceptor> interceptors;
+
     /**
      * Constructor for the graphql-ws WebSocket handler.
      *
      * @param scheduler The task scheduler for handling connection initialisation timeouts.
      * @param executor The executor of GraphQL operations.
      * @param configuration The configuration of the graphql-ws support.
+     * @deprecated Use {@link #GraphQLWsHandler(ScheduledExecutorTaskScheduler, GraphQLExecutor, GraphQLWsConfiguration, List)}
      */
+    @Deprecated(since = "6.0.0", forRemoval = true)
     public GraphQLWsHandler(ScheduledExecutorTaskScheduler scheduler, GraphQLExecutor executor, GraphQLWsConfiguration configuration) {
+        this(scheduler, executor, configuration, List.of());
+    }
+
+    /**
+     * Constructor for the graphql-ws WebSocket handler.
+     *
+     * @param scheduler The task scheduler for timeouts and keep-alive pings.
+     * @param executor The executor of GraphQL operations.
+     * @param configuration The configuration of the graphql-ws support.
+     * @param interceptors The handlers of {@code connection_init} messages.
+     * @since 6.0.0
+     */
+    @Inject
+    public GraphQLWsHandler(ScheduledExecutorTaskScheduler scheduler,
+                            GraphQLExecutor executor,
+                            GraphQLWsConfiguration configuration,
+                            List<GraphQLWsConnectionInterceptor> interceptors) {
         this.scheduler = scheduler;
         this.executor = executor;
         this.configuration = configuration;
+        List<GraphQLWsConnectionInterceptor> sorted = new ArrayList<>(interceptors);
+        OrderUtil.sort(sorted);
+        this.interceptors = List.copyOf(sorted);
     }
 
     /**
@@ -110,7 +145,7 @@ public class GraphQLWsHandler {
         SessionState state = new SessionState();
         session.put(STATE_KEY, state);
         scheduler.schedule(configuration.getConnectionInitWaitTimeout(), () -> {
-            if (!state.initialised.get() && session.isOpen()) {
+            if (state.init.get() == SessionState.NOT_INITIALISED && session.isOpen()) {
                 session.close(new CloseReason(4408, "Connection initialisation timeout."));
             }
         });
@@ -135,11 +170,14 @@ public class GraphQLWsHandler {
         if (state == null) {
             return Mono.error(new IllegalStateException("The graphql-ws state of the WebSocket connection could not be retrieved."));
         }
-        if (message instanceof ConnectionInitMessage) {
+        if (message instanceof ConnectionInitMessage init) {
             if (LOG.isTraceEnabled()) {
                 LOG.trace("Received connection initialisation request for session id {}", session.getId());
             }
-            return state.initialised.compareAndSet(false, true) ? session.send(new ConnectionAckMessage()) : tooManyInitialisationRequests(session);
+            if (!state.init.compareAndSet(SessionState.NOT_INITIALISED, SessionState.INITIALISING)) {
+                return tooManyInitialisationRequests(session);
+            }
+            return initialise(init, session, state);
         } else if (message instanceof PingMessage) {
             if (LOG.isTraceEnabled()) {
                 LOG.trace("Received a ping message for session id {}", session.getId());
@@ -149,7 +187,7 @@ public class GraphQLWsHandler {
             if (LOG.isTraceEnabled()) {
                 LOG.trace("Received subscription message for session id {}", session.getId());
             }
-            if (!state.initialised.get()) {
+            if (state.init.get() != SessionState.ACKNOWLEDGED) {
                 return unauthorized(session);
             }
             // the operation outlives the returned publisher, so it is started with the context
@@ -163,9 +201,75 @@ public class GraphQLWsHandler {
             if (operation != null) {
                 // cancels the operation at once; the protocol sends no complete back
                 operation.dispose();
+                if (state.operations.isEmpty()) {
+                    // the operation's own end finds it already removed, so it is armed here
+                    armIdleTimer(session, state);
+                }
             }
         }
         return Mono.empty();
+    }
+
+    /**
+     * Runs the connection interceptors, then acknowledges the connection, or closes it with
+     * {@code 4403} if one of them fails. The connection reads no further message until this
+     * completes, so a {@code subscribe} message sent meanwhile waits for the acknowledgement.
+     */
+    private Mono<Message> initialise(ConnectionInitMessage init, WebSocketSession session, SessionState state) {
+        Map<String, Object> payload = init.getPayload() == null ? Map.of() : Collections.unmodifiableMap(init.getPayload());
+        state.initPayload = payload;
+        Mono<Map<String, Object>> ackPayload = Flux.fromIterable(interceptors)
+            .concatMap(interceptor -> interceptor.onConnectionInit(payload, session))
+            .collect(LinkedHashMap<String, Object>::new, Map::putAll)
+            .map(map -> (Map<String, Object>) map)
+            .onErrorResume(e -> {
+                if (LOG.isDebugEnabled()) {
+                    LOG.debug("Rejected the graphql-ws connection with session id {}: {}", session.getId(), e.getMessage());
+                }
+                if (session.isOpen()) {
+                    session.close(new CloseReason(4403, "Forbidden."));
+                }
+                return Mono.empty();
+            });
+        return ackPayload.flatMap(entries -> {
+            state.init.set(SessionState.ACKNOWLEDGED);
+            startKeepAlive(session, state);
+            armIdleTimer(session, state);
+            return Mono.from(session.send(entries.isEmpty() ? new ConnectionAckMessage() : new ConnectionAckMessage(entries)));
+        });
+    }
+
+    private void startKeepAlive(WebSocketSession session, SessionState state) {
+        Duration keepAlive = configuration.getKeepAlive();
+        if (keepAlive == null || keepAlive.isZero() || keepAlive.isNegative()) {
+            return;
+        }
+        state.setKeepAlive(scheduler.scheduleAtFixedRate(keepAlive, keepAlive, () -> {
+            if (session.isOpen()) {
+                session.sendAsync(new PingMessage());
+            }
+        }));
+    }
+
+    /**
+     * Closes the connection if it runs no operation for the idle timeout. The session has one
+     * idle timer, which this replaces, and which starting an operation cancels. Each starts an
+     * idle period of its own: the callback of an earlier timer that already runs, which
+     * cancelling it cannot stop, does nothing.
+     */
+    private void armIdleTimer(WebSocketSession session, SessionState state) {
+        Duration idleTimeout = configuration.getIdleTimeout();
+        if (idleTimeout == null || idleTimeout.isZero() || idleTimeout.isNegative()) {
+            return;
+        }
+        long period = state.newIdlePeriod();
+        // installed only while its period is current: an earlier call that installs last does not replace it
+        state.installIdleTimer(period, scheduler.schedule(idleTimeout, () -> {
+            // no operation can start once the close is claimed
+            if (state.claimIdleClose(period) && session.isOpen()) {
+                session.close(new CloseReason(CloseReason.NORMAL.getCode(), "Idle timeout."));
+            }
+        }));
     }
 
     @SuppressWarnings({"rawtypes"})
@@ -175,8 +279,18 @@ public class GraphQLWsHandler {
         if (request == null) {
             return Mono.error(new IllegalStateException("The HTTP request from the original WebSocket connection could not be retrieved."));
         }
+        int maxOperations = configuration.getMaxOperations();
+        if (maxOperations > 0 && state.operations.size() >= maxOperations && !state.operations.containsKey(id)) {
+            return Mono.from(session.send(new ErrorMessage(id, List.of(Map.of("message",
+                "The connection already runs the maximum number of operations, " + maxOperations)))));
+        }
         Disposable.Swap operation = Disposables.swap();
-        if (state.operations.putIfAbsent(id, operation) != null) {
+        SessionState.Admission admission = state.admit(id, operation);
+        if (admission == SessionState.Admission.CLOSING) {
+            // the idle timeout closes the connection
+            return Mono.empty();
+        }
+        if (admission == SessionState.Admission.DUPLICATE) {
             return subscriberAlreadyExists(id, session);
         }
         SubscribeMessage.SubscribePayload payload = subscribeMessage.getSubscribePayload();
@@ -188,6 +302,10 @@ public class GraphQLWsHandler {
             .httpRequest(request)
             .transport(GraphQLRequest.Transport.WEBSOCKET)
             .build();
+        Map<String, Object> initPayload = state.initPayload;
+        graphQLRequest.configureExecutionInput(input -> input.graphQLContext(Map.of(
+            GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY, session,
+            GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY, initPayload)));
 
         AtomicBoolean failed = new AtomicBoolean();
         // deferred, so that an exception thrown by execute itself ends the operation with an error;
@@ -213,7 +331,11 @@ public class GraphQLWsHandler {
             // the error message is part of the operation, so that its id is released only once
             // the client has been told, and a new operation with the id cannot receive it
             .onErrorResume(e -> sendFailed(id, session, e))
-            .doFinally(signal -> state.operations.remove(id, operation))
+            .doFinally(signal -> {
+                if (state.operations.remove(id, operation) && state.operations.isEmpty()) {
+                    armIdleTimer(session, state);
+                }
+            })
             .contextWrite(context)
             .subscribe(
                 m -> { },
@@ -275,7 +397,7 @@ public class GraphQLWsHandler {
     }
 
     private Publisher<Message> tooManyInitialisationRequests(WebSocketSession session) {
-        session.close(new CloseReason(4403, "Too many initialisation requests."));
+        session.close(new CloseReason(4429, "Too many initialisation requests."));
         return Mono.empty();
     }
 
@@ -319,11 +441,121 @@ public class GraphQLWsHandler {
      */
     static final class SessionState {
 
-        private final AtomicBoolean initialised = new AtomicBoolean();
+        static final int NOT_INITIALISED = 0;
+        static final int INITIALISING = 1;
+        static final int ACKNOWLEDGED = 2;
+
+        private final AtomicInteger init = new AtomicInteger(NOT_INITIALISED);
 
         private final ConcurrentMap<String, Disposable> operations = new ConcurrentHashMap<>();
 
+        private final AtomicReference<@Nullable ScheduledFuture<?>> keepAlive = new AtomicReference<>();
+
+        private final AtomicReference<@Nullable ScheduledFuture<?>> idleTimer = new AtomicReference<>();
+
+        private final AtomicLong idlePeriod = new AtomicLong();
+
+        private boolean idleClosing;
+
+        private volatile boolean closed;
+
+        private volatile Map<String, Object> initPayload = Map.of();
+
+        private void setKeepAlive(ScheduledFuture<?> timer) {
+            replace(keepAlive, timer);
+        }
+
+        /**
+         * Ends the current idle period, and starts another.
+         *
+         * @return the new idle period
+         */
+        synchronized long newIdlePeriod() {
+            return idlePeriod.incrementAndGet();
+        }
+
+        /**
+         * Installs the timer of an idle period, if the period is still the current one, and
+         * cancels the timer it replaces. Otherwise, a later period has begun, and the timer is
+         * cancelled instead.
+         *
+         * @param period the idle period
+         * @param timer  its timer
+         */
+        synchronized void installIdleTimer(long period, ScheduledFuture<?> timer) {
+            if (closed || idleClosing || idlePeriod.get() != period) {
+                timer.cancel(false);
+                return;
+            }
+            setIdleTimer(timer);
+        }
+
+        /**
+         * Claims the close of an idle connection: once claimed, no operation is admitted.
+         *
+         * @param period the idle period of the timer that expired
+         * @return whether the connection has run no operation since the period started, which it
+         * is now closed for
+         */
+        synchronized boolean claimIdleClose(long period) {
+            if (idleClosing || idlePeriod.get() != period || !operations.isEmpty()) {
+                return false;
+            }
+            idleClosing = true;
+            return true;
+        }
+
+        /**
+         * Admits an operation, which ends the idle period and cancels its timer, unless the idle
+         * timeout has claimed the close of the connection.
+         *
+         * @param id        the id of the operation
+         * @param operation the operation
+         * @return whether it is admitted
+         */
+        synchronized Admission admit(String id, Disposable operation) {
+            if (idleClosing) {
+                return Admission.CLOSING;
+            }
+            if (operations.putIfAbsent(id, operation) != null) {
+                return Admission.DUPLICATE;
+            }
+            idlePeriod.incrementAndGet();
+            setIdleTimer(null);
+            return Admission.ADMITTED;
+        }
+
+        /**
+         * Whether an operation is admitted.
+         */
+        enum Admission {
+            ADMITTED,
+            DUPLICATE,
+            CLOSING
+        }
+
+        /**
+         * @param timer the new idle timer, or {@code null} to cancel the current one
+         */
+        private void setIdleTimer(@Nullable ScheduledFuture<?> timer) {
+            replace(idleTimer, timer);
+        }
+
+        private void replace(AtomicReference<@Nullable ScheduledFuture<?>> slot, @Nullable ScheduledFuture<?> timer) {
+            ScheduledFuture<?> previous = slot.getAndSet(timer);
+            if (previous != null) {
+                previous.cancel(false);
+            }
+            if (closed && timer != null && slot.compareAndSet(timer, null)) {
+                // armed while the session closed
+                timer.cancel(false);
+            }
+        }
+
         private void dispose() {
+            closed = true;
+            replace(keepAlive, null);
+            replace(idleTimer, null);
             operations.values().forEach(Disposable::dispose);
             operations.clear();
         }

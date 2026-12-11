@@ -14,6 +14,7 @@ import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
+import io.micronaut.websocket.WebSocketSession
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 
@@ -39,6 +40,11 @@ class GraphQLWsFactory {
                 .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("error", new Error()))
                 .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("partial", new Error()))
                 .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("unencodable", { env -> new Unencodable() } as DataFetcher))
+                .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("connection", { DataFetchingEnvironment env ->
+                    Map payload = env.graphQlContext.get(GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY)
+                    WebSocketSession session = env.graphQlContext.get(GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY)
+                    return payload?.get("token") + "/" + session?.get("user", String).orElse(null)
+                } as DataFetcher))
                 .scalar(GraphQLScalarType.newScalar()
                         .name("Unencodable")
                         .coercing(new Coercing<Object, Object>() {

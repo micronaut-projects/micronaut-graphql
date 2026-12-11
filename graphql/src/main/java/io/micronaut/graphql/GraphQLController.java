@@ -37,17 +37,22 @@ import io.micronaut.http.annotation.QueryValue;
 import io.micronaut.http.exceptions.HttpStatusException;
 import io.micronaut.http.multipart.CompletedFileUpload;
 import io.micronaut.http.multipart.CompletedPart;
+import io.micronaut.http.sse.Event;
 import io.micronaut.http.server.multipart.MultipartBody;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.ExecuteOn;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumSet;
@@ -72,6 +77,7 @@ import static io.micronaut.http.MediaType.APPLICATION_GRAPHQL_TYPE;
 import static io.micronaut.http.MediaType.APPLICATION_JSON;
 import static io.micronaut.http.MediaType.APPLICATION_JSON_TYPE;
 import static io.micronaut.http.MediaType.MULTIPART_FORM_DATA;
+import static io.micronaut.http.MediaType.TEXT_EVENT_STREAM;
 
 /**
  * The GraphQL endpoint, following the
@@ -93,6 +99,7 @@ public class GraphQLController {
     private static final Set<OperationDefinition.Operation> GET_OPERATIONS = EnumSet.of(OperationDefinition.Operation.QUERY);
     private static final Set<OperationDefinition.Operation> POST_OPERATIONS = EnumSet.of(
             OperationDefinition.Operation.QUERY, OperationDefinition.Operation.MUTATION);
+    private static final Set<OperationDefinition.Operation> SSE_OPERATIONS = EnumSet.allOf(OperationDefinition.Operation.class);
     private static final int MIN_SUCCESS = 200;
     private static final int MAX_SUCCESS = 299;
     private static final int PARTIAL_SUCCESS = 294;
@@ -161,7 +168,10 @@ public class GraphQLController {
 
     /**
      * Handles GraphQL {@code POST} requests with an {@code application/json} body, or with an
-     * {@code application/graphql} body holding the document.
+     * {@code application/graphql} body holding the document. A JSON request whose {@code Accept}
+     * header names {@code text/event-stream}, and prefers it to the JSON media types, is answered
+     * with a stream of server-sent events, as {@link GraphQLHttpConfiguration.SseConfiguration}
+     * describes.
      *
      * @param query         the GraphQL document, for an {@code application/graphql} request
      * @param operationName the name of the operation to execute, for an {@code application/graphql} request
@@ -170,13 +180,26 @@ public class GraphQLController {
      * @param httpRequest   the HTTP request
      * @return the GraphQL response
      */
-    @Post(consumes = ALL, produces = {APPLICATION_GRAPHQL_RESPONSE_JSON, APPLICATION_JSON, ALL})
-    public CompletionStage<MutableHttpResponse<byte[]>> post(
+    @Post(consumes = ALL, produces = {APPLICATION_GRAPHQL_RESPONSE_JSON, APPLICATION_JSON, TEXT_EVENT_STREAM, ALL})
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public CompletionStage<MutableHttpResponse<?>> post(
             @Nullable @QueryValue(QUERY) String query,
             @Nullable @QueryValue(OPERATION_NAME) String operationName,
             @Nullable @QueryValue(VARIABLES) String variables,
             @Nullable @QueryValue(EXTENSIONS) String extensions,
             HttpRequest<?> httpRequest) {
+        if (httpConfiguration.getSse().isEnabled() && prefersEventStream(httpRequest)
+                && APPLICATION_JSON_TYPE.equals(httpRequest.getContentType().orElse(null))) {
+            return postEventStream(httpRequest);
+        }
+        return (CompletionStage) postResponse(query, operationName, variables, extensions, httpRequest);
+    }
+
+    private CompletionStage<MutableHttpResponse<byte[]>> postResponse(@Nullable String query,
+                                                                      @Nullable String operationName,
+                                                                      @Nullable String variables,
+                                                                      @Nullable String extensions,
+                                                                      HttpRequest<?> httpRequest) {
         MediaType responseType = negotiate(httpRequest);
         if (responseType == null) {
             return CompletableFuture.completedFuture(notAcceptable());
@@ -211,6 +234,95 @@ public class GraphQLController {
                 return CompletableFuture.completedFuture(requestError(e.getStatus(), e.getMessage()));
             }
         });
+    }
+
+    /**
+     * Answers a JSON {@code POST} request that asks for {@code text/event-stream}, following the
+     * distinct connections mode of the
+     * <a href="https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md">GraphQL over Server-Sent Events protocol</a>.
+     * Each result of the operation is a {@code next} event, one for a query or a mutation and one
+     * for each event of a subscription, and a {@code complete} event ends the stream. A request
+     * that cannot be executed, such as one whose document does not validate, is answered as a
+     * {@code POST} request that accepts {@code application/graphql-response+json} is.
+     */
+    private CompletionStage<MutableHttpResponse<?>> postEventStream(HttpRequest<?> httpRequest) {
+        GraphQLHttpConfiguration.SseConfiguration sse = httpConfiguration.getSse();
+        return readBody(httpRequest).thenCompose(body -> {
+            MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
+            GraphQLRequest request;
+            try {
+                Object json;
+                try {
+                    json = graphQLJsonSerializer.deserialize(body, Object.class);
+                } catch (RuntimeException e) {
+                    throw new GraphQLRequestException(BAD_REQUEST, "Invalid JSON in GraphQL request body");
+                }
+                if (!(json instanceof Map<?, ?> map)) {
+                    throw new GraphQLRequestException(BAD_REQUEST, "The GraphQL request body must be a JSON object");
+                }
+                request = graphQLRequest(
+                        requiredQuery(map.get(QUERY)),
+                        stringParameter(OPERATION_NAME, map.get(OPERATION_NAME)),
+                        objectParameter(VARIABLES, map.get(VARIABLES)),
+                        objectParameter(EXTENSIONS, map.get(EXTENSIONS)),
+                        SSE_OPERATIONS, GraphQLRequest.Transport.SSE, httpRequest, httpResponse);
+            } catch (GraphQLRequestException e) {
+                return CompletableFuture.completedFuture(requestError(e.getStatus(), e.getMessage()));
+            }
+            return executeSafely(request).handle((result, e) -> {
+                if (e != null) {
+                    return failed(httpResponse, e);
+                }
+                if (!result.isDataPresent() && !result.getErrors().isEmpty()) {
+                    // not executed: answered with a status, as a request for a JSON response is
+                    return respond(httpResponse, status(result, request, APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE),
+                            APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE, result.toSpecification());
+                }
+                return varyByAccept(httpResponse)
+                        .contentType(MediaType.TEXT_EVENT_STREAM_TYPE)
+                        .header(HttpHeaders.CACHE_CONTROL, "no-cache")
+                        .body(events(result, sse.getKeepAlive()));
+            });
+        });
+    }
+
+    private Flux<Event<String>> events(ExecutionResult result, @Nullable Duration keepAlive) {
+        Flux<ExecutionResult> results = result.getData() instanceof Publisher<?> publisher
+                ? Flux.from(publisher).map(ExecutionResult.class::cast)
+                : Flux.just(result);
+        Flux<Event<String>> events = results
+                .map(next -> next(graphQLJsonSerializer.serialize(next.toSpecification())))
+                .onErrorResume(e -> {
+                    LOG.error("Error streaming GraphQL results: {}", e.getMessage(), e);
+                    return Mono.just(next(graphQLJsonSerializer.serialize(
+                            errors(GraphQLExecutionConfiguration.ErrorsConfiguration.DEFAULT_MESSAGE))));
+                })
+                // the empty data field of a complete event is written as "data:", without which a
+                // client would not dispatch the event
+                .concatWith(Mono.fromSupplier(() -> Event.of("").name("complete")));
+        if (keepAlive == null || keepAlive.isZero() || keepAlive.isNegative()) {
+            return events;
+        }
+        Sinks.Empty<Void> done = Sinks.empty();
+        return events
+                .doFinally(signal -> done.tryEmitEmpty())
+                .mergeWith(Flux.interval(keepAlive, keepAlive)
+                        // a client that reads slowly misses heartbeats rather than results
+                        .onBackpressureDrop()
+                        .map(tick -> keepAliveComment())
+                        .takeUntilOther(done.asMono()));
+    }
+
+    private static Event<String> next(String json) {
+        return Event.of(json).name("next");
+    }
+
+    /**
+     * A comment that a client ignores, written without a data field, since an event with data,
+     * even empty data, is dispatched.
+     */
+    private static Event<String> keepAliveComment() {
+        return Event.of(Event.of("").comment("keep-alive"), (String) null);
     }
 
     private static CompletionStage<byte[]> readBody(HttpRequest<?> httpRequest) {
@@ -392,6 +504,18 @@ public class GraphQLController {
                                                  Set<OperationDefinition.Operation> allowedOperations,
                                                  HttpRequest<?> httpRequest,
                                                  MutableHttpResponse<byte[]> httpResponse) {
+        return graphQLRequest(query, operationName, variables, extensions, allowedOperations,
+                GraphQLRequest.Transport.HTTP, httpRequest, httpResponse);
+    }
+
+    private static GraphQLRequest graphQLRequest(String query,
+                                                 @Nullable String operationName,
+                                                 @Nullable Map<String, Object> variables,
+                                                 @Nullable Map<String, Object> extensions,
+                                                 Set<OperationDefinition.Operation> allowedOperations,
+                                                 GraphQLRequest.Transport transport,
+                                                 HttpRequest<?> httpRequest,
+                                                 MutableHttpResponse<byte[]> httpResponse) {
         return GraphQLRequest.builder(query)
                 .operationName(operationName)
                 .variables(variables)
@@ -400,7 +524,7 @@ public class GraphQLController {
                 .locale(httpRequest.getLocale().orElse(null))
                 .httpRequest(httpRequest)
                 .httpResponse(httpResponse)
-                .transport(GraphQLRequest.Transport.HTTP)
+                .transport(transport)
                 .build();
     }
 
@@ -584,6 +708,24 @@ public class GraphQLController {
             return null;
         }
         return json.compareTo(graphQLResponse) > 0 ? APPLICATION_JSON_TYPE : APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE;
+    }
+
+    /**
+     * Whether the client asks for a stream of server-sent events: its {@code Accept} header names
+     * {@code text/event-stream} itself, not through a wildcard, and gives it at least the quality
+     * of the JSON media types.
+     */
+    private static boolean prefersEventStream(HttpRequest<?> httpRequest) {
+        Collection<MediaType> accept = httpRequest.accept();
+        BigDecimal eventStream = BigDecimal.ZERO;
+        for (MediaType range : accept) {
+            if (range.getName().equalsIgnoreCase(MediaType.TEXT_EVENT_STREAM)) {
+                eventStream = range.getQualityAsNumber();
+            }
+        }
+        return eventStream.signum() > 0
+                && eventStream.compareTo(quality(accept, APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE)) >= 0
+                && eventStream.compareTo(quality(accept, APPLICATION_JSON_TYPE)) >= 0;
     }
 
     /**
