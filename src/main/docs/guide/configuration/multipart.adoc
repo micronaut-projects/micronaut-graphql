@@ -1,5 +1,6 @@
 GraphQL multipart requests can be sent to the configured GraphQL endpoint using `multipart/form-data`
-following the https://github.com/jaydenseric/graphql-multipart-request-spec[GraphQL multipart request specification].
+following the https://github.com/jaydenseric/graphql-multipart-request-spec[GraphQL multipart request specification],
+once enabled with `graphql.http.multipart.enabled: true`.
 
 Micronaut GraphQL expects the multipart request to contain:
 
@@ -62,6 +63,6 @@ graphql:
         - Apollo-Require-Preflight
         - X-Apollo-Operation-Name
 ----
-<1> Enables/disables multipart requests. When disabled they are rejected with `415 Unsupported Media Type`. Default `true`.
+<1> Enables/disables multipart requests. When disabled they are rejected with `415 Unsupported Media Type`. Default `false`.
 <2> Whether a multipart request must carry one of the preflight headers. Only disable this if the endpoint is not reachable with ambient credentials such as cookies. Default `true`.
 <3> The headers, any one of which satisfies the requirement. The list can be narrowed to some of these three headers but not extended: another header might be added to a cross-origin request without a preflight, by the browser, an extension or a proxy, so any other name is rejected at startup.

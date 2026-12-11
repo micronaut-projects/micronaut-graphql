@@ -69,6 +69,12 @@ import static io.micronaut.http.MediaType.APPLICATION_JSON
  */
 class GraphQLControllerSpec extends Specification {
 
+    /** The features that are off by default in 6.0, which this spec covers. */
+    static final Map<String, Object> LEGACY_FEATURES = [
+            "graphql.http.batching.enabled"     : true,
+            "graphql.http.multipart.enabled"    : true,
+            "graphql.http.legacy-content-types" : true]
+
     @AutoCleanup
     EmbeddedServer embeddedServer
 
@@ -104,7 +110,7 @@ class GraphQLControllerSpec extends Specification {
         GraphQLControllerSpecFactory.graphQL = graphQL
         embeddedServer = ApplicationContext.run(
                 EmbeddedServer,
-                ["spec.name": GraphQLControllerSpec.simpleName],
+                ["spec.name": GraphQLControllerSpec.simpleName] + LEGACY_FEATURES,
                 Environment.TEST)
         httpClient = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.getURL())
         graphQLClient = embeddedServer.applicationContext.getBean(GraphQLControllerClient)
@@ -1120,7 +1126,7 @@ class GraphQLControllerSpec extends Specification {
         embeddedServer.close()
         embeddedServer = ApplicationContext.run(
                 EmbeddedServer,
-                ["spec.name": GraphQLControllerSpec.simpleName] + properties,
+                ["spec.name": GraphQLControllerSpec.simpleName] + LEGACY_FEATURES + properties,
                 Environment.TEST)
         httpClient = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.getURL())
     }

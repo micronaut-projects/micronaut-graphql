@@ -186,9 +186,10 @@ public class GraphQLController {
         // Any other request needs the "application/graphql" Content-Type. Without it, the
         // request could be one that a browser sends cross-origin, with cookies, without a CORS
         // preflight: a form post, a text/plain body, or a POST with no body at all.
-        if (!json && !APPLICATION_GRAPHQL_TYPE.equals(contentType)) {
-            return CompletableFuture.completedFuture(requestError(UNSUPPORTED_MEDIA_TYPE, "GraphQL POST requests must use the "
-                    + APPLICATION_JSON + " or " + MediaType.APPLICATION_GRAPHQL + " content type"));
+        if (!json && !(httpConfiguration.isLegacyContentTypes() && APPLICATION_GRAPHQL_TYPE.equals(contentType))) {
+            return CompletableFuture.completedFuture(requestError(UNSUPPORTED_MEDIA_TYPE, httpConfiguration.isLegacyContentTypes()
+                    ? "GraphQL POST requests must use the " + APPLICATION_JSON + " or " + MediaType.APPLICATION_GRAPHQL + " content type"
+                    : "GraphQL POST requests must use the " + APPLICATION_JSON + " content type"));
         }
         return readBody(httpRequest).thenCompose(body -> {
             try {

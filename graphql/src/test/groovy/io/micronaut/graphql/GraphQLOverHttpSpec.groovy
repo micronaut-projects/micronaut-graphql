@@ -409,7 +409,31 @@ class GraphQLOverHttpSpec extends Specification {
         send(HttpRequest.POST("/graphql", [query: "{ locale }"]).header(HttpHeaders.ACCEPT_LANGUAGE, "fr-CA")).body.data == [locale: "fr-CA"]
     }
 
+    void "batching, multipart and application/graphql requests are off by default"() {
+        expect:
+        send(HttpRequest.POST("/graphql", '[{"query":"{ hello }"}]').contentType(MediaType.APPLICATION_JSON_TYPE)).status == 400
+        send(HttpRequest.POST("/graphql", "{ hello }").contentType(MediaType.APPLICATION_GRAPHQL_TYPE)).status == 415
+        send(HttpRequest.POST(UriBuilder.of("/graphql").queryParam("query", "{ hello }").build(), "")
+                .contentType(MediaType.APPLICATION_GRAPHQL_TYPE)).status == 415
+        send(HttpRequest.POST("/graphql", io.micronaut.http.client.multipart.MultipartBody.builder()
+                .addPart("operations", '{"query":"{ hello }"}').addPart("map", "{}").build())
+                .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")).status == 415
+        EXECUTIONS.get() == 0
+    }
+
+    void "application/graphql requests can be turned on"() {
+        given:
+        start(["graphql.http.legacy-content-types": true])
+
+        expect:
+        send(HttpRequest.POST("/graphql", "{ hello }").contentType(MediaType.APPLICATION_GRAPHQL_TYPE)).body.data == [hello: "world"]
+    }
+
     void "a batch answers each operation in order, with request errors in place"() {
+        given:
+        start(["graphql.http.batching.enabled": true])
+
         when:
         Answer answer = send(HttpRequest.POST("/graphql", '[{"query":"{ hello }"}, {"query": 1}, 3, {"query":"mutation { bump }"}]')
                 .contentType(MediaType.APPLICATION_JSON_TYPE))

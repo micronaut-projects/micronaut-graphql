@@ -56,20 +56,20 @@ class GraphQLRefreshableSpec extends Specification {
 
     void "refreshable GraphQL bean is re-resolved after refresh event"() {
         expect:
-        graphQLClient.post("{ foo }").specification.data.foo == "graphQL-1"
+        graphQLClient.post(new GraphQLRequestBody(query: "{ foo }")).specification.data.foo == "graphQL-1"
 
         when:
         embeddedServer.applicationContext.publishEvent(new RefreshEvent())
 
         then:
-        graphQLClient.post("{ foo }").specification.data.foo == "graphQL-2"
+        graphQLClient.post(new GraphQLRequestBody(query: "{ foo }")).specification.data.foo == "graphQL-2"
     }
 
     @Client("/graphql")
     static interface RefreshableGraphQLClient {
 
-        @Post(produces = APPLICATION_GRAPHQL)
-        GraphQLResponseBody post(@Body String body)
+        @Post
+        GraphQLResponseBody post(@Body GraphQLRequestBody body)
     }
 
     @Factory

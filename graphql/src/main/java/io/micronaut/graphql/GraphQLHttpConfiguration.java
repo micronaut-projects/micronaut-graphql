@@ -45,6 +45,29 @@ public class GraphQLHttpConfiguration {
     private MultipartConfiguration multipart = new MultipartConfiguration();
     private int partialSuccessStatus = DEFAULT_PARTIAL_SUCCESS_STATUS;
     private boolean legacyStatusCodes;
+    private boolean legacyContentTypes;
+
+    /**
+     * @return whether {@code POST} requests may send the document as an {@code application/graphql}
+     * body or in the {@code query} query parameter
+     * @since 6.0.0
+     */
+    public boolean isLegacyContentTypes() {
+        return legacyContentTypes;
+    }
+
+    /**
+     * Sets whether {@code POST} requests may send the document as an {@code application/graphql}
+     * body, or in the {@code query} query parameter with an {@code application/graphql} content
+     * type. The GraphQL over HTTP specification defines only {@code application/json}, and warns
+     * that other request types can be insecure. Default {@code false}.
+     *
+     * @param legacyContentTypes whether {@code application/graphql} requests are accepted
+     * @since 6.0.0
+     */
+    public void setLegacyContentTypes(boolean legacyContentTypes) {
+        this.legacyContentTypes = legacyContentTypes;
+    }
 
     /**
      * @return the status of a response that has both data and errors
@@ -139,7 +162,7 @@ public class GraphQLHttpConfiguration {
         /**
          * The default enabled value.
          */
-        public static final boolean DEFAULT_ENABLED = true;
+        public static final boolean DEFAULT_ENABLED = false;
 
         /**
          * The default maximum number of operations in a batch.
@@ -202,7 +225,7 @@ public class GraphQLHttpConfiguration {
         /**
          * The default enabled value.
          */
-        public static final boolean DEFAULT_ENABLED = true;
+        public static final boolean DEFAULT_ENABLED = false;
 
         /**
          * The default value of whether a preflight header is required.
