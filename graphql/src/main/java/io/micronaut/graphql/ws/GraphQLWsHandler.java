@@ -54,6 +54,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -252,16 +253,18 @@ public class GraphQLWsHandler {
 
     /**
      * Closes the connection if it runs no operation for the idle timeout. The session has one
-     * idle timer, which this replaces, and which starting an operation cancels.
+     * idle timer, which this replaces, and which starting an operation cancels. Each starts an
+     * idle period of its own: the callback of an earlier timer that already runs, which
+     * cancelling it cannot stop, does nothing.
      */
     private void armIdleTimer(WebSocketSession session, SessionState state) {
         Duration idleTimeout = configuration.getIdleTimeout();
         if (idleTimeout == null || idleTimeout.isZero() || idleTimeout.isNegative()) {
             return;
         }
+        long period = state.newIdlePeriod();
         state.setIdleTimer(scheduler.schedule(idleTimeout, () -> {
-            // an operation that started meanwhile, but had not yet cancelled the timer, keeps it open
-            if (state.operations.isEmpty() && session.isOpen()) {
+            if (state.isIdleSince(period) && session.isOpen()) {
                 session.close(new CloseReason(CloseReason.NORMAL.getCode(), "Idle timeout."));
             }
         }));
@@ -283,6 +286,8 @@ public class GraphQLWsHandler {
         if (state.operations.putIfAbsent(id, operation) != null) {
             return subscriberAlreadyExists(id, session);
         }
+        // ends the idle period, whose timer may already run
+        state.newIdlePeriod();
         state.setIdleTimer(null);
         SubscribeMessage.SubscribePayload payload = subscribeMessage.getSubscribePayload();
         GraphQLRequest graphQLRequest = GraphQLRequest.builder(payload.getQuery())
@@ -444,12 +449,32 @@ public class GraphQLWsHandler {
 
         private final AtomicReference<@Nullable ScheduledFuture<?>> idleTimer = new AtomicReference<>();
 
+        private final AtomicLong idlePeriod = new AtomicLong();
+
         private volatile boolean closed;
 
         private volatile Map<String, Object> initPayload = Map.of();
 
         private void setKeepAlive(ScheduledFuture<?> timer) {
             replace(keepAlive, timer);
+        }
+
+        /**
+         * Ends the current idle period, and starts another.
+         *
+         * @return the new idle period
+         */
+        long newIdlePeriod() {
+            return idlePeriod.incrementAndGet();
+        }
+
+        /**
+         * @param period an idle period
+         * @return whether the connection has run no operation since the period started: it is
+         * still the current period, and no operation runs
+         */
+        boolean isIdleSince(long period) {
+            return idlePeriod.get() == period && operations.isEmpty();
         }
 
         /**
