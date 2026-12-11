@@ -22,12 +22,11 @@ import io.micronaut.core.util.KotlinUtils;
 import io.micronaut.inject.ExecutableMethod;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.FlowAdapters;
+import io.micronaut.core.async.publisher.Publishers;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-import java.util.Collection;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -68,6 +67,15 @@ final class ResolverMethod {
 
     ExecutableMethod<Object, Object> method() {
         return method;
+    }
+
+    /**
+     * @return whether the method's declared result gives one value later, such as a
+     * {@link CompletionStage} or a {@code Mono}, rather than a stream of values
+     */
+    boolean singleValued() {
+        Class<?> type = method.getReturnType().getType();
+        return CompletionStage.class.isAssignableFrom(type) || Publishers.isSingle(type);
     }
 
     /**
@@ -141,18 +149,21 @@ final class ResolverMethod {
         @Nullable Object adapt(@Nullable Object result);
 
         /**
-         * @param list whether the field is a list
+         * @param list         whether the field is a list
+         * @param singleValued whether the method declares a result that gives one value, such as
+         *                     a {@code Mono}, rather than a stream of values
          * @return the adapter of a field: optionals are unwrapped and a reactive result
-         * becomes a {@link CompletionStage} of its single value, or of all its values for a list
+         * becomes a {@link CompletionStage} of its value; a stream is collected for a list field
          */
-        static ResultAdapter field(boolean list) {
+        static ResultAdapter field(boolean list, boolean singleValued) {
+            boolean collect = list && !singleValued;
             return result -> {
                 if (result instanceof Optional<?> optional) {
                     return optional.orElse(null);
                 }
                 Publisher<?> publisher = publisher(result);
                 if (publisher != null) {
-                    return list ? Flux.from(publisher).collectList().toFuture() : Mono.from(publisher).toFuture();
+                    return collect ? Flux.from(publisher).collectList().toFuture() : Mono.from(publisher).toFuture();
                 }
                 return result;
             };
@@ -172,23 +183,19 @@ final class ResolverMethod {
         }
 
         /**
+         * @param singleValued whether the method declares a result that gives one value, such as
+         *                     a {@code Mono} of the whole batch, rather than a stream of the
+         *                     value of each object
          * @return the adapter of a batch method, which gives a map or a list of values
          */
-        static ResultAdapter batch() {
+        static ResultAdapter batch(boolean singleValued) {
             return result -> {
                 Publisher<?> publisher = publisher(result);
                 if (publisher == null) {
                     return result;
                 }
-                return Flux.from(publisher).collectList().map(ResultAdapter::batchResult).toFuture();
+                return singleValued ? Mono.from(publisher).toFuture() : Flux.from(publisher).collectList().toFuture();
             };
-        }
-
-        private static Object batchResult(java.util.List<?> values) {
-            if (values.size() == 1 && (values.get(0) instanceof Map<?, ?> || values.get(0) instanceof Collection<?>)) {
-                return values.get(0);
-            }
-            return values;
         }
 
         private static @Nullable Publisher<?> publisher(@Nullable Object result) {

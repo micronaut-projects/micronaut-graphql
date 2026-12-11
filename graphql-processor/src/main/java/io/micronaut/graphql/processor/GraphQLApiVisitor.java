@@ -75,6 +75,12 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      */
     static final String BINDINGS_INDEX = "micronaut/graphql/bindings";
 
+    /**
+     * The index of the enum values whose Java constant has another name, relative to
+     * {@code META-INF}: {@code Enum.VALUE=CONSTANT} lines.
+     */
+    static final String ENUM_VALUES_INDEX = "micronaut/graphql/enum-values";
+
     private static final Map<Class<? extends Annotation>, ResolverBinding.Kind> KINDS = Map.of(
             Query.class, ResolverBinding.Kind.QUERY,
             Mutation.class, ResolverBinding.Kind.MUTATION,
@@ -122,7 +128,9 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         writeIndex(context, BINDINGS_INDEX, bindingCoordinates(), originating);
         writeIndex(context, SCHEMA_INDEX, schema.ownFiles().keySet(), originating);
         if (!schema.isEmpty()) {
-            new SchemaValidator(context, schema, bindings, apis.iterator().next()).validate();
+            SchemaValidator validator = new SchemaValidator(context, schema, bindings, apis.iterator().next());
+            validator.validate();
+            writeIndex(context, ENUM_VALUES_INDEX, validator.renamedEnumValues(), originating);
         }
     }
 
@@ -182,6 +190,11 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         ResolverBinding.Kind kind = KINDS.get(annotation);
         String fieldName = method.stringValue(annotation).filter(s -> !s.isEmpty()).orElse(method.getName());
+        if (JavaTypes.isBlockingFuture(method.getGenericReturnType())) {
+            context.fail("A resolver method cannot return a Future that is not a CompletionStage, as it cannot be awaited"
+                    + " without blocking. Return a CompletionStage, or the value itself", method);
+            return null;
+        }
         boolean batched = method.hasAnnotation(Batched.class);
         if (batched && kind != ResolverBinding.Kind.FIELD) {
             context.fail("@Batched applies only to @Field methods", method);
@@ -206,6 +219,9 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                             + " optionally, a GraphQLRequest, Locale, HttpRequest or BatchLoaderEnvironment", parameter);
                     return null;
                 }
+            } else if (parameter.getGenericType().getName().equals(JavaTypes.BATCH_LOADER_ENVIRONMENT)) {
+                context.fail("Only a @Batched method can take a BatchLoaderEnvironment", parameter);
+                return null;
             } else if (!parameter.hasAnnotation(ContextValue.class) && !JavaTypes.isEnvironment(parameter.getGenericType())) {
                 String name = parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
                         .orElseGet(() -> parameter.stringValue(GraphQLName.class).orElse(parameter.getName()));
@@ -232,7 +248,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             }
             sourceType = JavaTypes.elementType(sourceType);
             ClassElement result = unwrapSingle(method.getGenericReturnType());
-            if (!JavaTypes.isMap(result) && !JavaTypes.isCollection(result) && !JavaTypes.isMulti(result)) {
+            if (!JavaTypes.isMap(result) && !JavaTypes.isList(result) && !JavaTypes.isMulti(result)) {
                 context.fail("A @Batched method must return a Map from each object to its value, or a List of values in the"
                         + " order of the objects, directly or in a CompletionStage or Publisher", method);
                 return null;

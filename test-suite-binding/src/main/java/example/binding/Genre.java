@@ -15,7 +15,11 @@
  */
 package example.binding;
 
+import io.micronaut.graphql.annotation.GraphQLName;
+
 public enum Genre {
     FICTION,
-    HISTORY
+    HISTORY,
+    @GraphQLName("ESSAYS")
+    NON_FICTION
 }

@@ -42,7 +42,6 @@ final class JavaTypes {
     private static final Set<String> SINGLE = Set.of(
             "java.util.concurrent.CompletionStage",
             "java.util.concurrent.CompletableFuture",
-            "java.util.concurrent.Future",
             "reactor.core.publisher.Mono",
             "io.reactivex.rxjava3.core.Single",
             "io.reactivex.rxjava3.core.Maybe",
@@ -72,7 +71,6 @@ final class JavaTypes {
             "java.util.Locale",
             "io.micronaut.graphql.GraphQLRequest",
             "org.dataloader.DataLoader",
-            "org.dataloader.BatchLoaderEnvironment",
             "kotlin.coroutines.Continuation");
 
     /**
@@ -83,6 +81,8 @@ final class JavaTypes {
             "java.util.Locale",
             "org.dataloader.BatchLoaderEnvironment",
             "kotlin.coroutines.Continuation");
+
+    static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
 
@@ -99,6 +99,23 @@ final class JavaTypes {
 
     static boolean isMap(ClassElement type) {
         return type.isAssignable("java.util.Map");
+    }
+
+    /**
+     * @param type a type
+     * @return whether it is a {@link java.util.concurrent.Future} that cannot be awaited
+     * without blocking, as it is not a {@link java.util.concurrent.CompletionStage}
+     */
+    static boolean isBlockingFuture(ClassElement type) {
+        return type.isAssignable("java.util.concurrent.Future") && !type.isAssignable("java.util.concurrent.CompletionStage");
+    }
+
+    /**
+     * @param type a type
+     * @return whether it is a {@link java.util.List}, whose order a positional batch result needs
+     */
+    static boolean isList(ClassElement type) {
+        return !type.isArray() && type.isAssignable("java.util.List");
     }
 
     static boolean isCollection(ClassElement type) {

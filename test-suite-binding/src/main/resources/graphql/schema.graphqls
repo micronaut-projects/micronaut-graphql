@@ -5,15 +5,19 @@ type Query {
     search(text: String!): [SearchResult!]!
     node(id: ID!): Node
     resolverThread: String!
+    booksLater: [Book!]!
+    booksStream: [Book!]!
 }
 
 type Mutation {
     addBook(input: BookInput!): Book!
     updateBook(id: ID!, patch: BookPatch!): Book!
+    rate(note: BookNote!): String!
 }
 
 type Subscription {
     bookAdded: Book!
+    subscriptionThread: String!
 }
 
 interface Node {
@@ -29,6 +33,7 @@ type Book implements Node {
     displayTitle: String!
     author: Author!
     reviews(limit: Int! = 10): [String!]!
+    tags: [String!]!
 }
 
 type Author implements Node {
@@ -41,6 +46,7 @@ union SearchResult = Book | Author
 enum Genre {
     FICTION
     HISTORY
+    ESSAYS
 }
 
 input BookInput {
@@ -48,6 +54,11 @@ input BookInput {
     pages: Int
     genre: Genre!
     authorId: ID!
+}
+
+input BookNote {
+    text: String
+    rating: Int
 }
 
 input BookPatch {

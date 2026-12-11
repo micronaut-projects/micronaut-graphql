@@ -22,10 +22,13 @@ import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Source;
 import io.micronaut.graphql.annotation.Subscription;
+import io.micronaut.scheduling.annotation.ExecuteOn;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.PositiveOrZero;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.util.List;
 import java.util.Map;
@@ -80,6 +83,21 @@ public class LibraryApi {
         return book;
     }
 
+    @Query
+    public Mono<List<Book>> booksLater() {
+        return Mono.just(library.books);
+    }
+
+    @Query
+    public Flux<Book> booksStream() {
+        return Flux.fromIterable(library.books);
+    }
+
+    @Mutation
+    public String rate(BookNote note) {
+        return note.getRating().isOmitted() ? "omitted" : String.valueOf(note.getRating().get());
+    }
+
     @Mutation
     public Book updateBook(String id, BookPatch patch) {
         Book book = book(id);
@@ -97,6 +115,21 @@ public class LibraryApi {
     @Subscription
     public Publisher<Book> bookAdded() {
         return library.added.asFlux();
+    }
+
+    @Subscription
+    @ExecuteOn("graphql-subscriptions")
+    public Publisher<String> subscriptionThread() {
+        return Mono.just(Thread.currentThread().getName());
+    }
+
+    /**
+     * Gives the tags of each book, one list for each book in order.
+     */
+    @Field
+    @Batched
+    public Flux<List<String>> tags(@Source List<Book> books) {
+        return Flux.fromIterable(books).map(book -> List.of(book.genre().name().toLowerCase(), "id-" + book.id()));
     }
 
     @Field

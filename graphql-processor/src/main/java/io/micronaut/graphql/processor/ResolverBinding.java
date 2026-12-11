@@ -50,9 +50,10 @@ record ResolverBinding(Kind kind,
 
     /**
      * @param rootTypes the root type of each operation kind
-     * @return the GraphQL type the field belongs to
+     * @return the GraphQL type the field belongs to, or {@code null} if the schema has no root
+     * type for the operation kind
      */
-    String schemaTypeName(java.util.Map<String, String> rootTypes) {
+    @Nullable String schemaTypeName(java.util.Map<String, String> rootTypes) {
         return kind == Kind.FIELD ? typeName : rootTypes.get(typeName);
     }
 

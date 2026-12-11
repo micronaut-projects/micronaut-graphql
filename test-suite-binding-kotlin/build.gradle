@@ -22,5 +22,5 @@ dependencies {
 }
 
 application {
-    mainClass = "example.kotlin.ApplicationKt"
+    mainClass = "example.kotlin.KotlinApiKt"
 }

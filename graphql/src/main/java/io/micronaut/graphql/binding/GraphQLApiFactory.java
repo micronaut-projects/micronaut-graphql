@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding;
 
 import graphql.GraphQL;
+import graphql.language.EnumTypeDefinition;
 import graphql.language.InterfaceTypeDefinition;
 import graphql.language.OperationTypeDefinition;
 import graphql.language.TypeDefinition;
@@ -88,6 +89,12 @@ final class GraphQLApiFactory {
      */
     static final String SCHEMA_INDEX = "META-INF/micronaut/graphql/schema-files";
 
+    /**
+     * The index of the enum values whose Java constant has another name, written by the
+     * annotation processor: {@code Enum.VALUE=CONSTANT} lines.
+     */
+    static final String ENUM_VALUES_INDEX = "META-INF/micronaut/graphql/enum-values";
+
     private static final String DEFAULT_SCHEMA = "graphql/schema.graphqls";
     private static final String CLASSPATH = "classpath:";
 
@@ -109,6 +116,7 @@ final class GraphQLApiFactory {
         TypeDefinitionRegistry registry = typeDefinitions(beanContext.getClassLoader(), resourceResolver, configuration);
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring();
         bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), wiring);
+        wireRenamedEnumValues(beanContext.getClassLoader(), registry, wiring);
         for (TypeDefinition<?> type : registry.types().values()) {
             if (type instanceof InterfaceTypeDefinition || type instanceof UnionTypeDefinition) {
                 wiring.type(TypeRuntimeWiring.newTypeWiring(type.getName()).typeResolver(ClassNameTypeResolver.INSTANCE));
@@ -160,7 +168,7 @@ final class GraphQLApiFactory {
                 boolean subscription = executableMethod.hasStereotype(Subscription.class);
                 @SuppressWarnings("unchecked")
                 ResolverMethod method = new ResolverMethod((ExecutableMethod<Object, Object>) executableMethod, bean,
-                        subscription ? null : executor(beanContext, configuration, executableMethod));
+                        executor(beanContext, configuration, executableMethod, subscription));
                 DataFetcher<?> dataFetcher = executableMethod.hasAnnotation(Batched.class)
                         ? new BatchedDataFetcher(coordinate, method)
                         : new ResolverDataFetcher(method, converter, subscription);
@@ -171,18 +179,26 @@ final class GraphQLApiFactory {
 
     private static @Nullable String typeName(ExecutableMethod<?, ?> method, Map<String, String> rootTypes) {
         if (method.hasStereotype(Query.class)) {
-            return rootTypes.get("query");
+            return rootType(method, rootTypes, "query");
         }
         if (method.hasStereotype(Mutation.class)) {
-            return rootTypes.get("mutation");
+            return rootType(method, rootTypes, "mutation");
         }
         if (method.hasStereotype(Subscription.class)) {
-            return rootTypes.get("subscription");
+            return rootType(method, rootTypes, "subscription");
         }
         if (!method.hasStereotype(Field.class)) {
             return null;
         }
         return method.stringValue(Field.class, "type").filter(s -> !s.isEmpty()).orElseGet(() -> sourceTypeName(method));
+    }
+
+    private static String rootType(ExecutableMethod<?, ?> method, Map<String, String> rootTypes, String operation) {
+        String typeName = rootTypes.get(operation);
+        if (typeName == null) {
+            throw new ConfigurationException("The schema has no " + operation + " type for " + method.getDescription(true) + " to resolve a field of");
+        }
+        return typeName;
     }
 
     private static String sourceTypeName(ExecutableMethod<?, ?> method) {
@@ -207,10 +223,12 @@ final class GraphQLApiFactory {
         return method.getMethodName();
     }
 
-    private static @Nullable Executor executor(BeanContext beanContext, GraphQLSchemaConfiguration configuration, ExecutableMethod<?, ?> method) {
+    private static @Nullable Executor executor(BeanContext beanContext, GraphQLSchemaConfiguration configuration,
+                                               ExecutableMethod<?, ?> method, boolean subscription) {
         String name = method.stringValue(ExecuteOn.class).orElse(null);
         if (name == null) {
-            if (!configuration.isOffloadBlocking() || !ResolverMethod.blocks(method)) {
+            // a subscription method returns a stream, so it is only offloaded when it asks to be
+            if (subscription || !configuration.isOffloadBlocking() || !ResolverMethod.blocks(method)) {
                 return null;
             }
             name = configuration.getBlockingExecutor();
@@ -218,11 +236,23 @@ final class GraphQLApiFactory {
         return beanContext.getBean(ExecutorService.class, Qualifiers.byName(name));
     }
 
-    private static Map<String, String> rootTypes(TypeDefinitionRegistry registry) {
-        Map<String, String> roots = new HashMap<>(Map.of("query", "Query", "mutation", "Mutation", "subscription", "Subscription"));
-        registry.schemaDefinition().ifPresent(schema -> {
-            for (OperationTypeDefinition operation : schema.getOperationTypeDefinitions()) {
+    /**
+     * The root type of each operation kind: those a schema definition and its extensions name,
+     * or else the types with the conventional names.
+     */
+    static Map<String, String> rootTypes(TypeDefinitionRegistry registry) {
+        Map<String, String> roots = new HashMap<>();
+        if (registry.schemaDefinition().isPresent()) {
+            List<OperationTypeDefinition> operations = new ArrayList<>(registry.schemaDefinition().get().getOperationTypeDefinitions());
+            registry.getSchemaExtensionDefinitions().forEach(extension -> operations.addAll(extension.getOperationTypeDefinitions()));
+            for (OperationTypeDefinition operation : operations) {
                 roots.put(operation.getName(), operation.getTypeName().getName());
+            }
+            return roots;
+        }
+        Map.of("query", "Query", "mutation", "Mutation", "subscription", "Subscription").forEach((operation, name) -> {
+            if (registry.getTypeOrNull(name) != null) {
+                roots.put(operation, name);
             }
         });
         return roots;
@@ -255,19 +285,49 @@ final class GraphQLApiFactory {
 
     private static List<String> indexedLocations(ClassLoader classLoader) {
         Set<String> locations = new LinkedHashSet<>();
+        for (String line : indexLines(classLoader, SCHEMA_INDEX)) {
+            locations.add(CLASSPATH + line);
+        }
+        return List.copyOf(locations);
+    }
+
+    /**
+     * Maps each enum value whose Java constant has another name to that constant's name.
+     * GraphQL Java then converts a value of the enum to the constant's name, which arguments are
+     * converted from, and serializes a constant by finding the value whose name it has.
+     */
+    private static void wireRenamedEnumValues(ClassLoader classLoader, TypeDefinitionRegistry registry, RuntimeWiring.Builder wiring) {
+        Map<String, Map<String, String>> renamed = new HashMap<>();
+        for (String line : indexLines(classLoader, ENUM_VALUES_INDEX)) {
+            int dot = line.indexOf('.');
+            int equals = line.indexOf('=');
+            if (dot > 0 && equals > dot) {
+                renamed.computeIfAbsent(line.substring(0, dot), name -> new HashMap<>())
+                        .put(line.substring(dot + 1, equals), line.substring(equals + 1));
+            }
+        }
+        renamed.forEach((enumName, values) -> {
+            if (registry.getTypeOrNull(enumName) instanceof EnumTypeDefinition) {
+                wiring.type(TypeRuntimeWiring.newTypeWiring(enumName).enumValues(name -> values.getOrDefault(name, name)));
+            }
+        });
+    }
+
+    private static List<String> indexLines(ClassLoader classLoader, String index) {
+        List<String> lines = new ArrayList<>();
         try {
-            Enumeration<URL> indexes = classLoader.getResources(SCHEMA_INDEX);
+            Enumeration<URL> indexes = classLoader.getResources(index);
             while (indexes.hasMoreElements()) {
                 try (BufferedReader reader = new BufferedReader(new InputStreamReader(indexes.nextElement().openStream(), StandardCharsets.UTF_8))) {
                     reader.lines()
                             .map(String::trim)
                             .filter(line -> !line.isEmpty() && !line.startsWith("#"))
-                            .forEach(line -> locations.add(CLASSPATH + line));
+                            .forEach(lines::add);
                 }
             }
         } catch (IOException e) {
-            throw new UncheckedIOException("Unable to read " + SCHEMA_INDEX, e);
+            throw new UncheckedIOException("Unable to read " + index, e);
         }
-        return List.copyOf(locations);
+        return lines;
     }
 }

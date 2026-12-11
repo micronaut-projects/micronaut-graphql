@@ -120,6 +120,12 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a Java enum constant missing"     | SCHEMA.replace("FICTION HISTORY", "FICTION")            | RESOLVERS                                                        | "The constant HISTORY of test.Genre is not a value of the enum Genre"
         "an input field missing"           | SCHEMA.replace("genre: Genre! }", "genre: Genre! isbn: String }") | RESOLVERS                                              | "The input type BookInput has the field isbn, but test.BookInput has no constructor parameter or writable property named isbn"
         "an invalid schema"                | SCHEMA + "type Broken { field: Missing }"               | RESOLVERS                                                        | "The GraphQL schema is invalid"
+        "a nullable list element"          | SCHEMA                                                  | RESOLVERS.replace("java.util.List<Book> books", "java.util.List<@Nullable Book> books") | "The field Query.books element is non-null in the schema, but test.Book is declared nullable"
+        "a list for a built-in scalar"     | SCHEMA                                                  | RESOLVERS.replace('String author(@Source Book book) { return "x"; }', 'java.util.List<String> author(@Source Book book) { return null; }') | "The field Book.author is not a list in the schema, but java.util.List is a collection"
+        "an enum bound twice, mismatched"  | SCHEMA.replace("input BookInput { title: String! genre: Genre! }", "input BookInput { title: String! genre: Kind! } enum Kind { FICTION }") | RESOLVERS | "The constant HISTORY of test.Genre is not a value of the enum Kind"
+        "a mutation with no mutation root" | "schema { query: Query }\n" + SCHEMA.replace("type Mutation", "type Changes") | RESOLVERS                    | "The schema has no mutation type for Api.addBook to resolve a field of"
+        "a field a dependency resolves"    | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n libraryBook: Book") | RESOLVERS + '@Query @Nullable Book libraryBook() { return null; }' | "The field Query.libraryBook is already resolved by a resolver method of a dependency"
+        "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
     }
 
     void "#description is rejected without a schema"() {
@@ -138,7 +144,58 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a batched method with a value" | '@Field @Batched String author(@Source java.util.List<Book> books) { return ""; }' | "A @Batched method must return a Map from each object to its value"
         "a batched method argument"     | '@Field @Batched java.util.List<String> author(@Source java.util.List<Book> books, String style) { return null; }' | "A @Batched method takes no field arguments"
         "a subscription without stream" | '@Subscription Book added() { return null; }'                              | "A @Subscription method must return a Publisher"
+        "a batch environment outside @Batched" | '@Query String name(org.dataloader.BatchLoaderEnvironment environment) { return ""; }' | "Only a @Batched method can take a BatchLoaderEnvironment"
+        "an unordered batch result"     | '@Field @Batched java.util.Set<String> author(@Source java.util.List<Book> books) { return null; }' | "A @Batched method must return a Map from each object to its value"
         "two root annotations"          | '@Query @Mutation Book book() { return null; }'                            | "A method can have only one of @Query, @Mutation, @Subscription and @Field"
+    }
+
+    void "an object named Mutation is not a root when the schema definition names the roots"() {
+        given:
+        schema("schema { query: Query }\n" + SCHEMA)
+
+        when: "no method resolves Mutation.addBook"
+        BeanDefinition<?> definition = build(RESOLVERS.replace("@Mutation\n        Book addBook(BookInput input) { return null; }", ""))
+
+        then:
+        definition.getExecutableMethods().size() == 3
+    }
+
+    void "a sealed type may bind to a union whose members an extension in another file adds"() {
+        given:
+        schema('''
+            type Query { search: [SearchResult!]! }
+            union SearchResult = Book
+            type Book { title: String! }
+            ''')
+        Files.writeString(schemaDir.resolve("authors.graphqls"), '''
+            extend union SearchResult = Author
+            type Author { name: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            sealed interface SearchResult permits Book, Author {}
+
+            @Introspected
+            record Book(String title) implements SearchResult {}
+
+            @Introspected
+            record Author(String name) implements SearchResult {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                java.util.List<SearchResult> search() { return java.util.List.of(); }
+            }
+            ''')
+
+        then:
+        definition != null
     }
 
     void "the GraphQLQuery alias binds to the query type"() {

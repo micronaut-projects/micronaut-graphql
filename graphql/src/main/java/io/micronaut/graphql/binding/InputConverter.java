@@ -143,6 +143,9 @@ final class InputConverter {
             String name = graphQLName(property.getAnnotationMetadata(), property.getName());
             if (values.containsKey(name)) {
                 property.set(bean, convert(true, values.get(name), property.asArgument()));
+            } else if (InputValue.class.equals(property.getType())) {
+                // an omitted field is told apart from an explicit null, as for a constructor parameter
+                property.set(bean, InputValue.omitted());
             }
         }
         return bean;

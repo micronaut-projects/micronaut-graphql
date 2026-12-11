@@ -67,7 +67,8 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         }
         ResolverMethod.ResultAdapter adapter = subscription
                 ? ResolverMethod.ResultAdapter.subscription()
-                : ResolverMethod.ResultAdapter.field(GraphQLTypeUtil.unwrapNonNull(environment.getFieldType()) instanceof GraphQLList);
+                : ResolverMethod.ResultAdapter.field(GraphQLTypeUtil.unwrapNonNull(environment.getFieldType()) instanceof GraphQLList,
+                        method.singleValued());
         return method.invoke(arguments, adapter);
     }
 

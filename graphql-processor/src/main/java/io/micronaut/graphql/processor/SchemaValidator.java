@@ -73,6 +73,7 @@ final class SchemaValidator {
             "float", "double", "java.lang.Float", "java.lang.Double", "java.math.BigDecimal", "java.lang.Number",
             "java.util.OptionalDouble");
     private static final Set<String> BOOLEAN = Set.of("boolean", "java.lang.Boolean");
+    private static final Set<String> BUILT_IN_SCALARS = Set.of("String", "Int", "Float", "Boolean", "ID");
 
     private final VisitorContext context;
     private final SchemaFiles files;
@@ -81,6 +82,7 @@ final class SchemaValidator {
     private final Set<String> checkedOutputs = new HashSet<>();
     private final Set<String> checkedInputs = new HashSet<>();
     private final Set<String> checkedEnums = new HashSet<>();
+    private final Set<String> renamedEnumValues = new LinkedHashSet<>();
     private TypeDefinitionRegistry registry;
     private Map<String, String> rootTypes;
     private Set<String> resolvedFields;
@@ -104,18 +106,43 @@ final class SchemaValidator {
             return;
         }
         rootTypes = rootTypes(registry);
-        resolvedFields = resolvedFields();
+        Set<String> external = externalCoordinates();
+        resolvedFields = new HashSet<>(external);
+        for (ResolverBinding binding : bindings) {
+            String typeName = binding.schemaTypeName(rootTypes);
+            if (typeName != null) {
+                resolvedFields.add(typeName + "." + binding.fieldName());
+            }
+        }
         Map<String, ResolverBinding> bound = new HashMap<>();
         for (ResolverBinding binding : bindings) {
-            String coordinate = binding.schemaTypeName(rootTypes) + "." + binding.fieldName();
+            String typeName = binding.schemaTypeName(rootTypes);
+            if (typeName == null) {
+                context.fail("The schema has no " + binding.typeName() + " type for " + describe(binding.method())
+                        + " to resolve a field of", binding.method());
+                continue;
+            }
+            String coordinate = typeName + "." + binding.fieldName();
             ResolverBinding previous = bound.put(coordinate, binding);
             if (previous != null) {
                 context.fail("The field " + coordinate + " is already resolved by " + describe(previous.method()), binding.method());
                 continue;
             }
+            if (external.contains(coordinate)) {
+                context.fail("The field " + coordinate + " is already resolved by a resolver method of a dependency", binding.method());
+                continue;
+            }
             validate(binding);
         }
         checkRootFields();
+    }
+
+    /**
+     * @return the enum values whose Java constant has another name, as
+     * {@code Enum.VALUE=CONSTANT} lines
+     */
+    Set<String> renamedEnumValues() {
+        return renamedEnumValues;
     }
 
     private @Nullable TypeDefinitionRegistry parse() {
@@ -146,25 +173,40 @@ final class SchemaValidator {
         return String.join("; ", messages);
     }
 
-    private static Map<String, String> rootTypes(TypeDefinitionRegistry registry) {
-        Map<String, String> roots = new LinkedHashMap<>(Map.of("query", "Query", "mutation", "Mutation", "subscription", "Subscription"));
-        registry.schemaDefinition().ifPresent(schema -> {
-            for (OperationTypeDefinition operation : schema.getOperationTypeDefinitions()) {
+    /**
+     * The root type of each operation kind: those a schema definition and its extensions name,
+     * or else the types with the conventional names.
+     */
+    static Map<String, String> rootTypes(TypeDefinitionRegistry registry) {
+        Map<String, String> roots = new LinkedHashMap<>();
+        if (registry.schemaDefinition().isPresent()) {
+            List<OperationTypeDefinition> operations = new ArrayList<>(registry.schemaDefinition().get().getOperationTypeDefinitions());
+            registry.getSchemaExtensionDefinitions().forEach(extension -> operations.addAll(extension.getOperationTypeDefinitions()));
+            for (OperationTypeDefinition operation : operations) {
                 roots.put(operation.getName(), operation.getTypeName().getName());
             }
-        });
+            return roots;
+        }
+        for (Map.Entry<String, String> root : Map.of("query", "Query", "mutation", "Mutation", "subscription", "Subscription").entrySet()) {
+            if (registry.getTypeOrNull(root.getValue()) != null) {
+                roots.put(root.getKey(), root.getValue());
+            }
+        }
         return roots;
     }
 
-    private Set<String> resolvedFields() {
+    /**
+     * @return the fields the resolver methods of the classpath's dependencies resolve
+     */
+    private Set<String> externalCoordinates() {
         Set<String> resolved = new HashSet<>();
-        for (ResolverBinding binding : bindings) {
-            resolved.add(binding.schemaTypeName(rootTypes) + "." + binding.fieldName());
-        }
         for (String coordinate : files.externalBindings()) {
             if (coordinate.startsWith("@")) {
                 int dot = coordinate.indexOf('.');
-                resolved.add(rootTypes.get(coordinate.substring(1, dot)) + coordinate.substring(dot));
+                String root = rootTypes.get(coordinate.substring(1, dot));
+                if (root != null) {
+                    resolved.add(root + coordinate.substring(dot));
+                }
             } else {
                 resolved.add(coordinate);
             }
@@ -268,12 +310,14 @@ final class SchemaValidator {
                 context.fail(what + " is a list in the schema, but " + type.getName() + " is not a collection", at);
                 return;
             }
-            checkOutput(list.getType(), JavaTypes.elementType(type), false, at, what + " element");
+            ClassElement element = JavaTypes.elementType(type);
+            checkOutput(list.getType(), element, JavaTypes.isNullableType(element), at, what + " element");
             return;
         }
         String name = ((TypeName) schemaType).getName();
         TypeDefinition<?> definition = registry.getTypeOrNull(name);
-        if ((JavaTypes.isCollection(type) || JavaTypes.isMulti(type)) && !(definition instanceof ScalarTypeDefinition)) {
+        if ((JavaTypes.isCollection(type) || JavaTypes.isMulti(type))
+                && (!(definition instanceof ScalarTypeDefinition) || BUILT_IN_SCALARS.contains(name))) {
             context.fail(what + " is not a list in the schema, but " + type.getName() + " is a collection", at);
             return;
         }
@@ -316,7 +360,10 @@ final class SchemaValidator {
 
     private void checkUnion(UnionTypeDefinition union, ClassElement type) {
         Set<String> members = new HashSet<>();
-        for (Type<?> member : union.getMemberTypes()) {
+        List<Type> memberTypes = new ArrayList<>(union.getMemberTypes());
+        registry.unionTypeExtensions().getOrDefault(union.getName(), List.of())
+                .forEach(extension -> memberTypes.addAll(extension.getMemberTypes()));
+        for (Type<?> member : memberTypes) {
             members.add(((TypeName) member).getName());
         }
         for (ClassElement subtype : type.getPermittedSubclasses()) {
@@ -424,7 +471,7 @@ final class SchemaValidator {
             context.fail(what + " is the enum " + enumType.getName() + " in the schema, but " + type.getName() + " is not an enum", at);
             return;
         }
-        if (!(type instanceof EnumElement enumElement) || !checkedEnums.add(type.getName())) {
+        if (!(type instanceof EnumElement enumElement) || !checkedEnums.add(enumType.getName() + "|" + type.getName())) {
             return;
         }
         Set<String> schemaValues = new LinkedHashSet<>();
@@ -435,6 +482,9 @@ final class SchemaValidator {
         for (EnumConstantElement constant : enumElement.elements()) {
             String name = constant.stringValue(GraphQLName.class).orElse(constant.getName());
             javaValues.add(name);
+            if (!name.equals(constant.getName())) {
+                renamedEnumValues.add(enumType.getName() + "." + name + "=" + constant.getName());
+            }
             if (!schemaValues.contains(name)) {
                 context.fail("The constant " + constant.getName() + " of " + type.getName() + " is not a value of the enum "
                         + enumType.getName(), constant);

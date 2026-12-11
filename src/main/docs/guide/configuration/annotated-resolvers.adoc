@@ -62,7 +62,7 @@ public record Book(String id, String title, String authorId) { } // <5>
 public record BookInput(String title, String authorId) { }
 ----
 <1> A `@GraphQLApi` class is a singleton bean.
-<2> `@Query`, `@Mutation` and `@Subscription` bind a method to a field of the root type of that operation. The field name is the method name, or the annotation's value. `@GraphQLQuery` is an alias of `@Query`, for classes that also use Micronaut Data's `@Query`.
+<2> `@Query`, `@Mutation` and `@Subscription` bind a method to a field of the root type of that operation: the type the `schema` definition and its extensions name, or else the type named `Query`, `Mutation` or `Subscription`. The field name is the method name, or the annotation's value. `@GraphQLQuery` is an alias of `@Query`, for classes that also use Micronaut Data's `@Query`.
 <3> Parameters bind to the field's arguments by name. An input object is built from the argument through bean introspection.
 <4> `@Field` binds a method to a field of an object type. The `@Source` parameter receives the object, and its type selects the GraphQL type: the class's simple name, or its `@GraphQLName`.
 <5> A field that no method resolves is read from the property of the same name. Annotate the types you return with `@Introspected`, so that the properties are read without reflection.
@@ -124,7 +124,7 @@ public record BookPatch(InputValue<String> title, InputValue<Integer> pages) { }
 Integer pages = patch.pages().orElse(book.pages()); // an omitted value keeps the current one
 ----
 
-A method can return its value, a `CompletionStage`, or a reactive type: a list field collects all the items of a `Publisher`. A `@Subscription` method returns a `Publisher`, a `Flow.Publisher` or a Kotlin `Flow`. A Kotlin method can be a `suspend` function. Returning a Kotlin `Flow` requires `kotlinx-coroutines-reactive`.
+A method can return its value, a `CompletionStage`, or a reactive type. A type that gives one value, such as a `Mono`, gives the field's value, a list for a list field, and a list field collects all the items of a stream such as a `Flux`. A `Future` that is not a `CompletionStage` is rejected, as it cannot be awaited without blocking. A `@Subscription` method returns a `Publisher`, a `Flow.Publisher` or a Kotlin `Flow`. A Kotlin method can be a `suspend` function. Returning a Kotlin `Flow` requires `kotlinx-coroutines-reactive`.
 
 With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Micronaut Validation] on the classpath, `@Valid` and constraint annotations on the parameters of a resolver method are checked before the method runs. The violations are reported as one error, classified `BAD_REQUEST`, whose message lists them and whose `violations` extension holds each one's `path`, from the argument, and `message`:
 
@@ -140,7 +140,7 @@ With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Mic
 }
 ----
 
-A method that returns its value directly blocks the thread that calls it, so it runs on the `blocking` executor rather than on the event loop. A method that returns a `CompletionStage` or a reactive type, or that is annotated with `@NonBlocking`, runs on the calling thread, and a method annotated with `@ExecuteOn` runs on the executor it names.
+A method that returns its value directly blocks the thread that calls it, so it runs on the `blocking` executor rather than on the event loop. A method that returns a `CompletionStage` or a reactive type, or that is annotated with `@NonBlocking`, runs on the calling thread, and a method annotated with `@ExecuteOn` runs on the executor it names. A `@Subscription` method runs on the calling thread unless it is annotated with `@ExecuteOn`.
 
 [configuration]
 ----
@@ -157,7 +157,7 @@ graphql:
 
 ==== Batched fields
 
-A `@Batched` `@Field` method resolves the field for all the objects of a request at once, instead of once per object. Its `@Source` parameter is a `List` or `Set` of the objects, and it returns a `Map` from each object to its value, or a `List` of values in the order of the objects, directly or in a `CompletionStage` or `Publisher`. A `DataLoader` is created for the field the first time a request fetches it, so the method is called once for each level of the response, however many objects that level contains. Set `maxBatchSize` to split larger batches.
+A `@Batched` `@Field` method resolves the field for all the objects of a request at once, instead of once per object. Its `@Source` parameter is a `List` or `Set` of the objects, and it returns a `Map` from each object to its value, or a `List` of values in the order of the objects, directly or in a `CompletionStage` or `Mono`. It can also return a stream, such as a `Flux`, of the value of each object in order. Only a `@Batched` method can take a `BatchLoaderEnvironment`. A `DataLoader` is created for the field the first time a request fetches it, so the method is called once for each level of the response, however many objects that level contains. Set `maxBatchSize` to split larger batches.
 
 To add data loaders of your own to every request, declare a api:graphql.DataLoaderRegistrar[] bean.
 

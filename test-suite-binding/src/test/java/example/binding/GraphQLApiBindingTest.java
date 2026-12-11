@@ -15,6 +15,8 @@
  */
 package example.binding;
 
+import graphql.ExecutionResult;
+import graphql.GraphQL;
 import io.micronaut.context.annotation.Property;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpRequest;
@@ -24,7 +26,10 @@ import io.micronaut.http.client.annotation.Client;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +49,9 @@ class GraphQLApiBindingTest {
 
     @Inject
     Library library;
+
+    @Inject
+    GraphQL graphQL;
 
     @Test
     void resolvesRootFieldsPropertiesAndFieldMethods() {
@@ -142,6 +150,52 @@ class GraphQLApiBindingTest {
 
         assertTrue(schema.contains("type Book implements Node"), schema);
         assertTrue(schema.contains("union SearchResult = Author | Book") || schema.contains("union SearchResult = Book | Author"), schema);
+    }
+
+    @Test
+    void singleValuedAndStreamedListsResolveTheirElements() {
+        Map<String, Object> data = data("{ booksLater { title } booksStream { title } }");
+
+        List<Map<String, Object>> titles = library.books.stream().map(book -> Map.<String, Object>of("title", book.title())).toList();
+        assertEquals(titles, data.get("booksLater"));
+        assertEquals(titles, data.get("booksStream"));
+    }
+
+    @Test
+    void aStreamedBatchGivesEachObjectItsList() {
+        // a batch of one book
+        assertEquals(Map.of("tags", List.of("fiction", "id-1")), data("{ book(id: \"1\") { tags } }").get("book"));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> books = (List<Map<String, Object>>) data("{ books { tags } }").get("books");
+        assertEquals(List.of("history", "id-2"), books.get(1).get("tags"));
+    }
+
+    @Test
+    void aRenamedEnumConstantIsAnArgumentAndAResult() {
+        Map<String, Object> data = data("""
+                mutation { addBook(input: {title: "Essays", genre: ESSAYS, authorId: "a2"}) { genre } }""");
+
+        assertEquals(Map.of("genre", "ESSAYS"), data.get("addBook"));
+        assertTrue(library.books.stream().anyMatch(book -> book.genre() == Genre.NON_FICTION));
+        library.books.removeIf(book -> book.title().equals("Essays"));
+    }
+
+    @Test
+    void anOmittedInputFieldIsToldApartOnASetter() {
+        assertEquals(Map.of("rate", "omitted"), data("mutation { rate(note: {text: \"Good\"}) }"));
+        assertEquals(Map.of("rate", "null"), data("mutation { rate(note: {rating: null}) }"));
+        assertEquals(Map.of("rate", "4"), data("mutation { rate(note: {rating: 4}) }"));
+    }
+
+    @Test
+    void aSubscriptionMethodRunsOnItsExecutor() {
+        ExecutionResult result = graphQL.execute("subscription { subscriptionThread }");
+        Publisher<ExecutionResult> events = result.getData();
+        ExecutionResult first = Flux.from(events).blockFirst(Duration.ofSeconds(5));
+
+        Map<String, Object> data = first.getData();
+        assertTrue(((String) data.get("subscriptionThread")).startsWith("graphql-subscriptions"), String.valueOf(data));
     }
 
     private Map<String, Object> execute(String query) {

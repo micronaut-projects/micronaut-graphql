@@ -99,7 +99,7 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         for (int i = 0; i < binders.length; i++) {
             arguments[i] = binders[i].bind(keys, environment, request);
         }
-        Object result = method.invoke(arguments, ResolverMethod.ResultAdapter.batch());
+        Object result = method.invoke(arguments, ResolverMethod.ResultAdapter.batch(method.singleValued()));
         if (result instanceof CompletionStage<?> stage) {
             return stage;
         }
@@ -112,8 +112,13 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
      */
     static Class<?> valueType(ResolverMethod method) {
         Argument<?> returnType = method.method().getReturnType().asArgument();
-        if (returnType.isAsyncOrReactive()) {
+        if (method.singleValued()) {
+            // the whole batch, later
             return returnType.getFirstTypeVariable().<Class<?>>map(Argument::getType).orElse(Object.class);
+        }
+        if (returnType.isAsyncOrReactive()) {
+            // a stream of the value of each object, in order
+            return List.class;
         }
         return returnType.getType();
     }
