@@ -17,6 +17,7 @@ package io.micronaut.graphql.security;
 
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Internal;
+import graphql.GraphQLContext;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.security.authentication.Authentication;
@@ -38,7 +39,7 @@ import java.util.Collection;
 final class AuthenticationRolesResolver implements GraphQLRolesResolver {
 
     @Override
-    public @Nullable Collection<String> roles(GraphQLRequest request) {
+    public @Nullable Collection<String> roles(GraphQLRequest request, GraphQLContext context) {
         HttpRequest<?> httpRequest = request.getHttpRequest();
         if (httpRequest == null) {
             return null;

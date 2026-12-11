@@ -15,6 +15,7 @@
  */
 package example.security;
 
+import io.micronaut.core.annotation.Nullable;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.security.authentication.AuthenticationFailureReason;
 import io.micronaut.security.authentication.AuthenticationRequest;
@@ -32,6 +33,14 @@ import java.util.Map;
 class Users<B> implements HttpRequestAuthenticationProvider<B> {
 
     private static final Map<String, List<String>> ROLES = Map.of("alice", List.of("USER"), "root", List.of("ADMIN"));
+
+    /**
+     * @param token the token of a user, which, for the example, is "token-" and the user's name
+     * @return the roles of the user, or {@code null} if there is none
+     */
+    static @Nullable List<String> rolesOfToken(String token) {
+        return token.startsWith("token-") ? ROLES.get(token.substring("token-".length())) : null;
+    }
 
     @Override
     public AuthenticationResponse authenticate(HttpRequest<B> request, AuthenticationRequest<String, String> authenticationRequest) {

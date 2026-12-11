@@ -62,6 +62,36 @@ public class AccountApi {
         return "never";
     }
 
+    @Query
+    @AdminOnly
+    public @Nullable String report() {
+        return "quarterly";
+    }
+
+    @Query
+    @Secured({"ADMIN", "ADMIN", SecurityRule.IS_AUTHENTICATED, SecurityRule.IS_AUTHENTICATED})
+    public @Nullable String repeated() {
+        return "once";
+    }
+
+    @Query
+    @RolesAllowed({"ADMIN", "ADMIN"})
+    public @Nullable String repeatedRole() {
+        return "once";
+    }
+
+    @Query
+    @Secured({SecurityRule.DENY_ALL, SecurityRule.IS_ANONYMOUS, "ADMIN"})
+    public @Nullable String denied() {
+        return "never";
+    }
+
+    @Query
+    @RolesAllowed(SecurityRule.IS_ANONYMOUS)
+    public @Nullable String literalRole() {
+        return "only for a role named isAnonymous()";
+    }
+
     @Mutation
     @PermitAll
     public String ping() {

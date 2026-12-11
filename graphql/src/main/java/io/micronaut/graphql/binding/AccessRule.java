@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,8 +29,11 @@ import java.util.Set;
 /**
  * Who may call a resolver method, from its access annotations, or those of its bean:
  * {@code io.micronaut.security.annotation.Secured}, or {@code jakarta.annotation.security}'s
- * {@code RolesAllowed}, {@code PermitAll} and {@code DenyAll}. Read by name, so that neither
- * Micronaut Security nor Jakarta Annotations is needed on the classpath.
+ * {@code RolesAllowed}, {@code PermitAll} and {@code DenyAll}, directly or as stereotypes of an
+ * annotation of the application. Read by name, so that neither Micronaut Security nor Jakarta
+ * Annotations is needed on the classpath. As in Micronaut Security, {@code denyAll()} among the
+ * values of {@code @Secured} denies everyone, whatever the other values are. The values of
+ * {@code @RolesAllowed} are role names, with no special meaning.
  *
  * @param permitAll     anyone, authenticated or not
  * @param denyAll       no one
@@ -51,6 +55,8 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
     static final String IS_AUTHENTICATED = "isAuthenticated()";
     static final String DENY_ALL_RULE = "denyAll()";
 
+    private static final AccessRule DENY = new AccessRule(false, true, false, Set.of());
+
     /**
      * @param method the annotation metadata of a resolver method, which includes its bean's
      * @return the rule, if the method or its bean has an access annotation
@@ -62,38 +68,46 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
     }
 
     private static @Nullable AccessRule of(AnnotationMetadata metadata, boolean declared) {
+        // stereotypes, so that an annotation of the application that carries one counts
+        AnnotationMetadata source = declared ? metadata.getDeclaredMetadata() : metadata;
         if (has(metadata, DENY_ALL, declared)) {
-            return new AccessRule(false, true, false, Set.of());
+            return DENY;
+        }
+        AccessRule secured = has(metadata, SECURED, declared) ? secured(source.stringValues(SECURED)) : null;
+        if (secured != null && secured.denyAll()) {
+            return secured;
+        }
+        if (has(metadata, ROLES_ALLOWED, declared)) {
+            Set<String> roles = new LinkedHashSet<>(Arrays.asList(source.stringValues(ROLES_ALLOWED)));
+            return roles.isEmpty() ? DENY : new AccessRule(false, false, false, Set.copyOf(roles));
+        }
+        if (secured != null) {
+            return secured;
         }
         if (has(metadata, PERMIT_ALL, declared)) {
             return new AccessRule(true, false, false, Set.of());
-        }
-        if (has(metadata, SECURED, declared)) {
-            return rule(declared ? metadata.getDeclaredMetadata().stringValues(SECURED) : metadata.stringValues(SECURED));
-        }
-        if (has(metadata, ROLES_ALLOWED, declared)) {
-            return rule(declared ? metadata.getDeclaredMetadata().stringValues(ROLES_ALLOWED) : metadata.stringValues(ROLES_ALLOWED));
         }
         return null;
     }
 
     private static boolean has(AnnotationMetadata metadata, String annotation, boolean declared) {
-        return declared ? metadata.hasDeclaredAnnotation(annotation) : metadata.hasAnnotation(annotation);
+        return declared ? metadata.hasDeclaredStereotype(annotation) : metadata.hasStereotype(annotation);
     }
 
     /**
-     * Like {@code @Secured}: any one of the values grants access.
+     * As Micronaut Security reads {@code @Secured}: {@code denyAll()} denies everyone, and
+     * otherwise any one of the values grants access.
      */
-    private static AccessRule rule(String[] values) {
-        Set<String> rules = Set.of(values);
+    private static AccessRule secured(String[] values) {
+        Set<String> rules = new LinkedHashSet<>(Arrays.asList(values));
+        if (rules.contains(DENY_ALL_RULE)) {
+            return DENY;
+        }
         if (rules.contains(IS_ANONYMOUS)) {
             return new AccessRule(true, false, false, Set.of());
         }
-        Set<String> roles = new LinkedHashSet<>(rules);
-        roles.remove(IS_AUTHENTICATED);
-        roles.remove(DENY_ALL_RULE);
-        boolean authenticated = rules.contains(IS_AUTHENTICATED);
-        return new AccessRule(false, !authenticated && roles.isEmpty(), authenticated, Set.copyOf(roles));
+        boolean authenticated = rules.remove(IS_AUTHENTICATED);
+        return new AccessRule(false, !authenticated && rules.isEmpty(), authenticated, Set.copyOf(rules));
     }
 
     /**
