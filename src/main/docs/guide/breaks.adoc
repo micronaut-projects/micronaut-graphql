@@ -5,6 +5,7 @@ This section documents breaking changes between Micronaut GraphQL versions:
 - The module's classes have moved from the `io.micronaut.configuration.graphql` package to `io.micronaut.graphql`, and its subpackages with them, for example `io.micronaut.configuration.graphql.ws` to `io.micronaut.graphql.ws`. Update imports and any logger names. Configuration properties are unchanged.
 - The deprecated `DefaultGraphQLInvocation` constructor that took a `GraphQL` instance has been removed. The invocation resolves the `GraphQL` bean from the `BeanContext`.
 - The deprecated `GraphQLController` constructor without a `GraphQLHttpConfiguration` argument has been removed.
+- The `GraphQL` bean is given an instrumentation that refuses operation types a request does not allow, such as a mutation sent with `GET`. An instrumentation the bean already has is kept and runs after it. A custom `GraphQLInvocation` can pass the allowed types with the new `GraphQLInvocationData` constructor.
 
 === Micronaut GraphQL 5.2.0
 

@@ -16,6 +16,7 @@
 package io.micronaut.graphql;
 
 import graphql.GraphQL;
+import graphql.execution.instrumentation.Instrumentation;
 import graphql.schema.GraphQLCodeRegistry;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.SingletonPropertyDataFetcher;
@@ -25,7 +26,8 @@ import jakarta.inject.Singleton;
 
 /**
  * Replaces GraphQL Java's reflective default property fetcher with a Micronaut
- * introspection-aware variant while preserving explicit data fetchers.
+ * introspection-aware variant while preserving explicit data fetchers, and adds the
+ * {@link OperationTypeInstrumentation} that enforces the operation types a request may execute.
  *
  * @since 1.0
  */
@@ -36,13 +38,14 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
     public GraphQL onCreated(BeanCreatedEvent<GraphQL> event) {
         GraphQL graphQL = event.getBean();
         GraphQLSchema graphQLSchema = graphQL.getGraphQLSchema();
+        Instrumentation instrumentation = OperationTypeInstrumentation.apply(graphQL.getInstrumentation());
         if (!usesSingletonPropertyDataFetcher(graphQLSchema.getCodeRegistry())) {
-            return graphQL;
+            return graphQL.transform(builder -> builder.instrumentation(instrumentation));
         }
         GraphQLCodeRegistry codeRegistry = graphQLSchema.getCodeRegistry().transform(builder ->
                 builder.defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory()));
         GraphQLSchema updatedSchema = graphQLSchema.transform(builder -> builder.codeRegistry(codeRegistry));
-        return graphQL.transform(builder -> builder.schema(updatedSchema));
+        return graphQL.transform(builder -> builder.schema(updatedSchema).instrumentation(instrumentation));
     }
 
     private boolean usesSingletonPropertyDataFetcher(GraphQLCodeRegistry codeRegistry) {

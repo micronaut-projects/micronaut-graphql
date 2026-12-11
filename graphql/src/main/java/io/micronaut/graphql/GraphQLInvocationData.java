@@ -15,10 +15,13 @@
  */
 package io.micronaut.graphql;
 
+import graphql.language.OperationDefinition;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Represents the data to execute a GraphQL query.
@@ -34,6 +37,7 @@ public class GraphQLInvocationData {
     @Nullable
     private final String operationName;
     private final Map<String, Object> variables;
+    private final Set<OperationDefinition.Operation> allowedOperations;
 
     /**
      * Default constructor.
@@ -43,9 +47,26 @@ public class GraphQLInvocationData {
      * @param variables     the variables
      */
     public GraphQLInvocationData(String query, @Nullable String operationName, @Nullable Map<String, Object> variables) {
+        this(query, operationName, variables, EnumSet.allOf(OperationDefinition.Operation.class));
+    }
+
+    /**
+     * Constructor that limits the operation types the request may execute.
+     *
+     * @param query             the query
+     * @param operationName     the operation name
+     * @param variables         the variables
+     * @param allowedOperations the operation types the request may execute
+     * @since 6.0.0
+     */
+    public GraphQLInvocationData(String query,
+                                 @Nullable String operationName,
+                                 @Nullable Map<String, Object> variables,
+                                 Set<OperationDefinition.Operation> allowedOperations) {
         this.query = query;
         this.operationName = operationName;
         this.variables = variables != null ? variables : Collections.emptyMap();
+        this.allowedOperations = Collections.unmodifiableSet(EnumSet.copyOf(allowedOperations));
     }
 
     /**
@@ -74,5 +95,17 @@ public class GraphQLInvocationData {
      */
     public Map<String, Object> getVariables() {
         return variables;
+    }
+
+    /**
+     * Returns the operation types the request may execute. A {@code GET} request may only
+     * execute queries; {@link DefaultGraphQLInvocation} has GraphQL Java refuse any other
+     * operation.
+     *
+     * @return the allowed operation types
+     * @since 6.0.0
+     */
+    public Set<OperationDefinition.Operation> getAllowedOperations() {
+        return allowedOperations;
     }
 }

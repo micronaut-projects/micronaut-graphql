@@ -50,6 +50,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -156,7 +157,10 @@ public class GraphQLController {
         if (!isQueryOnly(document, operationName)) {
             return Publishers.just(methodNotAllowed());
         }
-        return executeRequest(query, operationName, variablesMap, httpRequest);
+        // GraphQL Java also refuses a non-query operation, in case a customizer or a persisted
+        // document provider changes the document the request text names
+        return executeRequest(new GraphQLInvocationData(query, operationName, variablesMap,
+                EnumSet.of(OperationDefinition.Operation.QUERY)), httpRequest);
     }
 
     /**
@@ -510,8 +514,12 @@ public class GraphQLController {
             @Nullable String operationName,
             @Nullable Map<String, Object> variables,
             HttpRequest httpRequest) {
+        return executeRequest(new GraphQLInvocationData(query, operationName, variables), httpRequest);
+    }
+
+    private Publisher<MutableHttpResponse<String>> executeRequest(GraphQLInvocationData invocationData, HttpRequest httpRequest) {
         MutableHttpResponse<String> httpResponse = HttpResponse.status(HttpStatus.OK);
-        Publisher<GraphQLResponseBody> responseBody = executeGraphQLRequest(query, operationName, variables, httpRequest, httpResponse);
+        Publisher<GraphQLResponseBody> responseBody = executeGraphQLRequest(invocationData, httpRequest, httpResponse);
         return Publishers.map(responseBody, graphQLResponseBody -> httpResponse.body(graphQLJsonSerializer.serialize(graphQLResponseBody)));
     }
 
@@ -521,7 +529,13 @@ public class GraphQLController {
             @Nullable Map<String, Object> variables,
             HttpRequest httpRequest,
             MutableHttpResponse<String> httpResponse) {
-        GraphQLInvocationData invocationData = new GraphQLInvocationData(query, operationName, variables);
+        return executeGraphQLRequest(new GraphQLInvocationData(query, operationName, variables), httpRequest, httpResponse);
+    }
+
+    private Publisher<GraphQLResponseBody> executeGraphQLRequest(
+            GraphQLInvocationData invocationData,
+            HttpRequest httpRequest,
+            MutableHttpResponse<String> httpResponse) {
         // create empty response entity first and pass it to GraphQLInvocation
         Publisher<ExecutionResult> executionResult = graphQLInvocation.invoke(invocationData, httpRequest, httpResponse);
         return graphQLExecutionResultHandler.handleExecutionResult(executionResult);

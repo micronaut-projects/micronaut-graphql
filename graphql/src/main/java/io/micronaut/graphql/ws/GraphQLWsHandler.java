@@ -206,12 +206,31 @@ public class GraphQLWsHandler {
             .contextWrite(context)
             .subscribe(
                 m -> { },
-                e -> {
-                    if (LOG.isDebugEnabled()) {
-                        LOG.debug("Error sending graphql-ws operation {} for session id {}: {}", id, session.getId(), e.getMessage());
-                    }
-                }));
+                e -> sendFailed(id, session, e)));
         return Mono.empty();
+    }
+
+    /**
+     * A message of the operation could not be sent, for example because a result could not be
+     * encoded. The operation has ended, so the client is told with an {@code error} message, or,
+     * if that cannot be sent either, by closing the connection.
+     */
+    private static void sendFailed(String id, WebSocketSession session, Throwable e) {
+        if (!session.isOpen()) {
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("Could not send graphql-ws operation {} to closed session id {}: {}", id, session.getId(), e.getMessage());
+            }
+            return;
+        }
+        LOG.error("Error sending graphql-ws operation {} for session id {}: {}", id, session.getId(), e.getMessage(), e);
+        Mono.from(session.send(new ErrorMessage(id, List.of(Map.of("message", INTERNAL_ERROR_MESSAGE)))))
+            .subscribe(
+                m -> { },
+                sendError -> {
+                    if (session.isOpen()) {
+                        session.close(new CloseReason(4500, INTERNAL_ERROR_MESSAGE + "."));
+                    }
+                });
     }
 
     private static Flux<ExecutionResult> results(ExecutionResult executionResult) {

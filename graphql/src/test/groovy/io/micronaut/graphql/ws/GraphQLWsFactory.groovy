@@ -1,6 +1,9 @@
 package io.micronaut.graphql.ws
 
 import graphql.GraphQL
+import graphql.GraphQLContext
+import graphql.schema.Coercing
+import graphql.schema.GraphQLScalarType
 import graphql.schema.DataFetcher
 import graphql.schema.DataFetchingEnvironment
 import graphql.schema.idl.RuntimeWiring
@@ -35,6 +38,17 @@ class GraphQLWsFactory {
                 .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("foo", new Foo()))
                 .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("error", new Error()))
                 .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("partial", new Error()))
+                .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("unencodable", { env -> new Unencodable() } as DataFetcher))
+                .scalar(GraphQLScalarType.newScalar()
+                        .name("Unencodable")
+                        .coercing(new Coercing<Object, Object>() {
+                            @Override
+                            Object serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
+                                // a value the JSON encoder of the WebSocket cannot write
+                                return dataFetcherResult
+                            }
+                        })
+                        .build())
                 .type(TypeRuntimeWiring.newTypeWiring("MutationRoot").dataFetcher("change", new Change()))
                 .type(TypeRuntimeWiring.newTypeWiring("SubscriptionRoot").dataFetcher("counter", new Counter()))
                 .build()
@@ -94,5 +108,11 @@ class GraphQLWsFactory {
                     .delayElements(Duration.ofSeconds(1))
                     .doOnCancel { CANCELLED.incrementAndGet() }
         }
+    }
+}
+
+class Unencodable {
+    String getValue() {
+        throw new IllegalStateException("Cannot be encoded")
     }
 }

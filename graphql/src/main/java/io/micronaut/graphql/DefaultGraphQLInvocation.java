@@ -18,6 +18,7 @@ package io.micronaut.graphql;
 import graphql.ExecutionInput;
 import graphql.ExecutionResult;
 import graphql.GraphQL;
+import graphql.language.OperationDefinition;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
 import org.jspecify.annotations.Nullable;
@@ -29,6 +30,7 @@ import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -78,6 +80,11 @@ public class DefaultGraphQLInvocation implements GraphQLInvocation {
                 .variables(invocationData.getVariables());
         if (dataLoaderRegistry != null) {
             executionInputBuilder.dataLoaderRegistry(dataLoaderRegistry.get());
+        }
+        if (invocationData.getAllowedOperations().size() < OperationDefinition.Operation.values().length) {
+            // enforced on the operation GraphQL Java executes, see OperationTypeInstrumentation
+            executionInputBuilder.graphQLContext(Map.of(
+                    OperationTypeInstrumentation.ALLOWED_OPERATIONS_KEY, invocationData.getAllowedOperations()));
         }
         ExecutionInput executionInput = executionInputBuilder.build();
         return Flux

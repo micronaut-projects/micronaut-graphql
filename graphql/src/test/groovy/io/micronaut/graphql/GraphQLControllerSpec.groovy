@@ -17,6 +17,7 @@
 package io.micronaut.graphql
 
 import graphql.ExecutionInput
+import graphql.language.OperationDefinition
 import graphql.ExecutionResult
 import graphql.ExecutionResultImpl
 import graphql.GraphQL
@@ -932,13 +933,25 @@ class GraphQLControllerSpec extends Specification {
         "anonymous with a mutation"  | "{ foo } mutation write { foo }"           | null
     }
 
-    void "test get executes a document of queries without an operation name"() {
+    void "test get forwards a document of queries without an operation name"() {
         when:
-        GraphQLResponseBody response = graphQLClient.get("query a { foo } query b { foo }", null, null)
+        graphQLClient.get("query a { foo } query b { foo }", null, null)
 
-        then: "whatever GraphQL Java selects is a query"
-        response.getSpecification()["data"] == "bar"
+        then: "GraphQL Java reports that no operation was selected; whichever it ran would be a query"
         executionInputs.size() == 1
+        executionInput.query == "query a { foo } query b { foo }"
+        executionInput.operationName == null
+
+        and: "GraphQL Java is told to execute a query only"
+        executionInput.graphQLContext.get(OperationTypeInstrumentation.ALLOWED_OPERATIONS_KEY) == [OperationDefinition.Operation.QUERY] as Set
+    }
+
+    void "test post does not limit the operation types"() {
+        when:
+        graphQLClient.post(new GraphQLRequestBody(query: "mutation { foo }"))
+
+        then:
+        executionInput.graphQLContext.get(OperationTypeInstrumentation.ALLOWED_OPERATIONS_KEY) == null
     }
 
     void "test preflight headers other than the known ones are rejected: #header"() {

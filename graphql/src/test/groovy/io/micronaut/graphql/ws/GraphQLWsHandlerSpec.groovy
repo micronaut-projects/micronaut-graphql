@@ -204,6 +204,26 @@ class GraphQLWsHandlerSpec extends Specification {
         nextResult.getPayload().get("data") == [change: [current: "/graphql-ws"]]
     }
 
+    void "client receives an error message when a result cannot be sent" () {
+        given:
+        initialise(graphQLWsClient)
+
+        when:
+        graphQLWsClient.send(new SubscribeMessage("unencodable_id", new SubscribeMessage.SubscribePayload("{ unencodable }")))
+        Message result = graphQLWsClient.nextResponse()
+
+        then: "the operation ends with an error message"
+        result instanceof ErrorMessage
+        result.id == "unencodable_id"
+        !graphQLWsClient.closed
+
+        when: "the id is used again"
+        graphQLWsClient.send(new SubscribeMessage("unencodable_id", new SubscribeMessage.SubscribePayload("{ foo }")))
+
+        then: "it was released"
+        graphQLWsClient.nextResponse() instanceof NextMessage
+    }
+
     void "client subscribes to an operation with invalid query and receives error result" () {
         given:
         Message connect = new ConnectionInitMessage()
