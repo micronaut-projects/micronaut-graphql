@@ -15,10 +15,50 @@ graphql:
     enabled: false # <1>
     path: /graphql-ws # <2>
     connection-init-wait-timeout: 5s # <3>
+    keep-alive: 15s # <4>
+    max-operations: 100 # <5>
+    idle-timeout: 5m # <6>
 ----
 <1> Enables/disables the graphql-ws implementation of GraphQL over web sockets. Default `false`.
-<2> Configures the graphql-ws endpoint path. Default `/graphql-ws`.
+<2> Configures the graphql-ws endpoint path. Default `/graphql-ws`. The path can be that of the HTTP endpoint, `/graphql`, since a WebSocket upgrade request is routed apart from other requests.
 <3> Configures the maximum time allowed for a client to initiate a graphql-ws connection after the WebSocket is initially opened. Default `15s`.
+<4> The interval at which the server sends a `ping` message on an acknowledged connection, so that proxies keep it open. Default none.
+<5> The maximum number of operations a connection may run at once. A `subscribe` message beyond it is answered with an `error` message for its id, and the connection stays open. Zero or less sets no limit. Default `100`.
+<6> How long an acknowledged connection may run no operation before it is closed with code `1000`. Pings do not count as activity. Default none.
+
+[[graphql-ws-init]]
+=== Initialising a connection
+
+The `connection_init` message is passed to every api:graphql.ws.GraphQLWsConnectionInterceptor[] bean, in order, before the connection is acknowledged. An interceptor can authenticate the client from the message's payload, and keep what it learns in the `WebSocketSession`. The entries its publisher emits go into the payload of the `connection_ack` message. If its publisher fails, the connection is rejected and closed with code `4403`.
+
+[source,java]
+----
+@Singleton
+class TokenInterceptor implements GraphQLWsConnectionInterceptor {
+
+    private final TokenValidator validator;
+
+    TokenInterceptor(TokenValidator validator) {
+        this.validator = validator;
+    }
+
+    @Override
+    public Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
+        return Mono.from(validator.validate((String) payload.get("token")))
+                .switchIfEmpty(Mono.error(new IllegalArgumentException("Invalid token")))
+                .map(user -> {
+                    session.put("user", user);
+                    return Map.of();
+                });
+    }
+}
+----
+
+The `WebSocketSession` and the payload of the `connection_init` message are in the `GraphQLContext` of every operation of the connection. They are under the keys `GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY` and `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY`, so a resolver can read them with `@ContextValue`.
+
+The connection reads no further message until it is acknowledged. A `subscribe` message on a connection that has not been acknowledged closes it with `4401`, and a second `connection_init` message closes it with `4429`.
+
+=== Operations
 
 Each connection keeps its own operations: operation ids only need to be unique within a connection, several operations can run at once on one connection, a `complete` message from the client cancels its operation at once, and closing the connection cancels all of its operations. Field errors that occur while data is produced are sent in a `next` message together with the data. An `error` message is only sent when an operation fails before it produces data, for example when the document does not validate.
 

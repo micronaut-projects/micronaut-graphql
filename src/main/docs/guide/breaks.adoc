@@ -8,7 +8,7 @@ This section documents breaking changes between Micronaut GraphQL versions:
 ** A request that fails before it is executed has a 4xx status instead of `200`: `400` when the document does not parse, and `422` when it fails validation, its variables cannot be coerced, or a parameter is missing or of the wrong type. Set `graphql.http.legacy-status-codes` to `true` to answer `application/json` requests with `200` as before.
 ** A request without a `query` is rejected with `422 Unprocessable Entity` instead of being executed as an empty document.
 ** Every request error has a GraphQL-shaped body, `{"errors":[...]}`, instead of the default Micronaut error body.
-** A `POST` request for a subscription is rejected. Use <<graphql-ws, graphql-ws>>.
+** A `POST` request for a subscription is rejected, unless it asks for a stream of <<http-sse, server-sent events>>. Use server-sent events or <<graphql-ws, graphql-ws>>.
 ** Batched requests, multipart requests and `application/graphql` requests are off by default, since the specification does not define them. Set `graphql.http.batching.enabled`, `graphql.http.multipart.enabled` or `graphql.http.legacy-content-types` to `true` to accept them. See <<http-legacy-requests, Requests outside the specification>>.
 - Requests are executed by the new api:graphql.GraphQLExecutor[], for HTTP and graphql-ws alike, and can be intercepted with api:graphql.GraphQLInterceptor[] beans. See <<execution, Interceptors, Errors and Limits>>. `GraphQLInvocation`, `DefaultGraphQLInvocation`, `GraphQLInvocationData`, `GraphQLExecutionResultHandler` and `DefaultGraphQLExecutionResultHandler` have been removed: replace a custom invocation or result handler with an interceptor. A `GraphQLExecutionInputCustomizer` still runs, after the interceptors.
 - The message of an exception thrown by a data fetcher is no longer reported to the client, unless the exception implements `GraphQLError`, a api:graphql.GraphQLExceptionResolver[] handles it, or its type is listed in `graphql.execution.errors.show-messages-for`. It is reported as `Internal server error` and logged.
@@ -26,6 +26,7 @@ The HTTP endpoint no longer executes requests that a page on another origin can 
 - A `multipart/form-data` request must include a `GraphQL-Require-Preflight`, `Apollo-Require-Preflight` or `X-Apollo-Operation-Name` header, or it is rejected with `400 Bad Request`. Set `graphql.http.multipart.require-preflight-header` to `false` to restore the previous behavior.
 - A batched request with more than 10 operations is rejected with `400 Bad Request`. Set `graphql.http.batching.max-size` to change the limit.
 - graphql-ws: a result that has data and field errors is sent as a `next` message containing both, instead of an `error` message that dropped the data and ended the operation.
+- graphql-ws: a second `connection_init` message closes the connection with `4429`, as the protocol specifies, instead of `4403`. A connection can run at most 100 operations at once by default, see `graphql.graphql-ws.max-operations`.
 - graphql-ws: operation ids are scoped to their connection, so two connections can use the same id. A `complete` message from the client cancels the operation at once, and closing a connection cancels its operations.
 - The `GraphQLController` constructor without a `GraphQLHttpConfiguration` argument is deprecated.
 

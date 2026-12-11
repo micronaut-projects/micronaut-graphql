@@ -18,6 +18,7 @@ package io.micronaut.graphql.ws;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.context.annotation.ConfigurationProperties;
 import io.micronaut.core.util.Toggleable;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 
@@ -60,11 +61,24 @@ public class GraphQLWsConfiguration implements Toggleable {
      */
     public static final Duration DEFAULT_CONNECTION_TIMEOUT = Duration.ofSeconds(15L);
 
+    /**
+     * The default maximum number of operations a connection may run at once.
+     *
+     * @since 6.0.0
+     */
+    public static final int DEFAULT_MAX_OPERATIONS = 100;
+
     protected boolean enabled = DEFAULT_ENABLED;
 
     protected String path = DEFAULT_PATH;
 
     protected Duration connectionInitWaitTimeout = DEFAULT_CONNECTION_TIMEOUT;
+
+    private @Nullable Duration keepAlive;
+
+    private int maxOperations = DEFAULT_MAX_OPERATIONS;
+
+    private @Nullable Duration idleTimeout;
 
 
     /**
@@ -120,5 +134,71 @@ public class GraphQLWsConfiguration implements Toggleable {
      */
     public void setConnectionInitWaitTimeout(Duration connectionInitWaitTimeout) {
         this.connectionInitWaitTimeout = connectionInitWaitTimeout;
+    }
+
+    /**
+     * Returns the interval at which the server pings an acknowledged connection, or {@code null}
+     * to send no pings.
+     *
+     * @return the keep-alive interval
+     * @since 6.0.0
+     */
+    public @Nullable Duration getKeepAlive() {
+        return keepAlive;
+    }
+
+    /**
+     * Sets the interval at which the server pings an acknowledged connection, so that proxies
+     * keep it open. Default none.
+     *
+     * @param keepAlive the keep-alive interval
+     * @since 6.0.0
+     */
+    public void setKeepAlive(@Nullable Duration keepAlive) {
+        this.keepAlive = keepAlive;
+    }
+
+    /**
+     * Returns the maximum number of operations a connection may run at once.
+     *
+     * @return the maximum number of operations, or zero for no limit
+     * @since 6.0.0
+     */
+    public int getMaxOperations() {
+        return maxOperations;
+    }
+
+    /**
+     * Sets the maximum number of operations a connection may run at once. A {@code subscribe}
+     * message beyond it is answered with an {@code error} message. Zero or less sets no limit.
+     * Default {@value #DEFAULT_MAX_OPERATIONS}.
+     *
+     * @param maxOperations the maximum number of operations
+     * @since 6.0.0
+     */
+    public void setMaxOperations(int maxOperations) {
+        this.maxOperations = maxOperations;
+    }
+
+    /**
+     * Returns how long an acknowledged connection may run no operation before it is closed, or
+     * {@code null} to keep it open.
+     *
+     * @return the idle timeout
+     * @since 6.0.0
+     */
+    public @Nullable Duration getIdleTimeout() {
+        return idleTimeout;
+    }
+
+    /**
+     * Sets how long an acknowledged connection may run no operation before it is closed. Pings do
+     * not count as activity. Default none.
+     *
+     * @param idleTimeout the idle timeout
+     * @since 6.0.0
+     */
+    public void setIdleTimeout(@Nullable Duration idleTimeout) {
+        this.idleTimeout = idleTimeout;
     }
 }

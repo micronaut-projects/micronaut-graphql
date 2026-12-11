@@ -18,7 +18,9 @@ package io.micronaut.graphql;
 import io.micronaut.context.annotation.ConfigurationProperties;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.util.Toggleable;
+import org.jspecify.annotations.Nullable;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -43,6 +45,7 @@ public class GraphQLHttpConfiguration {
 
     private BatchingConfiguration batching = new BatchingConfiguration();
     private MultipartConfiguration multipart = new MultipartConfiguration();
+    private SseConfiguration sse = new SseConfiguration();
     private int partialSuccessStatus = DEFAULT_PARTIAL_SUCCESS_STATUS;
     private boolean legacyStatusCodes;
     private boolean legacyContentTypes;
@@ -150,6 +153,88 @@ public class GraphQLHttpConfiguration {
      */
     public void setMultipart(MultipartConfiguration multipart) {
         this.multipart = multipart;
+    }
+
+    /**
+     * Returns the configuration of responses streamed as server-sent events.
+     *
+     * @return the server-sent events configuration
+     * @since 6.0.0
+     */
+    public SseConfiguration getSse() {
+        return sse;
+    }
+
+    /**
+     * Sets the configuration of responses streamed as server-sent events.
+     *
+     * @param sse the server-sent events configuration
+     * @since 6.0.0
+     */
+    public void setSse(SseConfiguration sse) {
+        this.sse = sse;
+    }
+
+    /**
+     * Configuration of {@code POST} requests that accept {@code text/event-stream}, whose
+     * response streams the results of an operation as server-sent events, following the
+     * distinct connections mode of the GraphQL over Server-Sent Events protocol.
+     *
+     * @since 6.0.0
+     */
+    @ConfigurationProperties(SseConfiguration.PREFIX)
+    public static class SseConfiguration implements Toggleable {
+
+        /**
+         * The prefix of the server-sent events configuration properties.
+         */
+        public static final String PREFIX = "sse";
+
+        /**
+         * The default enabled value.
+         */
+        public static final boolean DEFAULT_ENABLED = true;
+
+        private boolean enabled = DEFAULT_ENABLED;
+        private @Nullable Duration keepAlive;
+
+        /**
+         * Returns whether a request may ask for a stream of server-sent events.
+         *
+         * @return whether server-sent events are enabled
+         */
+        @Override
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        /**
+         * Sets whether a request may ask for a stream of server-sent events. Default {@value #DEFAULT_ENABLED}.
+         *
+         * @param enabled whether server-sent events are enabled
+         */
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        /**
+         * Returns the interval at which a comment is sent while no result is, so that proxies
+         * keep the connection open, or {@code null} to send none.
+         *
+         * @return the keep-alive interval
+         */
+        public @Nullable Duration getKeepAlive() {
+            return keepAlive;
+        }
+
+        /**
+         * Sets the interval at which a comment is sent while no result is. Default none.
+         *
+         * @param keepAlive the keep-alive interval
+         */
+        public void setKeepAlive(@Nullable Duration keepAlive) {
+            this.keepAlive = keepAlive;
+        }
     }
 
     /**

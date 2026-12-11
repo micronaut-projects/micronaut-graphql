@@ -1,0 +1,191 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.ws
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Requires
+import io.micronaut.http.HttpRequest
+import io.micronaut.http.client.HttpClient
+import io.micronaut.runtime.server.EmbeddedServer
+import io.micronaut.websocket.WebSocketClient
+import io.micronaut.websocket.WebSocketSession
+import jakarta.inject.Singleton
+import org.reactivestreams.Publisher
+import reactor.core.publisher.Flux
+import reactor.core.publisher.Mono
+import spock.lang.AutoCleanup
+import spock.lang.Specification
+
+class GraphQLWsConnectionSpec extends Specification {
+
+    @AutoCleanup
+    EmbeddedServer embeddedServer
+
+    WebSocketClient wsClient
+
+    private GraphQLWsClient start(Map<String, Object> properties) {
+        embeddedServer = ApplicationContext.run(EmbeddedServer, ["spec.name": GraphQLWsConnectionSpec.simpleName] + properties, "websocket") as EmbeddedServer
+        wsClient = embeddedServer.applicationContext.createBean(WebSocketClient, embeddedServer.getURI())
+        return Flux.from(wsClient.connect(GraphQLWsClient, embeddedServer.applicationContext.getProperty("graphql.graphql-ws.path", String).orElse("/graphql-ws"))).blockFirst()
+    }
+
+    private static boolean eventually(Closure<Boolean> condition) {
+        long deadline = System.currentTimeMillis() + 5000
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) {
+                return true
+            }
+            Thread.sleep(25)
+        }
+        return condition()
+    }
+
+    void "an interceptor sees the init payload, answers with the ack payload, and operations see both"() {
+        given:
+        GraphQLWsClient client = start(["spec.interceptor": "accept"])
+
+        when:
+        client.send(new ConnectionInitMessage([token: "secret"]))
+        Message ack = client.nextResponse()
+
+        then:
+        ack instanceof ConnectionAckMessage
+        ((ConnectionAckMessage) ack).payload == [user: "alice"]
+
+        when:
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload("{ connection }")))
+        Message next = client.nextResponse()
+
+        then:
+        next instanceof NextMessage
+        ((NextMessage) next).payload == [data: [connection: "secret/alice"]]
+    }
+
+    void "an interceptor that fails rejects the connection with 4403"() {
+        given:
+        GraphQLWsClient client = start(["spec.interceptor": "reject"])
+
+        when:
+        client.send(new ConnectionInitMessage([token: "wrong"]))
+
+        then:
+        client.nextResponse() == null
+        eventually { client.closed }
+        client.closeReason.code == 4403
+        client.closeReason.reason == "Forbidden."
+    }
+
+    void "the server pings an acknowledged connection to keep it alive"() {
+        given:
+        GraphQLWsClient client = start(["graphql.graphql-ws.keep-alive": "100ms"])
+
+        when:
+        client.send(new ConnectionInitMessage())
+
+        then:
+        client.nextResponse() instanceof ConnectionAckMessage
+        client.nextResponse() instanceof PingMessage
+    }
+
+    void "a subscribe message beyond the maximum number of operations is answered with an error"() {
+        given:
+        GraphQLWsClient client = start(["graphql.graphql-ws.max-operations": 1])
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when:
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload("subscription { counter }")))
+        client.send(new SubscribeMessage("2", new SubscribeMessage.SubscribePayload("subscription { counter }")))
+        Message response = client.nextResponse()
+
+        then:
+        response instanceof ErrorMessage
+        response.id == "2"
+        ((ErrorMessage) response).payload[0].message == "The connection already runs the maximum number of operations, 1"
+        !client.closed
+    }
+
+    void "a connection that runs no operation for the idle timeout is closed"() {
+        given:
+        GraphQLWsClient client = start(["graphql.graphql-ws.idle-timeout": "300ms"])
+
+        when:
+        client.send(new ConnectionInitMessage())
+
+        then:
+        client.nextResponse() instanceof ConnectionAckMessage
+        eventually { client.closed }
+        client.closeReason.code == 1000
+        client.closeReason.reason == "Idle timeout."
+    }
+
+    void "a running operation keeps an idle connection open"() {
+        given:
+        GraphQLWsClient client = start(["graphql.graphql-ws.idle-timeout": "500ms"])
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when: "the subscription runs for about three seconds"
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload("subscription { counter }")))
+        List<Message> messages = (1..4).collect { client.nextResponse() }
+
+        then:
+        messages.findAll { it instanceof NextMessage }.size() == 3
+        messages.last() instanceof CompleteMessage
+        eventually { client.closed }
+        client.closeReason.reason == "Idle timeout."
+    }
+
+    void "the WebSocket endpoint can share the path of the HTTP endpoint"() {
+        given:
+        GraphQLWsClient client = start(["graphql.graphql-ws.path": "/graphql"])
+        HttpClient httpClient = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.URL)
+
+        when:
+        client.send(new ConnectionInitMessage())
+        Message ack = client.nextResponse()
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload("{ foo }")))
+        Message next = client.nextResponse()
+        Map http = httpClient.toBlocking().retrieve(HttpRequest.POST("/graphql", [query: "{ foo }"]), Map)
+
+        then:
+        ack instanceof ConnectionAckMessage
+        ((NextMessage) next).payload == [data: [foo: "bar"]]
+        http == [data: [foo: "bar"]]
+
+        cleanup:
+        httpClient?.close()
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "accept")
+    static class AcceptingInterceptor implements GraphQLWsConnectionInterceptor {
+        @Override
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
+            session.put("user", "alice")
+            return Mono.just([user: "alice"] as Map<String, Object>)
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "reject")
+    static class RejectingInterceptor implements GraphQLWsConnectionInterceptor {
+        @Override
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
+            return Mono.error(new IllegalArgumentException("Invalid token"))
+        }
+    }
+}
