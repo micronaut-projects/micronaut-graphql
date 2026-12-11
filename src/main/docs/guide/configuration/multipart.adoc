@@ -36,3 +36,40 @@ curl "$MICRONAUT_URL/graphql" \
 ----
 
 The GraphQL data fetcher can then read the injected upload from the variables as a `CompletedFileUpload`.
+
+[[multipart-preflight]]
+=== Preflight header
+
+`multipart/form-data` is a content type that a browser sends to another origin without a CORS preflight. To stop a page on another site from submitting a mutation with the user's cookies, a multipart request must include one of the following headers with a non-empty value, otherwise it is rejected with `400 Bad Request`:
+
+* `GraphQL-Require-Preflight`
+* `Apollo-Require-Preflight`
+* `X-Apollo-Operation-Name`
+
+A browser sends a custom header to another origin only after a preflight that your CORS configuration allows. Apollo Client and `apollo-upload-client` can be configured to send `Apollo-Require-Preflight: true`. The `curl` example above then becomes:
+
+[source,bash]
+----
+curl "$MICRONAUT_URL/graphql" \
+  -H 'GraphQL-Require-Preflight: true' \
+  -F 'operations={"query":"mutation ($input: UploadInput!) { upload(input: $input) }","variables":{"input":{"files":[null]}}}' \
+  -F 'map={"0":["variables.input.files.0"]}' \
+  -F '0=@upload.txt;type=text/plain'
+----
+
+.src/main/resources/application.yml
+[configuration]
+----
+graphql:
+  http:
+    multipart:
+      enabled: true # <1>
+      require-preflight-header: true # <2>
+      preflight-headers: # <3>
+        - GraphQL-Require-Preflight
+        - Apollo-Require-Preflight
+        - X-Apollo-Operation-Name
+----
+<1> Enables/disables multipart requests. When disabled they are rejected with `415 Unsupported Media Type`. Default `true`.
+<2> Whether a multipart request must carry one of the preflight headers. Only disable this if the endpoint is not reachable with ambient credentials such as cookies. Default `true`.
+<3> The headers, any one of which satisfies the requirement.

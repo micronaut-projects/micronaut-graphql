@@ -16,7 +16,16 @@
 package io.micronaut.configuration.graphql;
 
 import graphql.ExecutionResult;
+import graphql.language.Document;
+import graphql.language.OperationDefinition;
+import graphql.parser.InvalidSyntaxException;
+import graphql.parser.Parser;
+import graphql.parser.ParserEnvironment;
+import graphql.parser.ParserOptions;
+import jakarta.inject.Inject;
 import org.jspecify.annotations.Nullable;
+import io.micronaut.http.HttpHeaders;
+import io.micronaut.http.HttpMethod;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
@@ -44,13 +53,16 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 
 import static io.micronaut.http.HttpStatus.BAD_REQUEST;
+import static io.micronaut.http.HttpStatus.METHOD_NOT_ALLOWED;
 import static io.micronaut.http.HttpStatus.UNPROCESSABLE_ENTITY;
+import static io.micronaut.http.HttpStatus.UNSUPPORTED_MEDIA_TYPE;
 import static io.micronaut.http.MediaType.ALL;
 import static io.micronaut.http.MediaType.APPLICATION_GRAPHQL_TYPE;
 import static io.micronaut.http.MediaType.APPLICATION_JSON;
@@ -71,6 +83,7 @@ public class GraphQLController {
     private final GraphQLInvocation graphQLInvocation;
     private final GraphQLExecutionResultHandler graphQLExecutionResultHandler;
     private final GraphQLJsonSerializer graphQLJsonSerializer;
+    private final GraphQLHttpConfiguration httpConfiguration;
 
     /**
      * Default constructor.
@@ -78,14 +91,35 @@ public class GraphQLController {
      * @param graphQLInvocation             the {@link GraphQLInvocation} instance
      * @param graphQLExecutionResultHandler the {@link GraphQLExecutionResultHandler} instance
      * @param graphQLJsonSerializer         the {@link GraphQLJsonSerializer} instance
+     * @param httpConfiguration             the {@link GraphQLHttpConfiguration} instance
+     * @since 5.2.0
      */
+    @Inject
+    public GraphQLController(
+            GraphQLInvocation graphQLInvocation,
+            GraphQLExecutionResultHandler graphQLExecutionResultHandler,
+            GraphQLJsonSerializer graphQLJsonSerializer,
+            GraphQLHttpConfiguration httpConfiguration) {
+        this.graphQLInvocation = graphQLInvocation;
+        this.graphQLExecutionResultHandler = graphQLExecutionResultHandler;
+        this.graphQLJsonSerializer = graphQLJsonSerializer;
+        this.httpConfiguration = httpConfiguration;
+    }
+
+    /**
+     * Constructor that uses the default {@link GraphQLHttpConfiguration}.
+     *
+     * @param graphQLInvocation             the {@link GraphQLInvocation} instance
+     * @param graphQLExecutionResultHandler the {@link GraphQLExecutionResultHandler} instance
+     * @param graphQLJsonSerializer         the {@link GraphQLJsonSerializer} instance
+     * @deprecated Use {@link #GraphQLController(GraphQLInvocation, GraphQLExecutionResultHandler, GraphQLJsonSerializer, GraphQLHttpConfiguration)} instead.
+     */
+    @Deprecated(since = "5.2.0", forRemoval = true)
     public GraphQLController(
             GraphQLInvocation graphQLInvocation,
             GraphQLExecutionResultHandler graphQLExecutionResultHandler,
             GraphQLJsonSerializer graphQLJsonSerializer) {
-        this.graphQLInvocation = graphQLInvocation;
-        this.graphQLExecutionResultHandler = graphQLExecutionResultHandler;
-        this.graphQLJsonSerializer = graphQLJsonSerializer;
+        this(graphQLInvocation, graphQLExecutionResultHandler, graphQLJsonSerializer, new GraphQLHttpConfiguration());
     }
 
     /**
@@ -122,8 +156,16 @@ public class GraphQLController {
         // Query variables can be sent as a JSON-encoded string in an additional query parameter called "variables".
         // If the query contains several named operations,
         // an "operationName" query parameter can be used to control which one should be executed.
+        //
+        // The GraphQL over HTTP specification forbids executing mutations over GET: a GET must
+        // be safe, and browsers send it cross-origin, with cookies, without a CORS preflight.
 
-        return executeRequest(query, operationName, convertVariablesJson(variables), httpRequest);
+        Map<String, Object> variablesMap = convertVariablesJson(variables);
+        OperationDefinition.Operation operation = findOperation(query, operationName);
+        if (operation != null && operation != OperationDefinition.Operation.QUERY) {
+            return Publishers.just(methodNotAllowed(operation));
+        }
+        return executeRequest(query, operationName, variablesMap, httpRequest);
     }
 
     /**
@@ -136,6 +178,17 @@ public class GraphQLController {
     @ExecuteOn(TaskExecutors.BLOCKING)
     @Post(consumes = MULTIPART_FORM_DATA, produces = APPLICATION_JSON, single = true)
     public Publisher<MutableHttpResponse<String>> postMultipart(@Body MultipartBody body, HttpRequest<?> httpRequest) {
+        GraphQLHttpConfiguration.MultipartConfiguration multipartConfiguration = httpConfiguration.getMultipart();
+        if (!multipartConfiguration.isEnabled()) {
+            throw new HttpStatusException(UNSUPPORTED_MEDIA_TYPE, "GraphQL multipart requests are not enabled");
+        }
+        if (multipartConfiguration.isRequirePreflightHeader() && !hasPreflightHeader(httpRequest, multipartConfiguration)) {
+            // multipart/form-data is a content type that a browser sends cross-origin without a
+            // CORS preflight, so a page on another origin could otherwise submit a mutation with
+            // the user's cookies. A browser only sends a custom header after a preflight.
+            throw new HttpStatusException(BAD_REQUEST, "GraphQL multipart requests must include a non-empty "
+                    + String.join(", ", multipartConfiguration.getPreflightHeaders()) + " header");
+        }
         return Flux.from(body)
                 .collectMap(CompletedPart::getName, Function.<CompletedPart>identity())
                 .flatMapMany(parts -> {
@@ -212,12 +265,21 @@ public class GraphQLController {
 
         if (contentType.filter(APPLICATION_JSON_TYPE::equals).isPresent()) {
             if (body.trim().startsWith("[")) {
+                GraphQLHttpConfiguration.BatchingConfiguration batching = httpConfiguration.getBatching();
+                if (!batching.isEnabled()) {
+                    throw new HttpStatusException(BAD_REQUEST, "Batched GraphQL requests are not enabled");
+                }
+                GraphQLRequestBody[] requests;
                 try {
-                    GraphQLRequestBody[] requests = graphQLJsonSerializer.deserialize(body, GraphQLRequestBody[].class);
-                    return executeBatchRequests(requests, httpRequest);
+                    requests = graphQLJsonSerializer.deserialize(body, GraphQLRequestBody[].class);
                 } catch (RuntimeException e) {
                     throw new HttpStatusException(BAD_REQUEST, "Invalid JSON in GraphQL request body");
                 }
+                if (requests.length > batching.getMaxSize()) {
+                    throw new HttpStatusException(BAD_REQUEST, "Batched GraphQL request has " + requests.length
+                            + " operations, more than the maximum of " + batching.getMaxSize());
+                }
+                return executeBatchRequests(requests, httpRequest);
             }
 
             GraphQLRequestBody request;
@@ -233,6 +295,15 @@ public class GraphQLController {
             return executeRequest(requestQuery, request.getOperationName(), request.getVariables(), httpRequest);
         }
 
+        // Any other request needs the "application/graphql" Content-Type. Without it, the request
+        // could be one that a browser sends cross-origin, with cookies, without a CORS preflight:
+        // a form post, a text/plain body, or a POST with no body at all.
+
+        if (contentType.filter(APPLICATION_GRAPHQL_TYPE::equals).isEmpty()) {
+            throw new HttpStatusException(UNSUPPORTED_MEDIA_TYPE, "GraphQL POST requests must use the "
+                    + APPLICATION_JSON + " or " + MediaType.APPLICATION_GRAPHQL + " content type");
+        }
+
         // In addition to the above, we recommend supporting two additional cases:
         //
         // * If the "query" query string parameter is present (as in the GET example above),
@@ -245,11 +316,57 @@ public class GraphQLController {
         // * If the "application/graphql" Content-Type header is present,
         //   treat the HTTP POST body contents as the GraphQL query string.
 
-        if (contentType.filter(APPLICATION_GRAPHQL_TYPE::equals).isPresent()) {
-            return executeRequest(body, null, null, httpRequest);
-        }
+        return executeRequest(body, null, null, httpRequest);
+    }
 
-        throw new HttpStatusException(UNPROCESSABLE_ENTITY, "Could not process GraphQL request");
+    /**
+     * Finds the type of the operation a request selects, without executing it.
+     *
+     * @param query         the GraphQL document
+     * @param operationName the requested operation name
+     * @return the operation type, or {@code null} when the document does not parse or the
+     * operation cannot be determined, in which case execution reports the error
+     */
+    private static OperationDefinition.@Nullable Operation findOperation(String query, @Nullable String operationName) {
+        Document document;
+        try {
+            document = Parser.parse(ParserEnvironment.newParserEnvironment()
+                    .document(query)
+                    .parserOptions(ParserOptions.getDefaultOperationParserOptions())
+                    .build());
+        } catch (InvalidSyntaxException e) {
+            return null;
+        }
+        List<OperationDefinition> operations = document.getDefinitionsOfType(OperationDefinition.class);
+        if (operationName == null || operationName.isEmpty()) {
+            return operations.size() == 1 ? operations.getFirst().getOperation() : null;
+        }
+        for (OperationDefinition operation : operations) {
+            if (operationName.equals(operation.getName())) {
+                return operation.getOperation();
+            }
+        }
+        return null;
+    }
+
+    private MutableHttpResponse<String> methodNotAllowed(OperationDefinition.Operation operation) {
+        String message = "Only query operations can be executed over GET, use POST to execute a "
+                + operation.name().toLowerCase(Locale.ROOT);
+        return HttpResponse.<String>status(METHOD_NOT_ALLOWED)
+                .header(HttpHeaders.ALLOW, HttpMethod.POST.name())
+                .contentType(MediaType.APPLICATION_JSON_TYPE)
+                .body(graphQLJsonSerializer.serialize(Map.of("errors", List.of(Map.of("message", message)))));
+    }
+
+    private static boolean hasPreflightHeader(HttpRequest<?> httpRequest,
+                                              GraphQLHttpConfiguration.MultipartConfiguration configuration) {
+        for (String header : configuration.getPreflightHeaders()) {
+            String value = httpRequest.getHeaders().get(header);
+            if (value != null && !value.isBlank()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Map<String, Object> convertVariablesJson(@Nullable String jsonMap) {

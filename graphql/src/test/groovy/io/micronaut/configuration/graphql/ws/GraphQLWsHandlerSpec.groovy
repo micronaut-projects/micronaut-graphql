@@ -14,10 +14,8 @@ import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
-import spock.lang.Ignore
 import spock.lang.Specification
 
-@Ignore("InstantiationError during WebSocket message binding to the abstract Message class")
 class GraphQLWsHandlerSpec extends Specification {
 
     @AutoCleanup
@@ -25,10 +23,33 @@ class GraphQLWsHandlerSpec extends Specification {
 
     GraphQLWsClient graphQLWsClient
 
+    WebSocketClient wsClient
+
     def setup() {
+        GraphQLWsFactory.CANCELLED.set(0)
         embeddedServer = ApplicationContext.run(EmbeddedServer, ["spec.name": GraphQLWsHandlerSpec.simpleName], "websocket") as EmbeddedServer
-        WebSocketClient wsClient = embeddedServer.applicationContext.createBean(WebSocketClient, embeddedServer.getURI())
-        graphQLWsClient = Flux.from(wsClient.connect(GraphQLWsClient, "/graphql-ws")).blockFirst()
+        wsClient = embeddedServer.applicationContext.createBean(WebSocketClient, embeddedServer.getURI())
+        graphQLWsClient = connect()
+    }
+
+    private GraphQLWsClient connect() {
+        return Flux.from(wsClient.connect(GraphQLWsClient, "/graphql-ws")).blockFirst()
+    }
+
+    private static Message initialise(GraphQLWsClient client) {
+        client.send(new ConnectionInitMessage())
+        return client.nextResponse()
+    }
+
+    private static boolean eventually(Closure<Boolean> condition) {
+        long deadline = System.currentTimeMillis() + 5000
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) {
+                return true
+            }
+            Thread.sleep(50)
+        }
+        return condition()
     }
 
     void "connection initialization"() {
@@ -203,6 +224,97 @@ class GraphQLWsHandlerSpec extends Specification {
         then:
         nextResult1 != null && nextResult1 instanceof NextMessage && nextResult1.getPayload().get("data") == [counter: 0]
         responses.stream().noneMatch(message -> message instanceof CompleteMessage)
+
+        and: "the operation is cancelled at once, so no further results arrive"
+        responses.isEmpty()
+        GraphQLWsFactory.CANCELLED.get() == 1
+    }
+
+    void "client pings while a subscription runs and receives a pong before the next result" () {
+        given:
+        initialise(graphQLWsClient)
+
+        when:
+        graphQLWsClient.send(new SubscribeMessage("counter_id", new SubscribeMessage.SubscribePayload("subscription{ counter }")))
+        graphQLWsClient.send(new PingMessage())
+        Message first = graphQLWsClient.nextResponse()
+
+        then: "the running subscription does not hold back the next message"
+        first instanceof PongMessage
+    }
+
+    void "client runs two subscriptions at once on one connection" () {
+        given:
+        initialise(graphQLWsClient)
+
+        when:
+        graphQLWsClient.send(new SubscribeMessage("a", new SubscribeMessage.SubscribePayload("subscription{ counter }")))
+        graphQLWsClient.send(new SubscribeMessage("b", new SubscribeMessage.SubscribePayload("subscription{ counter }")))
+        List<Message> responses = []
+        8.times { responses << graphQLWsClient.nextResponse() }
+
+        then:
+        responses.findAll { it instanceof NextMessage }*.id.countBy { it } == [a: 3, b: 3]
+        responses.findAll { it instanceof CompleteMessage }*.id.toSet() == ["a", "b"] as Set
+    }
+
+    void "two connections use the same operation id independently" () {
+        given:
+        GraphQLWsClient other = connect()
+        initialise(graphQLWsClient)
+        initialise(other)
+
+        when:
+        graphQLWsClient.send(new SubscribeMessage("same_id", new SubscribeMessage.SubscribePayload("subscription{ counter }")))
+        other.send(new SubscribeMessage("same_id", new SubscribeMessage.SubscribePayload("subscription{ counter }")))
+        Message firstResult = graphQLWsClient.nextResponse()
+        Message otherResult = other.nextResponse()
+
+        then:
+        firstResult instanceof NextMessage
+        otherResult instanceof NextMessage
+        !graphQLWsClient.closed
+        !other.closed
+
+        when: "one connection completes the operation"
+        graphQLWsClient.send(new CompleteMessage("same_id"))
+        Message otherSecond = other.nextResponse()
+
+        then: "the other connection's operation runs on"
+        otherSecond instanceof NextMessage
+        otherSecond.getPayload().get("data") == [counter: 1]
+
+        cleanup:
+        other?.close()
+    }
+
+    void "closing the connection cancels its operations" () {
+        given:
+        initialise(graphQLWsClient)
+        graphQLWsClient.send(new SubscribeMessage("counter_id", new SubscribeMessage.SubscribePayload("subscription{ counter }")))
+        graphQLWsClient.nextResponse()
+
+        when:
+        graphQLWsClient.close()
+
+        then:
+        eventually { GraphQLWsFactory.CANCELLED.get() == 1 }
+    }
+
+    void "client receives field errors with partial data in a next message" () {
+        given:
+        initialise(graphQLWsClient)
+
+        when:
+        graphQLWsClient.send(new SubscribeMessage("query_id", new SubscribeMessage.SubscribePayload("query{ foo partial }")))
+        Message nextResult = graphQLWsClient.nextResponse()
+        Message completeResult = graphQLWsClient.nextResponse()
+
+        then:
+        nextResult instanceof NextMessage
+        nextResult.getPayload().get("data") == [foo: "bar", partial: null]
+        !(nextResult.getPayload().get("errors") as List).isEmpty()
+        completeResult instanceof CompleteMessage
     }
 
     void "reject subscription without a connection" () {

@@ -15,9 +15,12 @@ import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicInteger
 
 @Factory
 class GraphQLWsFactory {
+
+    static final AtomicInteger CANCELLED = new AtomicInteger()
 
     @Bean
     @Requires(env = ["websocket"])
@@ -31,6 +34,7 @@ class GraphQLWsFactory {
         RuntimeWiring runtimeWiring = RuntimeWiring.newRuntimeWiring()
                 .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("foo", new Foo()))
                 .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("error", new Error()))
+                .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("partial", new Error()))
                 .type(TypeRuntimeWiring.newTypeWiring("MutationRoot").dataFetcher("change", new Change()))
                 .type(TypeRuntimeWiring.newTypeWiring("SubscriptionRoot").dataFetcher("counter", new Counter()))
                 .build()
@@ -88,6 +92,7 @@ class GraphQLWsFactory {
         Publisher<Integer> get(DataFetchingEnvironment environment) throws Exception {
             return Flux.range(0, 3)
                     .delayElements(Duration.ofSeconds(1))
+                    .doOnCancel { CANCELLED.incrementAndGet() }
         }
     }
 }

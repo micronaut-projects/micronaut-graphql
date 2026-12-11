@@ -34,6 +34,7 @@ import io.micronaut.context.env.Environment
 import io.micronaut.core.annotation.Nullable
 import io.micronaut.core.async.publisher.Publishers
 import io.micronaut.core.type.Argument
+import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
@@ -49,6 +50,7 @@ import io.micronaut.http.client.multipart.MultipartBody
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.http.cookie.Cookie
 import io.micronaut.http.multipart.CompletedFileUpload
+import io.micronaut.http.uri.UriBuilder
 import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
@@ -193,7 +195,7 @@ class GraphQLControllerSpec extends Specification {
         String query = "{ foo }"
 
         when:
-        GraphQLResponseBody response = graphQLClient.post(query, null, null)
+        GraphQLResponseBody response = postWithQueryParameters(query, null, null)
 
         then:
         response.getSpecification()["data"] == "bar"
@@ -211,7 +213,7 @@ class GraphQLControllerSpec extends Specification {
         String operationName = "myQuery"
 
         when:
-        GraphQLResponseBody response = graphQLClient.post(query, operationName, null)
+        GraphQLResponseBody response = postWithQueryParameters(query, operationName, null)
 
         then:
         response.getSpecification()["data"] == "bar"
@@ -230,7 +232,7 @@ class GraphQLControllerSpec extends Specification {
         String variables = '{"variable": "variableValue"}'
 
         when:
-        GraphQLResponseBody response = graphQLClient.post(query, operationName, variables)
+        GraphQLResponseBody response = postWithQueryParameters(query, operationName, variables)
 
         then:
         response.getSpecification()["data"] == "bar"
@@ -352,6 +354,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         GraphQLResponseBody response = httpClient.toBlocking().retrieve(request, GraphQLResponseBody)
@@ -378,6 +381,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         GraphQLResponseBody response = httpClient.toBlocking().retrieve(request, GraphQLResponseBody)
@@ -401,6 +405,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         GraphQLResponseBody response = httpClient.toBlocking().retrieve(request, GraphQLResponseBody)
@@ -432,6 +437,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         GraphQLResponseBody response = httpClient.toBlocking().retrieve(request, GraphQLResponseBody)
@@ -456,6 +462,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         GraphQLResponseBody response = httpClient.toBlocking().retrieve(request, GraphQLResponseBody)
@@ -477,6 +484,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -496,6 +504,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -515,6 +524,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -535,6 +545,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -555,6 +566,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -575,6 +587,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -595,6 +608,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -615,6 +629,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -633,6 +648,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -653,6 +669,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -673,6 +690,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -693,6 +711,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -713,6 +732,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -733,6 +753,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -753,6 +774,7 @@ class GraphQLControllerSpec extends Specification {
                 .build()
         HttpRequest<?> request = HttpRequest.POST("/graphql", body)
                 .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
 
         when:
         httpClient.toBlocking().exchange(request, String)
@@ -828,11 +850,246 @@ class GraphQLControllerSpec extends Specification {
 
     void "test post with malformed variables returns bad request"() {
         when:
-        graphQLClient.post('{ foo }', null, '{invalid json}')
+        postWithQueryParameters('{ foo }', null, '{invalid json}')
 
         then:
         HttpClientResponseException e = thrown()
         e.status == HttpStatus.BAD_REQUEST
+    }
+
+    void "test get rejects a mutation with 405 and an Allow header"() {
+        when:
+        httpClient.toBlocking().exchange(HttpRequest.GET(graphQLUri("mutation { foo }", null, null)), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.METHOD_NOT_ALLOWED
+        e.response.header(HttpHeaders.ALLOW) == "POST"
+        e.response.getBody(Map).get().errors[0].message.contains("POST")
+
+        and: "the mutation is not executed"
+        executionInputs.isEmpty()
+    }
+
+    void "test get rejects a subscription"() {
+        when:
+        httpClient.toBlocking().exchange(HttpRequest.GET(graphQLUri("subscription { foo }", null, null)), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.METHOD_NOT_ALLOWED
+        executionInputs.isEmpty()
+    }
+
+    void "test get rejects a mutation selected by operation name"() {
+        given:
+        String document = "query read { foo } mutation write { foo }"
+
+        when:
+        httpClient.toBlocking().exchange(HttpRequest.GET(graphQLUri(document, "write", null)), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.METHOD_NOT_ALLOWED
+        executionInputs.isEmpty()
+    }
+
+    void "test get executes a query selected by operation name from a document with a mutation"() {
+        given:
+        String document = "query read { foo } mutation write { foo }"
+
+        when:
+        GraphQLResponseBody response = graphQLClient.get(document, "read", null)
+
+        then:
+        response.getSpecification()["data"] == "bar"
+        executionInput.operationName == "read"
+    }
+
+    void "test get passes a document that does not parse to execution"() {
+        when:
+        GraphQLResponseBody response = graphQLClient.get("{ foo", null, null)
+
+        then: "GraphQL Java reports the syntax error"
+        response.getSpecification()["data"] == "bar"
+        executionInput.query == "{ foo"
+    }
+
+    void "test post with query parameter and no content type is rejected"() {
+        when:
+        httpClient.toBlocking().exchange(HttpRequest.POST(graphQLUri("mutation { foo }", null, null), null), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.UNSUPPORTED_MEDIA_TYPE
+        executionInputs.isEmpty()
+    }
+
+    void "test post with query parameter and a #contentType body is rejected"() {
+        when:
+        httpClient.toBlocking().exchange(HttpRequest.POST(graphQLUri("mutation { foo }", null, null), "a=b")
+                .contentType(contentType), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.UNSUPPORTED_MEDIA_TYPE
+        executionInputs.isEmpty()
+
+        where:
+        contentType << [MediaType.APPLICATION_FORM_URLENCODED, MediaType.TEXT_PLAIN]
+    }
+
+    void "test post with a text/plain body is rejected"() {
+        when:
+        httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", '{"query":"mutation { foo }"}')
+                .contentType(MediaType.TEXT_PLAIN_TYPE), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.UNSUPPORTED_MEDIA_TYPE
+        executionInputs.isEmpty()
+    }
+
+    void "test post with multipart form data body requires a preflight header"() {
+        when:
+        httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", uploadBody())
+                .contentType(MediaType.MULTIPART_FORM_DATA_TYPE), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.BAD_REQUEST
+        executionInputs.isEmpty()
+    }
+
+    void "test post with multipart form data body accepts the #header header"() {
+        when:
+        GraphQLResponseBody response = httpClient.toBlocking().retrieve(HttpRequest.POST("/graphql", uploadBody())
+                .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header(header, "upload"), GraphQLResponseBody)
+
+        then:
+        response.getSpecification()["data"] == "bar"
+        executionInputs.size() == 1
+
+        where:
+        header << ["GraphQL-Require-Preflight", "Apollo-Require-Preflight", "X-Apollo-Operation-Name"]
+    }
+
+    void "test post with multipart form data body without a preflight header when the check is disabled"() {
+        given:
+        restartServer(["graphql.http.multipart.require-preflight-header": false])
+
+        when:
+        GraphQLResponseBody response = httpClient.toBlocking().retrieve(HttpRequest.POST("/graphql", uploadBody())
+                .contentType(MediaType.MULTIPART_FORM_DATA_TYPE), GraphQLResponseBody)
+
+        then:
+        response.getSpecification()["data"] == "bar"
+    }
+
+    void "test post with multipart form data body when multipart is disabled"() {
+        given:
+        restartServer(["graphql.http.multipart.enabled": false])
+
+        when:
+        httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", uploadBody())
+                .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true"), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.UNSUPPORTED_MEDIA_TYPE
+        executionInputs.isEmpty()
+    }
+
+    void "test post with application/json batch body at the maximum size"() {
+        when:
+        HttpResponse<List<GraphQLResponseBody>> response = httpClient.toBlocking().exchange(
+                HttpRequest.POST("/graphql", batchBody(10)).contentType(APPLICATION_JSON),
+                Argument.listOf(GraphQLResponseBody))
+
+        then:
+        response.status() == HttpStatus.OK
+        response.body().size() == 10
+        executionInputs.size() == 10
+    }
+
+    void "test post with application/json batch body over the maximum size"() {
+        when:
+        httpClient.toBlocking().exchange(
+                HttpRequest.POST("/graphql", batchBody(11)).contentType(APPLICATION_JSON), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.BAD_REQUEST
+        executionInputs.isEmpty()
+    }
+
+    void "test post with application/json batch body and a configured maximum size"() {
+        given:
+        restartServer(["graphql.http.batching.max-size": 2])
+
+        when:
+        httpClient.toBlocking().exchange(
+                HttpRequest.POST("/graphql", batchBody(3)).contentType(APPLICATION_JSON), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.BAD_REQUEST
+        executionInputs.isEmpty()
+    }
+
+    void "test post with application/json batch body when batching is disabled"() {
+        given:
+        restartServer(["graphql.http.batching.enabled": false])
+
+        when:
+        httpClient.toBlocking().exchange(
+                HttpRequest.POST("/graphql", batchBody(1)).contentType(APPLICATION_JSON), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.BAD_REQUEST
+        executionInputs.isEmpty()
+    }
+
+    private GraphQLResponseBody postWithQueryParameters(String query, @Nullable String operationName, @Nullable String variables) {
+        return httpClient.toBlocking().retrieve(
+                HttpRequest.POST(graphQLUri(query, operationName, variables), "").contentType(APPLICATION_GRAPHQL),
+                GraphQLResponseBody)
+    }
+
+    private static URI graphQLUri(String query, @Nullable String operationName, @Nullable String variables) {
+        UriBuilder builder = UriBuilder.of("/graphql").queryParam("query", query)
+        if (operationName != null) {
+            builder.queryParam("operationName", operationName)
+        }
+        if (variables != null) {
+            builder.queryParam("variables", variables)
+        }
+        return builder.build()
+    }
+
+    private static MultipartBody uploadBody() {
+        return MultipartBody.builder()
+                .addPart("operations", '{"query":"mutation ($input: UploadInput!) { upload(input: $input) }","variables":{"input":{"files":[null]}}}')
+                .addPart("map", '{"0":["variables.input.files.0"]}')
+                .addPart("0", "upload.txt", MediaType.TEXT_PLAIN_TYPE, "file-body".bytes)
+                .build()
+    }
+
+    private static String batchBody(int size) {
+        return "[" + (1..size).collect { '{"query":"{ foo }"}' }.join(",") + "]"
+    }
+
+    private void restartServer(Map<String, Object> properties) {
+        httpClient.close()
+        embeddedServer.close()
+        embeddedServer = ApplicationContext.run(
+                EmbeddedServer,
+                ["spec.name": GraphQLControllerSpec.simpleName] + properties,
+                Environment.TEST)
+        httpClient = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.getURL())
     }
 
 }
