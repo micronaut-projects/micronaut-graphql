@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql
 
+import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.schema.DataFetcher
 import graphql.schema.idl.RuntimeWiring
@@ -28,6 +29,7 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
+import io.micronaut.http.MediaType
 import io.micronaut.http.MutableHttpRequest
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
@@ -43,6 +45,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.HexFormat
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.atomic.AtomicInteger
 
 class PersistedDocumentsSpec extends Specification {
@@ -106,7 +110,8 @@ class PersistedDocumentsSpec extends Specification {
                 "The persistedQuery extension must have version 1 and a SHA-256 sha256Hash"
 
         where:
-        extension << [[version: 2, sha256Hash: sha256(HELLO)], [version: 1, sha256Hash: "abc"], [version: 1], "x"]
+        extension << [[version: 2, sha256Hash: sha256(HELLO)], [version: 1.5, sha256Hash: sha256(HELLO)], [version: 1, sha256Hash: "abc"],
+                      [version: 1], "x"]
     }
 
     void "a document that does not validate is not registered"() {
@@ -180,8 +185,48 @@ class PersistedDocumentsSpec extends Specification {
         start(["graphql.persisted-documents.manifests": [manifest([(sha256(HELLO)): HELLO])]])
 
         expect:
-        post([query: HELLO, documentId: sha256(HELLO)]).body.errors[0].message ==
-                "A request cannot have both a document and a documentId"
+        post([query: HELLO, documentId: sha256(HELLO)]).body.errors[0].message == "A request cannot have both a query and a documentId"
+    }
+
+    void "without persisted documents, a request with both a document and a document identifier is not executed"() {
+        given:
+        start(["graphql.persisted-documents.enabled": false])
+        BUMPS.set(0)
+
+        when:
+        def answer = post([query: BUMP, documentId: "bump-v1"])
+
+        then:
+        answer.status == 400
+        answer.body.errors[0].message == "A request cannot have both a query and a documentId"
+        BUMPS.get() == 0
+    }
+
+    void "a document is registered only if it parses and validates, whatever answers the request"() {
+        given:
+        start(["spec.short-circuit": true])
+        String invalid = "{ nope }"
+
+        when:
+        def first = post([query: invalid, extensions: apq(invalid)])
+        def second = post([extensions: apq(invalid)])
+
+        then:
+        first.body.data == [cached: true]
+        second.body.errors[0].message == "PersistedQueryNotFound"
+    }
+
+    void "a request for server-sent events names a persisted document"() {
+        given:
+        start(["graphql.persisted-documents.manifests": [manifest(["hello-v1": HELLO])]])
+
+        when:
+        String events = httpClient.toBlocking().retrieve(HttpRequest.POST("/graphql", [documentId: "hello-v1"])
+                .accept(MediaType.TEXT_EVENT_STREAM_TYPE), String)
+
+        then:
+        events.contains('event: next\ndata: {"data":{"hello":"world"}}')
+        events.contains("event: complete")
     }
 
     void "a GET request cannot execute a persisted mutation"() {
@@ -331,6 +376,19 @@ class PersistedDocumentsSpec extends Specification {
                     .type(TypeRuntimeWiring.newTypeWiring("Mutation").dataFetcher("bump", { BUMPS.incrementAndGet() } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+        }
+    }
+
+    /**
+     * Answers each request itself, before GraphQL Java parses the document, as a cache might.
+     */
+    @Singleton
+    @Requires(property = "spec.name", value = "PersistedDocumentsSpec")
+    @Requires(property = "spec.short-circuit")
+    static class CachingInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            return CompletableFuture.completedFuture(ExecutionResult.newExecutionResult().data([cached: true]).build())
         }
     }
 }

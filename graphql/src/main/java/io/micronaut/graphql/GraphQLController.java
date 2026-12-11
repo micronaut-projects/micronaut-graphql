@@ -496,6 +496,10 @@ public class GraphQLController {
      * document instead, by a document identifier or by the hash of an automatic persisted query
      */
     private static String document(@Nullable Object query, @Nullable String documentId, @Nullable Map<String, Object> extensions) {
+        if (query != null && documentId != null) {
+            // whether persisted documents are turned on or not, the request is ambiguous
+            throw new GraphQLRequestException(BAD_REQUEST, "A request cannot have both a query and a documentId");
+        }
         if (query == null && (documentId != null || extensions != null && extensions.get(PERSISTED_QUERY) != null)) {
             return "";
         }

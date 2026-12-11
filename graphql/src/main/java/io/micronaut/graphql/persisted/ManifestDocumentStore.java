@@ -25,10 +25,10 @@ import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.StartupEvent;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.core.annotation.Nullable;
 import io.micronaut.core.io.ResourceResolver;
 import io.micronaut.graphql.GraphQLJsonSerializer;
 import jakarta.inject.Singleton;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -37,6 +37,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.stream.Collectors;
 
 /**
@@ -82,8 +84,8 @@ final class ManifestDocumentStore implements PersistedDocumentStore, Application
     }
 
     @Override
-    public @Nullable String find(String id) {
-        return documents.get(id);
+    public CompletionStage<@Nullable String> find(String id) {
+        return CompletableFuture.completedFuture(documents.get(id));
     }
 
     /**
