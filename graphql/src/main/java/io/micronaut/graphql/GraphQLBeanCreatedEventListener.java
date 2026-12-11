@@ -99,6 +99,12 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
         }
         Set<Instrumentation> wired = Collections.newSetFromMap(new IdentityHashMap<>());
         collect(chain, wired);
+        for (Instrumentation bean : this.instrumentations) {
+            if (bean instanceof ChainedInstrumentation chained) {
+                // a bean that is also in a chain bean runs with that chain
+                collect(chained.getInstrumentations(), wired);
+            }
+        }
         List<Instrumentation> instrumentations = new ArrayList<>(4 + this.instrumentations.size());
         // the beans' instrumentations, such as metrics and tracing, see every operation, once:
         // a bean that the GraphQL bean was already built with keeps its place

@@ -17,6 +17,8 @@ package io.micronaut.graphql
 
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.execution.instrumentation.ChainedInstrumentation
+import graphql.execution.instrumentation.Instrumentation
 import graphql.execution.instrumentation.InstrumentationContext
 import graphql.execution.instrumentation.InstrumentationState
 import graphql.execution.instrumentation.SimplePerformantInstrumentation
@@ -29,6 +31,7 @@ import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Requires
 import jakarta.inject.Singleton
 import org.dataloader.BatchLoader
@@ -58,6 +61,17 @@ class GraphQLInstrumentationBeansSpec extends Specification {
         counting.executions.get() == 1
     }
 
+    void "an instrumentation bean that a chain bean has runs once per operation, with the chain"() {
+        given:
+        def delegate = context.getBean(DelegateInstrumentation)
+
+        when:
+        execute("{ hello }")
+
+        then:
+        delegate.executions.get() == 1
+    }
+
     void "a registry bean is used as it is, and keeps how it dispatches, with data loader instrumentation beans"() {
         given:
         def factory = context.getBean(SchemaFactory)
@@ -68,7 +82,7 @@ class GraphQLInstrumentationBeansSpec extends Specification {
         then:
         result.errors.isEmpty()
         result.data == [loaded: "value of key"]
-        factory.seen.get().is(context.getBean(DataLoaderRegistry))
+        factory.seen.get() instanceof ScheduledDataLoaderRegistry
         factory.predicateCalls.get() > 0
     }
 
@@ -90,6 +104,20 @@ class GraphQLInstrumentationBeansSpec extends Specification {
 
     @Singleton
     @Requires(property = "spec.name", value = "GraphQLInstrumentationBeansSpec")
+    static class DelegateInstrumentation extends CountingInstrumentation {
+    }
+
+    @Factory
+    @Requires(property = "spec.name", value = "GraphQLInstrumentationBeansSpec")
+    static class ChainFactory {
+        @Singleton
+        ChainedInstrumentation chain(DelegateInstrumentation delegate) {
+            return new ChainedInstrumentation([delegate] as List<Instrumentation>)
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLInstrumentationBeansSpec")
     static class NoopDataLoaderInstrumentation implements DataLoaderInstrumentation {
     }
 
@@ -100,7 +128,8 @@ class GraphQLInstrumentationBeansSpec extends Specification {
         final AtomicInteger predicateCalls = new AtomicInteger()
         final java.util.concurrent.atomic.AtomicReference<DataLoaderRegistry> seen = new java.util.concurrent.atomic.AtomicReference<>()
 
-        @Singleton
+        // a registry for each request, as the executor asks for one for each
+        @Prototype
         DataLoaderRegistry registry() {
             def loader = DataLoaderFactory.newDataLoader({ List<String> keys ->
                 CompletableFuture.completedFuture(keys.collect { "value of " + it })

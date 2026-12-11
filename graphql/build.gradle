@@ -24,6 +24,8 @@ dependencies {
     testImplementation(mn.micronaut.jackson.databind)
     testImplementation(mn.micronaut.http.server.netty)
     testImplementation(mn.micronaut.http.client)
+    testImplementation(platform(mnTracing.boms.opentelemetry))
+    testImplementation("io.opentelemetry:opentelemetry-sdk-testing")
     testRuntimeOnly(mn.snakeyaml)
     testRuntimeOnly(mnReactor.micronaut.reactor)
     testRuntimeOnly(mnReactor.micrometer.context.propagation)

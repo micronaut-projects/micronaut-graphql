@@ -44,9 +44,10 @@ import io.opentelemetry.context.Scope;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Starts a server span for each operation, with the attributes of the
@@ -138,10 +139,12 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
                 .setAttribute(FIELD_COORDINATE, coordinate)
                 .setAttribute(FIELD_PATH, path.toString())
                 .startSpan();
-        requestState.fields.put(path, span);
+        // GraphQL Java gives the data fetcher of this fetch the same parameters, and the fetches
+        // of a field can overlap, such as those of events of a subscription
+        requestState.fields.put(parameters, span);
         // completed once the value is fetched, a CompletionStage or a Publisher included
         return FieldFetchingInstrumentationContext.adapter(SimpleInstrumentationContext.whenCompleted((value, error) -> {
-            requestState.fields.remove(path, span);
+            requestState.fields.remove(parameters);
             if (error != null) {
                 span.recordException(error);
                 span.setStatus(StatusCode.ERROR);
@@ -157,11 +160,12 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
             return dataFetcher;
         }
         Context operation = requestState.context;
+        // the data fetcher of this fetch only, with the span of this fetch
+        Span span = requestState.fields.remove(parameters);
+        if (span == null) {
+            return dataFetcher;
+        }
         return environment -> {
-            Span span = requestState.fields.get(environment.getExecutionStepInfo().getPath());
-            if (span == null) {
-                return dataFetcher.get(environment);
-            }
             // in the context of the operation, with its baggage, whatever the thread, and in the
             // propagated context, which carries it to a resolver method that runs on another
             // thread, such as a blocking method that is offloaded
@@ -193,6 +197,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
     private static final class State implements InstrumentationState {
         private volatile @Nullable Span span;
         private volatile @Nullable Context context;
-        private final Map<ResultPath, Span> fields = new ConcurrentHashMap<>();
+        // by the identity of the parameters of each fetch
+        private final Map<InstrumentationFieldFetchParameters, Span> fields = Collections.synchronizedMap(new IdentityHashMap<>());
     }
 }

@@ -168,9 +168,10 @@ class ObservabilityTest {
         assertEquals(Map.of("asyncBooks", List.of(Map.of("region", "eu"), Map.of("region", "eu"))), data);
         SpanData books = SPANS.getFinishedSpanItems().stream()
                 .filter(span -> span.getName().equals("Query.asyncBooks")).findFirst().orElseThrow();
-        assertTrue(SPANS.getFinishedSpanItems().stream()
-                .filter(span -> span.getName().equals("Book.region"))
-                .allMatch(span -> span.getParentSpanId().equals(books.getParentSpanId())));
+        List<SpanData> regions = SPANS.getFinishedSpanItems().stream()
+                .filter(span -> span.getName().equals("Book.region")).toList();
+        assertEquals(2, regions.size());
+        assertTrue(regions.stream().allMatch(span -> span.getParentSpanId().equals(books.getParentSpanId())));
     }
 
     private void execute(String query) {

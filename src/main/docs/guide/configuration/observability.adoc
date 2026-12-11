@@ -45,7 +45,7 @@ A `DataLoaderRegistry` bean is used as it is, when no resolver method is `@Batch
 
 [source,java]
 ----
-@Singleton
+@RequestScope // <1>
 DataLoaderRegistry registry(List<DataLoaderInstrumentation> instrumentations) {
     return ScheduledDataLoaderRegistry.newScheduledRegistry()
         .instrumentation(new ChainedDataLoaderInstrumentation(instrumentations))
@@ -53,3 +53,4 @@ DataLoaderRegistry registry(List<DataLoaderInstrumentation> instrumentations) {
         .build();
 }
 ----
+<1> A registry, and its data loaders, for each request, so that the values a data loader caches for one request, such as those one user may see, are not given to another. See <<data-loaders, Using DataLoaders>>.
