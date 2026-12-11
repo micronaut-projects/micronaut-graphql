@@ -92,7 +92,7 @@ public class HeroApi {
 
     @Mutation
     public Hero createHero(@Name("hero") @NonNull HeroInput input) {
-        Hero hero = new Hero(String.valueOf(heroes.size() + 1), input.getName(), null, input.getPower());
+        Hero hero = new Hero(String.valueOf(heroes.size() + 1), input.name(), null, input.power());
         heroes.add(hero);
         return hero;
     }

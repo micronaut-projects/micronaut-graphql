@@ -17,7 +17,7 @@ public class GraphQLDataFetchers {
             String bookId = dataFetchingEnvironment.getArgument("id");
             return dbRepository.findAllBooks()
                 .stream()
-                .filter(book -> book.getId().equals(bookId))
+                .filter(book -> book.id().equals(bookId))
                 .findFirst()
                 .orElse(null);
         };
@@ -26,10 +26,10 @@ public class GraphQLDataFetchers {
     public DataFetcher<Author> getAuthorDataFetcher() {
         return dataFetchingEnvironment -> {
             Book book = dataFetchingEnvironment.getSource();
-            Author authorBook = book.getAuthor();
+            Author authorBook = book.author();
             return dbRepository.findAllAuthors()
                 .stream()
-                .filter(author -> author.getId().equals(authorBook.getId()))
+                .filter(author -> author.id().equals(authorBook.id()))
                 .findFirst()
                 .orElse(null);
         };

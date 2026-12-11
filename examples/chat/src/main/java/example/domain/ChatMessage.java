@@ -18,44 +18,22 @@ package example.domain;
 import java.time.ZonedDateTime;
 
 /**
+ * A message of the chat.
+ *
+ * @param from the name of its author
+ * @param text its text
+ * @param time when it was sent
  * @author Gerard Klijs
  */
-public class ChatMessage {
+public record ChatMessage(String from, String text, ZonedDateTime time) {
 
-    private String from;
-    private String text;
-    private ZonedDateTime time;
-
-    public ChatMessage() {
-    }
-
+    /**
+     * A message sent now.
+     *
+     * @param text its text
+     * @param from the name of its author
+     */
     public ChatMessage(String text, String from) {
-        this.from = from;
-        this.text = text;
-        this.time = ZonedDateTime.now();
-    }
-
-    public String getFrom() {
-        return from;
-    }
-
-    public void setFrom(String from) {
-        this.from = from;
-    }
-
-    public String getText() {
-        return text;
-    }
-
-    public void setText(String text) {
-        this.text = text;
-    }
-
-    public ZonedDateTime getTime() {
-        return time;
-    }
-
-    public void setTime(ZonedDateTime time) {
-        this.time = time;
+        this(from, text, ZonedDateTime.now());
     }
 }
