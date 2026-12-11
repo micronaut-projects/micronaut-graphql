@@ -19,6 +19,7 @@ import graphql.ExceptionWhileDataFetching;
 import graphql.ExecutionInput;
 import graphql.ExecutionResult;
 import graphql.GraphQL;
+import graphql.GraphQLContext;
 import graphql.GraphQLError;
 import graphql.GraphqlErrorBuilder;
 import graphql.introspection.Introspection;
@@ -69,6 +70,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class DefaultGraphQLExecutor implements GraphQLExecutor {
 
     private static final Logger LOG = LoggerFactory.getLogger(DefaultGraphQLExecutor.class);
+    private static final String MAY_INTROSPECT_KEY = DefaultGraphQLExecutor.class.getName() + ".may-introspect";
 
     private final BeanContext beanContext;
     private final List<GraphQLInterceptor> interceptors;
@@ -342,9 +344,16 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * of its own can lift them.
      */
     private void enforceLimits(ExecutionInput executionInput, GraphQLRequest request) {
-        if (!mayIntrospect(request)) {
+        GraphQLContext context = executionInput.getGraphQLContext();
+        // decided once for the request, which runs this before and after the input is customized
+        Boolean mayIntrospect = context.get(MAY_INTROSPECT_KEY);
+        if (mayIntrospect == null) {
+            mayIntrospect = mayIntrospect(request, context);
+            context.put(MAY_INTROSPECT_KEY, mayIntrospect);
+        }
+        if (!mayIntrospect) {
             // GraphQL Java answers __schema and __type with an error
-            executionInput.getGraphQLContext().put(Introspection.INTROSPECTION_DISABLED, true);
+            context.put(Introspection.INTROSPECTION_DISABLED, true);
         }
         if (request.getAllowedOperations().size() < OperationDefinition.Operation.values().length) {
             // enforced on the operation GraphQL Java executes, see OperationTypeInstrumentation
@@ -355,7 +364,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         }
     }
 
-    private boolean mayIntrospect(GraphQLRequest request) {
+    private boolean mayIntrospect(GraphQLRequest request, GraphQLContext context) {
         GraphQLExecutionConfiguration.IntrospectionConfiguration introspection = configuration.getIntrospection();
         if (!introspection.isEnabled()) {
             return false;
@@ -363,7 +372,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         if (introspection.getRoles().isEmpty() || rolesResolver == null) {
             return true;
         }
-        Collection<String> roles = rolesResolver.roles(request);
+        Collection<String> roles = rolesResolver.roles(request, context);
         return roles != null && roles.stream().anyMatch(introspection.getRoles()::contains);
     }
 

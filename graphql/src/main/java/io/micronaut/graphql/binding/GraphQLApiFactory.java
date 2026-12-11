@@ -203,9 +203,7 @@ final class GraphQLApiFactory {
         }
         if (rolesResolver == null && !rule.permitAll()) {
             // the field would be open to anyone, unlike what the annotation says
-            throw new ConfigurationException("The resolver of " + coordinate + ", " + method.getDescription(true)
-                    + ", has an access annotation, but no bean finds the roles of a request's user. Add Micronaut Security,"
-                    + " or a bean of type " + GraphQLRolesResolver.class.getName());
+            throw new ConfigurationException(AccessAnnotationCheck.noRolesResolver(method));
         }
         return rolesResolver == null ? resolver : new SecuredDataFetcher(rule, rolesResolver, resolver);
     }

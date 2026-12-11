@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.binding;
 
+import graphql.GraphQLContext;
 import graphql.GraphqlErrorBuilder;
 import graphql.execution.DataFetcherResult;
 import graphql.schema.DataFetcher;
@@ -50,8 +51,9 @@ final class SecuredDataFetcher implements DataFetcher<Object> {
         if (rule.permitAll()) {
             return delegate.get(environment);
         }
-        GraphQLRequest request = environment.getGraphQlContext().get(GraphQLRequest.class);
-        AccessRule.Decision decision = rule.decide(request == null ? null : rolesResolver.roles(request));
+        GraphQLContext context = environment.getGraphQlContext();
+        GraphQLRequest request = context.get(GraphQLRequest.class);
+        AccessRule.Decision decision = rule.decide(request == null ? null : rolesResolver.roles(request, context));
         return switch (decision) {
             case ALLOWED -> delegate.get(environment);
             case UNAUTHORIZED -> denied(environment, GraphQLErrorType.UNAUTHORIZED, "Unauthorized");

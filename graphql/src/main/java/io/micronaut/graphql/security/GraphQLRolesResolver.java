@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.security;
 
+import graphql.GraphQLContext;
 import io.micronaut.graphql.GraphQLRequest;
 import org.jspecify.annotations.Nullable;
 
@@ -35,8 +36,11 @@ public interface GraphQLRolesResolver {
 
     /**
      * @param request the GraphQL request
+     * @param context the GraphQL context of the operation, which holds, for an operation of a
+     *                graphql-ws connection, the payload of its {@code connection_init} message and
+     *                what the connection interceptors added
      * @return the roles of the authenticated user of the request, or {@code null} if the request is
      * not authenticated
      */
-    @Nullable Collection<String> roles(GraphQLRequest request);
+    @Nullable Collection<String> roles(GraphQLRequest request, GraphQLContext context);
 }

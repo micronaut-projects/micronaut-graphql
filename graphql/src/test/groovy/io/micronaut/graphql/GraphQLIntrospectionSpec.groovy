@@ -17,6 +17,7 @@ package io.micronaut.graphql
 
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.GraphQLContext
 import graphql.schema.DataFetcher
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
@@ -26,12 +27,18 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
-import io.micronaut.context.exceptions.BeanInstantiationException
+import io.micronaut.context.exceptions.ConfigurationException
+import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.Query
+import jakarta.annotation.security.PermitAll
+import jakarta.annotation.security.RolesAllowed
 import io.micronaut.graphql.security.GraphQLRolesResolver
 import io.micronaut.http.HttpRequest
 import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Specification
+
+import java.util.concurrent.atomic.AtomicInteger
 
 class GraphQLIntrospectionSpec extends Specification {
 
@@ -71,11 +78,39 @@ class GraphQLIntrospectionSpec extends Specification {
     void "introspection roles without a roles resolver fail at startup"() {
         when:
         start(["graphql.execution.introspection.roles": ["ADMIN"]])
-        context.getBean(GraphQLExecutor)
 
         then:
-        def e = thrown(BeanInstantiationException)
+        def e = thrown(ConfigurationException)
         e.message.contains("graphql.execution.introspection.roles is set, but no bean finds the roles of a request's user")
+    }
+
+    void "a resolver method with an access annotation and no roles resolver fails at startup"() {
+        when:
+        start(["spec.secured-api": true])
+
+        then:
+        def e = thrown(ConfigurationException)
+        e.message.contains("The resolver method")
+        e.message.contains("audit")
+        e.message.contains("has an access annotation, but no bean finds the roles of a request's user")
+    }
+
+    void "a resolver method that permits everyone needs no roles resolver"() {
+        when:
+        start(["spec.open-api": true])
+
+        then:
+        noExceptionThrown()
+    }
+
+    void "the roles of a request are found once for introspection"() {
+        given:
+        start(["graphql.execution.introspection.roles": ["ADMIN"], "spec.roles": true])
+        HeaderRolesResolver.CALLS.set(0)
+
+        expect:
+        execute(SCHEMA_QUERY, "ADMIN").data == [__schema: [queryType: [name: "Query"]]]
+        HeaderRolesResolver.CALLS.get() == 1
     }
 
     private void start(Map<String, Object> properties) {
@@ -114,10 +149,33 @@ class GraphQLIntrospectionSpec extends Specification {
     @Requires(property = "spec.roles")
     static class HeaderRolesResolver implements GraphQLRolesResolver {
 
+        static final AtomicInteger CALLS = new AtomicInteger()
+
         @Override
-        Collection<String> roles(GraphQLRequest request) {
+        Collection<String> roles(GraphQLRequest request, GraphQLContext context) {
+            CALLS.incrementAndGet()
             String roles = request.httpRequest?.headers?.get("X-Roles")
             return roles == null ? null : roles.split(",").toList()
+        }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.secured-api")
+    static class SecuredApi {
+        @Query
+        @RolesAllowed("ADMIN")
+        String audit() {
+            return "clean"
+        }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.open-api")
+    @PermitAll
+    static class OpenApi {
+        @Query
+        String open() {
+            return "open"
         }
     }
 }
