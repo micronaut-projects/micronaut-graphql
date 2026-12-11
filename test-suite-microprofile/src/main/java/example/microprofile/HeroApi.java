@@ -67,6 +67,29 @@ public class HeroApi {
         return String.join(" ", java.util.Collections.nCopies(times, greeting));
     }
 
+    @Query
+    public boolean isReady() {
+        return true;
+    }
+
+    @Mutation
+    public String setStatus(@Name("status") String status) {
+        return "status " + status;
+    }
+
+    @Mutation
+    public Draft saveDraft(@Name("draft") Draft draft) {
+        // the note is read from the input, which the result leaves out, and the owner is set here
+        draft.setTitle(draft.getTitle() + " (" + draft.getNote() + ")");
+        draft.setOwner("Jarvis");
+        return draft;
+    }
+
+    @Query
+    public String getCurrentLocation(@Name("hero") @Source Hero hero) {
+        return hero.getName() + " is in " + (hero.getPower() == Power.FLIGHT ? "the sky" : "Westchester");
+    }
+
     @Mutation
     public Hero createHero(@Name("hero") @NonNull HeroInput input) {
         Hero hero = new Hero(String.valueOf(heroes.size() + 1), input.getName(), null, input.getPower());

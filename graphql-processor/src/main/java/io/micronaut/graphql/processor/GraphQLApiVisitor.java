@@ -138,10 +138,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (!method.getOwningType().hasStereotype(GraphQLApi.class)) {
             return;
         }
-        ResolverBinding binding = binding(method, context);
-        if (binding != null) {
-            bindings.add(binding);
-        }
+        bindings.addAll(bindings(method, context));
     }
 
     @Override
@@ -240,17 +237,37 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
     }
 
-    private static @Nullable ResolverBinding binding(MethodElement method, VisitorContext context) {
-        Class<? extends Annotation> annotation = null;
-        for (Class<? extends Annotation> candidate : KINDS.keySet()) {
+    /**
+     * @return the bindings of a method: none, one, or, for a {@code @Query} or {@code @Mutation}
+     * that is also a {@code @Field}, a root field that takes the {@code @Source} as an argument
+     * and the field of the source's type
+     */
+    private static List<ResolverBinding> bindings(MethodElement method, VisitorContext context) {
+        List<Class<? extends Annotation>> annotations = new ArrayList<>(2);
+        for (Class<? extends Annotation> candidate : List.of(Query.class, Mutation.class, Subscription.class, Field.class)) {
             if (method.hasStereotype(candidate)) {
-                if (annotation != null) {
-                    context.fail("A method can have only one of @Query, @Mutation, @Subscription and @Field", method);
-                    return null;
-                }
-                annotation = candidate;
+                annotations.add(candidate);
             }
         }
+        if (annotations.size() == 2 && annotations.get(1) == Field.class && annotations.get(0) != Subscription.class) {
+            ResolverBinding field = binding(method, Field.class, context);
+            if (field == null) {
+                return List.of();
+            }
+            ResolverBinding root = binding(method, annotations.get(0), context);
+            return root == null ? List.of(field) : List.of(root, field);
+        }
+        if (annotations.size() > 1) {
+            context.fail("A method can have only one of @Query, @Mutation, @Subscription and @Field, or both @Query or"
+                    + " @Mutation and @Field", method);
+            return List.of();
+        }
+        ResolverBinding binding = binding(method, annotations.isEmpty() ? null : annotations.get(0), context);
+        return binding == null ? List.of() : List.of(binding);
+    }
+
+    private static @Nullable ResolverBinding binding(MethodElement method, @Nullable Class<? extends Annotation> annotation,
+                                                     VisitorContext context) {
         if (annotation == null) {
             if (method.hasAnnotation(Batched.class)) {
                 context.fail("@Batched applies only to @Field methods", method);
@@ -286,7 +303,9 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     + " without blocking. Return a CompletionStage, or the value itself", method);
             return null;
         }
-        boolean batched = method.hasAnnotation(Batched.class);
+        // a root field of a method that is also a @Field takes the source as an argument
+        boolean sourceArgument = kind != ResolverBinding.Kind.FIELD && method.hasStereotype(Field.class);
+        boolean batched = method.hasAnnotation(Batched.class) && !sourceArgument;
         if (batched && kind != ResolverBinding.Kind.FIELD) {
             context.fail("@Batched applies only to @Field methods", method);
             return null;
@@ -294,7 +313,9 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         ParameterElement source = null;
         List<ResolverBinding.ArgumentBinding> arguments = new ArrayList<>();
         for (ParameterElement parameter : method.getParameters()) {
-            if (parameter.hasAnnotation(Source.class)) {
+            if (parameter.hasAnnotation(Source.class) && sourceArgument) {
+                arguments.add(new ResolverBinding.ArgumentBinding(parameter, JavaTypes.graphQLName(parameter, parameter.getName())));
+            } else if (parameter.hasAnnotation(Source.class)) {
                 if (kind != ResolverBinding.Kind.FIELD) {
                     context.fail("@Source applies only to parameters of @Field methods", parameter);
                     return null;

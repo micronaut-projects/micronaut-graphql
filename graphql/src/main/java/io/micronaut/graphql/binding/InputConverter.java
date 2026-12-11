@@ -146,7 +146,7 @@ final class InputConverter {
             Argument<?> argument = constructorArguments[i];
             String name = graphQLName(argument.getAnnotationMetadata(), argument.getName());
             constructed.add(argument.getName());
-            if (introspection.getProperty(argument.getName()).map(property -> property.hasAnnotation(GraphQLIgnore.class)).orElse(false)) {
+            if (introspection.getProperty(argument.getName()).map(property -> isIgnored(property.getAnnotationMetadata())).orElse(false)) {
                 // not an input field: a record component the schema ignores
                 arguments[i] = argument.getType() == InputValue.class ? InputValue.omitted() : null;
                 continue;
@@ -155,7 +155,7 @@ final class InputConverter {
         }
         T bean = introspection.instantiate(false, arguments);
         for (BeanProperty<T, Object> property : introspection.getBeanProperties()) {
-            if (property.isReadOnly() || constructed.contains(property.getName()) || property.hasAnnotation(GraphQLIgnore.class)) {
+            if (property.isReadOnly() || constructed.contains(property.getName()) || isIgnored(property.getAnnotationMetadata())) {
                 continue;
             }
             String name = graphQLName(property.getAnnotationMetadata(), property.getName());
@@ -175,7 +175,15 @@ final class InputConverter {
      * @return its GraphQL name
      */
     static String graphQLName(AnnotationMetadata annotationMetadata, String name) {
-        return annotationMetadata.stringValue(GraphQLName.class).orElse(name);
+        return annotationMetadata.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(name);
+    }
+
+    /**
+     * @return whether {@code @GraphQLIgnore} leaves the property out of the input type
+     */
+    private static boolean isIgnored(AnnotationMetadata annotationMetadata) {
+        return annotationMetadata.hasAnnotation(GraphQLIgnore.class)
+                && annotationMetadata.booleanValue(GraphQLIgnore.class, "input").orElse(true);
     }
 
     private static Argument<?> typeArgument(Argument<?> argument) {

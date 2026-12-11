@@ -62,6 +62,7 @@ import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Enumeration;
@@ -166,28 +167,57 @@ final class GraphQLApiFactory {
         for (BeanDefinition<?> definition : beanContext.getBeanDefinitions(Qualifiers.byStereotype(GraphQLApi.class))) {
             Supplier<Object> bean = SupplierUtil.memoized(() -> beanContext.getBean(definition));
             for (ExecutableMethod<?, ?> executableMethod : definition.getExecutableMethods()) {
-                String typeName = typeName(executableMethod, rootTypes);
-                if (typeName == null) {
-                    continue;
+                for (Class<? extends Annotation> annotation : bindings(executableMethod)) {
+                    bind(beanContext, configuration, converter, rootTypes, rolesResolver, wiring, bound, bean, executableMethod, annotation);
                 }
-                String fieldName = fieldName(executableMethod);
-                String coordinate = typeName + "." + fieldName;
-                ExecutableMethod<?, ?> previous = bound.put(coordinate, executableMethod);
-                if (previous != null) {
-                    throw new ConfigurationException("The field " + coordinate + " is resolved by both "
-                            + previous.getDescription(true) + " and " + executableMethod.getDescription(true));
-                }
-                boolean subscription = executableMethod.hasStereotype(Subscription.class);
-                @SuppressWarnings("unchecked")
-                ResolverMethod method = new ResolverMethod((ExecutableMethod<Object, Object>) executableMethod, bean,
-                        executor(beanContext, configuration, executableMethod, subscription));
-                DataFetcher<?> resolver = executableMethod.hasAnnotation(Batched.class)
-                        ? new BatchedDataFetcher(coordinate, method)
-                        : new ResolverDataFetcher(method, converter, subscription);
-                DataFetcher<?> dataFetcher = secured(executableMethod, coordinate, rolesResolver, resolver);
-                wiring.type(typeName, builder -> builder.dataFetcher(fieldName, dataFetcher));
             }
         }
+    }
+
+    /**
+     * @return the annotations a method is bound by: none, one, or both an operation and
+     * {@code @Field}, for a root field that takes the source as an argument and the field of the
+     * source's type
+     */
+    private static List<Class<? extends Annotation>> bindings(ExecutableMethod<?, ?> method) {
+        List<Class<? extends Annotation>> annotations = new ArrayList<>(2);
+        for (Class<? extends Annotation> annotation : List.of(Query.class, Mutation.class, Subscription.class, Field.class)) {
+            if (method.hasStereotype(annotation)) {
+                annotations.add(annotation);
+            }
+        }
+        return annotations;
+    }
+
+    private void bind(BeanContext beanContext,
+                      GraphQLSchemaConfiguration configuration,
+                      InputConverter converter,
+                      Map<String, String> rootTypes,
+                      @Nullable GraphQLRolesResolver rolesResolver,
+                      RuntimeWiring.Builder wiring,
+                      Map<String, ExecutableMethod<?, ?>> bound,
+                      Supplier<Object> bean,
+                      ExecutableMethod<?, ?> executableMethod,
+                      Class<? extends Annotation> annotation) {
+        String typeName = typeName(executableMethod, annotation, rootTypes);
+        String fieldName = executableMethod.stringValue(annotation).filter(s -> !s.isEmpty()).orElse(executableMethod.getMethodName());
+        String coordinate = typeName + "." + fieldName;
+        ExecutableMethod<?, ?> previous = bound.put(coordinate, executableMethod);
+        if (previous != null) {
+            throw new ConfigurationException("The field " + coordinate + " is resolved by both "
+                    + previous.getDescription(true) + " and " + executableMethod.getDescription(true));
+        }
+        boolean subscription = annotation == Subscription.class;
+        // the root field of a method that is also a @Field takes the source as an argument
+        boolean sourceArgument = annotation != Field.class && executableMethod.hasStereotype(Field.class);
+        @SuppressWarnings("unchecked")
+        ResolverMethod method = new ResolverMethod((ExecutableMethod<Object, Object>) executableMethod, bean,
+                executor(beanContext, configuration, executableMethod, subscription));
+        DataFetcher<?> resolver = executableMethod.hasAnnotation(Batched.class) && !sourceArgument
+                ? new BatchedDataFetcher(coordinate, method)
+                : new ResolverDataFetcher(method, converter, subscription, sourceArgument);
+        DataFetcher<?> dataFetcher = secured(executableMethod, coordinate, rolesResolver, resolver);
+        wiring.type(typeName, builder -> builder.dataFetcher(fieldName, dataFetcher));
     }
 
     /**
@@ -208,18 +238,15 @@ final class GraphQLApiFactory {
         return rolesResolver == null ? resolver : new SecuredDataFetcher(rule, rolesResolver, resolver);
     }
 
-    private static @Nullable String typeName(ExecutableMethod<?, ?> method, Map<String, String> rootTypes) {
-        if (method.hasStereotype(Query.class)) {
+    private static String typeName(ExecutableMethod<?, ?> method, Class<? extends Annotation> annotation, Map<String, String> rootTypes) {
+        if (annotation == Query.class) {
             return rootType(method, rootTypes, "query");
         }
-        if (method.hasStereotype(Mutation.class)) {
+        if (annotation == Mutation.class) {
             return rootType(method, rootTypes, "mutation");
         }
-        if (method.hasStereotype(Subscription.class)) {
+        if (annotation == Subscription.class) {
             return rootType(method, rootTypes, "subscription");
-        }
-        if (!method.hasStereotype(Field.class)) {
-            return null;
         }
         return method.stringValue(Field.class, "type").filter(s -> !s.isEmpty()).orElseGet(() -> sourceTypeName(method));
     }
@@ -243,15 +270,6 @@ final class GraphQLApiFactory {
             }
         }
         throw new ConfigurationException("The @Field method " + method.getDescription(true) + " has no @Source parameter");
-    }
-
-    private static String fieldName(ExecutableMethod<?, ?> method) {
-        for (Class<? extends java.lang.annotation.Annotation> annotation : List.of(Query.class, Mutation.class, Subscription.class, Field.class)) {
-            if (method.hasStereotype(annotation)) {
-                return method.stringValue(annotation).filter(s -> !s.isEmpty()).orElse(method.getMethodName());
-            }
-        }
-        return method.getMethodName();
     }
 
     private static @Nullable Executor executor(BeanContext beanContext, GraphQLSchemaConfiguration configuration,

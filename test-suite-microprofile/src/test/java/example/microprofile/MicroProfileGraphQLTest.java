@@ -70,6 +70,35 @@ class MicroProfileGraphQLTest {
     }
 
     @Test
+    void accessorPrefixesAreLeftOutOfOperationNames() {
+        tester.document("{ ready }").execute().path("ready").entity(Boolean.class).isEqualTo(true);
+        tester.document("mutation { status(status: \"busy\") }").execute()
+            .path("status").entity(String.class).isEqualTo("status busy");
+    }
+
+    @Test
+    void aQueryWithASourceIsARootFieldAndAFieldOfTheSourceType() {
+        tester.document("{ currentLocation(hero: { name: \"Storm\", power: FLIGHT }) }").execute()
+            .path("currentLocation").entity(String.class).isEqualTo("Storm is in the sky");
+        tester.document("{ allHeroes { currentLocation } }").execute()
+            .path("allHeroes[1].currentLocation").entity(String.class).isEqualTo("Professor X is in Westchester");
+    }
+
+    @Test
+    void aClassIsAnObjectTypeAndAnInputTypeNamedApart() {
+        GraphQLTester.Response response = tester.document("""
+            mutation { saveDraft(draft: { title: "Plan", note: "secret" }) { title owner } }
+            """).execute();
+
+        // the note is an input field only, and the owner an output field only
+        response.path("saveDraft").entity(Map.class).isEqualTo(Map.of("title", "Plan (secret)", "owner", "Jarvis"));
+        tester.document("{ __type(name: \"Sketch\") { fields { name } } }").execute()
+            .path("__type.fields").entityList(Map.class).containsExactly(Map.of("name", "title"), Map.of("name", "owner"));
+        tester.document("{ __type(name: \"SketchDraft\") { inputFields { name } } }").execute()
+            .path("__type.inputFields").entityList(Map.class).containsExactly(Map.of("name", "title"), Map.of("name", "note"));
+    }
+
+    @Test
     void mutationsTakeNamedInputTypes() {
         tester.document("mutation { createHero(hero: { name: \"Storm\", power: FLIGHT }) { name power } }").execute()
             .path("createHero").entity(Map.class).isEqualTo(Map.of("name", "Storm", "power", "FLIGHT"));
@@ -95,6 +124,8 @@ class MicroProfileGraphQLTest {
                 "  id: ID\n",
                 "  name: String!\n",
                 "superhero(name: String!): Superhero",
+                "currentLocation(hero: HeroInput): String",
+                "saveDraft(draft: SketchDraft): Sketch",
                 "heroesWithPower(power: Superpower = TELEPATHY)",
                 "greet(greeting: String = \"Hello \\\"you\\\"\", times: Int! = 2)")) {
             assertTrue(schema.contains(expected), () -> expected + " in\n" + schema);

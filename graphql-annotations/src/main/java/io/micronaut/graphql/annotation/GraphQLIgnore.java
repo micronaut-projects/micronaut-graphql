@@ -22,7 +22,9 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Excludes a property or method from the GraphQL schema.
+ * Excludes a property or method from the GraphQL schema. On a property, it leaves the property
+ * out of both the object type and the input type of its class, unless {@link #input()} or
+ * {@link #output()} keeps it in one of them.
  *
  * @since 6.0.0
  */
@@ -30,4 +32,14 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.METHOD, ElementType.FIELD, ElementType.RECORD_COMPONENT})
 public @interface GraphQLIgnore {
+
+    /**
+     * @return whether the property is left out of the input type of its class
+     */
+    boolean input() default true;
+
+    /**
+     * @return whether the property is left out of the object type of its class
+     */
+    boolean output() default true;
 }

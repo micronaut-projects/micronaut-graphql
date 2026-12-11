@@ -45,17 +45,19 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
     private final boolean subscription;
 
     /**
-     * @param method       the resolver method
-     * @param converter    converts arguments
-     * @param subscription whether the method resolves a subscription field
+     * @param method         the resolver method
+     * @param converter      converts arguments
+     * @param subscription   whether the method resolves a subscription field
+     * @param sourceArgument whether the {@code @Source} parameter is an argument of the field, for
+     *                       the root field of a method that is also a {@code @Field}
      */
-    ResolverDataFetcher(ResolverMethod method, InputConverter converter, boolean subscription) {
+    ResolverDataFetcher(ResolverMethod method, InputConverter converter, boolean subscription, boolean sourceArgument) {
         this.method = method;
         this.subscription = subscription;
         Argument<?>[] arguments = method.method().getArguments();
         this.binders = new ParameterBinder[arguments.length];
         for (int i = 0; i < arguments.length; i++) {
-            binders[i] = binder(arguments[i], converter);
+            binders[i] = binder(arguments[i], converter, sourceArgument);
         }
     }
 
@@ -72,10 +74,10 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         return method.invoke(arguments, adapter);
     }
 
-    private static ParameterBinder binder(Argument<?> argument, InputConverter converter) {
+    private static ParameterBinder binder(Argument<?> argument, InputConverter converter, boolean sourceArgument) {
         AnnotationMetadata annotationMetadata = argument.getAnnotationMetadata();
         Class<?> type = argument.getType();
-        if (annotationMetadata.hasAnnotation(Source.class)) {
+        if (annotationMetadata.hasAnnotation(Source.class) && !sourceArgument) {
             return DataFetchingEnvironment::getSource;
         }
         if (annotationMetadata.hasAnnotation(ContextValue.class)) {

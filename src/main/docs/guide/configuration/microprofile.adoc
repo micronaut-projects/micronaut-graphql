@@ -8,6 +8,8 @@ dependency:micronaut-graphql-microprofile[groupId="io.micronaut.graphql",scope="
 
 dependency:microprofile-graphql-api[groupId="org.eclipse.microprofile.graphql",scope="implementation"]
 
+The classes of the model are read through bean introspection, as in a code-first schema: annotate them with `@Serdeable`, or `@Introspected`, so that the processor can build their types and the runtime can read and build their values.
+
 [source,java]
 ----
 @GraphQLApi
@@ -28,13 +30,14 @@ public class HeroApi {
         ...
     }
 
+    @Query
     public String greet(@DefaultValue("Hello") String greeting) { // <3>
         ...
     }
 }
 ----
-<1> The query `allHeroes`, named as MicroProfile GraphQL names it: by the annotation's value, by `@Name`, or by the method's name without a `get` prefix.
-<2> A method with a `@Source` parameter adds a field to the source's type. A list of sources makes it a `@Batched` field, which loads the field of all the objects at once.
+<1> The query `allHeroes`, named as MicroProfile GraphQL names it: by the annotation's value, by `@Name`, or by the method's name without a `get`, `set` or `is` prefix.
+<2> A method with a `@Source` parameter adds a field to the source's type. A list of sources makes it a `@Batched` field, which loads the field of all the objects at once. With `@Query` or `@Mutation` as well, it is also a root field, which takes the source as an argument.
 <3> The default value of an argument: the value itself for a string, and otherwise a number, a boolean or an enum constant.
 
 The annotations map as follows:
@@ -51,11 +54,17 @@ The annotations map as follows:
 |A method with a `@Source` parameter
 |A `@Field` method, `@Batched` for a list of sources
 
-|`@Name`, and the names of `@Type`, `@Input`, `@Interface` and `@Enum`
+|`@Name`, and the names of `@Type`, `@Interface` and `@Enum`
 |`@GraphQLName`
 
-|`@Description`, `@Id`, `@Ignore`
-|`@GraphQLDescription`, `@GraphQLId`, `@GraphQLIgnore`
+|The name of `@Input`, or else `@Name`, or else the class name with `Input` appended
+|`@GraphQLName(input = ...)`
+
+|`@Description`, `@Id`
+|`@GraphQLDescription`, `@GraphQLId`
+
+|`@Ignore` on a field, a getter or a setter
+|`@GraphQLIgnore` for both the object type and the input type, the object type only, or the input type only
 
 |`@NonNull`
 |Non-null types, as other `@NonNull` annotations make them
@@ -64,4 +73,4 @@ The annotations map as follows:
 |`@Argument(defaultValue = ...)`
 |===
 
-`@DateFormat` and `@NumberFormat`, a `@DefaultValue` that is a JSON object or list, and a `@DefaultValue` that is not on an argument fail the build: Micronaut GraphQL does not support them, and ignoring them would change the schema. The CDI parts of MicroProfile, such as `@Inject` of `javax` or of CDI scopes, are not mapped: use the Jakarta Inject annotations that Micronaut supports.
+`@DateFormat` and `@NumberFormat`, a `@DefaultValue` that is a JSON object or list, and a `@DefaultValue` that is not on an argument, such as one on a field of an input class, fail the build: Micronaut GraphQL does not support them, and ignoring them would change the schema. The CDI parts of MicroProfile, such as `@Inject` of `javax` or of CDI scopes, are not mapped: use the Jakarta Inject annotations that Micronaut supports.
