@@ -19,17 +19,22 @@ import graphql.ExceptionWhileDataFetching;
 import graphql.ExecutionInput;
 import graphql.ExecutionResult;
 import graphql.GraphQL;
+import graphql.GraphQLContext;
 import graphql.GraphQLError;
 import graphql.GraphqlErrorBuilder;
+import graphql.introspection.Introspection;
 import graphql.language.OperationDefinition;
 import graphql.parser.ParserOptions;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
+import io.micronaut.context.exceptions.ConfigurationException;
+import io.micronaut.graphql.security.GraphQLRolesResolver;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.context.ServerRequestContext;
+import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.dataloader.DataLoaderRegistry;
 import org.jspecify.annotations.Nullable;
@@ -41,6 +46,7 @@ import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
@@ -72,6 +78,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private final @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry;
     private final List<DataLoaderRegistrar> dataLoaderRegistrars;
     private final GraphQLExecutionConfiguration configuration;
+    private final @Nullable GraphQLRolesResolver rolesResolver;
     private final @Nullable ParserOptions parserOptions;
     private volatile @Nullable GraphQL graphQL;
     private volatile @Nullable Boolean refreshable;
@@ -94,6 +101,37 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                                   @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry,
                                   List<DataLoaderRegistrar> dataLoaderRegistrars,
                                   GraphQLExecutionConfiguration configuration) {
+        this(beanContext, interceptors, exceptionResolvers, executionInputCustomizer, dataLoaderRegistry, dataLoaderRegistrars,
+                configuration, null);
+    }
+
+    /**
+     * @param beanContext              the bean context the {@link GraphQL} bean is resolved from
+     * @param interceptors             the interceptors
+     * @param exceptionResolvers       the exception resolvers
+     * @param executionInputCustomizer the legacy execution input customizer
+     * @param dataLoaderRegistry       the data loader registry, if any
+     * @param dataLoaderRegistrars     the registrars that add data loaders to each request's registry
+     * @param configuration            the execution configuration
+     * @param rolesResolver            finds the roles of a request's user, for introspection roles
+     * @since 6.0.0
+     */
+    @Inject
+    public DefaultGraphQLExecutor(BeanContext beanContext,
+                                  List<GraphQLInterceptor> interceptors,
+                                  List<GraphQLExceptionResolver> exceptionResolvers,
+                                  GraphQLExecutionInputCustomizer executionInputCustomizer,
+                                  @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry,
+                                  List<DataLoaderRegistrar> dataLoaderRegistrars,
+                                  GraphQLExecutionConfiguration configuration,
+                                  @Nullable GraphQLRolesResolver rolesResolver) {
+        GraphQLExecutionConfiguration.IntrospectionConfiguration introspection = configuration.getIntrospection();
+        if (introspection.isEnabled() && !introspection.getRoles().isEmpty() && rolesResolver == null) {
+            // introspection would be open to anyone, unlike what the configuration says
+            throw new ConfigurationException("graphql.execution.introspection.roles is set, but no bean finds the roles of a"
+                    + " request's user. Add Micronaut Security, or a bean of type " + GraphQLRolesResolver.class.getName());
+        }
+        this.rolesResolver = rolesResolver;
         this.beanContext = beanContext;
         this.interceptors = sorted(interceptors);
         this.exceptionResolvers = sorted(exceptionResolvers);
@@ -167,14 +205,18 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
 
     private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request) {
         ExecutionInput executionInput;
+        boolean mayIntrospect;
         try {
             executionInput = executionInput(request);
+            // decided once, here, for the input before and after a customizer changes it
+            mayIntrospect = mayIntrospect(request, executionInput.getGraphQLContext());
+            enforceLimits(executionInput, request, mayIntrospect);
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(e);
         }
         if (executionInputCustomizer.getClass() == DefaultGraphQLExecutionInputCustomizer.class) {
             // the built-in customizer returns the input unchanged
-            return execute(executionInput, request);
+            return execute(executionInput, request, mayIntrospect);
         }
         @SuppressWarnings("unchecked")
         MutableHttpResponse<String> httpResponse = (MutableHttpResponse<String>) request.getHttpResponse();
@@ -204,7 +246,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     input.cancel();
                     return;
                 }
-                execute(input, request).whenComplete((executionResult, e) -> complete(result, executionResult, e));
+                execute(input, request, mayIntrospect).whenComplete((executionResult, e) -> complete(result, executionResult, e));
             }
         });
         // cancelling the result cancels the stage in progress: the customizer, or the execution
@@ -250,9 +292,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         for (var configurer : request.getExecutionInputConfigurers()) {
             configurer.accept(builder);
         }
-        ExecutionInput executionInput = builder.build();
-        enforceLimits(executionInput, request);
-        return executionInput;
+        return builder.build();
     }
 
     /**
@@ -277,7 +317,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * applied last, so that neither a configurer nor a customizer that gives the input a context
      * of its own can lift them.
      */
-    private void enforceLimits(ExecutionInput executionInput, GraphQLRequest request) {
+    private void enforceLimits(ExecutionInput executionInput, GraphQLRequest request, boolean mayIntrospect) {
+        if (!mayIntrospect) {
+            // GraphQL Java answers __schema and __type with an error
+            executionInput.getGraphQLContext().put(Introspection.INTROSPECTION_DISABLED, true);
+        }
         if (request.getAllowedOperations().size() < OperationDefinition.Operation.values().length) {
             // enforced on the operation GraphQL Java executes, see OperationTypeInstrumentation
             executionInput.getGraphQLContext().put(OperationTypeInstrumentation.ALLOWED_OPERATIONS_KEY, request.getAllowedOperations());
@@ -287,7 +331,19 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         }
     }
 
-    private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request) {
+    private boolean mayIntrospect(GraphQLRequest request, GraphQLContext context) {
+        GraphQLExecutionConfiguration.IntrospectionConfiguration introspection = configuration.getIntrospection();
+        if (!introspection.isEnabled()) {
+            return false;
+        }
+        if (introspection.getRoles().isEmpty() || rolesResolver == null) {
+            return true;
+        }
+        Collection<String> roles = rolesResolver.roles(request, context);
+        return roles != null && roles.stream().anyMatch(introspection.getRoles()::contains);
+    }
+
+    private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request, boolean mayIntrospect) {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         Duration timeout = configuration.getTimeout();
         if (timeout != null) {
@@ -308,7 +364,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         });
         CompletableFuture<ExecutionResult> execution;
         try {
-            enforceLimits(executionInput, request);
+            enforceLimits(executionInput, request, mayIntrospect);
             execution = graphQL().executeAsync(executionInput);
         } catch (RuntimeException e) {
             execution = CompletableFuture.failedFuture(e);

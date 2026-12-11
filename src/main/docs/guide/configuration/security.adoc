@@ -1,0 +1,85 @@
+The GraphQL endpoint is one route, so route-level security decides who may send a request at all. Access to each field is decided by the resolver methods that resolve it, and access to the schema by the introspection settings.
+
+==== Securing resolver methods
+
+Annotate a resolver method, or its `@GraphQLApi` bean, with `@Secured` of Micronaut Security, or with `@RolesAllowed`, `@PermitAll` or `@DenyAll` of `jakarta.annotation.security`, or with an annotation of your own that is annotated with one of them. An annotation on a method takes precedence over one on its bean.
+
+[source,java]
+----
+@GraphQLApi
+@Secured(SecurityRule.IS_AUTHENTICATED) // <1>
+public class AccountApi {
+
+    @Query
+    @Secured(SecurityRule.IS_ANONYMOUS) // <2>
+    public String hello() {
+        return "world";
+    }
+
+    @Query
+    @RolesAllowed("ADMIN") // <3>
+    public @Nullable Integer accounts() {
+        return accountRepository.count();
+    }
+}
+----
+<1> Every field of the bean needs an authenticated user, unless its method says otherwise.
+<2> Anyone may query `hello`.
+<3> Only a user with the `ADMIN` role may query `accounts`.
+
+The rules are checked each time the field is resolved. A user who may not resolve a field gets `null` for it, and an error with the classification `UNAUTHORIZED` if the request is not authenticated, or `FORBIDDEN` if it is. The rest of the response is resolved as usual. As with any field error, a `null` for a non-null field makes its parent `null`, so declare a secured field nullable to keep its siblings.
+
+The `@Secured` rules `isAnonymous()`, `isAuthenticated()`, `denyAll()` and role names are supported, and any one of them grants access, except `denyAll()`, which denies everyone whatever the other values are, as in Micronaut Security. An expression, such as `@Secured("#{ ... }")`, fails the build. The values of `@RolesAllowed` are role names only. A method, or a bean, cannot have both `@RolesAllowed` and a `@Secured` rule of its own, as the two would be read differently: that fails the build, and the start of the application.
+
+To give the endpoint itself to anonymous requests and leave access to the resolvers, map it in the security configuration:
+
+[configuration]
+----
+micronaut:
+  security:
+    intercept-url-map:
+      - pattern: /graphql
+        access:
+          - isAnonymous()
+----
+
+The roles of a request's user are found by a `GraphQLRolesResolver` bean. With Micronaut Security on the classpath, it reads the roles of the request's `Authentication`, which for <<graphql-ws, graphql-ws>> is the authentication of the request that opened the connection. Provide a bean of your own to find the roles elsewhere. It is given the GraphQL context of the operation, which for graphql-ws holds the payload of the `connection_init` message, and what <<graphql-ws-init, connection interceptors>> added:
+
+[source,java]
+----
+@Singleton
+class TokenRolesResolver implements GraphQLRolesResolver {
+
+    @Override
+    public @Nullable Collection<String> roles(GraphQLRequest request, GraphQLContext context) {
+        Map<?, ?> payload = context.get(GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY);
+        if (payload != null && payload.get("token") instanceof String token) {
+            return tokens.roles(token); // <1>
+        }
+        HttpRequest<?> httpRequest = request.getHttpRequest();
+        return httpRequest == null ? null
+                : httpRequest.getUserPrincipal(Authentication.class).map(Authentication::getRoles).orElse(null);
+    }
+}
+----
+<1> `null` for an unknown token: the request is not authenticated.
+
+The application fails to start if a resolver method has an access annotation and no `GraphQLRolesResolver` bean exists, unless the annotation permits everyone, such as `@PermitAll`.
+
+==== Introspection
+
+By default, anyone may introspect the schema with the `__schema` and `__type` fields. Turn introspection off, or give it to users with one of a list of roles:
+
+[configuration]
+----
+graphql:
+  execution:
+    introspection:
+      enabled: true
+      roles:
+        - ADMIN
+----
+
+A request that may not introspect the schema gets an error with the classification `IntrospectionDisabled` for those fields. `__typename` stays available. GraphiQL needs introspection to read the schema. Roles need a `GraphQLRolesResolver` bean, see above: without one, the application fails at startup.
+
+NOTE: These settings do not cover the endpoint that prints the schema, which is off by default and turned on with `graphql.schema.printer.enabled`.

@@ -40,6 +40,7 @@ public class GraphQLExecutionConfiguration {
     private DocumentCacheConfiguration documentCache = new DocumentCacheConfiguration();
     private LimitsConfiguration limits = new LimitsConfiguration();
     private ErrorsConfiguration errors = new ErrorsConfiguration();
+    private IntrospectionConfiguration introspection = new IntrospectionConfiguration();
 
     /**
      * @return how long an operation may run before it is cancelled, or {@code null} for no limit
@@ -98,6 +99,22 @@ public class GraphQLExecutionConfiguration {
      */
     public void setErrors(ErrorsConfiguration errors) {
         this.errors = errors;
+    }
+
+    /**
+     * @return who may introspect the schema
+     * @since 6.0.0
+     */
+    public IntrospectionConfiguration getIntrospection() {
+        return introspection;
+    }
+
+    /**
+     * @param introspection who may introspect the schema
+     * @since 6.0.0
+     */
+    public void setIntrospection(IntrospectionConfiguration introspection) {
+        this.introspection = introspection;
     }
 
     /**
@@ -294,6 +311,58 @@ public class GraphQLExecutionConfiguration {
          */
         public void setDefaultMessage(String defaultMessage) {
             this.defaultMessage = defaultMessage;
+        }
+    }
+
+    /**
+     * Configuration of who may query the {@code __schema} and {@code __type} introspection
+     * fields. A request that may not is answered with an error for them; {@code __typename}
+     * stays available.
+     *
+     * @since 6.0.0
+     */
+    @ConfigurationProperties(IntrospectionConfiguration.PREFIX)
+    public static class IntrospectionConfiguration implements Toggleable {
+
+        /**
+         * The prefix of the introspection configuration properties.
+         */
+        public static final String PREFIX = "introspection";
+
+        private boolean enabled = true;
+        private List<String> roles = List.of();
+
+        @Override
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        /**
+         * Sets whether the schema may be introspected. Default {@code true}. GraphiQL and other
+         * tools that read the schema need it.
+         *
+         * @param enabled whether the schema may be introspected
+         */
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        /**
+         * @return the roles of which a user needs one to introspect the schema, empty for anyone
+         */
+        public List<String> getRoles() {
+            return roles;
+        }
+
+        /**
+         * Sets the roles of which a user needs one to introspect the schema. Default empty, for
+         * anyone. The roles are found by the {@code GraphQLRolesResolver} bean, which Micronaut
+         * Security provides.
+         *
+         * @param roles the roles
+         */
+        public void setRoles(List<String> roles) {
+            this.roles = List.copyOf(roles);
         }
     }
 }

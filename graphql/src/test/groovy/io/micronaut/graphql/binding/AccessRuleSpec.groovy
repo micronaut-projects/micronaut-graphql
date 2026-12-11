@@ -1,0 +1,70 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.binding
+
+import io.micronaut.context.exceptions.ConfigurationException
+import io.micronaut.inject.annotation.MutableAnnotationMetadata
+import spock.lang.Specification
+
+class AccessRuleSpec extends Specification {
+
+    void "#description: #roles is #decision"() {
+        expect:
+        rule.decide(roles) == decision
+
+        where:
+        description           | rule                                                  | roles               | decision
+        "permit all"          | new AccessRule(true, false, false, Set.of())          | null                | AccessRule.Decision.ALLOWED
+        "deny all"            | new AccessRule(false, true, false, Set.of())          | ["ADMIN"]           | AccessRule.Decision.FORBIDDEN
+        "deny all, anonymous" | new AccessRule(false, true, false, Set.of())          | null                | AccessRule.Decision.UNAUTHORIZED
+        "authenticated"       | new AccessRule(false, false, true, Set.of())          | []                  | AccessRule.Decision.ALLOWED
+        "authenticated"       | new AccessRule(false, false, true, Set.of())          | null                | AccessRule.Decision.UNAUTHORIZED
+        "a role"              | new AccessRule(false, false, false, Set.of("ADMIN"))  | ["USER", "ADMIN"]   | AccessRule.Decision.ALLOWED
+        "a role"              | new AccessRule(false, false, false, Set.of("ADMIN"))  | ["USER"]            | AccessRule.Decision.FORBIDDEN
+        "a role"              | new AccessRule(false, false, false, Set.of("ADMIN"))  | null                | AccessRule.Decision.UNAUTHORIZED
+    }
+
+    void "the @Secured values that Micronaut Security maps from @RolesAllowed are role names: #secured"() {
+        when:
+        def rule = AccessRule.of(metadata(secured)).get()
+
+        then:
+        rule.decide(["denyAll()"]) == AccessRule.Decision.ALLOWED
+        rule.decide(["ADMIN"]) == AccessRule.Decision.FORBIDDEN
+
+        where:
+        secured << [["USER", "denyAll()"], ["USER"]]
+    }
+
+    void "@RolesAllowed with a @Secured rule of its own is rejected: #secured"() {
+        when:
+        AccessRule.of(metadata(secured))
+
+        then:
+        ConfigurationException e = thrown()
+        e.message.startsWith(AccessRule.MIXED_ANNOTATIONS)
+
+        where:
+        secured << [["USER", "ADMIN"], ["isAnonymous()"]]
+    }
+
+    private static MutableAnnotationMetadata metadata(List<String> secured) {
+        def metadata = new MutableAnnotationMetadata()
+        metadata.addDeclaredAnnotation("jakarta.annotation.security.RolesAllowed", [value: ["USER", "denyAll()"] as String[]])
+        metadata.addDeclaredAnnotation("io.micronaut.security.annotation.Secured", [value: secured as String[]])
+        return metadata
+    }
+}

@@ -15,6 +15,9 @@
  */
 package io.micronaut.graphql.processor;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationValue;
+import io.micronaut.core.expressions.EvaluatedExpressionReference;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Batched;
@@ -39,6 +42,7 @@ import java.io.IOException;
 import java.io.Writer;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -89,10 +93,20 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     static final String BINDINGS_INDEX = "micronaut/graphql/bindings";
 
     /**
-     * The index of the enum values whose Java constant has another name, relative to
+     * The index of the Java constant each schema enum value is bound to, relative to
      * {@code META-INF}: {@code Enum.VALUE=CONSTANT} lines.
      */
     static final String ENUM_VALUES_INDEX = "micronaut/graphql/enum-values";
+
+    /**
+     * The access annotation of Micronaut Security, whose rules are checked for each field.
+     */
+    static final String SECURED = "io.micronaut.security.annotation.Secured";
+
+    /**
+     * The Jakarta access annotation that grants roles.
+     */
+    static final String ROLES_ALLOWED = "jakarta.annotation.security.RolesAllowed";
 
     private static final Map<Class<? extends Annotation>, ResolverBinding.Kind> KINDS = Map.of(
             Query.class, ResolverBinding.Kind.QUERY,
@@ -243,6 +257,19 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             context.fail("A resolver method must be a non-private instance method", method);
             return null;
         }
+        AnnotationValue<Annotation> secured = method.getAnnotation(SECURED);
+        if (secured != null && secured.getValues().values().stream().anyMatch(EvaluatedExpressionReference.class::isInstance)) {
+            // the rules of a resolver are checked for each field, against the roles of the user
+            context.fail("The @Secured rule of a resolver method is an expression, which resolver methods do not support."
+                    + " Use roles, isAuthenticated(), isAnonymous() or denyAll()", method);
+            return null;
+        }
+        if (mixesAccessAnnotations(method.getDeclaredMetadata()) || mixesAccessAnnotations(method.getOwningType().getDeclaredMetadata())) {
+            // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are not rules of their own
+            context.fail("The resolver method, or its bean, has both @RolesAllowed and @Secured with rules of its own,"
+                    + " which cannot be combined. Use one of them", method);
+            return null;
+        }
         ResolverBinding.Kind kind = KINDS.get(annotation);
         String fieldName = method.stringValue(annotation).filter(s -> !s.isEmpty()).orElse(method.getName());
         if (JavaTypes.isBlockingFuture(method.getGenericReturnType())) {
@@ -327,5 +354,14 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             unwrapped = unwrapped.getFirstTypeArgument().get();
         }
         return unwrapped;
+    }
+
+    private static boolean mixesAccessAnnotations(AnnotationMetadata metadata) {
+        if (!metadata.hasStereotype(ROLES_ALLOWED) || !metadata.hasStereotype(SECURED)) {
+            return false;
+        }
+        Set<String> rules = new LinkedHashSet<>(Arrays.asList(metadata.stringValues(SECURED)));
+        Arrays.asList(metadata.stringValues(ROLES_ALLOWED)).forEach(rules::remove);
+        return !rules.isEmpty();
     }
 }
