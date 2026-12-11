@@ -17,6 +17,7 @@ package io.micronaut.graphql.processor;
 
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
+import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -164,15 +165,43 @@ final class JavaTypes {
     /**
      * @param type a class
      * @param name the name of one of its properties or record components
-     * @return whether the property is annotated with {@code @GraphQLIgnore}
+     * @return whether the property is left out of the input type of the class
      */
     static boolean isIgnored(ClassElement type, String name) {
         for (PropertyElement property : type.getBeanProperties()) {
             if (property.getName().equals(name)) {
-                return property.hasAnnotation("io.micronaut.graphql.annotation.GraphQLIgnore");
+                return isIgnoredInput(property);
             }
         }
         return false;
+    }
+
+    /**
+     * @param property a property
+     * @return whether {@code @GraphQLIgnore} leaves it out of the input type of its class
+     */
+    static boolean isIgnoredInput(Element property) {
+        return property.hasAnnotation(GraphQLIgnore.class) && property.booleanValue(GraphQLIgnore.class, "input").orElse(true);
+    }
+
+    /**
+     * @param property a property
+     * @return whether {@code @GraphQLIgnore} leaves it out of the object type of its class
+     */
+    static boolean isIgnoredOutput(Element property) {
+        return property.hasAnnotation(GraphQLIgnore.class) && property.booleanValue(GraphQLIgnore.class, "output").orElse(true);
+    }
+
+    /**
+     * @param type a class used as an input type
+     * @return the name of its input type: {@code @GraphQLName(input = ...)}, or else its GraphQL
+     * name with {@code Input} appended, unless the name already ends with {@code Input}
+     */
+    static String inputName(ClassElement type) {
+        return type.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).orElseGet(() -> {
+            String name = graphQLName(type);
+            return name.endsWith("Input") ? name : name + "Input";
+        });
     }
 
     static boolean isCollection(ClassElement type) {
@@ -277,7 +306,7 @@ final class JavaTypes {
      * @return the name of the GraphQL type it maps to
      */
     static String graphQLName(ClassElement type) {
-        return type.stringValue(GraphQLName.class).orElseGet(type::getSimpleName);
+        return type.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElseGet(type::getSimpleName);
     }
 
     /**
@@ -286,6 +315,6 @@ final class JavaTypes {
      * @return its GraphQL name
      */
     static String graphQLName(Element element, String name) {
-        return element.stringValue(GraphQLName.class).orElse(name);
+        return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(name);
     }
 }

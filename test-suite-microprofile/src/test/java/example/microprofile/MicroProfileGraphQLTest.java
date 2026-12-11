@@ -1,0 +1,135 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package example.microprofile;
+
+import io.micronaut.graphql.test.GraphQLTester;
+import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@MicronautTest
+class MicroProfileGraphQLTest {
+
+    @Inject
+    GraphQLTester tester;
+
+    @Test
+    void queriesAreNamedAsMicroProfileGraphQLNamesThem() {
+        GraphQLTester.Response response = tester.document("""
+            { allHeroes { name alias } superhero(name: "Iron Man") { id power } heroCount }
+            """).execute();
+
+        response.path("allHeroes[0]").entity(Map.class).isEqualTo(Map.of("name", "Iron Man", "alias", "Tony Stark"));
+        response.path("superhero.id").entity(String.class).isEqualTo("1");
+        response.path("superhero.power").entity(String.class).isEqualTo("FLIGHT");
+        response.path("heroCount").entity(Integer.class).isEqualTo(2);
+    }
+
+    @Test
+    void sourceMethodsAreFieldsOfTheirSourceType() {
+        HeroApi.TEAM_BATCHES.set(0);
+
+        tester.document("{ allHeroes { powerLevel catchphrase team { name } } }").execute()
+            .path("allHeroes").entityList(Map.class).containsExactly(
+                Map.of("powerLevel", 8, "catchphrase", "I am Iron Man", "team", Map.of("name", "Avengers")),
+                Map.of("powerLevel", 11, "catchphrase", "I am Professor X", "team", Map.of("name", "X-Men")));
+        // a list of sources is loaded once for all the heroes
+        assertEquals(1, HeroApi.TEAM_BATCHES.get());
+    }
+
+    @Test
+    void argumentsHaveTheirDefaultValues() {
+        GraphQLTester.Response response = tester.document("{ heroesWithPower { name } greet }").execute();
+
+        response.path("heroesWithPower[0].name").entity(String.class).isEqualTo("Professor X");
+        response.path("greet").entity(String.class).isEqualTo("Hello \"you\" Hello \"you\"");
+        tester.document("{ greet(greeting: \"Hi\", times: 1) }").execute()
+            .path("greet").entity(String.class).isEqualTo("Hi");
+    }
+
+    @Test
+    void accessorPrefixesAreLeftOutOfOperationNames() {
+        tester.document("{ ready }").execute().path("ready").entity(Boolean.class).isEqualTo(true);
+        tester.document("mutation { status(status: \"busy\") }").execute()
+            .path("status").entity(String.class).isEqualTo("status busy");
+    }
+
+    @Test
+    void aQueryWithASourceIsARootFieldAndAFieldOfTheSourceType() {
+        tester.document("{ currentLocation(hero: { name: \"Storm\", power: FLIGHT }) }").execute()
+            .path("currentLocation").entity(String.class).isEqualTo("Storm is in the sky");
+        tester.document("{ allHeroes { currentLocation } }").execute()
+            .path("allHeroes[1].currentLocation").entity(String.class).isEqualTo("Professor X is in Westchester");
+    }
+
+    @Test
+    void aClassIsAnObjectTypeAndAnInputTypeNamedApart() {
+        GraphQLTester.Response response = tester.document("""
+            mutation { saveDraft(draft: { title: "Plan", note: "secret" }) { title owner } }
+            """).execute();
+
+        // the note is an input field only, and the owner an output field only
+        response.path("saveDraft").entity(Map.class).isEqualTo(Map.of("title", "Plan (secret)", "owner", "Jarvis"));
+        tester.document("{ __type(name: \"Sketch\") { fields { name } } }").execute()
+            .path("__type.fields").entityList(Map.class).containsExactly(Map.of("name", "title"), Map.of("name", "owner"));
+        tester.document("{ __type(name: \"SketchDraft\") { inputFields { name } } }").execute()
+            .path("__type.inputFields").entityList(Map.class).containsExactly(Map.of("name", "title"), Map.of("name", "note"));
+    }
+
+    @Test
+    void mutationsTakeNamedInputTypes() {
+        tester.document("mutation { createHero(hero: { name: \"Storm\", power: FLIGHT }) { name power } }").execute()
+            .path("createHero").entity(Map.class).isEqualTo(Map.of("name", "Storm", "power", "FLIGHT"));
+    }
+
+    @Test
+    void ignoredPropertiesAreNotInTheSchema() {
+        tester.document("{ allHeroes { secret } }").execute()
+            .errors().expect(error -> "ValidationError".equals(error.classification()));
+    }
+
+    @Test
+    void theSchemaHasTheNamesAndDescriptionsOfTheAnnotations() throws IOException {
+        String schema;
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/graphql/schema.graphqls")) {
+            schema = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        for (String expected : List.of(
+                "\"\"\"A hero, with powers\"\"\"\ntype Superhero {",
+                "\"\"\"Every hero\"\"\"\n  allHeroes: [Superhero]",
+                "input NewHero {",
+                "enum Superpower {",
+                "  id: ID\n",
+                "  name: String!\n",
+                "superhero(name: String!): Superhero",
+                "currentLocation(hero: HeroInput): String",
+                "saveDraft(draft: SketchDraft): Sketch",
+                "heroesWithPower(power: Superpower = TELEPATHY)",
+                "greet(greeting: String = \"Hello \\\"you\\\"\", times: Int! = 2)")) {
+            assertTrue(schema.contains(expected), () -> expected + " in\n" + schema);
+        }
+        assertTrue(!schema.contains("secret"), schema);
+    }
+}

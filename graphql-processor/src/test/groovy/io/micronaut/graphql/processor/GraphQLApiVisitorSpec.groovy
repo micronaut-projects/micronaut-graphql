@@ -152,6 +152,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "an input field of an ignored property" | SCHEMA                                             | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(NoteInput input)") | "The input type BookInput has the field genre, but test.NoteInput has no constructor parameter or writable property named genre"
         "a @Secured expression"            | SCHEMA                                                  | RESOLVERS.replace("@Query\n        @Nullable Book book", "@Query\n        @io.micronaut.security.annotation.Secured(\"#{ 1 == 1 }\")\n        @Nullable Book book") | "The @Secured rule of a resolver method is an expression, which resolver methods do not support"
         "@RolesAllowed with a @Secured rule" | SCHEMA                                                | RESOLVERS.replace("@Query\n        @Nullable Book book", "@Query\n        @io.micronaut.security.annotation.Secured(\"ADMIN\")\n        @jakarta.annotation.security.RolesAllowed(\"USER\")\n        @Nullable Book book") | "has both @RolesAllowed and @Secured with rules of its own"
+        "a default value with a schema file" | SCHEMA                                                | RESOLVERS.replace("@Nullable Book book(String id)", "@Nullable Book book(@io.micronaut.graphql.annotation.Argument(defaultValue = \"1\") String id)") | "A default value of @Argument applies to a generated schema"
         "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
     }
 
@@ -167,6 +168,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         description                     | resolvers                                                                  | message
         "a field method with no source" | '@Field String author(Book book) { return ""; }'                           | "A @Field method needs a @Source parameter"
         "a source outside @Field"       | '@Query String author(@Source Book book) { return ""; }'                   | "@Source applies only to parameters of @Field methods"
+        "a default of another type"     | '@Query String count(@io.micronaut.graphql.annotation.Argument(defaultValue = "\\"x\\"") int count) { return ""; }' | "Invalid default value"
         "a batched root method"         | '@Query @Batched String author() { return ""; }'                           | "@Batched applies only to @Field methods"
         "a batched method with a value" | '@Field @Batched String author(@Source java.util.List<Book> books) { return ""; }' | "A @Batched method must return a Map from each object to its value"
         "a batched method argument"     | '@Field @Batched java.util.List<String> author(@Source java.util.List<Book> books, String style) { return null; }' | "A @Batched method takes no field arguments"

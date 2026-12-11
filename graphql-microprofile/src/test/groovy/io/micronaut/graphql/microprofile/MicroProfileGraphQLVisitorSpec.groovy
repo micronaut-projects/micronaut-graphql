@@ -1,0 +1,190 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.microprofile
+
+import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.graphql.annotation.Argument
+import io.micronaut.graphql.annotation.Batched
+import io.micronaut.graphql.annotation.Field
+import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.Mutation
+import io.micronaut.graphql.annotation.Query
+import io.micronaut.graphql.processor.GraphQLApiVisitor
+import io.micronaut.inject.BeanDefinition
+
+import java.nio.file.Files
+
+class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
+
+    void "the annotations of MicroProfile GraphQL are mapped onto those of Micronaut GraphQL"() {
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query
+            public String getGreeting(@DefaultValue("Hi") String greeting) { return greeting; }
+
+            @Query("named")
+            public String other() { return ""; }
+
+            public int length(@Source Book book) { return 0; }
+
+            public java.util.List<String> titles(@Source java.util.List<Book> books) { return null; }
+
+            @Query
+            public boolean isReady() { return true; }
+
+            @Mutation
+            public String setStatus(String status) { return status; }
+
+            @Query
+            public String getLocation(@Source Book book) { return ""; }
+            ''')
+
+        then:
+        definition.hasStereotype(GraphQLApi)
+        method(definition, "getGreeting").stringValue(Query).get() == "greeting"
+        method(definition, "getGreeting").arguments[0].annotationMetadata.stringValue(Argument, "defaultValue").get() == '"Hi"'
+        method(definition, "other").stringValue(Query).get() == "named"
+        method(definition, "length").stringValue(Field).get() == "length"
+        !method(definition, "length").hasAnnotation(Batched)
+        method(definition, "titles").hasAnnotation(Batched)
+        method(definition, "isReady").stringValue(Query).get() == "ready"
+        method(definition, "setStatus").stringValue(Mutation).get() == "status"
+
+        and: "a query with a source is both a root field and a field of the source's type"
+        method(definition, "getLocation").stringValue(Query).get() == "location"
+        method(definition, "getLocation").stringValue(Field).get() == "location"
+    }
+
+    void "a model class is named for output and input apart, and @Ignore applies where it is placed"() {
+        given: "no schema files, so the schema is generated"
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+
+        when:
+        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            @Type("Sketch")
+            class Draft {
+                @Ignore
+                private String hidden;
+                private String note;
+                private String owner;
+                public String getHidden() { return hidden; }
+                public void setHidden(String hidden) { this.hidden = hidden; }
+                @Ignore
+                public String getNote() { return note; }
+                public void setNote(String note) { this.note = note; }
+                public String getOwner() { return owner; }
+                @Ignore
+                public void setOwner(String owner) { this.owner = owner; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Mutation
+                public Draft save(Draft draft) { return draft; }
+
+                @Query
+                public String version() { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.contains("save(draft: DraftInput): Sketch")
+        sdl.contains("type Sketch {\n  owner: String\n}")
+        sdl.contains("input DraftInput {\n  note: String\n}")
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    void "#description fails the build"() {
+        when:
+        build(resolvers)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                  | resolvers                                                                          | message
+        "@DateFormat"                | '@Query public String date(@DateFormat("yyyy") java.time.LocalDate date) { return ""; }' | "@DateFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
+        "@NumberFormat"              | '@Query @NumberFormat("#.0") public double number() { return 0; }'                   | "@NumberFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
+        "a JSON default value"       | '@Query public String books(@DefaultValue("{}") Book book) { return ""; }'           | "@DefaultValue of MicroProfile GraphQL is supported for strings, numbers, booleans and enums"
+        "a default value on a method" | '@Query @DefaultValue("1") public String one() { return ""; }'                     | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only"
+    }
+
+    @spock.lang.Unroll
+    void "#annotation on a field of a model class fails the build"() {
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Filter {
+                ANNOTATION
+                private String text;
+                public String getText() { return text; }
+                public void setText(String text) { this.text = text; }
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String find(Filter filter) { return ""; }
+            }
+            '''.replace("ANNOTATION", annotation))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        annotation                | message
+        '@DefaultValue("x")'      | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only, not on the fields of an input type"
+        '@DateFormat("yyyy")'     | "@DateFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
+        '@NumberFormat("#.0")'    | "@NumberFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
+    }
+
+    private static io.micronaut.inject.ExecutableMethod<?, ?> method(BeanDefinition<?> definition, String name) {
+        return definition.executableMethods.find { it.methodName == name }
+    }
+
+    private BeanDefinition<?> build(String resolvers) {
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Book {
+                private String title;
+                public String getTitle() { return title; }
+                public void setTitle(String title) { this.title = title; }
+            }
+
+            @GraphQLApi
+            public class Api {
+            ''' + resolvers + '''
+            }
+            ''')
+    }
+}

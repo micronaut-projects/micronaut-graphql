@@ -31,6 +31,7 @@ include "graphql-annotations"
 include "graphql-processor"
 include "graphql-bom"
 include "graphql-test"
+include "graphql-microprofile"
 
 include 'docs-examples:hello-world-java'
 include 'docs-examples:hello-world-groovy'
@@ -57,3 +58,4 @@ include 'test-suite-binding-kotlin'
 include 'test-suite-codefirst'
 include 'test-suite-security'
 include 'test-suite-observability'
+include 'test-suite-microprofile'

@@ -76,7 +76,7 @@ The file is a build output that you can diff in review, publish to a schema regi
 |An object type of its readable properties, and the fields of the `@Field` methods whose `@Source` it is. The class must be annotated with `@Introspected` or `@Serdeable`, so that its properties are read without reflection.
 
 |A class or record taken as an argument
-|An input type of its primary constructor's parameters and its writable properties, named after the class with an `Input` suffix. The class must be introspected.
+|An input type of its primary constructor's parameters and its writable properties, named after the class's GraphQL name with an `Input` suffix, or by `@GraphQLName(input = ...)`, so that a class can be both an object type and an input type. The class must be introspected.
 
 |An enum
 |An enum type of its constants.
@@ -140,10 +140,12 @@ Each of these fails the build, reported on the element that reaches the type:
 
 ==== Names, descriptions and deprecation
 
-* `@GraphQLName` renames a type, a field, an argument or an enum value. Renamed enum values are converted to and from their Java constants at runtime, in schema-first modules too.
-* `@GraphQLIgnore` leaves a property out of the schema. On a record component of an input type, it also leaves the constructor parameter unset, which fails the build unless the parameter is nullable, or an `InputValue`, which gets `InputValue.omitted()`. The same holds in schema-first modules, where an input field of the SDL cannot bind to an ignored property either.
+* `@GraphQLName` renames a type, a field, an argument or an enum value. Renamed enum values are converted to and from their Java constants at runtime, in schema-first modules too. On a class, `input` names its input type, which is otherwise its name with `Input` appended.
+* `@GraphQLIgnore` leaves a property out of the schema: out of both the object type and the input type of its class, unless `@GraphQLIgnore(input = false)` keeps it in the input type or `@GraphQLIgnore(output = false)` keeps it in the object type. On a record component of an input type, it also leaves the constructor parameter unset, which fails the build unless the parameter is nullable, or an `InputValue`, which gets `InputValue.omitted()`. The same holds in schema-first modules, where an input field of the SDL cannot bind to an ignored property either.
 * `@GraphQLDescription` gives a type, field, argument or enum value its description.
 * `@Deprecated` marks a field or enum value with the `@deprecated` directive.
+* `@Argument(defaultValue = ...)` gives an argument a default value, as one constant GraphQL value, such as `10`, `"fiction"`, `FICTION` or `[1, 2]`, which GraphQL Java gives the resolver when a request leaves the argument out. The build fails if the value is not one GraphQL value, or does not suit the argument's type. Defaults apply only to the fields a module generates: in a schema-first module, or for a field that the schema of a dependency declares, the SDL gives the defaults, and the build fails if a resolver method sets one.
+* A method with both `@Query`, or `@Mutation`, and `@Field` is bound twice: as a field of its `@Source` type, and as a root field that takes the source as an argument of its input type.
 
 ==== Pagination
 

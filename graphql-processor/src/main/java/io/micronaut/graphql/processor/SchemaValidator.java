@@ -36,8 +36,7 @@ import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.errors.SchemaProblem;
-import io.micronaut.graphql.annotation.GraphQLIgnore;
-import io.micronaut.graphql.annotation.GraphQLName;
+import graphql.schema.validation.InvalidSchemaException;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.EnumConstantElement;
@@ -169,6 +168,10 @@ final class SchemaValidator {
             new SchemaGenerator().makeExecutableSchema(parsed, RuntimeWiring.MOCKED_WIRING);
         } catch (SchemaProblem e) {
             context.fail("The GraphQL schema is invalid: " + messages(e.getErrors()), fallback);
+            return null;
+        } catch (InvalidSchemaException e) {
+            // the rules of the built schema, such as that a default value suits its type
+            context.fail("The GraphQL schema is invalid: " + e.getMessage(), fallback);
             return null;
         }
         return parsed;
@@ -474,7 +477,7 @@ final class SchemaValidator {
         for (PropertyElement property : type.getBeanProperties()) {
             String name = JavaTypes.graphQLName(property, property.getName());
             // the runtime never sets an ignored property, so an input field cannot bind to it
-            if (!property.isReadOnly() && !targets.containsKey(name) && !property.hasAnnotation(GraphQLIgnore.class)) {
+            if (!property.isReadOnly() && !targets.containsKey(name) && !JavaTypes.isIgnoredInput(property)) {
                 targets.put(name, property);
                 targetTypes.put(name, property.getGenericType());
             }
@@ -509,7 +512,7 @@ final class SchemaValidator {
         }
         Set<String> javaValues = new LinkedHashSet<>();
         for (EnumConstantElement constant : enumElement.elements()) {
-            String name = constant.stringValue(GraphQLName.class).orElse(constant.getName());
+            String name = JavaTypes.graphQLName(constant, constant.getName());
             javaValues.add(name);
             EnumBinding bound = new EnumBinding(constant.getName(), type.getSimpleName() + "." + constant.getName());
             EnumBinding previous = enumConstants(enumType.getName()).putIfAbsent(name, bound);
@@ -600,7 +603,7 @@ final class SchemaValidator {
     private static Map<String, PropertyElement> properties(ClassElement type) {
         Map<String, PropertyElement> properties = new HashMap<>();
         for (PropertyElement property : type.getBeanProperties()) {
-            if (!property.hasAnnotation(GraphQLIgnore.class) && !property.isWriteOnly()) {
+            if (!JavaTypes.isIgnoredOutput(property) && !property.isWriteOnly()) {
                 properties.put(JavaTypes.graphQLName(property, property.getName()), property);
             }
         }
