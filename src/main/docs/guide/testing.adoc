@@ -1,0 +1,97 @@
+The `micronaut-graphql-test` module has a tester that runs GraphQL requests and asserts on their responses. Add it to the dependencies of your tests:
+
+dependency:micronaut-graphql-test[groupId="io.micronaut.graphql",scope="testImplementation"]
+
+In a `@MicronautTest`, inject the api:graphql.test.GraphQLTester[] bean, which runs requests in process through the api:graphql.GraphQLExecutor[], with the interceptors and instrumentation of the application but without its HTTP layer:
+
+[source,java]
+----
+@MicronautTest
+class BookTest {
+
+    @Inject
+    GraphQLTester tester;
+
+    @Test
+    void books() {
+        tester.document("{ books { title pages } }")
+            .execute()
+            .path("books").entityList(Book.class).hasSize(2) // <1>
+            .contains(new Book("Excession", 451));
+    }
+
+    @Test
+    void booksByName() {
+        tester.documentName("books") // <2>
+            .variable("min", 400)
+            .execute()
+            .path("books[0].title").entity(String.class).isEqualTo("Excession");
+    }
+}
+----
+<1> A path navigates the data of the response, as in `books[0].author.name`. A value is converted to a type with the `JsonMapper` of the application.
+<2> The document `src/test/resources/graphql-test/books.graphql`, or `books.gql`.
+
+A failed assertion throws an `AssertionError`, so the tester works with JUnit, Spock or any other test framework.
+
+==== Errors
+
+When a response has errors, the tester fails an access to its data through `path`, unless the test expects or filters them:
+
+[source,java]
+----
+tester.document("{ books { title } partial }")
+    .execute()
+    .errors()
+    .expect(error -> error.message().equals("partial failed")) // <1>
+    .filter(error -> "DataFetchingException".equals(error.classification())) // <2>
+    .path("books").hasValue();
+
+tester.document("{ nope }")
+    .execute()
+    .errors()
+    .satisfy(errors -> assertEquals("ValidationError", errors.get(0).classification())); // <3>
+
+tester.document("{ books { title } }").executeAndVerify(); // <4>
+----
+<1> At least one error must match, and the errors that match are expected.
+<2> The errors that match, if any, are ignored.
+<3> Assertions on all the errors, which are then expected.
+<4> Asserts that the response has no errors.
+
+==== Subscriptions
+
+`executeSubscription()` gives the responses of a subscription, as a `Publisher`, or a number of them:
+
+[source,java]
+----
+List<GraphQLTester.Response> responses = tester.document("subscription { ticks }")
+    .executeSubscription()
+    .take(3);
+----
+
+==== Over HTTP
+
+To test the HTTP layer too, create a tester with an api:graphql.test.HttpGraphQLTransport[], which sends a query or a mutation as a JSON `POST`, and a subscription as a `POST` whose response is a stream of server-sent events, as the GraphQL over HTTP specification defines:
+
+[source,java]
+----
+@MicronautTest
+class BookHttpTest {
+
+    @Inject
+    @Client("/")
+    HttpClient client;
+
+    @Inject
+    JsonMapper jsonMapper;
+
+    @Test
+    void books() {
+        GraphQLTester tester = GraphQLTester.create(new HttpGraphQLTransport(client, "/graphql", jsonMapper), jsonMapper);
+        tester.document("{ books { title } }").executeAndVerify();
+    }
+}
+----
+
+A response with an error status, such as that of a document that does not validate, is given with its errors, as one that the tester runs in process is. Implement api:graphql.test.GraphQLTransport[] to send requests another way.

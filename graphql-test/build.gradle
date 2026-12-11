@@ -1,0 +1,19 @@
+plugins {
+    id("io.micronaut.build.internal.graphql-module")
+}
+
+description = "Testing support for Micronaut GraphQL: a tester that runs GraphQL requests and asserts on their responses"
+
+dependencies {
+    api(projects.micronautGraphql)
+    api(mn.micronaut.json.core)
+    compileOnly(mn.micronaut.http.client.core)
+
+    testAnnotationProcessor(mn.micronaut.inject.java)
+    testAnnotationProcessor(projects.micronautGraphqlProcessor)
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
+    testImplementation(mnSerde.micronaut.serde.jackson)
+    testImplementation(mn.micronaut.http.server.netty)
+    testImplementation(mn.micronaut.http.client)
+    testRuntimeOnly(mn.snakeyaml)
+}
