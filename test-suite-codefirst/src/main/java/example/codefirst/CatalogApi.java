@@ -91,6 +91,9 @@ public class CatalogApi {
 
     @Mutation
     public @NonNull Book addBook(@NonNull BookInput input) {
+        if (input.importedBy() != null) {
+            throw new IllegalStateException("An ignored component is never set from the request");
+        }
         Book book = new Book(String.valueOf(books.size() + 1), input.title(), input.genre(), input.published(), 0, List.of());
         books.add(book);
         return book;

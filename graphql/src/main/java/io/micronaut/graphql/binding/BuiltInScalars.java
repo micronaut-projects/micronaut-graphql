@@ -62,12 +62,20 @@ final class BuiltInScalars {
             "Long", number("Long", "A 64-bit integer", BuiltInScalars::toLong),
             "BigInteger", number("BigInteger", "An integer of any size", BuiltInScalars::toBigInteger),
             "BigDecimal", number("BigDecimal", "A decimal number of any precision", BuiltInScalars::toBigDecimal),
-            "Date", temporal("Date", "An ISO-8601 date, such as 2026-12-11", LocalDate::parse),
-            "Time", temporal("Time", "An ISO-8601 local time, such as 10:15:30", LocalTime::parse),
+            "Date", temporal("Date", "An ISO-8601 date, such as 2026-12-11", LocalDate::parse, LocalDate.class),
+            "Time", temporal("Time", "An ISO-8601 local time, such as 10:15:30", LocalTime::parse, LocalTime.class),
             "LocalDateTime", temporal("LocalDateTime", "An ISO-8601 date and time without an offset, such as 2026-12-11T10:15:30",
-                    LocalDateTime::parse),
+                    LocalDateTime::parse, LocalDateTime.class),
             "DateTime", temporal("DateTime", "An ISO-8601 date and time with an offset, such as 2026-12-11T10:15:30Z",
-                    OffsetDateTime::parse));
+                    OffsetDateTime::parse, OffsetDateTime.class, ZonedDateTime.class, Instant.class));
+
+    /**
+     * The most digits a number may have, and the largest scale, so that converting a value does
+     * not take time or memory out of proportion to the request.
+     */
+    static final int MAX_DIGITS = 1000;
+
+    private static final int MAX_DESCRIBED = 64;
 
     private BuiltInScalars() {
     }
@@ -105,7 +113,7 @@ final class BuiltInScalars {
                         };
                         Object value = literal == null ? null : convert.apply(literal);
                         if (value == null) {
-                            throw new CoercingParseLiteralException("Expected a " + name + " but was " + input);
+                            throw new CoercingParseLiteralException("Expected a " + name + " but was " + describe(input));
                         }
                         return value;
                     }
@@ -119,21 +127,21 @@ final class BuiltInScalars {
                 .build();
     }
 
-    private static GraphQLScalarType temporal(String name, String description, Function<String, TemporalAccessor> parse) {
+    private static GraphQLScalarType temporal(String name, String description, Function<String, TemporalAccessor> parse,
+                                              Class<?>... types) {
         return GraphQLScalarType.newScalar()
                 .name(name)
                 .description(description)
                 .coercing(new Coercing<Object, String>() {
                     @Override
                     public String serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
-                        Object value = dataFetcherResult instanceof Instant instant ? instant.atOffset(ZoneOffset.UTC) : dataFetcherResult;
-                        if (value instanceof ZonedDateTime zoned) {
-                            value = zoned.toOffsetDateTime();
+                        for (Class<?> type : types) {
+                            if (type.isInstance(dataFetcherResult)) {
+                                Object value = dataFetcherResult instanceof Instant instant ? instant.atOffset(ZoneOffset.UTC) : dataFetcherResult;
+                                return value instanceof ZonedDateTime zoned ? zoned.toOffsetDateTime().toString() : value.toString();
+                            }
                         }
-                        if (value instanceof TemporalAccessor) {
-                            return value.toString();
-                        }
-                        if (value instanceof String string) {
+                        if (dataFetcherResult instanceof String string) {
                             return parse(string, CoercingSerializeException::new).toString();
                         }
                         throw new CoercingSerializeException("Expected a " + name + " but was " + describe(dataFetcherResult));
@@ -152,7 +160,7 @@ final class BuiltInScalars {
                         if (input instanceof StringValue string) {
                             return parse(string.getValue(), CoercingParseLiteralException::new);
                         }
-                        throw new CoercingParseLiteralException("Expected a " + name + " string but was " + input);
+                        throw new CoercingParseLiteralException("Expected a " + name + " string but was " + describe(input));
                     }
 
                     @Override
@@ -172,7 +180,11 @@ final class BuiltInScalars {
     }
 
     private static @Nullable Object toLong(Object value) {
-        BigInteger integer = toBigInteger(value);
+        BigDecimal decimal = toBigDecimal(value);
+        if (decimal == null || integerDigits(decimal) > 19) {
+            return null;
+        }
+        BigInteger integer = toBigInteger(decimal);
         if (integer == null || integer.bitLength() > 63) {
             return null;
         }
@@ -181,7 +193,8 @@ final class BuiltInScalars {
 
     private static @Nullable BigInteger toBigInteger(Object value) {
         BigDecimal decimal = toBigDecimal(value);
-        if (decimal == null) {
+        // an exponent such as 1e999999999 would otherwise be expanded to a billion digits
+        if (decimal == null || integerDigits(decimal) > MAX_DIGITS) {
             return null;
         }
         try {
@@ -191,7 +204,22 @@ final class BuiltInScalars {
         }
     }
 
+    private static long integerDigits(BigDecimal decimal) {
+        return (long) decimal.precision() - decimal.scale();
+    }
+
     private static @Nullable BigDecimal toBigDecimal(Object value) {
+        if (value instanceof String string && string.length() > MAX_DIGITS + 16) {
+            return null;
+        }
+        BigDecimal decimal = decimal(value);
+        if (decimal == null || decimal.precision() > MAX_DIGITS || Math.abs((long) decimal.scale()) > MAX_DIGITS) {
+            return null;
+        }
+        return decimal;
+    }
+
+    private static @Nullable BigDecimal decimal(Object value) {
         try {
             return switch (value) {
                 case BigDecimal decimal -> decimal;
@@ -210,6 +238,7 @@ final class BuiltInScalars {
     }
 
     private static String describe(Object value) {
-        return value.getClass().getSimpleName() + " " + value;
+        String text = String.valueOf(value);
+        return value.getClass().getSimpleName() + " " + (text.length() > MAX_DESCRIBED ? text.substring(0, MAX_DESCRIBED) + "..." : text);
     }
 }

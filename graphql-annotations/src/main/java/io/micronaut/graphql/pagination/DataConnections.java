@@ -18,6 +18,7 @@ package io.micronaut.graphql.pagination;
 import io.micronaut.data.model.CursoredPage;
 import io.micronaut.data.model.Page;
 import io.micronaut.data.model.Pageable;
+import io.micronaut.data.model.Sort;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.charset.StandardCharsets;
@@ -83,9 +84,10 @@ public final class DataConnections {
     /**
      * Turns the {@code first} and {@code after} arguments of a connection field into the
      * {@link Pageable} of the page they ask for, for a connection built by {@link #of(Page)}. The
-     * page starts right after the item of the cursor, so the size is {@code first} and the page
-     * number counts pages of that size: a client pages forward by passing the {@code endCursor}
-     * of the previous page.
+     * page starts right after the item of the cursor, at any offset, and holds {@code first}
+     * items: a client pages forward by passing the {@code endCursor} of the previous page, and can
+     * change the page size or resume after any edge. The returned {@code Pageable} reports that
+     * offset from {@link Pageable#getOffset()}, which Micronaut Data queries with.
      *
      * @param first the number of items, or {@code null} for the default of 10
      * @param after the cursor of the item to start after, or {@code null} to start at the first item
@@ -99,10 +101,8 @@ public final class DataConnections {
             throw new IllegalArgumentException("first must be positive, not " + size);
         }
         long start = after == null ? 0 : offset(after) + 1;
-        if (start % size != 0) {
-            throw new IllegalArgumentException("The cursor " + after + " does not end a page of " + size + " items");
-        }
-        return Pageable.from(Math.toIntExact(start / size), size);
+        // the page starts right after the edge, whatever size the earlier pages had
+        return new OffsetPageable(start, size, Sort.UNSORTED, true);
     }
 
     /**

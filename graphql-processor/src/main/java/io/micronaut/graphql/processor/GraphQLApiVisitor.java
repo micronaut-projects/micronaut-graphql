@@ -171,13 +171,16 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             return null;
         }
         GeneratedFile file = context.visitMetaInfFile(path, originating).orElse(null);
-        if (file != null) {
-            try (Writer writer = file.openWriter()) {
-                writer.write(sdl);
-            } catch (IOException e) {
-                context.fail("Unable to write " + classpathPath + ": " + e.getMessage(), fallback);
-                return null;
-            }
+        if (file == null) {
+            // without the resource, the application would only fail when it starts
+            context.fail("Unable to create the generated schema " + classpathPath, fallback);
+            return null;
+        }
+        try (Writer writer = file.openWriter()) {
+            writer.write(sdl);
+        } catch (IOException e) {
+            context.fail("Unable to write " + classpathPath + ": " + e.getMessage(), fallback);
+            return null;
         }
         return schema.withOwnFile(classpathPath, sdl);
     }
