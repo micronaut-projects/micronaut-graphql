@@ -15,6 +15,8 @@
  */
 package io.micronaut.graphql.binding
 
+import io.micronaut.context.exceptions.ConfigurationException
+import io.micronaut.inject.annotation.MutableAnnotationMetadata
 import spock.lang.Specification
 
 class AccessRuleSpec extends Specification {
@@ -33,5 +35,36 @@ class AccessRuleSpec extends Specification {
         "a role"              | new AccessRule(false, false, false, Set.of("ADMIN"))  | ["USER", "ADMIN"]   | AccessRule.Decision.ALLOWED
         "a role"              | new AccessRule(false, false, false, Set.of("ADMIN"))  | ["USER"]            | AccessRule.Decision.FORBIDDEN
         "a role"              | new AccessRule(false, false, false, Set.of("ADMIN"))  | null                | AccessRule.Decision.UNAUTHORIZED
+    }
+
+    void "the @Secured values that Micronaut Security maps from @RolesAllowed are role names: #secured"() {
+        when:
+        def rule = AccessRule.of(metadata(secured)).get()
+
+        then:
+        rule.decide(["denyAll()"]) == AccessRule.Decision.ALLOWED
+        rule.decide(["ADMIN"]) == AccessRule.Decision.FORBIDDEN
+
+        where:
+        secured << [["USER", "denyAll()"], ["USER"]]
+    }
+
+    void "@RolesAllowed with a @Secured rule of its own is rejected: #secured"() {
+        when:
+        AccessRule.of(metadata(secured))
+
+        then:
+        ConfigurationException e = thrown()
+        e.message.startsWith(AccessRule.MIXED_ANNOTATIONS)
+
+        where:
+        secured << [["USER", "ADMIN"], ["isAnonymous()"]]
+    }
+
+    private static MutableAnnotationMetadata metadata(List<String> secured) {
+        def metadata = new MutableAnnotationMetadata()
+        metadata.addDeclaredAnnotation("jakarta.annotation.security.RolesAllowed", [value: ["USER", "denyAll()"] as String[]])
+        metadata.addDeclaredAnnotation("io.micronaut.security.annotation.Secured", [value: secured as String[]])
+        return metadata
     }
 }
