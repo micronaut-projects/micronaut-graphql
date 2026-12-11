@@ -9,6 +9,7 @@ import graphql.language.OperationDefinition
 import graphql.parser.Parser
 import graphql.parser.ParserOptions
 import graphql.schema.DataFetcher
+import graphql.validation.QueryComplexityLimits
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
@@ -23,6 +24,8 @@ import io.micronaut.http.HttpRequest
 import io.micronaut.http.MutableHttpResponse
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
+import reactor.core.publisher.Mono
+import reactor.core.scheduler.Schedulers
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
@@ -42,6 +45,8 @@ class DefaultGraphQLExecutorSpec extends Specification {
     static final AtomicInteger CUSTOMIZED = new AtomicInteger()
     static final AtomicReference<ExecutionInput> LAST_INPUT = new AtomicReference<>()
     static volatile CountDownLatch PENDING_STARTED = new CountDownLatch(1)
+    static volatile CountDownLatch BLOCKING_STARTED = new CountDownLatch(1)
+    static volatile CountDownLatch BLOCKING_RELEASE = new CountDownLatch(1)
 
     @AutoCleanup
     ApplicationContext context
@@ -53,6 +58,8 @@ class DefaultGraphQLExecutorSpec extends Specification {
         CUSTOMIZED.set(0)
         LAST_INPUT.set(null)
         PENDING_STARTED = new CountDownLatch(1)
+        BLOCKING_STARTED = new CountDownLatch(1)
+        BLOCKING_RELEASE = new CountDownLatch(1)
     }
 
     void "a subclass of the default customizer is invoked"() {
@@ -91,6 +98,23 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
         then:
         LAST_INPUT.get().cancelled
+    }
+
+    void "cancelling the result while an asynchronous customizer's input runs a synchronous fetcher cancels the input"() {
+        given:
+        start("async")
+
+        when:
+        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ blocking }").build()).toCompletableFuture()
+        BLOCKING_STARTED.await(5, TimeUnit.SECONDS)
+        result.cancel(false)
+
+        then: "the input is cancelled while the fetcher is still running"
+        LAST_INPUT.get().cancelled
+        BLOCKING_RELEASE.count == 1
+
+        cleanup:
+        BLOCKING_RELEASE.countDown()
     }
 
     void "a GraphQL bean that is not a singleton is resolved for each execution"() {
@@ -147,13 +171,20 @@ class DefaultGraphQLExecutorSpec extends Specification {
         then: "stricter settings parse and validate again"
         parses.get() == 2
 
+        when: "only the limits differ"
+        QueryComplexityLimits limits = QueryComplexityLimits.newLimits().maxDepth(5).build()
+        cache.getDocumentAsync(input([(ParserOptions): lax, (QueryComplexityLimits.KEY): limits]), parse).join()
+
+        then: "the document is validated again"
+        parses.get() == 3
+
         when:
         cache.getDocumentAsync(input([(ParseAndValidate.INTERNAL_VALIDATION_PREDICATE_HINT): { true }]), parse).join()
         cache.getDocumentAsync(input([(ParseAndValidate.INTERNAL_VALIDATION_PREDICATE_HINT): { true }]), parse).join()
 
         then: "a request that picks its own rules is never cached"
-        parses.get() == 4
-        cache.size() == 2
+        parses.get() == 5
+        cache.size() == 3
     }
 
     private void start(String customizer) {
@@ -177,13 +208,14 @@ class DefaultGraphQLExecutorSpec extends Specification {
         GraphQL graphQL() {
             INSTANCES.incrementAndGet()
             def registry = new SchemaParser().parse("""
-                type Query { hello: String, pending: String }
+                type Query { hello: String, pending: String, blocking: String }
                 type Mutation { bump: Int }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { FETCHES.incrementAndGet(); "world" } as DataFetcher)
-                            .dataFetcher("pending", { PENDING_STARTED.countDown(); new CompletableFuture<String>() } as DataFetcher))
+                            .dataFetcher("pending", { PENDING_STARTED.countDown(); new CompletableFuture<String>() } as DataFetcher)
+                            .dataFetcher("blocking", { BLOCKING_STARTED.countDown(); BLOCKING_RELEASE.await(5, TimeUnit.SECONDS); "done" } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Mutation")
                             .dataFetcher("bump", { MUTATIONS.incrementAndGet() } as DataFetcher))
                     .build()
@@ -219,6 +251,18 @@ class DefaultGraphQLExecutorSpec extends Specification {
         Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
                                             MutableHttpResponse<String> httpResponse) {
             return Publishers.empty()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.customizer", value = "async")
+    static class AsyncCustomizer implements GraphQLExecutionInputCustomizer {
+        @Override
+        Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
+                                            MutableHttpResponse<String> httpResponse) {
+            LAST_INPUT.set(executionInput)
+            // emits on another thread, which then runs the synchronous fetcher
+            return Mono.just(executionInput).publishOn(Schedulers.boundedElastic())
         }
     }
 

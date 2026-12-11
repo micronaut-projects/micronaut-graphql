@@ -185,7 +185,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             return CompletableFuture.failedFuture(e);
         }
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
-        AtomicReference<CompletableFuture<?>> active = new AtomicReference<>(customized);
+        AtomicReference<@Nullable ExecutionInput> executing = new AtomicReference<>();
         customized.whenComplete((input, error) -> {
             if (error != null) {
                 result.completeExceptionally(unwrap(error));
@@ -193,19 +193,24 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 // a customizer that completes empty stops the request, as it did before 6.0
                 result.complete(notExecuted(GraphQLErrorType.BAD_REQUEST, "The request was not executed"));
             } else {
-                CompletableFuture<ExecutionResult> execution = execute(input, request);
-                active.set(execution);
+                // the input is known before GraphQL Java runs, which can run synchronous data
+                // fetchers on this thread, so that cancelling the result meanwhile reaches it
+                executing.set(input);
                 if (result.isCancelled()) {
-                    execution.cancel(false);
-                } else {
-                    execution.whenComplete((executionResult, e) -> complete(result, executionResult, e));
+                    input.cancel();
+                    return;
                 }
+                execute(input, request).whenComplete((executionResult, e) -> complete(result, executionResult, e));
             }
         });
         // cancelling the result cancels the stage in progress: the customizer, or the execution
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
-                active.get().cancel(false);
+                customized.cancel(false);
+                ExecutionInput input = executing.get();
+                if (input != null) {
+                    input.cancel();
+                }
             }
         });
         return result;
