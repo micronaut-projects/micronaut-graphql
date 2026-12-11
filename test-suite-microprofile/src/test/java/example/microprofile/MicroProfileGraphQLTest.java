@@ -117,8 +117,8 @@ class MicroProfileGraphQLTest {
             schema = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
         for (String expected : List.of(
-                "\"\"\"A hero, with powers\"\"\"\ntype Superhero {",
-                "\"\"\"Every hero\"\"\"\n  allHeroes: [Superhero]",
+                "\"A hero, with powers\"\ntype Superhero {",
+                "\"Every hero\"\n  allHeroes: [Superhero]",
                 "input NewHero {",
                 "enum Superpower {",
                 "  id: ID\n",

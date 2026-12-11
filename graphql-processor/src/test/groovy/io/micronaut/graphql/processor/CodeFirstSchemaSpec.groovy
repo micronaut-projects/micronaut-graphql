@@ -109,8 +109,10 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
 
         then:
         sdl.contains('''type Query {
-  """Lists the books"""
-  books(first: Int, genre: Genre): [Book!]!
+  "Lists the books"
+  books(
+  first: Int
+  genre: Genre): [Book!]!
   book(id: ID!): Book
   bookPage(first: Int!, after: String): BookConnection!
   search(text: String!): [SearchResult]
@@ -121,7 +123,7 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
         sdl.contains('''type Subscription {
   bookAdded: Book!
 }''')
-        sdl.contains('''"""A published book"""
+        sdl.contains('''"A published book"
 type Book {
   id: ID!
   title: String!
@@ -134,14 +136,15 @@ type Book {
   author: Author!
 }''')
         !sdl.contains("secret")
-        sdl.contains('''"""The genre of a book"""
+        sdl.contains('''"The genre of a book"
 enum Genre {
   FICTION
   HISTORY @deprecated
   SCIENCE_FICTION
 }''')
         sdl.contains('''input BookInput {
-  "The title" title: String!
+  "The title"
+  title: String!
   genre: Genre
   pages: Int
 }''')
@@ -267,6 +270,40 @@ enum Genre {
 
         then:
         sdl.contains('find(ids: [Int] = [1, 2], text: String = "a\\"b"): String')
+    }
+
+    void "a description is written so that no text in it can end it or add to the schema"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                @GraphQLDescription("ends \\"\\"\\" type Hack { x: Int } \\"\\"\\" here \\\\ and\\nnext")
+                Kind find(@GraphQLDescription("an \\"argument\\"") Filter filter) { return null; }
+            }
+
+            @Introspected
+            @GraphQLDescription("a \\"\\"\\" type")
+            record Filter(@GraphQLDescription("a \\"\\"\\" field") String text) {}
+
+            enum Kind { @GraphQLDescription("a \\"\\"\\" value") ONE }
+            ''')
+        def registry = new SchemaParser().parse(sdl)
+        def find = registry.getType("Query").get().fieldDefinitions.find { it.name == "find" }
+        def filter = registry.getType("FilterInput").get()
+
+        then: "the schema parses back to the same descriptions, and to nothing more"
+        !registry.getType("Hack").present
+        find.description.content == 'ends """ type Hack { x: Int } """ here \\ and\nnext'
+        find.inputValueDefinitions[0].description.content == 'an "argument"'
+        filter.description.content == 'a """ type'
+        filter.inputValueDefinitions[0].description.content == 'a """ field'
+        registry.getType("Kind").get().enumValueDefinitions[0].description.content == 'a """ value'
     }
 
     void "a default value of a field that a dependency declares fails the build"() {
