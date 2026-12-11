@@ -2,3 +2,9 @@ plugins {
     id 'io.micronaut.build.internal.graphql-base'
     id 'io.micronaut.build.internal.module'
 }
+micronautBuild {
+    binaryCompatibility {
+        // 6.0 moves the module to the io.micronaut.graphql package, so there is no compatible baseline before 6.0.0
+        enabledAfter '6.0.0'
+    }
+}

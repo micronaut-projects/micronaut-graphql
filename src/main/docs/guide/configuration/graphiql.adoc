@@ -6,7 +6,7 @@ Graph__i__QL must be explicitly enabled via the `graphql.graphiql.enabled` appli
 
 The following configuration properties can be set:
 
-include::{includedir}configurationProperties/io.micronaut.configuration.graphql.GraphQLConfiguration$GraphiQLConfiguration.adoc[]
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLConfiguration$GraphiQLConfiguration.adoc[]
 
 The out of the box rendered Graph__i__QL page does not provide many customisations except the Graph__i__QL version, path and page title.
 It also takes into account the `graphql.path` application property,
