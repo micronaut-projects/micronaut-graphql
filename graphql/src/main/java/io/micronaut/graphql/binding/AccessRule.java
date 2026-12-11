@@ -73,12 +73,20 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
         if (has(metadata, DENY_ALL, declared)) {
             return DENY;
         }
-        AccessRule secured = has(metadata, SECURED, declared) ? secured(source.stringValues(SECURED)) : null;
+        boolean rolesAllowed = has(metadata, ROLES_ALLOWED, declared);
+        Set<String> roles = rolesAllowed ? new LinkedHashSet<>(Arrays.asList(source.stringValues(ROLES_ALLOWED))) : Set.of();
+        AccessRule secured = null;
+        if (has(metadata, SECURED, declared)) {
+            Set<String> rules = new LinkedHashSet<>(Arrays.asList(source.stringValues(SECURED)));
+            // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are
+            // role names, not rules, so a role named denyAll() does not deny everyone
+            rules.removeAll(roles);
+            secured = rules.isEmpty() && rolesAllowed ? null : secured(rules);
+        }
         if (secured != null && secured.denyAll()) {
             return secured;
         }
-        if (has(metadata, ROLES_ALLOWED, declared)) {
-            Set<String> roles = new LinkedHashSet<>(Arrays.asList(source.stringValues(ROLES_ALLOWED)));
+        if (rolesAllowed) {
             return roles.isEmpty() ? DENY : new AccessRule(false, false, false, Set.copyOf(roles));
         }
         if (secured != null) {
@@ -98,8 +106,8 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
      * As Micronaut Security reads {@code @Secured}: {@code denyAll()} denies everyone, and
      * otherwise any one of the values grants access.
      */
-    private static AccessRule secured(String[] values) {
-        Set<String> rules = new LinkedHashSet<>(Arrays.asList(values));
+    private static AccessRule secured(Set<String> values) {
+        Set<String> rules = new LinkedHashSet<>(values);
         if (rules.contains(DENY_ALL_RULE)) {
             return DENY;
         }

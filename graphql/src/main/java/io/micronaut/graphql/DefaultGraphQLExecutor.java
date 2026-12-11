@@ -70,7 +70,6 @@ import java.util.concurrent.atomic.AtomicReference;
 public class DefaultGraphQLExecutor implements GraphQLExecutor {
 
     private static final Logger LOG = LoggerFactory.getLogger(DefaultGraphQLExecutor.class);
-    private static final String MAY_INTROSPECT_KEY = DefaultGraphQLExecutor.class.getName() + ".may-introspect";
 
     private final BeanContext beanContext;
     private final List<GraphQLInterceptor> interceptors;
@@ -233,14 +232,18 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             }
         }
         ExecutionInput executionInput;
+        boolean mayIntrospect;
         try {
             executionInput = executionInput(request);
+            // decided once, here, for the input before and after a customizer changes it
+            mayIntrospect = mayIntrospect(request, executionInput.getGraphQLContext());
+            enforceLimits(executionInput, request, mayIntrospect);
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(e);
         }
         if (executionInputCustomizer.getClass() == DefaultGraphQLExecutionInputCustomizer.class) {
             // the built-in customizer returns the input unchanged
-            return execute(executionInput, request);
+            return execute(executionInput, request, mayIntrospect);
         }
         @SuppressWarnings("unchecked")
         MutableHttpResponse<String> httpResponse = (MutableHttpResponse<String>) request.getHttpResponse();
@@ -270,7 +273,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     input.cancel();
                     return;
                 }
-                execute(input, request).whenComplete((executionResult, e) -> complete(result, executionResult, e));
+                execute(input, request, mayIntrospect).whenComplete((executionResult, e) -> complete(result, executionResult, e));
             }
         });
         // cancelling the result cancels the stage in progress: the customizer, or the execution
@@ -316,9 +319,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         for (var configurer : request.getExecutionInputConfigurers()) {
             configurer.accept(builder);
         }
-        ExecutionInput executionInput = builder.build();
-        enforceLimits(executionInput, request);
-        return executionInput;
+        return builder.build();
     }
 
     /**
@@ -343,17 +344,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * applied last, so that neither a configurer nor a customizer that gives the input a context
      * of its own can lift them.
      */
-    private void enforceLimits(ExecutionInput executionInput, GraphQLRequest request) {
-        GraphQLContext context = executionInput.getGraphQLContext();
-        // decided once for the request, which runs this before and after the input is customized
-        Boolean mayIntrospect = context.get(MAY_INTROSPECT_KEY);
-        if (mayIntrospect == null) {
-            mayIntrospect = mayIntrospect(request, context);
-            context.put(MAY_INTROSPECT_KEY, mayIntrospect);
-        }
+    private void enforceLimits(ExecutionInput executionInput, GraphQLRequest request, boolean mayIntrospect) {
         if (!mayIntrospect) {
             // GraphQL Java answers __schema and __type with an error
-            context.put(Introspection.INTROSPECTION_DISABLED, true);
+            executionInput.getGraphQLContext().put(Introspection.INTROSPECTION_DISABLED, true);
         }
         if (request.getAllowedOperations().size() < OperationDefinition.Operation.values().length) {
             // enforced on the operation GraphQL Java executes, see OperationTypeInstrumentation
@@ -376,7 +370,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         return roles != null && roles.stream().anyMatch(introspection.getRoles()::contains);
     }
 
-    private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request) {
+    private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request, boolean mayIntrospect) {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         Duration timeout = configuration.getTimeout();
         if (timeout != null) {
@@ -397,7 +391,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         });
         CompletableFuture<ExecutionResult> execution;
         try {
-            enforceLimits(executionInput, request);
+            enforceLimits(executionInput, request, mayIntrospect);
             execution = graphQL().executeAsync(executionInput);
         } catch (RuntimeException e) {
             execution = CompletableFuture.failedFuture(e);

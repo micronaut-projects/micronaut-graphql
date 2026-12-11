@@ -22,6 +22,8 @@ import io.micronaut.graphql.security.GraphQLRolesResolver;
 import io.micronaut.graphql.ws.GraphQLWsConnectionInterceptor;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.security.authentication.Authentication;
+import io.micronaut.context.annotation.Requires;
+import io.micronaut.core.util.StringUtils;
 import jakarta.inject.Singleton;
 
 import java.util.Collection;
@@ -32,6 +34,7 @@ import java.util.Map;
  * token is in the payload of its {@code connection_init} message.
  */
 @Singleton
+@Requires(property = "example.token-roles", value = StringUtils.TRUE)
 class TokenRolesResolver implements GraphQLRolesResolver {
 
     @Override
