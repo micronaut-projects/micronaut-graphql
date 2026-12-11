@@ -1,0 +1,76 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.test
+
+import spock.lang.Specification
+import spock.lang.Unroll
+
+import java.nio.charset.StandardCharsets
+
+class ServerSentEventParserSpec extends Specification {
+
+    @Unroll
+    void "events are read whatever the line endings and the chunks: #description"() {
+        given:
+        def parser = new ServerSentEventParser()
+
+        when:
+        def events = chunks.collectMany { parser.feed(it.getBytes(StandardCharsets.UTF_8)) }
+
+        then:
+        events.collect { [it.name(), it.data()] } == [["next", '{"a":1}'], ["complete", ""]]
+
+        where:
+        description                        | chunks
+        "line feeds"                       | ["event: next\ndata: {\"a\":1}\n\nevent: complete\ndata:\n\n"]
+        "carriage returns"                 | ["event: next\rdata: {\"a\":1}\r\revent: complete\rdata:\r\r"]
+        "carriage returns and line feeds"  | ["event: next\r\ndata: {\"a\":1}\r\n\r\nevent: complete\r\ndata:\r\n\r\n"]
+        "a line ending split"              | ["event: next\r", "\ndata: {\"a\":1}\r", "\n\r", "\nevent: complete\r\ndata:\r\n\r", "\n"]
+        "a blank line split"               | ["event: next\ndata: {\"a\":1}\n", "\nevent: complete\ndata:\n", "\n"]
+        "a byte at a time"                 | "event: next\r\ndata: {\"a\":1}\r\n\r\nevent: complete\r\ndata:\r\n\r\n".collect { it }
+        "comments and a byte order mark"   | ["\uFEFF: keep-alive\n\nevent: next\n: note\ndata: {\"a\":1}\n\n:\n\nevent: complete\ndata:\n\n"]
+    }
+
+    void "a character split between chunks is read whole"() {
+        given:
+        def parser = new ServerSentEventParser()
+        byte[] bytes = "event: next\ndata: café\n\n".getBytes(StandardCharsets.UTF_8)
+        int split = bytes.length - 3 // inside the two bytes of é
+
+        when:
+        def events = parser.feed(Arrays.copyOfRange(bytes, 0, split)) + parser.feed(Arrays.copyOfRange(bytes, split, bytes.length))
+
+        then:
+        events*.data() == ["café"]
+    }
+
+    void "the lines of data are joined with line feeds, and an event without data is not dispatched"() {
+        given:
+        def parser = new ServerSentEventParser()
+
+        expect:
+        parser.feed("event: next\ndata: a\ndata:\ndata: b\n\nevent: nothing\n\n".getBytes(StandardCharsets.UTF_8))
+                .collect { [it.name(), it.data()] } == [["next", "a\n\nb"]]
+    }
+
+    void "an event that the stream ends in the middle of is discarded"() {
+        given:
+        def parser = new ServerSentEventParser()
+
+        expect:
+        parser.feed("event: next\ndata: {\"a\":1}\n".getBytes(StandardCharsets.UTF_8)).isEmpty()
+    }
+}

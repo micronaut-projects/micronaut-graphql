@@ -35,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -129,11 +130,16 @@ final class DefaultGraphQLTester implements GraphQLTester {
 
         @Override
         public Response execute() {
+            GraphQLRequest request = request();
+            // dispatched on a thread of its own, since an in-process execution runs synchronous
+            // data fetchers on the thread that dispatches it: the timeout applies to them too
+            CompletableFuture<Map<String, Object>> response = CompletableFuture
+                .supplyAsync(() -> transport.execute(request), task -> Thread.ofVirtual().name("graphql-tester").start(task))
+                .thenCompose(stage -> stage);
             try {
-                Map<String, Object> response = transport.execute(request()).toCompletableFuture()
-                    .get(timeout.toMillis(), TimeUnit.MILLISECONDS);
-                return new DefaultResponse(response);
+                return new DefaultResponse(response.get(timeout.toMillis(), TimeUnit.MILLISECONDS));
             } catch (TimeoutException e) {
+                response.cancel(true);
                 throw fail("No response within " + timeout);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -166,10 +172,11 @@ final class DefaultGraphQLTester implements GraphQLTester {
         }
 
         private GraphQLRequest request() {
+            // copies, so that changing this request afterwards does not change one already built
             return GraphQLRequest.builder(document)
                 .operationName(operationName)
-                .variables(variables)
-                .extensions(extensions)
+                .variables(Collections.unmodifiableMap(new LinkedHashMap<>(variables)))
+                .extensions(Collections.unmodifiableMap(new LinkedHashMap<>(extensions)))
                 .build();
         }
     }
@@ -358,24 +365,51 @@ final class DefaultGraphQLTester implements GraphQLTester {
             return path.isEmpty() ? "the data" : "'" + path + "'";
         }
 
+        /**
+         * Splits a path, such as {@code books[0].title}, into its field names and indexes. The whole
+         * path must be read: a field name follows the start of the path or a dot, and an index or a
+         * field name ends at the end of the path, a dot or an index.
+         */
         private static List<String> segments(String path) {
             List<String> segments = new ArrayList<>();
-            for (String part : path.split("\\.")) {
-                int bracket = part.indexOf('[');
-                String name = bracket < 0 ? part : part.substring(0, bracket);
-                if (!name.isEmpty()) {
-                    segments.add(name);
-                }
-                while (bracket >= 0) {
-                    int end = part.indexOf(']', bracket);
+            int length = path.length();
+            int i = 0;
+            while (i < length) {
+                if (path.charAt(i) == '[') {
+                    int end = path.indexOf(']', i);
                     if (end < 0) {
-                        throw new IllegalArgumentException("Invalid path: " + path);
+                        throw invalidPath(path);
                     }
-                    segments.add(part.substring(bracket, end + 1));
-                    bracket = part.indexOf('[', end);
+                    segments.add(path.substring(i, end + 1));
+                    i = end + 1;
+                } else {
+                    int end = i;
+                    while (end < length && "[].".indexOf(path.charAt(end)) < 0) {
+                        end++;
+                    }
+                    if (end == i) {
+                        throw invalidPath(path);
+                    }
+                    segments.add(path.substring(i, end));
+                    i = end;
+                }
+                if (i < length) {
+                    char next = path.charAt(i);
+                    if (next == '.') {
+                        i++;
+                        if (i == length || path.charAt(i) == '[') {
+                            throw invalidPath(path);
+                        }
+                    } else if (next != '[') {
+                        throw invalidPath(path);
+                    }
                 }
             }
             return segments;
+        }
+
+        private static IllegalArgumentException invalidPath(String path) {
+            return new IllegalArgumentException("Invalid path: " + path);
         }
     }
 

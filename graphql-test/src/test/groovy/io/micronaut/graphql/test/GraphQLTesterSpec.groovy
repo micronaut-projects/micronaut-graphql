@@ -28,6 +28,8 @@ import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.type.Argument
+import io.micronaut.http.annotation.RequestFilter
+import io.micronaut.http.annotation.ServerFilter
 import io.micronaut.http.client.HttpClient
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
@@ -38,6 +40,7 @@ import spock.lang.Specification
 import spock.lang.Unroll
 
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicInteger
 
 class GraphQLTesterSpec extends Specification {
 
@@ -225,6 +228,72 @@ class GraphQLTesterSpec extends Specification {
         "over HTTP"  | overHttp
     }
 
+    @Unroll
+    void "a path must be read whole: #path"() {
+        when:
+        inProcess.document("{ books { title } }").execute().path(path)
+
+        then:
+        IllegalArgumentException e = thrown()
+        e.message == "Invalid path: " + path
+
+        where:
+        path << ["books[0]title", "books..title", "books.", ".books", "books.[0]", "books]", "books[0"]
+    }
+
+    void "a request is sent as it was when it was built"() {
+        given:
+        def request = inProcess.document('query($min: Int) { books(minPages: $min) { title } }').variable("min", 400)
+        def subscription = request.executeSubscription()
+
+        when:
+        request.variable("min", 0)
+
+        then:
+        subscription.take(1)[0].path("books").entityList(Map).hasSize(1)
+    }
+
+    void "a response that is not a GraphQL response fails the request"() {
+        given:
+        def wrongPath = GraphQLTester.create(new HttpGraphQLTransport(client, "/nope", jsonMapper), jsonMapper)
+
+        when:
+        wrongPath.document("{ books { title } }").executeAndVerify()
+
+        then:
+        IllegalStateException e = thrown()
+        e.message.contains("Not Found")
+
+        when:
+        wrongPath.document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        IllegalStateException streamed = thrown()
+        streamed.message == "The response is not a GraphQL response: 404 Not Found"
+    }
+
+    void "a subscription that is not executed is sent once"() {
+        given:
+        def requests = server.applicationContext.getBean(RequestCounter)
+        requests.count.set(0)
+
+        when:
+        def responses = overHttp.document("subscription { nope }").executeSubscription().take(5)
+
+        then:
+        responses.size() == 1
+        requests.count.get() == 1
+    }
+
+    void "a synchronous data fetcher that takes longer than the timeout fails the request"() {
+        when:
+        inProcess.withTimeout(Duration.ofMillis(50)).document("{ blocking }").execute()
+
+        then:
+        AssertionError e = thrown()
+        e.message == "No response within PT0.05S"
+    }
+
     void "a response that does not come in time fails"() {
         when:
         inProcess.withTimeout(Duration.ofMillis(50)).document("{ slow }").execute()
@@ -234,6 +303,17 @@ class GraphQLTesterSpec extends Specification {
         e.message == "No response within PT0.05S"
     }
 
+    @ServerFilter("/graphql")
+    @Requires(property = "spec.name", value = "GraphQLTesterSpec")
+    static class RequestCounter {
+        final AtomicInteger count = new AtomicInteger()
+
+        @RequestFilter
+        void count() {
+            count.incrementAndGet()
+        }
+    }
+
     @Factory
     @Requires(property = "spec.name", value = "GraphQLTesterSpec")
     static class SchemaFactory {
@@ -241,7 +321,7 @@ class GraphQLTesterSpec extends Specification {
         @Bean
         GraphQL graphQL() {
             def registry = new SchemaParser().parse('''
-                type Query { books(minPages: Int): [Book!]!, partial: String, slow: String }
+                type Query { books(minPages: Int): [Book!]!, partial: String, slow: String, blocking: String }
                 type Book { title: String!, pages: Int! }
                 type Subscription { ticks: Int }
                 ''')
@@ -256,6 +336,10 @@ class GraphQLTesterSpec extends Specification {
                                 DataFetcherResult.newResult()
                                         .error(GraphqlErrorBuilder.newError(env).message("partial failed").build())
                                         .build()
+                            } as DataFetcher)
+                            .dataFetcher("blocking", { env ->
+                                Thread.sleep(500)
+                                "done"
                             } as DataFetcher)
                             .dataFetcher("slow", { env ->
                                 java.util.concurrent.CompletableFuture.supplyAsync({ "late" },
