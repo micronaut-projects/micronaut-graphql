@@ -187,6 +187,13 @@ public class GraphQLController {
     @ExecuteOn(TaskExecutors.BLOCKING)
     @Post(consumes = MULTIPART_FORM_DATA, produces = APPLICATION_JSON, single = true)
     public Publisher<MutableHttpResponse<String>> postMultipart(@Body MultipartBody body, HttpRequest<?> httpRequest) {
+        checkMultipartAccepted(httpRequest);
+        return Flux.from(body)
+                .collectMap(CompletedPart::getName, Function.<CompletedPart>identity())
+                .flatMapMany(parts -> executeMultipartRequest(parts, httpRequest));
+    }
+
+    private void checkMultipartAccepted(HttpRequest<?> httpRequest) {
         GraphQLHttpConfiguration.MultipartConfiguration multipartConfiguration = httpConfiguration.getMultipart();
         if (!multipartConfiguration.isEnabled()) {
             throw new HttpStatusException(UNSUPPORTED_MEDIA_TYPE, "GraphQL multipart requests are not enabled");
@@ -198,43 +205,42 @@ public class GraphQLController {
             throw new HttpStatusException(BAD_REQUEST, "GraphQL multipart requests must include a non-empty "
                     + String.join(", ", multipartConfiguration.getPreflightHeaders()) + " header");
         }
-        return Flux.from(body)
-                .collectMap(CompletedPart::getName, Function.<CompletedPart>identity())
-                .flatMapMany(parts -> {
-                    String operationsJson = partToString(getRequiredPart(parts, "operations"));
-                    GraphQLRequestBody requestBody;
-                    try {
-                        requestBody = graphQLJsonSerializer.deserialize(operationsJson, GraphQLRequestBody.class);
-                    } catch (RuntimeException _) {
-                        throw new HttpStatusException(BAD_REQUEST, "Invalid JSON in GraphQL request body");
-                    }
-                    String requestQuery = requestBody.getQuery();
-                    if (requestQuery == null) {
-                        requestQuery = "";
-                        requestBody.setQuery(requestQuery);
-                    }
-                    Map<String, Object> requestVariables = requestBody.getVariables();
-                    if (requestVariables == null) {
-                        requestVariables = new LinkedHashMap<>();
-                        requestBody.setVariables(requestVariables);
-                    }
-                    Map<String, Object> multipartMapping = convertVariablesJson(partToString(getRequiredPart(parts, "map")));
-                    for (Map.Entry<String, Object> entry : multipartMapping.entrySet()) {
-                        CompletedPart rawPart = getRequiredPart(parts, entry.getKey());
-                        if (!(rawPart instanceof CompletedFileUpload uploadedPart)) {
-                            throw new HttpStatusException(UNPROCESSABLE_ENTITY, "Multipart field is not a file upload: " + entry.getKey());
-                        }
-                        for (String variablePath : asVariablePaths(entry.getValue())) {
-                            injectMultipartVariable(requestVariables, variablePath, uploadedPart);
-                        }
-                    }
-                    return Flux.from(executeRequest(
-                            requestQuery,
-                            requestBody.getOperationName(),
-                            requestVariables,
-                            httpRequest
-                    ));
-                });
+    }
+
+    private Publisher<MutableHttpResponse<String>> executeMultipartRequest(Map<String, CompletedPart> parts, HttpRequest<?> httpRequest) {
+        String operationsJson = partToString(getRequiredPart(parts, "operations"));
+        GraphQLRequestBody requestBody;
+        try {
+            requestBody = graphQLJsonSerializer.deserialize(operationsJson, GraphQLRequestBody.class);
+        } catch (RuntimeException _) {
+            throw new HttpStatusException(BAD_REQUEST, "Invalid JSON in GraphQL request body");
+        }
+        String requestQuery = requestBody.getQuery();
+        if (requestQuery == null) {
+            requestQuery = "";
+            requestBody.setQuery(requestQuery);
+        }
+        Map<String, Object> requestVariables = requestBody.getVariables();
+        if (requestVariables == null) {
+            requestVariables = new LinkedHashMap<>();
+            requestBody.setVariables(requestVariables);
+        }
+        Map<String, Object> multipartMapping = convertVariablesJson(partToString(getRequiredPart(parts, "map")));
+        for (Map.Entry<String, Object> entry : multipartMapping.entrySet()) {
+            CompletedPart rawPart = getRequiredPart(parts, entry.getKey());
+            if (!(rawPart instanceof CompletedFileUpload uploadedPart)) {
+                throw new HttpStatusException(UNPROCESSABLE_ENTITY, "Multipart field is not a file upload: " + entry.getKey());
+            }
+            for (String variablePath : asVariablePaths(entry.getValue())) {
+                injectMultipartVariable(requestVariables, variablePath, uploadedPart);
+            }
+        }
+        return executeRequest(
+                requestQuery,
+                requestBody.getOperationName(),
+                requestVariables,
+                httpRequest
+        );
     }
 
     /**
@@ -274,21 +280,7 @@ public class GraphQLController {
 
         if (contentType.filter(APPLICATION_JSON_TYPE::equals).isPresent()) {
             if (body.trim().startsWith("[")) {
-                GraphQLHttpConfiguration.BatchingConfiguration batching = httpConfiguration.getBatching();
-                if (!batching.isEnabled()) {
-                    throw new HttpStatusException(BAD_REQUEST, "Batched GraphQL requests are not enabled");
-                }
-                GraphQLRequestBody[] requests;
-                try {
-                    requests = graphQLJsonSerializer.deserialize(body, GraphQLRequestBody[].class);
-                } catch (RuntimeException e) {
-                    throw new HttpStatusException(BAD_REQUEST, "Invalid JSON in GraphQL request body");
-                }
-                if (requests.length > batching.getMaxSize()) {
-                    throw new HttpStatusException(BAD_REQUEST, "Batched GraphQL request has " + requests.length
-                            + " operations, more than the maximum of " + batching.getMaxSize());
-                }
-                return executeBatchRequests(requests, httpRequest);
+                return executeBatchRequests(deserializeBatch(body), httpRequest);
             }
 
             GraphQLRequestBody request;
@@ -392,6 +384,24 @@ public class GraphQLController {
         } catch (RuntimeException e) {
             throw new HttpStatusException(BAD_REQUEST, "Invalid JSON in GraphQL variables");
         }
+    }
+
+    private GraphQLRequestBody[] deserializeBatch(String body) {
+        GraphQLHttpConfiguration.BatchingConfiguration batching = httpConfiguration.getBatching();
+        if (!batching.isEnabled()) {
+            throw new HttpStatusException(BAD_REQUEST, "Batched GraphQL requests are not enabled");
+        }
+        GraphQLRequestBody[] requests;
+        try {
+            requests = graphQLJsonSerializer.deserialize(body, GraphQLRequestBody[].class);
+        } catch (RuntimeException e) {
+            throw new HttpStatusException(BAD_REQUEST, "Invalid JSON in GraphQL request body");
+        }
+        if (requests.length > batching.getMaxSize()) {
+            throw new HttpStatusException(BAD_REQUEST, "Batched GraphQL request has " + requests.length
+                    + " operations, more than the maximum of " + batching.getMaxSize());
+        }
+        return requests;
     }
 
     private Publisher<MutableHttpResponse<String>> executeBatchRequests(GraphQLRequestBody[] requests, HttpRequest httpRequest) {
