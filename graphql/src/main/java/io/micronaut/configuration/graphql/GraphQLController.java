@@ -53,7 +53,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -161,9 +160,19 @@ public class GraphQLController {
         // be safe, and browsers send it cross-origin, with cookies, without a CORS preflight.
 
         Map<String, Object> variablesMap = convertVariablesJson(variables);
-        OperationDefinition.Operation operation = findOperation(query, operationName);
-        if (operation != null && operation != OperationDefinition.Operation.QUERY) {
-            return Publishers.just(methodNotAllowed(operation));
+        Document document;
+        try {
+            document = Parser.parse(ParserEnvironment.newParserEnvironment()
+                    .document(query)
+                    .parserOptions(ParserOptions.getDefaultOperationParserOptions())
+                    .build());
+        } catch (InvalidSyntaxException e) {
+            // The operation cannot be known, so the document is not executed. The syntax error is
+            // reported as GraphQL Java reports it.
+            return syntaxError(e);
+        }
+        if (!isQueryOnly(document, operationName)) {
+            return Publishers.just(methodNotAllowed());
         }
         return executeRequest(query, operationName, variablesMap, httpRequest);
     }
@@ -320,38 +329,43 @@ public class GraphQLController {
     }
 
     /**
-     * Finds the type of the operation a request selects, without executing it.
+     * Whether a GET request can only execute a query operation. This fails closed: unless the
+     * document holds only queries, the operation the request selects must be found without doubt,
+     * so a document that GraphQL Java could resolve to a mutation or subscription is never
+     * executed.
      *
-     * @param query         the GraphQL document
+     * @param document      the parsed GraphQL document
      * @param operationName the requested operation name
-     * @return the operation type, or {@code null} when the document does not parse or the
-     * operation cannot be determined, in which case execution reports the error
+     * @return whether the request executes a query, or fails without executing anything
      */
-    private static OperationDefinition.@Nullable Operation findOperation(String query, @Nullable String operationName) {
-        Document document;
-        try {
-            document = Parser.parse(ParserEnvironment.newParserEnvironment()
-                    .document(query)
-                    .parserOptions(ParserOptions.getDefaultOperationParserOptions())
-                    .build());
-        } catch (InvalidSyntaxException e) {
-            return null;
-        }
+    private static boolean isQueryOnly(Document document, @Nullable String operationName) {
         List<OperationDefinition> operations = document.getDefinitionsOfType(OperationDefinition.class);
-        if (operationName == null || operationName.isEmpty()) {
-            return operations.size() == 1 ? operations.getFirst().getOperation() : null;
+        if (operations.stream().allMatch(operation -> operation.getOperation() == OperationDefinition.Operation.QUERY)) {
+            // whatever is selected is a query, or execution fails
+            return true;
         }
-        for (OperationDefinition operation : operations) {
-            if (operationName.equals(operation.getName())) {
-                return operation.getOperation();
-            }
+        List<OperationDefinition> selected;
+        if (operationName == null) {
+            selected = operations;
+        } else {
+            selected = operations.stream()
+                    .filter(operation -> operationName.equals(operation.getName()))
+                    .toList();
         }
-        return null;
+        return selected.size() == 1 && selected.getFirst().getOperation() == OperationDefinition.Operation.QUERY;
     }
 
-    private MutableHttpResponse<String> methodNotAllowed(OperationDefinition.Operation operation) {
-        String message = "Only query operations can be executed over GET, use POST to execute a "
-                + operation.name().toLowerCase(Locale.ROOT);
+    private Publisher<MutableHttpResponse<String>> syntaxError(InvalidSyntaxException e) {
+        ExecutionResult executionResult = ExecutionResult.newExecutionResult()
+                .addError(e.toInvalidSyntaxError())
+                .build();
+        MutableHttpResponse<String> httpResponse = HttpResponse.status(HttpStatus.OK);
+        return Publishers.map(graphQLExecutionResultHandler.handleExecutionResult(Publishers.just(executionResult)),
+                graphQLResponseBody -> httpResponse.body(graphQLJsonSerializer.serialize(graphQLResponseBody)));
+    }
+
+    private MutableHttpResponse<String> methodNotAllowed() {
+        String message = "Only query operations can be executed over GET, use POST to execute a mutation or subscription";
         return HttpResponse.<String>status(METHOD_NOT_ALLOWED)
                 .header(HttpHeaders.ALLOW, HttpMethod.POST.name())
                 .contentType(MediaType.APPLICATION_JSON_TYPE)

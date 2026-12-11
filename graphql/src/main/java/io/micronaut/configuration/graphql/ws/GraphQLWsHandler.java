@@ -38,6 +38,7 @@ import reactor.core.Disposable;
 import reactor.core.Disposables;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.util.context.ContextView;
 
 import java.util.List;
 import java.util.Map;
@@ -151,7 +152,9 @@ public class GraphQLWsHandler {
             if (!state.initialised.get()) {
                 return unauthorized(session);
             }
-            return subscribe(m, session, state);
+            // the operation outlives the returned publisher, so it is started with the context
+            // of the framework's subscriber, such as the originating request
+            return Mono.deferContextual(context -> subscribe(m, session, state, context));
         } else if (message instanceof CompleteMessage m) {
             if (LOG.isTraceEnabled()) {
                 LOG.trace("Received complete message for session id {}", session.getId());
@@ -166,7 +169,7 @@ public class GraphQLWsHandler {
     }
 
     @SuppressWarnings({"rawtypes"})
-    private Publisher<Message> subscribe(SubscribeMessage subscribeMessage, WebSocketSession session, SessionState state) {
+    private Mono<Message> subscribe(SubscribeMessage subscribeMessage, WebSocketSession session, SessionState state, ContextView context) {
         String id = subscribeMessage.getId();
         HttpRequest request = session.get(HTTP_REQUEST_KEY, HttpRequest.class).orElse(null);
         if (request == null) {
@@ -180,7 +183,8 @@ public class GraphQLWsHandler {
         GraphQLInvocationData invocationData = new GraphQLInvocationData(payload.getQuery(), payload.getOperationName(), payload.getVariables());
 
         AtomicBoolean failed = new AtomicBoolean();
-        Flux<Message> messages = Flux.from(graphQLInvocation.invoke(invocationData, request, null))
+        // deferred, so that an exception thrown by invoke itself ends the operation with an error
+        Flux<Message> messages = Flux.defer(() -> graphQLInvocation.invoke(invocationData, request, null))
             .concatMap(GraphQLWsHandler::results)
             .map(executionResult -> toMessage(id, executionResult))
             .onErrorResume(e -> {
@@ -199,6 +203,7 @@ public class GraphQLWsHandler {
         operation.update(messages
             .concatMap(session::send)
             .doFinally(signal -> state.operations.remove(id, operation))
+            .contextWrite(context)
             .subscribe(
                 m -> { },
                 e -> {
@@ -234,7 +239,7 @@ public class GraphQLWsHandler {
         return ErrorMessage.of(id, executionResult.getErrors());
     }
 
-    private Publisher<Message> unauthorized(WebSocketSession session) {
+    private Mono<Message> unauthorized(WebSocketSession session) {
         session.close(new CloseReason(4401, "Unauthorized."));
         return Mono.empty();
     }
@@ -244,7 +249,7 @@ public class GraphQLWsHandler {
         return Mono.empty();
     }
 
-    private Publisher<Message> subscriberAlreadyExists(String id, WebSocketSession session) {
+    private Mono<Message> subscriberAlreadyExists(String id, WebSocketSession session) {
         session.close(new CloseReason(4409, "Subscriber for " + id + " already exists."));
         return Mono.empty();
     }

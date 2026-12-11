@@ -906,13 +906,74 @@ class GraphQLControllerSpec extends Specification {
         executionInput.operationName == "read"
     }
 
-    void "test get passes a document that does not parse to execution"() {
+    void "test get reports a document that does not parse without executing it"() {
         when:
         GraphQLResponseBody response = graphQLClient.get("{ foo", null, null)
 
-        then: "GraphQL Java reports the syntax error"
+        then:
+        (response.getSpecification()["errors"] as List)[0]["message"].toString().contains("Invalid syntax")
+        executionInputs.isEmpty()
+    }
+
+    void "test get rejects a document with a mutation when the operation is #description"() {
+        when:
+        httpClient.toBlocking().exchange(HttpRequest.GET(graphQLUri(document, operationName, null)), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.METHOD_NOT_ALLOWED
+        executionInputs.isEmpty()
+
+        where:
+        description                  | document                                  | operationName
+        "not named"                  | "query read { foo } mutation write { foo }" | null
+        "not in the document"        | "query read { foo } mutation write { foo }" | "other"
+        "named twice"                | "query same { foo } mutation same { foo }"  | "same"
+        "anonymous with a mutation"  | "{ foo } mutation write { foo }"           | null
+    }
+
+    void "test get executes a document of queries without an operation name"() {
+        when:
+        GraphQLResponseBody response = graphQLClient.get("query a { foo } query b { foo }", null, null)
+
+        then: "whatever GraphQL Java selects is a query"
         response.getSpecification()["data"] == "bar"
-        executionInput.query == "{ foo"
+        executionInputs.size() == 1
+    }
+
+    void "test preflight headers that need no preflight are rejected: #header"() {
+        when:
+        ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLControllerSpec.simpleName, "graphql.http.multipart.preflight-headers": header])
+        context.getBean(GraphQLHttpConfiguration)
+
+        then:
+        Exception e = thrown()
+        rootCause(e).message.contains("preflight")
+
+        cleanup:
+        context?.close()
+
+        where:
+        header << ["Content-Type", "origin", "Authorization", "Sec-Fetch-Site", "User-Agent", " "]
+    }
+
+    void "test custom preflight headers are accepted"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLControllerSpec.simpleName, "graphql.http.multipart.preflight-headers": "X-Requested-With"])
+
+        expect:
+        context.getBean(GraphQLHttpConfiguration).multipart.preflightHeaders == ["X-Requested-With"]
+
+        cleanup:
+        context.close()
+    }
+
+    private static Throwable rootCause(Throwable e) {
+        Throwable cause = e
+        while (cause.cause != null && cause.cause != cause) {
+            cause = cause.cause
+        }
+        return cause
     }
 
     void "test post with query parameter and no content type is rejected"() {

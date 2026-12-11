@@ -12,7 +12,9 @@ import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.websocket.WebSocketClient
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
+import io.micronaut.http.context.ServerRequestContext
 import reactor.core.publisher.Flux
+import reactor.core.publisher.Mono
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
@@ -162,6 +164,44 @@ class GraphQLWsHandlerSpec extends Specification {
         then:
         nextResult != null && nextResult instanceof NextMessage && nextResult.getPayload().get("data") == [change: [current: "/graphql-ws", old: ["Value_A"]]]
         completeResult != null && completeResult instanceof CompleteMessage && "change_id" == completeResult.getId()
+    }
+
+    void "client subscribes to an operation whose invocation throws and can reuse the id" () {
+        given:
+        initialise(graphQLWsClient)
+
+        when:
+        graphQLWsClient.send(new SubscribeMessage("throw_id", new SubscribeMessage.SubscribePayload("{ foo } # throw")))
+        Message errorResult = graphQLWsClient.nextResponse()
+
+        then: "the operation ends with an error message"
+        errorResult instanceof ErrorMessage
+        errorResult.id == "throw_id"
+        !graphQLWsClient.closed
+
+        when: "the id is used again"
+        graphQLWsClient.send(new SubscribeMessage("throw_id", new SubscribeMessage.SubscribePayload("{ foo }")))
+        Message nextResult = graphQLWsClient.nextResponse()
+        Message completeResult = graphQLWsClient.nextResponse()
+
+        then: "the id was released"
+        nextResult instanceof NextMessage
+        nextResult.getPayload().get("data") == [foo: "bar"]
+        completeResult instanceof CompleteMessage
+        !graphQLWsClient.closed
+    }
+
+    void "client subscribes to an operation whose invocation reads the reactor context" () {
+        given:
+        initialise(graphQLWsClient)
+
+        when:
+        graphQLWsClient.send(new SubscribeMessage("change_id", new SubscribeMessage.SubscribePayload("mutation{ change( newValue: \"\$[contextPath]\" ){ current }}")))
+        Message nextResult = graphQLWsClient.nextResponse()
+
+        then: "the originating request is in the context the operation runs with"
+        nextResult instanceof NextMessage
+        nextResult.getPayload().get("data") == [change: [current: "/graphql-ws"]]
     }
 
     void "client subscribes to an operation with invalid query and receives error result" () {
@@ -390,10 +430,22 @@ class GraphQLWsHandlerSpec extends Specification {
 @Requires(property = "spec.name", value = "GraphQLWsHandlerSpec")
 class SetValueFromRequestInputCustomizer implements GraphQLExecutionInputCustomizer {
     private final static String PATH_PLACEHOLDER = "\$[path]"
+    private final static String CONTEXT_PATH_PLACEHOLDER = "\$[contextPath]"
 
     @Override
     Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
                                         MutableHttpResponse<String> httpResponse) {
+        if (executionInput.getQuery().contains("# throw")) {
+            throw new IllegalStateException("Customizer failed")
+        }
+        if (executionInput.getQuery().contains(CONTEXT_PATH_PLACEHOLDER)) {
+            return Mono.deferContextual { context ->
+                String path = context.<HttpRequest<?>>getOrEmpty(ServerRequestContext.KEY).map { it.path }.orElse("none")
+                Mono.just(executionInput.transform({
+                    builder -> builder.query(executionInput.getQuery().replace(CONTEXT_PATH_PLACEHOLDER, path))
+                }))
+            }
+        }
         if (executionInput.getQuery().contains(PATH_PLACEHOLDER)) {
             return Publishers.just(executionInput.transform({
                 builder -> builder.query(executionInput.getQuery().replace(PATH_PLACEHOLDER, httpRequest.getPath()))

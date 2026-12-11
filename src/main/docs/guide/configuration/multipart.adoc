@@ -25,11 +25,12 @@ type Mutation {
 }
 ----
 
-After registering an `Upload` scalar, a multipart upload can be sent like this:
+After registering an `Upload` scalar, a multipart upload can be sent like this. The `GraphQL-Require-Preflight` header is required, see <<multipart-preflight, Preflight header>>:
 
 [source,bash]
 ----
 curl "$MICRONAUT_URL/graphql" \
+  -H 'GraphQL-Require-Preflight: true' \
   -F 'operations={"query":"mutation ($input: UploadInput!) { upload(input: $input) }","variables":{"input":{"files":[null]}}}' \
   -F 'map={"0":["variables.input.files.0"]}' \
   -F '0=@upload.txt;type=text/plain'
@@ -46,16 +47,7 @@ The GraphQL data fetcher can then read the injected upload from the variables as
 * `Apollo-Require-Preflight`
 * `X-Apollo-Operation-Name`
 
-A browser sends a custom header to another origin only after a preflight that your CORS configuration allows. Apollo Client and `apollo-upload-client` can be configured to send `Apollo-Require-Preflight: true`. The `curl` example above then becomes:
-
-[source,bash]
-----
-curl "$MICRONAUT_URL/graphql" \
-  -H 'GraphQL-Require-Preflight: true' \
-  -F 'operations={"query":"mutation ($input: UploadInput!) { upload(input: $input) }","variables":{"input":{"files":[null]}}}' \
-  -F 'map={"0":["variables.input.files.0"]}' \
-  -F '0=@upload.txt;type=text/plain'
-----
+A browser sends a custom header to another origin only after a preflight that your CORS configuration allows. Apollo Client and `apollo-upload-client` can be configured to send `Apollo-Require-Preflight: true`.
 
 .src/main/resources/application.yml
 [configuration]
@@ -72,4 +64,4 @@ graphql:
 ----
 <1> Enables/disables multipart requests. When disabled they are rejected with `415 Unsupported Media Type`. Default `true`.
 <2> Whether a multipart request must carry one of the preflight headers. Only disable this if the endpoint is not reachable with ambient credentials such as cookies. Default `true`.
-<3> The headers, any one of which satisfies the requirement.
+<3> The headers, any one of which satisfies the requirement. A header that a browser can send to another origin without a preflight, such as `Content-Type`, `Origin`, `Authorization` or a `Sec-` header, is rejected at startup.
