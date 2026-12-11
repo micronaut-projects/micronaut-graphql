@@ -6,6 +6,11 @@ dependencies {
     annotationProcessor(mnSerde.micronaut.serde.processor)
     compileOnly(mnSerde.micronaut.serde.api)
     compileOnly(mn.jackson.annotations)
+    compileOnly(mnValidation.micronaut.validation)
+    compileOnly(mn.kotlin.stdlib)
+    compileOnly(mn.kotlinx.coroutines.core)
+    compileOnly(mn.kotlinx.coroutines.reactive)
+    api(projects.micronautGraphqlAnnotations)
     api(libs.managed.graphql.java)
 
     api(mn.micronaut.http.server)

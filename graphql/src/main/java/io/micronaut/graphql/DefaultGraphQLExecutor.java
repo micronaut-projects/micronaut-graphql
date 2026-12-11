@@ -70,6 +70,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private final List<GraphQLExceptionResolver> exceptionResolvers;
     private final GraphQLExecutionInputCustomizer executionInputCustomizer;
     private final @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry;
+    private final List<DataLoaderRegistrar> dataLoaderRegistrars;
     private final GraphQLExecutionConfiguration configuration;
     private final @Nullable ParserOptions parserOptions;
     private volatile @Nullable GraphQL graphQL;
@@ -83,6 +84,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * @param exceptionResolvers       the exception resolvers
      * @param executionInputCustomizer the legacy execution input customizer
      * @param dataLoaderRegistry       the data loader registry, if any
+     * @param dataLoaderRegistrars     the registrars that add data loaders to each request's registry
      * @param configuration            the execution configuration
      */
     public DefaultGraphQLExecutor(BeanContext beanContext,
@@ -90,12 +92,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                                   List<GraphQLExceptionResolver> exceptionResolvers,
                                   GraphQLExecutionInputCustomizer executionInputCustomizer,
                                   @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry,
+                                  List<DataLoaderRegistrar> dataLoaderRegistrars,
                                   GraphQLExecutionConfiguration configuration) {
         this.beanContext = beanContext;
         this.interceptors = sorted(interceptors);
         this.exceptionResolvers = sorted(exceptionResolvers);
         this.executionInputCustomizer = executionInputCustomizer;
         this.dataLoaderRegistry = dataLoaderRegistry;
+        this.dataLoaderRegistrars = List.copyOf(dataLoaderRegistrars);
         this.configuration = configuration;
         Integer maxTokens = configuration.getLimits().getMaxTokens();
         this.parserOptions = maxTokens == null ? null : ParserOptions.getDefaultOperationParserOptions().transform(b -> b.maxTokens(maxTokens));
@@ -233,8 +237,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         if (request.getLocale() != null) {
             builder.locale(request.getLocale());
         }
-        if (dataLoaderRegistry != null) {
-            builder.dataLoaderRegistry(dataLoaderRegistry.get());
+        DataLoaderRegistry registry = dataLoaderRegistry(request);
+        if (registry != null) {
+            builder.dataLoaderRegistry(registry);
         }
         Map<Object, Object> context = new HashMap<>(4);
         context.put(GraphQLRequest.class, request);
@@ -248,6 +253,23 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         ExecutionInput executionInput = builder.build();
         enforceLimits(executionInput, request);
         return executionInput;
+    }
+
+    /**
+     * The request's data loader registry: the application's registry bean, with the loaders of
+     * the registrars added to a registry of their own, so that a registry bean that is not
+     * request scoped is never changed.
+     */
+    private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request) {
+        DataLoaderRegistry registry = dataLoaderRegistry == null ? null : dataLoaderRegistry.get();
+        if (dataLoaderRegistrars.isEmpty()) {
+            return registry;
+        }
+        DataLoaderRegistry registered = new DataLoaderRegistry();
+        for (DataLoaderRegistrar registrar : dataLoaderRegistrars) {
+            registrar.registerDataLoaders(registered, request);
+        }
+        return registry == null ? registered : registered.combine(registry);
     }
 
     /**

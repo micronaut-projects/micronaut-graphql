@@ -1,0 +1,260 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor;
+
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.graphql.annotation.Argument;
+import io.micronaut.graphql.annotation.Batched;
+import io.micronaut.graphql.annotation.ContextValue;
+import io.micronaut.graphql.annotation.Field;
+import io.micronaut.graphql.annotation.GraphQLApi;
+import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.graphql.annotation.Mutation;
+import io.micronaut.graphql.annotation.Query;
+import io.micronaut.graphql.annotation.Source;
+import io.micronaut.graphql.annotation.Subscription;
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.visitor.TypeElementVisitor;
+import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.inject.writer.GeneratedFile;
+import org.jspecify.annotations.Nullable;
+
+import java.io.IOException;
+import java.io.Writer;
+import java.lang.annotation.Annotation;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Binds the resolver methods of {@link GraphQLApi} classes to the schema when the application
+ * compiles.
+ *
+ * <p>Each resolver method is checked on its own. When the module has SDL files, the methods are
+ * then checked against the schema, and every mismatch fails the build, reported on the Java
+ * element that causes it. The visitor also writes two indexes that the runtime and the builds of
+ * dependent modules read: the SDL files of the module, and the fields its methods resolve.</p>
+ *
+ * @since 6.0.0
+ */
+@Internal
+public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, Object> {
+
+    /**
+     * The option, or system property, that sets the directory of the SDL files, absolute or
+     * relative to the project directory. Default {@code src/main/resources/graphql}.
+     */
+    public static final String SCHEMA_DIR_OPTION = "micronaut.graphql.schema.dir";
+
+    /**
+     * The index of the SDL files of a module, relative to {@code META-INF}.
+     */
+    static final String SCHEMA_INDEX = "micronaut/graphql/schema-files";
+
+    /**
+     * The index of the fields that the resolver methods of a module resolve, relative to
+     * {@code META-INF}.
+     */
+    static final String BINDINGS_INDEX = "micronaut/graphql/bindings";
+
+    private static final Map<Class<? extends Annotation>, ResolverBinding.Kind> KINDS = Map.of(
+            Query.class, ResolverBinding.Kind.QUERY,
+            Mutation.class, ResolverBinding.Kind.MUTATION,
+            Subscription.class, ResolverBinding.Kind.SUBSCRIPTION,
+            Field.class, ResolverBinding.Kind.FIELD);
+
+    private final List<ResolverBinding> bindings = new ArrayList<>();
+    private final Set<ClassElement> apis = new LinkedHashSet<>();
+    private boolean finished;
+
+    @Override
+    public VisitorKind getVisitorKind() {
+        return VisitorKind.AGGREGATING;
+    }
+
+    @Override
+    public Set<String> getSupportedOptions() {
+        return Set.of(SCHEMA_DIR_OPTION);
+    }
+
+    @Override
+    public void visitClass(ClassElement element, VisitorContext context) {
+        apis.add(element);
+    }
+
+    @Override
+    public void visitMethod(MethodElement method, VisitorContext context) {
+        if (!method.getOwningType().hasStereotype(GraphQLApi.class)) {
+            return;
+        }
+        ResolverBinding binding = binding(method, context);
+        if (binding != null) {
+            bindings.add(binding);
+        }
+    }
+
+    @Override
+    public void finish(VisitorContext context) {
+        if (apis.isEmpty() || finished) {
+            return;
+        }
+        finished = true;
+        Element[] originating = apis.toArray(Element[]::new);
+        SchemaFiles schema = SchemaFiles.load(context);
+        writeIndex(context, BINDINGS_INDEX, bindingCoordinates(), originating);
+        writeIndex(context, SCHEMA_INDEX, schema.ownFiles().keySet(), originating);
+        if (!schema.isEmpty()) {
+            new SchemaValidator(context, schema, bindings, apis.iterator().next()).validate();
+        }
+    }
+
+    private Set<String> bindingCoordinates() {
+        Set<String> coordinates = new LinkedHashSet<>();
+        for (ResolverBinding binding : bindings) {
+            coordinates.add(binding.kind() == ResolverBinding.Kind.FIELD
+                    ? binding.typeName() + "." + binding.fieldName()
+                    : "@" + binding.typeName() + "." + binding.fieldName());
+        }
+        return coordinates;
+    }
+
+    private static void writeIndex(VisitorContext context, String path, Set<String> lines, Element... originating) {
+        if (lines.isEmpty()) {
+            return;
+        }
+        GeneratedFile file = context.visitMetaInfFile(path, originating).orElse(null);
+        if (file == null) {
+            return;
+        }
+        try (Writer writer = file.openWriter()) {
+            for (String line : lines) {
+                writer.write(line);
+                writer.write('\n');
+            }
+        } catch (IOException e) {
+            context.fail("Unable to write META-INF/" + path + ": " + e.getMessage(), originating.length > 0 ? originating[0] : null);
+        }
+    }
+
+    private static @Nullable ResolverBinding binding(MethodElement method, VisitorContext context) {
+        Class<? extends Annotation> annotation = null;
+        for (Class<? extends Annotation> candidate : KINDS.keySet()) {
+            if (method.hasStereotype(candidate)) {
+                if (annotation != null) {
+                    context.fail("A method can have only one of @Query, @Mutation, @Subscription and @Field", method);
+                    return null;
+                }
+                annotation = candidate;
+            }
+        }
+        if (annotation == null) {
+            if (method.hasAnnotation(Batched.class)) {
+                context.fail("@Batched applies only to @Field methods", method);
+            }
+            for (ParameterElement parameter : method.getParameters()) {
+                if (parameter.hasAnnotation(Source.class)) {
+                    context.fail("@Source applies only to parameters of @Field methods", parameter);
+                }
+            }
+            return null;
+        }
+        if (method.isPrivate() || method.isStatic()) {
+            context.fail("A resolver method must be a non-private instance method", method);
+            return null;
+        }
+        ResolverBinding.Kind kind = KINDS.get(annotation);
+        String fieldName = method.stringValue(annotation).filter(s -> !s.isEmpty()).orElse(method.getName());
+        boolean batched = method.hasAnnotation(Batched.class);
+        if (batched && kind != ResolverBinding.Kind.FIELD) {
+            context.fail("@Batched applies only to @Field methods", method);
+            return null;
+        }
+        ParameterElement source = null;
+        List<ResolverBinding.ArgumentBinding> arguments = new ArrayList<>();
+        for (ParameterElement parameter : method.getParameters()) {
+            if (parameter.hasAnnotation(Source.class)) {
+                if (kind != ResolverBinding.Kind.FIELD) {
+                    context.fail("@Source applies only to parameters of @Field methods", parameter);
+                    return null;
+                }
+                if (source != null) {
+                    context.fail("A @Field method can have only one @Source parameter", parameter);
+                    return null;
+                }
+                source = parameter;
+            } else if (batched) {
+                if (!JavaTypes.isBatchEnvironment(parameter.getGenericType())) {
+                    context.fail("A @Batched method takes no field arguments. Its parameters are the @Source list and,"
+                            + " optionally, a GraphQLRequest, Locale, HttpRequest or BatchLoaderEnvironment", parameter);
+                    return null;
+                }
+            } else if (!parameter.hasAnnotation(ContextValue.class) && !JavaTypes.isEnvironment(parameter.getGenericType())) {
+                String name = parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
+                        .orElseGet(() -> parameter.stringValue(GraphQLName.class).orElse(parameter.getName()));
+                arguments.add(new ResolverBinding.ArgumentBinding(parameter, name));
+            }
+        }
+        ClassElement owner = method.getOwningType();
+        if (kind != ResolverBinding.Kind.FIELD) {
+            if (kind == ResolverBinding.Kind.SUBSCRIPTION && !JavaTypes.isMulti(method.getGenericReturnType())) {
+                context.fail("A @Subscription method must return a Publisher, a Flow.Publisher or a Kotlin Flow", method);
+                return null;
+            }
+            return new ResolverBinding(kind, owner, method, kind.operation(), fieldName, null, null, false, arguments);
+        }
+        if (source == null) {
+            context.fail("A @Field method needs a @Source parameter, which receives the object whose field it resolves", method);
+            return null;
+        }
+        ClassElement sourceType = source.getGenericType();
+        if (batched) {
+            if (!JavaTypes.isCollection(sourceType) || sourceType.isArray()) {
+                context.fail("The @Source parameter of a @Batched method must be a List or a Set of the objects", source);
+                return null;
+            }
+            sourceType = JavaTypes.elementType(sourceType);
+            ClassElement result = unwrapSingle(method.getGenericReturnType());
+            if (!JavaTypes.isMap(result) && !JavaTypes.isCollection(result) && !JavaTypes.isMulti(result)) {
+                context.fail("A @Batched method must return a Map from each object to its value, or a List of values in the"
+                        + " order of the objects, directly or in a CompletionStage or Publisher", method);
+                return null;
+            }
+        }
+        String explicitType = method.stringValue(Field.class, "type").filter(s -> !s.isEmpty()).orElse(null);
+        String typeName = explicitType != null ? explicitType : JavaTypes.graphQLName(sourceType);
+        if (explicitType == null) {
+            method.annotate(Field.class, builder -> builder.member("type", typeName));
+        }
+        return new ResolverBinding(kind, owner, method, typeName, fieldName, source, sourceType, batched, arguments);
+    }
+
+    /**
+     * @param type a return type
+     * @return the type past any single-value async wrapper
+     */
+    static ClassElement unwrapSingle(ClassElement type) {
+        ClassElement unwrapped = type;
+        while (JavaTypes.isSingle(unwrapped) && unwrapped.getFirstTypeArgument().isPresent()) {
+            unwrapped = unwrapped.getFirstTypeArgument().get();
+        }
+        return unwrapped;
+    }
+}

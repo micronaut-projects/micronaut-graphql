@@ -18,11 +18,14 @@ micronautBuild {
     importMicronautCatalog("micronaut-security")
     importMicronautCatalog("micronaut-serde")
     importMicronautCatalog("micronaut-reactor")
+    importMicronautCatalog("micronaut-validation")
 }
 
 rootProject.name = 'graphql-parent'
 
 include "graphql"
+include "graphql-annotations"
+include "graphql-processor"
 include "graphql-bom"
 
 include 'docs-examples:hello-world-java'
@@ -45,3 +48,5 @@ include 'docs-examples:hello-world-python'
 include 'test-suite-graal'
 include 'test-suite-serde'
 include 'test-suite-jackson'
+include 'test-suite-binding'
+include 'test-suite-binding-kotlin'

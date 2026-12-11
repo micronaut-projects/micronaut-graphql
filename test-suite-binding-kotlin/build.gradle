@@ -1,0 +1,26 @@
+plugins {
+    id("io.micronaut.build.internal.kotlin-kapt")
+    id("io.micronaut.build.internal.graphql-base")
+    id("io.micronaut.minimal.application")
+}
+
+micronaut {
+    version.set(libs.versions.micronaut.platform.get())
+    coreVersion.set(libs.versions.micronaut.asProvider().get())
+    runtime("netty")
+    testRuntime("junit5")
+}
+
+dependencies {
+    kapt(projects.micronautGraphqlProcessor)
+    implementation(projects.micronautGraphql)
+    implementation(mn.kotlinx.coroutines.core)
+    implementation(mn.kotlinx.coroutines.reactive)
+    implementation(mnSerde.micronaut.serde.jackson)
+    runtimeOnly(mnLogging.logback.classic)
+    testImplementation(mn.micronaut.http.client)
+}
+
+application {
+    mainClass = "example.kotlin.ApplicationKt"
+}

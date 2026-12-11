@@ -1,0 +1,60 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package example.kotlin
+
+import io.micronaut.core.annotation.Introspected
+import io.micronaut.graphql.annotation.Field
+import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.Query
+import io.micronaut.graphql.annotation.Source
+import io.micronaut.graphql.annotation.Subscription
+import io.micronaut.runtime.Micronaut
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+
+fun main(args: Array<String>) {
+    Micronaut.run(*args)
+}
+
+@Introspected
+data class Book(val title: String, val subtitle: String?)
+
+@GraphQLApi
+open class KotlinApi {
+
+    @Query
+    open suspend fun greeting(name: String): String {
+        delay(10)
+        return "Hello $name"
+    }
+
+    @Query
+    open fun shelf(): List<Book> = listOf(Book("Dune", null), Book("Dune Messiah", "Book two"))
+
+    @Field
+    open suspend fun blurb(@Source book: Book): String {
+        delay(1)
+        return "${book.title} is a classic"
+    }
+
+    @Subscription
+    open fun ticks(count: Int): Flow<Int> = flow {
+        for (i in 1..count) {
+            emit(i)
+        }
+    }
+}

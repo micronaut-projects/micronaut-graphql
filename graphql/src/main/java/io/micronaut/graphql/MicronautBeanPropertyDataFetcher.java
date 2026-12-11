@@ -22,6 +22,7 @@ import graphql.schema.LightDataFetcher;
 import graphql.schema.PropertyDataFetcher;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
+import io.micronaut.graphql.annotation.GraphQLName;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Map;
@@ -74,8 +75,13 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
     }
 
     private <B> PropertyLookup readIntrospectedProperty(BeanIntrospection<B> introspection, Object source, String propertyName) {
+        B bean = introspection.getBeanType().cast(source);
         return introspection.getProperty(propertyName)
-                .map(property -> PropertyLookup.resolved(property.get(introspection.getBeanType().cast(source))))
+                .filter(property -> !property.hasAnnotation(GraphQLName.class))
+                .or(() -> introspection.getBeanProperties().stream()
+                        .filter(property -> propertyName.equals(property.stringValue(GraphQLName.class).orElse(null)))
+                        .findFirst())
+                .map(property -> PropertyLookup.resolved(property.get(bean)))
                 .orElseGet(PropertyLookup::unresolved);
     }
 

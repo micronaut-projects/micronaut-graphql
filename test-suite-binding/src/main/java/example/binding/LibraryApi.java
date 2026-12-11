@@ -1,0 +1,113 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package example.binding;
+
+import io.micronaut.graphql.annotation.Batched;
+import io.micronaut.graphql.annotation.Field;
+import io.micronaut.graphql.annotation.GraphQLApi;
+import io.micronaut.graphql.annotation.Mutation;
+import io.micronaut.graphql.annotation.Query;
+import io.micronaut.graphql.annotation.Source;
+import io.micronaut.graphql.annotation.Subscription;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.PositiveOrZero;
+import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+@GraphQLApi
+public class LibraryApi {
+
+    private final Library library;
+
+    public LibraryApi(Library library) {
+        this.library = library;
+    }
+
+    @Query
+    public List<Book> books(@Nullable @PositiveOrZero Integer first) {
+        return first == null ? library.books : library.books.stream().limit(first).toList();
+    }
+
+    @Query
+    public @Nullable Book book(String id) {
+        return library.books.stream().filter(book -> book.id().equals(id)).findFirst().orElse(null);
+    }
+
+    @Query
+    public List<SearchResult> search(String text) {
+        return Stream.<SearchResult>concat(
+                library.books.stream().filter(book -> book.title().contains(text)),
+                library.authors.values().stream().filter(author -> author.name().contains(text))
+        ).toList();
+    }
+
+    @Query
+    public @Nullable Node node(String id) {
+        Node author = library.authors.get(id);
+        return author != null ? author : book(id);
+    }
+
+    @Query
+    public String resolverThread() {
+        return Thread.currentThread().getName();
+    }
+
+    @Mutation
+    public Book addBook(@Valid BookInput input) {
+        Book book = new Book(UUID.randomUUID().toString(), input.title(), input.pages(), input.genre(), input.authorId(), input.title());
+        library.books.add(book);
+        library.added.tryEmitNext(book);
+        return book;
+    }
+
+    @Mutation
+    public Book updateBook(String id, BookPatch patch) {
+        Book book = book(id);
+        if (book == null) {
+            throw new IllegalArgumentException("No book " + id);
+        }
+        Book updated = new Book(id,
+                patch.title().isPresent() && patch.title().get() != null ? patch.title().get() : book.title(),
+                patch.pages().orElse(book.pages()),
+                book.genre(), book.authorId(), book.label());
+        library.books.replaceAll(existing -> existing.id().equals(id) ? updated : existing);
+        return updated;
+    }
+
+    @Subscription
+    public Publisher<Book> bookAdded() {
+        return library.added.asFlux();
+    }
+
+    @Field
+    @Batched
+    public Map<Book, Author> author(@Source List<Book> books) {
+        library.authorBatches.incrementAndGet();
+        return books.stream().collect(Collectors.toMap(Function.identity(), book -> library.authors.get(book.authorId())));
+    }
+
+    @Field
+    public List<String> reviews(@Source Book book, int limit) {
+        return Stream.of("Gripping", "Long", "Classic").limit(limit).toList();
+    }
+}

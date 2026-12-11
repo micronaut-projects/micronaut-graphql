@@ -1,3 +1,5 @@
+With <<annotated-resolvers, annotated resolvers>>, the module builds the `graphql.GraphQL` bean for you. To build it yourself, declare a bean of your own, which takes precedence.
+
 The `graphql.GraphQL` bean can be defined by solely using the https://github.com/graphql-java/graphql-java[GraphQL Java] implementation,
 or in combination with other integration libraries like https://github.com/graphql-java-kickstart/graphql-java-tools[GraphQL Java Tools]
 or https://github.com/leangen/graphql-spqr[GraphQL SPQR]. As mentioned before the first one is added as transitive dependency, other

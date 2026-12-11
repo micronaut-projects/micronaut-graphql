@@ -1,0 +1,56 @@
+"The library's entry points"
+type Query {
+    books(first: Int): [Book!]!
+    book(id: ID!): Book
+    search(text: String!): [SearchResult!]!
+    node(id: ID!): Node
+    resolverThread: String!
+}
+
+type Mutation {
+    addBook(input: BookInput!): Book!
+    updateBook(id: ID!, patch: BookPatch!): Book!
+}
+
+type Subscription {
+    bookAdded: Book!
+}
+
+interface Node {
+    id: ID!
+}
+
+"A book"
+type Book implements Node {
+    id: ID!
+    title: String!
+    pages: Int
+    genre: Genre!
+    displayTitle: String!
+    author: Author!
+    reviews(limit: Int! = 10): [String!]!
+}
+
+type Author implements Node {
+    id: ID!
+    name: String!
+}
+
+union SearchResult = Book | Author
+
+enum Genre {
+    FICTION
+    HISTORY
+}
+
+input BookInput {
+    title: String!
+    pages: Int
+    genre: Genre!
+    authorId: ID!
+}
+
+input BookPatch {
+    title: String
+    pages: Int
+}
