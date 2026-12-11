@@ -16,6 +16,7 @@
 package io.micronaut.graphql.test;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.json.JsonMapper;
@@ -36,9 +37,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -131,15 +135,37 @@ final class DefaultGraphQLTester implements GraphQLTester {
         @Override
         public Response execute() {
             GraphQLRequest request = request();
+            CompletableFuture<Map<String, Object>> response = new CompletableFuture<>();
+            AtomicReference<CompletionStage<Map<String, Object>>> dispatched = new AtomicReference<>();
             // dispatched on a thread of its own, since an in-process execution runs synchronous
-            // data fetchers on the thread that dispatches it: the timeout applies to them too
-            CompletableFuture<Map<String, Object>> response = CompletableFuture
-                .supplyAsync(() -> transport.execute(request), task -> Thread.ofVirtual().name("graphql-tester").start(task))
-                .thenCompose(stage -> stage);
+            // data fetchers on the thread that dispatches it: the timeout applies to them too. The
+            // thread runs in the caller's propagated context, as the fetchers would otherwise
+            Thread dispatch = Thread.ofVirtual().name("graphql-tester").unstarted(PropagatedContext.wrapCurrent(() -> {
+                try {
+                    CompletionStage<Map<String, Object>> stage = transport.execute(request);
+                    dispatched.set(stage);
+                    stage.whenComplete((result, error) -> {
+                        if (error != null) {
+                            response.completeExceptionally(error instanceof CompletionException && error.getCause() != null ? error.getCause() : error);
+                        } else {
+                            response.complete(result);
+                        }
+                    });
+                } catch (Throwable e) {
+                    response.completeExceptionally(e);
+                }
+            }));
+            dispatch.start();
             try {
                 return new DefaultResponse(response.get(timeout.toMillis(), TimeUnit.MILLISECONDS));
             } catch (TimeoutException e) {
-                response.cancel(true);
+                // stops what is still running: a fetcher on the dispatching thread, if it can be
+                // interrupted, and the execution, if its transport can cancel it
+                dispatch.interrupt();
+                CompletionStage<Map<String, Object>> stage = dispatched.get();
+                if (stage != null) {
+                    stage.toCompletableFuture().cancel(true);
+                }
                 throw fail("No response within " + timeout);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

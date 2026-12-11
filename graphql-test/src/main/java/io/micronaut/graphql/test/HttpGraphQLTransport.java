@@ -30,6 +30,7 @@ import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.RawHttpClient;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.json.JsonMapper;
+import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -86,7 +87,7 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
             .onErrorResume(HttpClientResponseException.class, e -> e.getResponse().getBody(RESPONSE)
                 .filter(HttpGraphQLTransport::isGraphQLResponse)
                 .map(Mono::just)
-                .orElseGet(() -> Mono.error(e)))
+                .orElseGet(() -> Mono.error(notGraphQL(e.getResponse(), e))))
             .toFuture();
     }
 
@@ -140,18 +141,35 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
                 if (result != null && isGraphQLResponse(result)) {
                     sink.next(result);
                 } else {
-                    sink.error(new IllegalStateException("The response is not a GraphQL response: " + response.getStatus().getCode()
-                        + " " + response.reason()));
+                    sink.error(notGraphQL(response, null));
                 }
             })
             .doFinally(signal -> bodyResponse.close());
     }
 
+    private static IllegalStateException notGraphQL(HttpResponse<?> response, @Nullable Throwable cause) {
+        return new IllegalStateException("The response is not a GraphQL response: " + response.getStatus().getCode()
+            + " " + response.reason(), cause);
+    }
+
     /**
-     * @return whether the map is a GraphQL response, which has data, errors or both
+     * The body of a response with an error status is taken for a GraphQL response only if it is
+     * the response to a request with errors: a non-empty list of errors, each with a message, and
+     * data, if any, that is an object or null.
+     *
+     * @return whether the body of an error response is a GraphQL response
      */
     private static boolean isGraphQLResponse(Map<String, Object> response) {
-        return response.containsKey("data") || response.get("errors") instanceof List<?>;
+        if (!(response.get("errors") instanceof List<?> errors) || errors.isEmpty()) {
+            return false;
+        }
+        for (Object error : errors) {
+            if (!(error instanceof Map<?, ?> map) || !(map.get("message") instanceof String)) {
+                return false;
+            }
+        }
+        Object data = response.get("data");
+        return data == null || data instanceof Map<?, ?>;
     }
 
     private Map<String, Object> read(String json) {
