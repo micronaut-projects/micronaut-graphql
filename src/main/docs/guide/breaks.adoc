@@ -3,9 +3,18 @@ This section documents breaking changes between Micronaut GraphQL versions:
 === Micronaut GraphQL 6.0.0
 
 - The module's classes have moved from the `io.micronaut.configuration.graphql` package to `io.micronaut.graphql`, and its subpackages with them, for example `io.micronaut.configuration.graphql.ws` to `io.micronaut.graphql.ws`. Update imports and any logger names. Configuration properties are unchanged.
-- The deprecated `DefaultGraphQLInvocation` constructor that took a `GraphQL` instance has been removed. The invocation resolves the `GraphQL` bean from the `BeanContext`.
-- The deprecated `GraphQLController` constructor without a `GraphQLHttpConfiguration` argument has been removed.
-- The `GraphQL` bean is given an instrumentation that refuses operation types a request does not allow, such as a mutation sent with `GET`. An instrumentation the bean already has is kept and runs after it. A custom `GraphQLInvocation` can pass the allowed types with the new `GraphQLInvocationData` constructor.
+- HTTP responses follow the GraphQL over HTTP specification. See <<http-requests, HTTP Requests>>.
+** The default response media type is `application/graphql-response+json`. A client that prefers `application/json` in its `Accept` header still gets it on a success. A client that accepts neither gets `406 Not Acceptable`.
+** A request that fails before it is executed has a 4xx status instead of `200`: `400` when the document does not parse, and `422` when it fails validation, its variables cannot be coerced, or a parameter is missing or of the wrong type. Set `graphql.http.legacy-status-codes` to `true` to answer `application/json` requests with `200` as before.
+** A request without a `query` is rejected with `422 Unprocessable Entity` instead of being executed as an empty document.
+** Every request error has a GraphQL-shaped body, `{"errors":[...]}`, instead of the default Micronaut error body.
+** A `POST` request for a subscription is rejected. Use <<graphql-ws, graphql-ws>>.
+- Requests are executed by the new api:graphql.GraphQLExecutor[], for HTTP and graphql-ws alike, and can be intercepted with api:graphql.GraphQLInterceptor[] beans. See <<execution, Interceptors, Errors and Limits>>. `GraphQLInvocation`, `DefaultGraphQLInvocation`, `GraphQLInvocationData`, `GraphQLExecutionResultHandler` and `DefaultGraphQLExecutionResultHandler` have been removed: replace a custom invocation or result handler with an interceptor. A `GraphQLExecutionInputCustomizer` still runs, after the interceptors.
+- The message of an exception thrown by a data fetcher is no longer reported to the client, unless the exception implements `GraphQLError`, a api:graphql.GraphQLExceptionResolver[] handles it, or its type is listed in `graphql.execution.errors.show-messages-for`. It is reported as `Internal server error` and logged.
+- The `GraphQL` bean is given a cache of parsed documents, unless it has a `PreparsedDocumentProvider` of its own. Set `graphql.execution.document-cache.enabled` to `false` to turn it off.
+- The `GraphQL` bean is given an instrumentation that refuses operation types a request does not allow, such as a mutation sent with `GET`. An instrumentation the bean already has is kept and runs after it.
+- The `GraphQLController` constructor now takes a `GraphQLExecutor`, and its handler methods return a `CompletionStage` of the response, with a `byte[]` body. The deprecated constructor without a `GraphQLHttpConfiguration` argument has been removed.
+- The `GraphQLWsHandler` constructor now takes a `GraphQLExecutor` instead of a `GraphQLInvocation`.
 
 === Micronaut GraphQL 5.2.0
 

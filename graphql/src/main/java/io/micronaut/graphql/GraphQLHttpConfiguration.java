@@ -36,8 +36,58 @@ public class GraphQLHttpConfiguration {
      */
     public static final String PREFIX = GraphQLConfiguration.PREFIX + ".http";
 
+    /**
+     * The default status of a response that has both data and errors.
+     */
+    public static final int DEFAULT_PARTIAL_SUCCESS_STATUS = 200;
+
     private BatchingConfiguration batching = new BatchingConfiguration();
     private MultipartConfiguration multipart = new MultipartConfiguration();
+    private int partialSuccessStatus = DEFAULT_PARTIAL_SUCCESS_STATUS;
+    private boolean legacyStatusCodes;
+
+    /**
+     * @return the status of a response that has both data and errors
+     * @since 6.0.0
+     */
+    public int getPartialSuccessStatus() {
+        return partialSuccessStatus;
+    }
+
+    /**
+     * Sets the status of a response that has both data and errors. The GraphQL over HTTP draft
+     * recommends {@code 294}, but clients that predate it may treat an unknown status as an error.
+     * Default {@value #DEFAULT_PARTIAL_SUCCESS_STATUS}.
+     *
+     * @param partialSuccessStatus a 2xx status
+     * @since 6.0.0
+     */
+    public void setPartialSuccessStatus(int partialSuccessStatus) {
+        if (partialSuccessStatus < 200 || partialSuccessStatus > 299) {
+            throw new ConfigurationException("graphql.http.partial-success-status must be a 2xx status, not " + partialSuccessStatus);
+        }
+        this.partialSuccessStatus = partialSuccessStatus;
+    }
+
+    /**
+     * @return whether {@code application/json} responses always have status {@code 200}
+     * @since 6.0.0
+     */
+    public boolean isLegacyStatusCodes() {
+        return legacyStatusCodes;
+    }
+
+    /**
+     * Sets whether a response to a client that only accepts {@code application/json} has status
+     * {@code 200} even when the request failed, as before 6.0, for clients that read errors only
+     * from a {@code 200} response. Default {@code false}.
+     *
+     * @param legacyStatusCodes whether {@code application/json} responses always have status {@code 200}
+     * @since 6.0.0
+     */
+    public void setLegacyStatusCodes(boolean legacyStatusCodes) {
+        this.legacyStatusCodes = legacyStatusCodes;
+    }
 
     /**
      * Returns the configuration of batched requests.

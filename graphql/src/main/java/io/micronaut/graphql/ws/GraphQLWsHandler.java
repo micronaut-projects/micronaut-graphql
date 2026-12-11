@@ -17,8 +17,8 @@ package io.micronaut.graphql.ws;
 
 import graphql.ExecutionResult;
 import io.micronaut.graphql.GraphQLConfiguration;
-import io.micronaut.graphql.GraphQLInvocation;
-import io.micronaut.graphql.GraphQLInvocationData;
+import io.micronaut.graphql.GraphQLExecutor;
+import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.HttpRequest;
@@ -79,7 +79,7 @@ public class GraphQLWsHandler {
 
     private final ScheduledExecutorTaskScheduler scheduler;
 
-    private final GraphQLInvocation graphQLInvocation;
+    private final GraphQLExecutor executor;
 
     private final GraphQLWsConfiguration configuration;
 
@@ -87,18 +87,18 @@ public class GraphQLWsHandler {
      * Constructor for the graphql-ws WebSocket handler.
      *
      * @param scheduler The task scheduler for handling connection initialisation timeouts.
-     * @param graphQLInvocation The graphql invocation helper for executing GraphQL operations.
+     * @param executor The executor of GraphQL operations.
      * @param configuration The configuration of the graphql-ws support.
      */
-    public GraphQLWsHandler(ScheduledExecutorTaskScheduler scheduler, GraphQLInvocation graphQLInvocation, GraphQLWsConfiguration configuration) {
+    public GraphQLWsHandler(ScheduledExecutorTaskScheduler scheduler, GraphQLExecutor executor, GraphQLWsConfiguration configuration) {
         this.scheduler = scheduler;
-        this.graphQLInvocation = graphQLInvocation;
+        this.executor = executor;
         this.configuration = configuration;
     }
 
     /**
-     * Called when the connection is opened. We store the original request, since it might be needed for the
-     * GraphQLInvocation.
+     * Called when the connection is opened. We store the original request, since interceptors and
+     * data fetchers may need it.
      *
      * @param session WebSocketSession
      * @param request HttpRequest
@@ -180,12 +180,20 @@ public class GraphQLWsHandler {
             return subscriberAlreadyExists(id, session);
         }
         SubscribeMessage.SubscribePayload payload = subscribeMessage.getSubscribePayload();
-        GraphQLInvocationData invocationData = new GraphQLInvocationData(payload.getQuery(), payload.getOperationName(), payload.getVariables());
+        GraphQLRequest graphQLRequest = GraphQLRequest.builder(payload.getQuery())
+            .operationName(payload.getOperationName())
+            .variables(payload.getVariables())
+            .extensions(payload.getExtensions())
+            .locale(((HttpRequest<?>) request).getLocale().orElse(null))
+            .httpRequest(request)
+            .transport(GraphQLRequest.Transport.WEBSOCKET)
+            .build();
 
         AtomicBoolean failed = new AtomicBoolean();
-        // deferred, so that an exception thrown by invoke itself ends the operation with an error
-        Flux<Message> messages = Flux.defer(() -> graphQLInvocation.invoke(invocationData, request, null))
-            .concatMap(GraphQLWsHandler::results)
+        // deferred, so that an exception thrown by execute itself ends the operation with an error;
+        // disposing the operation cancels the execution
+        Flux<Message> messages = Mono.fromCompletionStage(() -> executor.execute(graphQLRequest))
+            .flatMapMany(GraphQLWsHandler::results)
             .map(executionResult -> toMessage(id, executionResult))
             .onErrorResume(e -> {
                 LOG.error("Error executing graphql-ws operation {} for session id {}: {}", id, session.getId(), e.getMessage(), e);

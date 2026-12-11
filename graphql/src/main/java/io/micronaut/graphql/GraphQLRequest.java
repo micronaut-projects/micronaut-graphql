@@ -1,0 +1,311 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql;
+
+import graphql.ExecutionInput;
+import graphql.language.OperationDefinition;
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.MutableHttpResponse;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Consumer;
+
+/**
+ * A GraphQL request, whatever transport it arrived on. {@link GraphQLInterceptor}s see it before
+ * it is executed, and can replace it with {@link #mutate()} or add to the
+ * {@link ExecutionInput} with {@link #configureExecutionInput(Consumer)}.
+ *
+ * @author Graeme Rocher
+ * @since 6.0.0
+ */
+public final class GraphQLRequest {
+
+    private final String document;
+    private final @Nullable String operationName;
+    private final Map<String, Object> variables;
+    private final Map<String, Object> extensions;
+    private final Set<OperationDefinition.Operation> allowedOperations;
+    private final @Nullable Locale locale;
+    private final @Nullable HttpRequest<?> httpRequest;
+    private final @Nullable MutableHttpResponse<?> httpResponse;
+    private final Transport transport;
+    private final List<Consumer<ExecutionInput.Builder>> executionInputConfigurers;
+
+    private GraphQLRequest(Builder builder) {
+        this.document = Objects.requireNonNull(builder.document, "document");
+        this.operationName = builder.operationName == null || builder.operationName.isEmpty() ? null : builder.operationName;
+        this.variables = builder.variables == null ? Collections.emptyMap() : builder.variables;
+        this.extensions = builder.extensions == null ? Collections.emptyMap() : builder.extensions;
+        this.allowedOperations = Collections.unmodifiableSet(EnumSet.copyOf(builder.allowedOperations));
+        this.locale = builder.locale;
+        this.httpRequest = builder.httpRequest;
+        this.httpResponse = builder.httpResponse;
+        this.transport = builder.transport;
+        this.executionInputConfigurers = new ArrayList<>(builder.executionInputConfigurers);
+    }
+
+    /**
+     * Creates a builder for a request with the given document.
+     *
+     * @param document the GraphQL document
+     * @return the builder
+     */
+    public static Builder builder(String document) {
+        return new Builder(document);
+    }
+
+    /**
+     * @return the GraphQL document
+     */
+    public String getDocument() {
+        return document;
+    }
+
+    /**
+     * @return the name of the operation to execute, or {@code null} when the document has one operation
+     */
+    public @Nullable String getOperationName() {
+        return operationName;
+    }
+
+    /**
+     * @return the variables
+     */
+    public Map<String, Object> getVariables() {
+        return variables;
+    }
+
+    /**
+     * @return the protocol extensions sent with the request
+     */
+    public Map<String, Object> getExtensions() {
+        return extensions;
+    }
+
+    /**
+     * @return the operation types the request may execute; a {@code GET} request may only execute queries
+     */
+    public Set<OperationDefinition.Operation> getAllowedOperations() {
+        return allowedOperations;
+    }
+
+    /**
+     * @return the locale of the request, if known
+     */
+    public @Nullable Locale getLocale() {
+        return locale;
+    }
+
+    /**
+     * @return the HTTP request the operation arrived with, or for a WebSocket the upgrade request
+     */
+    public @Nullable HttpRequest<?> getHttpRequest() {
+        return httpRequest;
+    }
+
+    /**
+     * The HTTP response that will carry the result. Headers and cookies set on it are sent to the
+     * client. {@code null} for transports other than HTTP.
+     *
+     * @return the HTTP response
+     */
+    public @Nullable MutableHttpResponse<?> getHttpResponse() {
+        return httpResponse;
+    }
+
+    /**
+     * @return the transport the request arrived on
+     */
+    public Transport getTransport() {
+        return transport;
+    }
+
+    /**
+     * Adds a step that configures the {@link ExecutionInput} built for this request, for example to
+     * put values in its {@link graphql.GraphQLContext}.
+     *
+     * @param configurer the configurer
+     * @return this request
+     */
+    public GraphQLRequest configureExecutionInput(Consumer<ExecutionInput.Builder> configurer) {
+        executionInputConfigurers.add(Objects.requireNonNull(configurer, "configurer"));
+        return this;
+    }
+
+    /**
+     * @return the steps that configure the {@link ExecutionInput}, in the order they were added
+     */
+    public List<Consumer<ExecutionInput.Builder>> getExecutionInputConfigurers() {
+        return Collections.unmodifiableList(executionInputConfigurers);
+    }
+
+    /**
+     * Creates a builder initialised from this request, to derive a changed copy.
+     *
+     * @return the builder
+     */
+    public Builder mutate() {
+        Builder builder = new Builder(document)
+                .operationName(operationName)
+                .variables(variables)
+                .extensions(extensions)
+                .allowedOperations(allowedOperations)
+                .locale(locale)
+                .httpRequest(httpRequest)
+                .httpResponse(httpResponse)
+                .transport(transport);
+        builder.executionInputConfigurers.addAll(executionInputConfigurers);
+        return builder;
+    }
+
+    /**
+     * The transport a request arrived on.
+     */
+    public enum Transport {
+        /**
+         * An HTTP request.
+         */
+        HTTP,
+        /**
+         * A message on a graphql-ws WebSocket connection.
+         */
+        WEBSOCKET,
+        /**
+         * Any other source, such as a direct call to {@link GraphQLExecutor}.
+         */
+        OTHER
+    }
+
+    /**
+     * Builder of {@link GraphQLRequest}.
+     */
+    public static final class Builder {
+
+        private String document;
+        private @Nullable String operationName;
+        private @Nullable Map<String, Object> variables;
+        private @Nullable Map<String, Object> extensions;
+        private Set<OperationDefinition.Operation> allowedOperations = EnumSet.allOf(OperationDefinition.Operation.class);
+        private @Nullable Locale locale;
+        private @Nullable HttpRequest<?> httpRequest;
+        private @Nullable MutableHttpResponse<?> httpResponse;
+        private Transport transport = Transport.OTHER;
+        private final List<Consumer<ExecutionInput.Builder>> executionInputConfigurers = new ArrayList<>(2);
+
+        private Builder(String document) {
+            this.document = document;
+        }
+
+        /**
+         * @param document the GraphQL document
+         * @return this builder
+         */
+        public Builder document(String document) {
+            this.document = document;
+            return this;
+        }
+
+        /**
+         * @param operationName the name of the operation to execute
+         * @return this builder
+         */
+        public Builder operationName(@Nullable String operationName) {
+            this.operationName = operationName;
+            return this;
+        }
+
+        /**
+         * @param variables the variables
+         * @return this builder
+         */
+        public Builder variables(@Nullable Map<String, Object> variables) {
+            this.variables = variables;
+            return this;
+        }
+
+        /**
+         * @param extensions the protocol extensions
+         * @return this builder
+         */
+        public Builder extensions(@Nullable Map<String, Object> extensions) {
+            this.extensions = extensions;
+            return this;
+        }
+
+        /**
+         * @param allowedOperations the operation types the request may execute
+         * @return this builder
+         */
+        public Builder allowedOperations(Set<OperationDefinition.Operation> allowedOperations) {
+            if (allowedOperations.isEmpty()) {
+                throw new IllegalArgumentException("A request must allow at least one operation type");
+            }
+            this.allowedOperations = allowedOperations;
+            return this;
+        }
+
+        /**
+         * @param locale the locale of the request
+         * @return this builder
+         */
+        public Builder locale(@Nullable Locale locale) {
+            this.locale = locale;
+            return this;
+        }
+
+        /**
+         * @param httpRequest the HTTP request the operation arrived with
+         * @return this builder
+         */
+        public Builder httpRequest(@Nullable HttpRequest<?> httpRequest) {
+            this.httpRequest = httpRequest;
+            return this;
+        }
+
+        /**
+         * @param httpResponse the HTTP response that will carry the result
+         * @return this builder
+         */
+        public Builder httpResponse(@Nullable MutableHttpResponse<?> httpResponse) {
+            this.httpResponse = httpResponse;
+            return this;
+        }
+
+        /**
+         * @param transport the transport the request arrived on
+         * @return this builder
+         */
+        public Builder transport(Transport transport) {
+            this.transport = Objects.requireNonNull(transport, "transport");
+            return this;
+        }
+
+        /**
+         * @return the request
+         */
+        public GraphQLRequest build() {
+            return new GraphQLRequest(this);
+        }
+    }
+}

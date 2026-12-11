@@ -15,6 +15,8 @@
  */
 package io.micronaut.graphql;
 
+import java.nio.charset.StandardCharsets;
+
 /**
  * An interface for serializing and deserializing GraphQL objects.
  *
@@ -40,4 +42,28 @@ public interface GraphQLJsonSerializer {
      * @return the object
      */
     <T> T deserialize(String json, Class<T> requiredType);
+
+    /**
+     * Serializes the given object to UTF-8 encoded JSON.
+     *
+     * @param object the object to serialize
+     * @return the JSON bytes
+     * @since 6.0.0
+     */
+    default byte[] serializeToBytes(Object object) {
+        return serialize(object).getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Deserializes the given UTF-8 encoded JSON to an object of the required type.
+     *
+     * @param json         the JSON bytes
+     * @param requiredType the required type
+     * @param <T>          the required generic type
+     * @return the object
+     * @since 6.0.0
+     */
+    default <T> T deserialize(byte[] json, Class<T> requiredType) {
+        return deserialize(new String(json, StandardCharsets.UTF_8), requiredType);
+    }
 }

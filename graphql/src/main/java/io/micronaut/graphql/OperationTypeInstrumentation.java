@@ -16,6 +16,7 @@
 package io.micronaut.graphql;
 
 import graphql.ExecutionResult;
+import graphql.GraphqlErrorBuilder;
 import graphql.execution.AbortExecutionException;
 import graphql.execution.ExecutionContext;
 import graphql.execution.instrumentation.ChainedInstrumentation;
@@ -40,7 +41,7 @@ import java.util.Set;
  *
  * @author Graeme Rocher
  * @since 6.0.0
- * @see GraphQLInvocationData#getAllowedOperations()
+ * @see GraphQLRequest#getAllowedOperations()
  */
 @Internal
 final class OperationTypeInstrumentation extends SimplePerformantInstrumentation {
@@ -80,8 +81,10 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
         Set<OperationDefinition.Operation> allowed = executionContext.getGraphQLContext().get(ALLOWED_OPERATIONS_KEY);
         OperationDefinition.Operation operation = executionContext.getOperationDefinition().getOperation();
         if (allowed != null && !allowed.contains(operation)) {
-            throw new AbortExecutionException("This request cannot execute a "
-                    + operation.name().toLowerCase(Locale.ROOT) + " operation");
+            throw new AbortExecutionException(List.of(GraphqlErrorBuilder.newError()
+                    .message("This request cannot execute a " + operation.name().toLowerCase(Locale.ROOT) + " operation")
+                    .errorType(GraphQLErrorType.OPERATION_NOT_ALLOWED)
+                    .build()));
         }
         return super.beginExecuteOperation(parameters, state);
     }
