@@ -27,10 +27,14 @@ import graphql.schema.GraphQLSchema;
 import graphql.schema.SingletonPropertyDataFetcher;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
+import io.micronaut.core.order.OrderUtil;
 import jakarta.inject.Singleton;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Completes the {@link GraphQL} bean:
@@ -39,7 +43,8 @@ import java.util.List;
  *     introspection-aware variant while preserving explicit data fetchers;</li>
  *     <li>adds the {@link OperationTypeInstrumentation} that enforces the operation types a
  *     request may execute, and the configured depth and complexity limits;</li>
- *     <li>adds a cache of parsed documents, unless the bean has a document provider of its own.</li>
+ *     <li>adds a cache of parsed documents, unless the bean has a document provider of its own;</li>
+ *     <li>adds the {@link Instrumentation} beans of the application, in order.</li>
  * </ul>
  *
  * @since 1.0
@@ -48,9 +53,13 @@ import java.util.List;
 final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<GraphQL> {
 
     private final GraphQLExecutionConfiguration configuration;
+    private final List<Instrumentation> instrumentations;
 
-    GraphQLBeanCreatedEventListener(GraphQLExecutionConfiguration configuration) {
+    GraphQLBeanCreatedEventListener(GraphQLExecutionConfiguration configuration, List<Instrumentation> instrumentations) {
         this.configuration = configuration;
+        List<Instrumentation> sorted = new ArrayList<>(instrumentations);
+        OrderUtil.sort(sorted);
+        this.instrumentations = List.copyOf(sorted);
     }
 
     @Override
@@ -79,15 +88,22 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
     private Instrumentation instrumentation(Instrumentation existing) {
         Instrumentation instrumentation = OperationTypeInstrumentation.apply(existing);
         GraphQLExecutionConfiguration.LimitsConfiguration limits = configuration.getLimits();
-        if (limits.getMaxDepth() == null && limits.getMaxComplexity() == null) {
+        if (limits.getMaxDepth() == null && limits.getMaxComplexity() == null && this.instrumentations.isEmpty()) {
             return instrumentation;
         }
-        List<Instrumentation> instrumentations = new ArrayList<>(4);
-        if (instrumentation instanceof ChainedInstrumentation chained) {
-            instrumentations.addAll(chained.getInstrumentations());
-        } else if (instrumentation != SimplePerformantInstrumentation.INSTANCE) {
-            instrumentations.add(instrumentation);
+        // each instrumentation runs once, however many chains have it: a bean that the GraphQL
+        // bean was already built with keeps its place, and the beans' other instrumentations,
+        // such as metrics and tracing, come first, to see every operation
+        Set<Instrumentation> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        List<Instrumentation> chain = new ArrayList<>(4);
+        if (instrumentation != SimplePerformantInstrumentation.INSTANCE) {
+            flatten(instrumentation, seen, chain);
         }
+        List<Instrumentation> instrumentations = new ArrayList<>(4 + this.instrumentations.size());
+        for (Instrumentation bean : this.instrumentations) {
+            flatten(bean, seen, instrumentations);
+        }
+        instrumentations.addAll(chain);
         if (limits.getMaxDepth() != null) {
             instrumentations.add(new MaxQueryDepthInstrumentation(limits.getMaxDepth()));
         }
@@ -95,6 +111,21 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
             instrumentations.add(new MaxQueryComplexityInstrumentation(limits.getMaxComplexity()));
         }
         return new ChainedInstrumentation(instrumentations);
+    }
+
+    /**
+     * Adds the instrumentations of a {@link ChainedInstrumentation}, and of the chains in it, in
+     * order, or the instrumentation itself, unless it was added already. A subclass of the chain
+     * may change what its instrumentations see, so it is added as it is.
+     */
+    private static void flatten(Instrumentation instrumentation, Set<Instrumentation> seen, List<Instrumentation> flattened) {
+        if (instrumentation.getClass() == ChainedInstrumentation.class) {
+            for (Instrumentation chained : ((ChainedInstrumentation) instrumentation).getInstrumentations()) {
+                flatten(chained, seen, flattened);
+            }
+        } else if (seen.add(instrumentation)) {
+            flattened.add(instrumentation);
+        }
     }
 
     private boolean usesSingletonPropertyDataFetcher(GraphQLCodeRegistry codeRegistry) {

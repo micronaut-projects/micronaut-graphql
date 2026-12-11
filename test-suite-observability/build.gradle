@@ -1,0 +1,22 @@
+plugins {
+    id("io.micronaut.build.internal.graphql.test-suite-serialization")
+}
+
+application {
+    mainClass = "example.observability.Application"
+}
+
+dependencies {
+    annotationProcessor(projects.micronautGraphqlProcessor)
+    annotationProcessor(mnSerde.micronaut.serde.processor)
+    annotationProcessor(mnMicrometer.micronaut.micrometer.annotation)
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
+    testAnnotationProcessor(mnMicrometer.micronaut.micrometer.annotation)
+    implementation(mnSerde.micronaut.serde.jackson)
+    implementation(mnMicrometer.micronaut.micrometer.core)
+    implementation(platform(mnTracing.boms.opentelemetry))
+    implementation("io.opentelemetry:opentelemetry-api")
+    testImplementation("io.opentelemetry:opentelemetry-sdk")
+    testImplementation("io.opentelemetry:opentelemetry-sdk-testing")
+    runtimeOnly(mn.snakeyaml)
+}

@@ -20,6 +20,8 @@ micronautBuild {
     importMicronautCatalog("micronaut-reactor")
     importMicronautCatalog("micronaut-validation")
     importMicronautCatalog("micronaut-data")
+    importMicronautCatalog("micronaut-micrometer")
+    importMicronautCatalog("micronaut-tracing")
 }
 
 rootProject.name = 'graphql-parent'
@@ -53,3 +55,4 @@ include 'test-suite-binding'
 include 'test-suite-binding-kotlin'
 include 'test-suite-codefirst'
 include 'test-suite-security'
+include 'test-suite-observability'

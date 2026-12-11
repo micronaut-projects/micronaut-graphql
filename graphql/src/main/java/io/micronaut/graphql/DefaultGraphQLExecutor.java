@@ -37,6 +37,8 @@ import io.micronaut.http.context.ServerRequestContext;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.dataloader.DataLoaderRegistry;
+import org.dataloader.instrumentation.DataLoaderInstrumentation;
+import org.dataloader.instrumentation.ChainedDataLoaderInstrumentation;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
@@ -82,6 +84,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private final @Nullable ParserOptions parserOptions;
     private volatile @Nullable GraphQL graphQL;
     private volatile @Nullable Boolean refreshable;
+    private volatile @Nullable List<DataLoaderInstrumentation> dataLoaderInstrumentations;
 
     /**
      * Default constructor.
@@ -329,14 +332,44 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      */
     private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request) {
         DataLoaderRegistry registry = dataLoaderRegistry == null ? null : dataLoaderRegistry.get();
-        if (dataLoaderRegistrars.isEmpty()) {
+        if (dataLoaderRegistrars.isEmpty() && registry != null) {
+            // used as it is, so that a registry such as a ScheduledDataLoaderRegistry keeps how
+            // it dispatches; its own instrumentation is set when it is built
             return registry;
         }
-        DataLoaderRegistry registered = new DataLoaderRegistry();
+        DataLoaderInstrumentation instrumentation = dataLoaderInstrumentation();
+        if (dataLoaderRegistrars.isEmpty() && instrumentation == null) {
+            return null;
+        }
+        DataLoaderRegistry registered = instrumentation == null
+                ? new DataLoaderRegistry()
+                // the loaders of the request, including those registered on first use, are instrumented
+                : DataLoaderRegistry.newRegistry().instrumentation(instrumentation).build();
         for (DataLoaderRegistrar registrar : dataLoaderRegistrars) {
             registrar.registerDataLoaders(registered, request);
         }
-        return registry == null ? registered : registered.combine(registry);
+        if (registry != null) {
+            // as DataLoaderRegistry.combine does, the loaders of the registry bean win
+            registry.getDataLoadersMap().forEach(registered::register);
+        }
+        return registered;
+    }
+
+    /**
+     * @return the data loader instrumentation beans, chained, or {@code null} if there are none
+     */
+    private @Nullable DataLoaderInstrumentation dataLoaderInstrumentation() {
+        List<DataLoaderInstrumentation> instrumentations = dataLoaderInstrumentations;
+        if (instrumentations == null) {
+            List<DataLoaderInstrumentation> beans = new ArrayList<>(beanContext.getBeansOfType(DataLoaderInstrumentation.class));
+            OrderUtil.sort(beans);
+            instrumentations = List.copyOf(beans);
+            dataLoaderInstrumentations = instrumentations;
+        }
+        if (instrumentations.isEmpty()) {
+            return null;
+        }
+        return instrumentations.size() == 1 ? instrumentations.get(0) : new ChainedDataLoaderInstrumentation(instrumentations);
     }
 
     /**
