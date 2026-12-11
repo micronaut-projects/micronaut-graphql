@@ -85,10 +85,14 @@ class GraphQLWsHandlerSendSpec extends Specification {
         Mono.from(handler.onMessage(new ConnectionInitMessage(), session)).block()
         Mono.from(handler.onMessage(subscribe("op"), session)).block()
 
+        expect: "the error message is being sent"
+        pendingErrorSend.currentSubscriberCount() == 1
+
         when: "the client completes the operation"
         Mono.from(handler.onMessage(new CompleteMessage("op"), session)).block()
 
-        then:
+        then: "the send is cancelled and the id released"
+        pendingErrorSend.currentSubscriberCount() == 0
         !state().operations.containsKey("op")
 
         when: "the cancelled error send would have completed"
