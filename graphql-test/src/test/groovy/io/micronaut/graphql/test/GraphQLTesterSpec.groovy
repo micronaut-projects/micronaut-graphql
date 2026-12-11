@@ -1,0 +1,484 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.test
+
+import graphql.GraphQL
+import graphql.GraphqlErrorBuilder
+import graphql.execution.DataFetcherResult
+import graphql.schema.DataFetcher
+import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.SchemaGenerator
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeRuntimeWiring
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Requires
+import io.micronaut.core.propagation.PropagatedContext
+import io.micronaut.core.propagation.PropagatedContextElement
+import io.micronaut.core.type.Argument
+import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.http.HttpResponse
+import io.micronaut.http.MediaType
+import io.micronaut.http.annotation.Controller
+import io.micronaut.http.annotation.Post
+import io.micronaut.http.annotation.RequestFilter
+import io.micronaut.http.annotation.ServerFilter
+import io.micronaut.http.client.HttpClient
+import io.micronaut.json.JsonMapper
+import io.micronaut.runtime.server.EmbeddedServer
+import org.reactivestreams.Publisher
+import reactor.core.publisher.Flux
+import spock.lang.AutoCleanup
+import spock.lang.Shared
+import spock.lang.Specification
+import spock.lang.Unroll
+import spock.util.concurrent.PollingConditions
+
+import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+class GraphQLTesterSpec extends Specification {
+
+    @Shared
+    @AutoCleanup
+    EmbeddedServer server = ApplicationContext.run(EmbeddedServer, ["spec.name": "GraphQLTesterSpec"])
+
+    @Shared
+    @AutoCleanup
+    HttpClient client = server.applicationContext.createBean(HttpClient, server.URL)
+
+    @Shared
+    GraphQLTester inProcess = server.applicationContext.getBean(GraphQLTester)
+
+    @Shared
+    JsonMapper jsonMapper = server.applicationContext.getBean(JsonMapper)
+
+    @Shared
+    GraphQLTester overHttp = GraphQLTester.create(new HttpGraphQLTransport(client, "/graphql", jsonMapper), jsonMapper)
+
+    @Unroll
+    void "values of the data are navigated and converted #transport"() {
+        when:
+        def response = tester.document("{ books { title pages } first: books { title } }").execute()
+
+        then:
+        response.path("books[0].title").entity(String).isEqualTo("Excession").get() == "Excession"
+        response.path("books[1]").entity(Book).isEqualTo(new Book("The Dispossessed", 387))
+        response.path("books").entityList(Book).hasSize(2).contains(new Book("Excession", 451))
+        response.path("books").path("[1].pages").entity(Integer).isEqualTo(387)
+        response.path("first").entityList(Map).containsExactly([title: "Excession"], [title: "The Dispossessed"])
+        response.path("books[2]").pathDoesNotExist()
+        response.path("books[0].isbn").pathDoesNotExist()
+        response.path("books[0]").hasValue()
+        response.path("books").entity(Argument.listOf(Book)).get().size() == 2
+
+        where:
+        transport   | tester
+        "in process" | inProcess
+        "over HTTP"  | overHttp
+    }
+
+    @Unroll
+    void "a failed assertion says what was found #transport"() {
+        given:
+        def response = tester.document("{ books { title } }").execute()
+
+        when:
+        response.path("books[0].title").entity(String).isEqualTo("Excession!")
+
+        then:
+        AssertionError e = thrown()
+        e.message == "Expected Excession! at 'books[0].title', but it is Excession"
+
+        when:
+        response.path("books").entityList(Book).hasSize(3)
+
+        then:
+        e = thrown()
+        e.message.startsWith("Expected 3 elements at 'books', but there are 2")
+
+        where:
+        transport   | tester
+        "in process" | inProcess
+        "over HTTP"  | overHttp
+    }
+
+    @Unroll
+    void "variables, the operation name and documents from the classpath #transport"() {
+        expect:
+        tester.documentName("books").operationName("Books").variable("min", 400).execute()
+                .path("books").entityList(Book).containsExactly(new Book("Excession", 451))
+
+        when:
+        tester.documentName("missing")
+
+        then:
+        IllegalArgumentException e = thrown()
+        e.message == "No document graphql-test/missing.graphql or .gql on the classpath"
+
+        where:
+        transport   | tester
+        "in process" | inProcess
+        "over HTTP"  | overHttp
+    }
+
+    @Unroll
+    void "errors fail the access to data unless filtered or expected #transport"() {
+        when:
+        tester.document("{ books { title } partial }").execute().path("books")
+
+        then:
+        AssertionError e = thrown()
+        e.message.contains("The response has errors that are neither filtered nor expected")
+        e.message.contains("partial failed at partial")
+
+        when:
+        def response = tester.document("{ books { title } partial }").execute()
+
+        then:
+        response.errors().expect { it.message() == "partial failed" && it.pathString() == "partial" }
+                .path("partial").valueIsNull()
+        tester.document("{ partial }").execute().errors().filter { it.message().startsWith("partial") }.verify()
+
+        when:
+        tester.document("{ partial }").execute().errors().expect { it.message() == "other" }
+
+        then:
+        e = thrown()
+        e.message.contains("No error matches; the errors are")
+
+        when:
+        tester.document("{ partial }").executeAndVerify()
+
+        then:
+        thrown(AssertionError)
+
+        where:
+        transport   | tester
+        "in process" | inProcess
+        "over HTTP"  | overHttp
+    }
+
+    @Unroll
+    void "a request error has no data #transport"() {
+        when:
+        def response = tester.document("{ nope }").execute()
+
+        then:
+        response.errors().satisfy { errors ->
+            assert errors.size() == 1
+            assert errors[0].classification() == "ValidationError"
+            assert errors[0].locations() == [[line: 1, column: 3]]
+        }
+        response.toMap().containsKey("data") == false
+        response.path("books").pathDoesNotExist()
+
+        where:
+        transport   | tester
+        "in process" | inProcess
+        "over HTTP"  | overHttp
+    }
+
+    @Unroll
+    void "a subscription gives a response per event #transport"() {
+        when:
+        def responses = tester.document("subscription { ticks }").executeSubscription().take(5)
+
+        then:
+        responses*.path("ticks")*.entity(Integer)*.get() == [1, 2, 3]
+
+        when:
+        def first = tester.document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        first.size() == 1
+
+        where:
+        transport   | tester
+        "in process" | inProcess
+        "over HTTP"  | overHttp
+    }
+
+    void "an index of a path must be a number"() {
+        when:
+        inProcess.document("{ books { title } }").execute().path("books[*].title")
+
+        then:
+        IllegalArgumentException e = thrown()
+        e.message == "Invalid index [*] in the path: books[*].title"
+    }
+
+    @Unroll
+    void "a subscription that is not executed gives one response with its errors #transport"() {
+        when:
+        def responses = tester.document("subscription { nope }").executeSubscription().take(5)
+
+        then:
+        responses.size() == 1
+        responses[0].errors().expect { it.classification() == "ValidationError" }.path("ticks").pathDoesNotExist()
+
+        where:
+        transport   | tester
+        "in process" | inProcess
+        "over HTTP"  | overHttp
+    }
+
+    @Unroll
+    void "a path must be read whole: #path"() {
+        when:
+        inProcess.document("{ books { title } }").execute().path(path)
+
+        then:
+        IllegalArgumentException e = thrown()
+        e.message == "Invalid path: " + path
+
+        where:
+        path << ["books[0]title", "books..title", "books.", ".books", "books.[0]", "books]", "books[0"]
+    }
+
+    void "a request is sent as it was when it was built"() {
+        given:
+        def request = inProcess.document('query($min: Int) { books(minPages: $min) { title } }').variable("min", 400)
+        def subscription = request.executeSubscription()
+
+        when:
+        request.variable("min", 0)
+
+        then:
+        subscription.take(1)[0].path("books").entityList(Map).hasSize(1)
+    }
+
+    void "a response that is not a GraphQL response fails the request"() {
+        given:
+        def wrongPath = GraphQLTester.create(new HttpGraphQLTransport(client, "/nope", jsonMapper), jsonMapper)
+
+        when:
+        wrongPath.document("{ books { title } }").executeAndVerify()
+
+        then:
+        IllegalStateException e = thrown()
+        e.message.contains("Not Found")
+
+        when:
+        wrongPath.document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        IllegalStateException streamed = thrown()
+        streamed.message == "The response is not a GraphQL response: 404 Not Found"
+    }
+
+    void "a subscription that is not executed is sent once"() {
+        given:
+        def requests = server.applicationContext.getBean(RequestCounter)
+        requests.count.set(0)
+
+        when:
+        def responses = overHttp.document("subscription { nope }").executeSubscription().take(5)
+
+        then:
+        responses.size() == 1
+        requests.count.get() == 1
+    }
+
+    void "a synchronous data fetcher that takes longer than the timeout fails the request"() {
+        when:
+        inProcess.withTimeout(Duration.ofMillis(50)).document("{ blocking }").execute()
+
+        then:
+        AssertionError e = thrown()
+        e.message == "No response within PT0.05S"
+    }
+
+    void "a request runs in the propagated context of its caller"() {
+        when:
+        String value
+        try (PropagatedContext.Scope ignored = PropagatedContext.getOrEmpty().plus(new Marker("bound")).propagate()) {
+            value = inProcess.document("{ contextual }").execute().path("contextual").entity(String).get()
+        }
+
+        then:
+        value == "bound"
+    }
+
+    void "a fetcher that takes longer than the timeout is interrupted"() {
+        given:
+        INTERRUPTED.set(new CountDownLatch(1))
+
+        when:
+        inProcess.withTimeout(Duration.ofMillis(50)).document("{ interruptible }").execute()
+
+        then:
+        thrown(AssertionError)
+        INTERRUPTED.get().await(5, TimeUnit.SECONDS)
+    }
+
+    void "a stage that the transport returns after the timeout is cancelled"() {
+        given: "a transport that returns its stage only after the request has timed out"
+        def timedOut = new CountDownLatch(1)
+        def late = new CompletableFuture<Map<String, Object>>()
+        def transport = new GraphQLTransport() {
+            @Override
+            CompletionStage<Map<String, Object>> execute(GraphQLRequest request) {
+                // waits without giving up on an interrupt, as a transport may
+                while (true) {
+                    try {
+                        if (timedOut.await(10, TimeUnit.MILLISECONDS)) {
+                            return late
+                        }
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+            }
+
+            @Override
+            Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request) {
+                throw new UnsupportedOperationException()
+            }
+        }
+        def tester = GraphQLTester.create(transport, jsonMapper).withTimeout(Duration.ofMillis(50))
+
+        when:
+        tester.document("{ books { title } }").execute()
+
+        then:
+        thrown(AssertionError)
+
+        when:
+        timedOut.countDown()
+
+        then:
+        new PollingConditions(timeout: 5).eventually {
+            assert late.isCancelled()
+        }
+    }
+
+    @Unroll
+    void "an error response whose body is not a GraphQL response fails the request: #body"() {
+        given:
+        def broken = GraphQLTester.create(new HttpGraphQLTransport(client, "/broken/" + kind, jsonMapper), jsonMapper)
+
+        when:
+        broken.document("{ books { title } }").executeAndVerify()
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "The request failed: The response is not a GraphQL response: 500 Internal Server Error"
+
+        when:
+        broken.document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        IllegalStateException streamed = thrown()
+        streamed.message == "The response is not a GraphQL response: 500 Internal Server Error"
+
+        where:
+        kind      | body
+        "empty"   | '{"errors":[]}'
+        "data"    | '{"data":"unavailable"}'
+        "message" | '{"errors":[{"code":1}]}'
+    }
+
+    void "a response that does not come in time fails"() {
+        when:
+        inProcess.withTimeout(Duration.ofMillis(50)).document("{ slow }").execute()
+
+        then:
+        AssertionError e = thrown()
+        e.message == "No response within PT0.05S"
+    }
+
+    static final AtomicReference<CountDownLatch> INTERRUPTED = new AtomicReference<>(new CountDownLatch(1))
+
+    static record Marker(String value) implements PropagatedContextElement {
+    }
+
+    @Controller("/broken")
+    @Requires(property = "spec.name", value = "GraphQLTesterSpec")
+    static class BrokenEndpoint {
+        @Post(value = "/{kind}", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> broken(String kind) {
+            String body = [empty: '{"errors":[]}', data: '{"data":"unavailable"}', message: '{"errors":[{"code":1}]}'][kind]
+            return HttpResponse.serverError(body).contentType(MediaType.APPLICATION_JSON_TYPE)
+        }
+    }
+
+    @ServerFilter("/graphql")
+    @Requires(property = "spec.name", value = "GraphQLTesterSpec")
+    static class RequestCounter {
+        final AtomicInteger count = new AtomicInteger()
+
+        @RequestFilter
+        void count() {
+            count.incrementAndGet()
+        }
+    }
+
+    @Factory
+    @Requires(property = "spec.name", value = "GraphQLTesterSpec")
+    static class SchemaFactory {
+
+        @Bean
+        GraphQL graphQL() {
+            def registry = new SchemaParser().parse('''
+                type Query { books(minPages: Int): [Book!]!, partial: String, slow: String, blocking: String, interruptible: String, contextual: String }
+                type Book { title: String!, pages: Int! }
+                type Subscription { ticks: Int }
+                ''')
+            def books = [[title: "Excession", pages: 451], [title: "The Dispossessed", pages: 387]]
+            def wiring = RuntimeWiring.newRuntimeWiring()
+                    .type(TypeRuntimeWiring.newTypeWiring("Query")
+                            .dataFetcher("books", { env ->
+                                Integer min = env.getArgument("minPages")
+                                min == null ? books : books.findAll { it.pages >= min }
+                            } as DataFetcher)
+                            .dataFetcher("partial", { env ->
+                                DataFetcherResult.newResult()
+                                        .error(GraphqlErrorBuilder.newError(env).message("partial failed").build())
+                                        .build()
+                            } as DataFetcher)
+                            .dataFetcher("interruptible", { env ->
+                                try {
+                                    new CountDownLatch(1).await(10, TimeUnit.SECONDS)
+                                } catch (InterruptedException e) {
+                                    INTERRUPTED.get().countDown()
+                                    throw e
+                                }
+                                "late"
+                            } as DataFetcher)
+                            .dataFetcher("contextual", { env ->
+                                PropagatedContext.getOrEmpty().find(Marker).map { it.value() }.orElse("none")
+                            } as DataFetcher)
+                            .dataFetcher("blocking", { env ->
+                                Thread.sleep(500)
+                                "done"
+                            } as DataFetcher)
+                            .dataFetcher("slow", { env ->
+                                java.util.concurrent.CompletableFuture.supplyAsync({ "late" },
+                                        java.util.concurrent.CompletableFuture.delayedExecutor(2, java.util.concurrent.TimeUnit.SECONDS))
+                            } as DataFetcher))
+                    .type(TypeRuntimeWiring.newTypeWiring("Subscription")
+                            .dataFetcher("ticks", { Flux.just(1, 2, 3) } as DataFetcher))
+                    .build()
+            GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+        }
+    }
+}

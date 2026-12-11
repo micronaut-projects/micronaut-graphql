@@ -1,0 +1,525 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.test;
+
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.json.JsonMapper;
+import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+
+/**
+ * The tester.
+ *
+ * @since 6.0.0
+ */
+@Internal
+final class DefaultGraphQLTester implements GraphQLTester {
+    static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
+
+    private static final Object MISSING = new Object();
+    private static final Object CANCELLED = new Object();
+
+    private final GraphQLTransport transport;
+    private final JsonMapper jsonMapper;
+    private final Duration timeout;
+
+    DefaultGraphQLTester(GraphQLTransport transport, JsonMapper jsonMapper, Duration timeout) {
+        this.transport = transport;
+        this.jsonMapper = jsonMapper;
+        this.timeout = timeout;
+    }
+
+    @Override
+    public Request document(String document) {
+        return new DefaultRequest(document);
+    }
+
+    @Override
+    public Request documentName(String name) {
+        ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
+        for (String extension : List.of(".graphql", ".gql")) {
+            try (InputStream in = classLoader.getResourceAsStream(DOCUMENTS_FOLDER + name + extension)) {
+                if (in != null) {
+                    return document(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+        throw new IllegalArgumentException("No document " + DOCUMENTS_FOLDER + name + ".graphql or .gql on the classpath");
+    }
+
+    @Override
+    public GraphQLTester withTimeout(Duration timeout) {
+        return new DefaultGraphQLTester(transport, jsonMapper, timeout);
+    }
+
+    private static AssertionError fail(String message) {
+        return new AssertionError(message);
+    }
+
+    private final class DefaultRequest implements Request {
+
+        private final String document;
+        private @Nullable String operationName;
+        private final Map<String, Object> variables = new LinkedHashMap<>();
+        private final Map<String, Object> extensions = new LinkedHashMap<>();
+
+        DefaultRequest(String document) {
+            this.document = document;
+        }
+
+        @Override
+        public Request operationName(@Nullable String operationName) {
+            this.operationName = operationName;
+            return this;
+        }
+
+        @Override
+        public Request variable(String name, @Nullable Object value) {
+            variables.put(name, value);
+            return this;
+        }
+
+        @Override
+        public Request variables(Map<String, ?> variables) {
+            this.variables.putAll(variables);
+            return this;
+        }
+
+        @Override
+        public Request extension(String name, @Nullable Object value) {
+            extensions.put(name, value);
+            return this;
+        }
+
+        @Override
+        public Response execute() {
+            GraphQLRequest request = request();
+            CompletableFuture<Map<String, Object>> response = new CompletableFuture<>();
+            // the transport's stage, or CANCELLED once the request has timed out, so that a stage
+            // the transport returns after the timeout is cancelled too
+            AtomicReference<Object> dispatched = new AtomicReference<>();
+            // dispatched on a thread of its own, since an in-process execution runs synchronous
+            // data fetchers on the thread that dispatches it: the timeout applies to them too. The
+            // thread runs in the caller's propagated context, as the fetchers would otherwise
+            Thread dispatch = Thread.ofVirtual().name("graphql-tester").unstarted(PropagatedContext.wrapCurrent(() -> {
+                try {
+                    CompletionStage<Map<String, Object>> stage = transport.execute(request);
+                    if (!dispatched.compareAndSet(null, stage)) {
+                        stage.toCompletableFuture().cancel(true);
+                        return;
+                    }
+                    stage.whenComplete((result, error) -> {
+                        if (error != null) {
+                            response.completeExceptionally(error instanceof CompletionException && error.getCause() != null ? error.getCause() : error);
+                        } else {
+                            response.complete(result);
+                        }
+                    });
+                } catch (Throwable e) {
+                    response.completeExceptionally(e);
+                }
+            }));
+            dispatch.start();
+            try {
+                return new DefaultResponse(response.get(timeout.toMillis(), TimeUnit.MILLISECONDS));
+            } catch (TimeoutException e) {
+                // stops what is still running: a fetcher on the dispatching thread, if it can be
+                // interrupted, and the execution, if its transport can cancel it
+                dispatch.interrupt();
+                if (dispatched.getAndSet(CANCELLED) instanceof CompletionStage<?> stage) {
+                    stage.toCompletableFuture().cancel(true);
+                }
+                throw fail("No response within " + timeout);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw fail("Interrupted while waiting for a response");
+            } catch (ExecutionException e) {
+                throw new IllegalStateException("The request failed: " + e.getCause().getMessage(), e.getCause());
+            }
+        }
+
+        @Override
+        public void executeAndVerify() {
+            execute().errors().verify();
+        }
+
+        @Override
+        public Subscription executeSubscription() {
+            Publisher<Map<String, Object>> responses = transport.executeSubscription(request());
+            return new Subscription() {
+                @Override
+                public Publisher<Response> toPublisher() {
+                    return Flux.from(responses).map(DefaultResponse::new);
+                }
+
+                @Override
+                public List<Response> take(int count) {
+                    List<Response> taken = Flux.from(toPublisher()).take(count).collectList().block(timeout);
+                    return taken == null ? List.of() : taken;
+                }
+            };
+        }
+
+        private GraphQLRequest request() {
+            // copies, so that changing this request afterwards does not change one already built
+            return GraphQLRequest.builder(document)
+                .operationName(operationName)
+                .variables(Collections.unmodifiableMap(new LinkedHashMap<>(variables)))
+                .extensions(Collections.unmodifiableMap(new LinkedHashMap<>(extensions)))
+                .build();
+        }
+    }
+
+    private final class DefaultResponse implements Response, Errors {
+
+        private final Map<String, Object> response;
+        private final List<ResponseError> errors;
+        private final List<ResponseError> unchecked;
+
+        DefaultResponse(Map<String, Object> response) {
+            this.response = response;
+            this.errors = errors(response.get("errors"));
+            this.unchecked = new ArrayList<>(errors);
+        }
+
+        @Override
+        public Path path(String path) {
+            verify();
+            Object data = response.containsKey("data") ? response.get("data") : MISSING;
+            return new DefaultPath("", data).path(path);
+        }
+
+        @Override
+        public Errors errors() {
+            return this;
+        }
+
+        @Override
+        public Map<String, Object> toMap() {
+            return Collections.unmodifiableMap(response);
+        }
+
+        @Override
+        public Errors filter(Predicate<ResponseError> predicate) {
+            unchecked.removeIf(predicate);
+            return this;
+        }
+
+        @Override
+        public Errors expect(Predicate<ResponseError> predicate) {
+            if (errors.stream().noneMatch(predicate)) {
+                throw fail("No error matches; the errors are " + describe(errors));
+            }
+            return filter(predicate);
+        }
+
+        @Override
+        public Errors verify() {
+            if (!unchecked.isEmpty()) {
+                throw fail("The response has errors that are neither filtered nor expected: " + describe(unchecked));
+            }
+            return this;
+        }
+
+        @Override
+        public Errors satisfy(Consumer<List<ResponseError>> assertion) {
+            assertion.accept(List.copyOf(errors));
+            unchecked.clear();
+            return this;
+        }
+
+        private String describe(List<ResponseError> errors) {
+            if (errors.isEmpty()) {
+                return "none";
+            }
+            StringBuilder builder = new StringBuilder();
+            for (ResponseError error : errors) {
+                builder.append("\n  - ").append(error.message());
+                if (!error.pathString().isEmpty()) {
+                    builder.append(" at ").append(error.pathString());
+                }
+                if (error.classification() != null) {
+                    builder.append(" (").append(error.classification()).append(')');
+                }
+            }
+            return builder.toString();
+        }
+
+        @SuppressWarnings("unchecked")
+        private static List<ResponseError> errors(@Nullable Object errors) {
+            if (!(errors instanceof List<?> list)) {
+                return List.of();
+            }
+            List<ResponseError> result = new ArrayList<>(list.size());
+            for (Object item : list) {
+                Map<String, Object> error = item instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of();
+                Object path = error.get("path");
+                Object locations = error.get("locations");
+                Object extensions = error.get("extensions");
+                result.add(new ResponseError(
+                    String.valueOf(error.get("message")),
+                    path instanceof List<?> segments ? List.copyOf((List<Object>) segments) : null,
+                    locations instanceof List<?> l ? (List<Map<String, Object>>) l : List.of(),
+                    extensions instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of()));
+            }
+            return List.copyOf(result);
+        }
+    }
+
+    private final class DefaultPath implements Path {
+
+        private final String path;
+        private final @Nullable Object value;
+
+        DefaultPath(String path, @Nullable Object value) {
+            this.path = path;
+            this.value = value;
+        }
+
+        @Override
+        public Path path(String relative) {
+            String current = path;
+            Object at = value;
+            for (String segment : segments(relative)) {
+                if (segment.startsWith("[")) {
+                    int index;
+                    try {
+                        index = Integer.parseInt(segment.substring(1, segment.length() - 1));
+                    } catch (NumberFormatException e) {
+                        throw new IllegalArgumentException("Invalid index " + segment + " in the path: " + relative);
+                    }
+                    current = current + segment;
+                    at = at instanceof List<?> list && index >= 0 && index < list.size() ? list.get(index) : MISSING;
+                } else {
+                    current = current.isEmpty() ? segment : current + "." + segment;
+                    at = at instanceof Map<?, ?> map && map.containsKey(segment) ? map.get(segment) : MISSING;
+                }
+            }
+            return new DefaultPath(current, at);
+        }
+
+        @Override
+        public Path hasValue() {
+            if (value == MISSING || value == null) {
+                throw fail("Expected a value at " + describe() + ", but it is " + (value == null ? "null" : "missing"));
+            }
+            return this;
+        }
+
+        @Override
+        public Path valueIsNull() {
+            if (value != null) {
+                throw fail("Expected null at " + describe() + ", but it is " + (value == MISSING ? "missing" : value));
+            }
+            return this;
+        }
+
+        @Override
+        public Path pathDoesNotExist() {
+            if (value != MISSING) {
+                throw fail("Expected no value at " + describe() + ", but it is " + value);
+            }
+            return this;
+        }
+
+        @Override
+        public <T> Entity<T> entity(Class<T> type) {
+            return entity(Argument.of(type));
+        }
+
+        @Override
+        public <T> Entity<T> entity(Argument<T> type) {
+            hasValue();
+            return new DefaultEntity<>(this, convert(Objects.requireNonNull(value), type));
+        }
+
+        @Override
+        public <T> EntityList<T> entityList(Class<T> elementType) {
+            hasValue();
+            if (!(value instanceof List<?>)) {
+                throw fail("Expected a list at " + describe() + ", but it is " + value);
+            }
+            return new DefaultEntityList<>(this, convert(value, Argument.listOf(elementType)));
+        }
+
+        private <T> T convert(Object value, Argument<T> type) {
+            try {
+                return jsonMapper.readValueFromTree(jsonMapper.writeValueToTree(value), type);
+            } catch (IOException | RuntimeException e) {
+                throw fail("The value at " + describe() + " cannot be converted to " + type.getTypeString(true) + ": " + e.getMessage());
+            }
+        }
+
+        String describe() {
+            return path.isEmpty() ? "the data" : "'" + path + "'";
+        }
+
+        /**
+         * Splits a path, such as {@code books[0].title}, into its field names and indexes. The whole
+         * path must be read: a field name follows the start of the path or a dot, and an index or a
+         * field name ends at the end of the path, a dot or an index.
+         */
+        private static List<String> segments(String path) {
+            List<String> segments = new ArrayList<>();
+            int length = path.length();
+            int i = 0;
+            while (i < length) {
+                if (path.charAt(i) == '[') {
+                    int end = path.indexOf(']', i);
+                    if (end < 0) {
+                        throw invalidPath(path);
+                    }
+                    segments.add(path.substring(i, end + 1));
+                    i = end + 1;
+                } else {
+                    int end = i;
+                    while (end < length && "[].".indexOf(path.charAt(end)) < 0) {
+                        end++;
+                    }
+                    if (end == i) {
+                        throw invalidPath(path);
+                    }
+                    segments.add(path.substring(i, end));
+                    i = end;
+                }
+                if (i < length) {
+                    char next = path.charAt(i);
+                    if (next == '.') {
+                        i++;
+                        if (i == length || path.charAt(i) == '[') {
+                            throw invalidPath(path);
+                        }
+                    } else if (next != '[') {
+                        throw invalidPath(path);
+                    }
+                }
+            }
+            return segments;
+        }
+
+        private static IllegalArgumentException invalidPath(String path) {
+            return new IllegalArgumentException("Invalid path: " + path);
+        }
+    }
+
+    private record DefaultEntity<T>(DefaultPath path, T value) implements Entity<T> {
+
+        @Override
+        public Entity<T> isEqualTo(@Nullable Object expected) {
+            if (!Objects.equals(value, expected)) {
+                throw fail("Expected " + expected + " at " + path.describe() + ", but it is " + value);
+            }
+            return this;
+        }
+
+        @Override
+        public Entity<T> isNotEqualTo(@Nullable Object unexpected) {
+            if (Objects.equals(value, unexpected)) {
+                throw fail("Expected a value other than " + unexpected + " at " + path.describe());
+            }
+            return this;
+        }
+
+        @Override
+        public Entity<T> satisfies(Consumer<T> assertion) {
+            assertion.accept(value);
+            return this;
+        }
+
+        @Override
+        public T get() {
+            return value;
+        }
+    }
+
+    private record DefaultEntityList<T>(DefaultPath path, List<T> value) implements EntityList<T> {
+
+        @Override
+        public EntityList<T> hasSize(int size) {
+            if (value.size() != size) {
+                throw fail("Expected " + size + " elements at " + path.describe() + ", but there are " + value.size() + ": " + value);
+            }
+            return this;
+        }
+
+        @Override
+        public EntityList<T> isNotEmpty() {
+            if (value.isEmpty()) {
+                throw fail("Expected elements at " + path.describe() + ", but the list is empty");
+            }
+            return this;
+        }
+
+        @Override
+        @SafeVarargs
+        public final EntityList<T> contains(T... elements) {
+            List<T> missing = new ArrayList<>(Arrays.asList(elements));
+            missing.removeAll(value);
+            if (!missing.isEmpty()) {
+                throw fail("The list at " + path.describe() + " does not contain " + missing + ": " + value);
+            }
+            return this;
+        }
+
+        @Override
+        @SafeVarargs
+        public final EntityList<T> containsExactly(T... elements) {
+            if (!value.equals(Arrays.asList(elements))) {
+                throw fail("Expected exactly " + Arrays.asList(elements) + " at " + path.describe() + ", but it is " + value);
+            }
+            return this;
+        }
+
+        @Override
+        public EntityList<T> satisfies(Consumer<List<T>> assertion) {
+            assertion.accept(value);
+            return this;
+        }
+
+        @Override
+        public List<T> get() {
+            return value;
+        }
+    }
+}
