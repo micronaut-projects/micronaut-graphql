@@ -1,0 +1,23 @@
+plugins {
+    id("io.micronaut.build.internal.graphql-module")
+}
+
+description = "MicroProfile GraphQL annotations for Micronaut GraphQL: maps them onto the annotations of the module when the application compiles"
+
+dependencies {
+    api(projects.micronautGraphqlAnnotations)
+    compileOnly(mn.micronaut.core.processor)
+}
+
+dependencies {
+    testImplementation(mn.micronaut.inject.java.test)
+    testImplementation(projects.micronautGraphqlProcessor)
+    testImplementation(libs.managed.microprofile.graphql.api)
+}
+
+tasks.withType(Test).configureEach {
+    // The processor of Micronaut GraphQL reads the compiler's classpath through javac internals
+    jvmArgs("--add-opens", "jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
+            "--add-opens", "jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
+            "--add-opens", "jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED")
+}

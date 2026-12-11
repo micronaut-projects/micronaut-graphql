@@ -144,6 +144,7 @@ Each of these fails the build, reported on the element that reaches the type:
 * `@GraphQLIgnore` leaves a property out of the schema. On a record component of an input type, it also leaves the constructor parameter unset, which fails the build unless the parameter is nullable, or an `InputValue`, which gets `InputValue.omitted()`. The same holds in schema-first modules, where an input field of the SDL cannot bind to an ignored property either.
 * `@GraphQLDescription` gives a type, field, argument or enum value its description.
 * `@Deprecated` marks a field or enum value with the `@deprecated` directive.
+* `@Argument(defaultValue = ...)` gives an argument a default value, as a GraphQL value, such as `10`, `"fiction"`, `FICTION` or `[1, 2]`, which GraphQL Java gives the resolver when a request leaves the argument out. The build fails if the value does not suit the argument's type. In a schema-first module, the schema file gives the defaults, and the build fails if a resolver method sets one.
 
 ==== Pagination
 

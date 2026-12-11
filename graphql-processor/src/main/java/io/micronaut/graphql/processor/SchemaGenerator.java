@@ -19,6 +19,7 @@ import graphql.language.ObjectTypeDefinition;
 import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.errors.SchemaProblem;
+import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.GraphQLDescription;
 import io.micronaut.graphql.annotation.GraphQLId;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
@@ -356,7 +357,10 @@ final class SchemaGenerator {
             String ref = inputRef(parameter.getGenericType(), parameter,
                     "The argument " + argument.name() + " of " + typeName + "." + binding.fieldName());
             if (ref != null) {
-                arguments.add(inlineDescription(parameter) + argument.name() + ": " + ref);
+                // a GraphQL value, which the schema validator parses with the rest of the schema
+                String defaultValue = parameter.stringValue(Argument.class, "defaultValue").filter(s -> !s.isBlank())
+                        .map(value -> " = " + value.strip()).orElse("");
+                arguments.add(inlineDescription(parameter) + argument.name() + ": " + ref + defaultValue);
             }
         }
         return "(" + String.join(", ", arguments) + ")";

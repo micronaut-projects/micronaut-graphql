@@ -1,0 +1,67 @@
+A `@GraphQLApi` written with the annotations of https://microprofile.io/specifications/microprofile-graphql/[MicroProfile GraphQL] runs on Micronaut GraphQL too. The `micronaut-graphql-microprofile` module maps those annotations onto the ones of Micronaut GraphQL when the application compiles. The annotation processor then binds and validates the resolvers, and generates the schema, as it does for <<code-first, code-first schemas>>, with nothing left to do at runtime.
+
+Add the module to the annotation processor path, next to the processor, and the MicroProfile GraphQL API to the classpath:
+
+dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql",scope="annotationProcessor"]
+
+dependency:micronaut-graphql-microprofile[groupId="io.micronaut.graphql",scope="annotationProcessor"]
+
+dependency:microprofile-graphql-api[groupId="org.eclipse.microprofile.graphql",scope="implementation"]
+
+[source,java]
+----
+@GraphQLApi
+public class HeroApi {
+
+    @Query
+    @Description("Every hero")
+    public List<Hero> getAllHeroes() { // <1>
+        return heroes;
+    }
+
+    @Query("superhero")
+    public Hero find(@Name("name") @NonNull String name) {
+        ...
+    }
+
+    public List<Team> teams(@Source List<Hero> heroes) { // <2>
+        ...
+    }
+
+    public String greet(@DefaultValue("Hello") String greeting) { // <3>
+        ...
+    }
+}
+----
+<1> The query `allHeroes`, named as MicroProfile GraphQL names it: by the annotation's value, by `@Name`, or by the method's name without a `get` prefix.
+<2> A method with a `@Source` parameter adds a field to the source's type. A list of sources makes it a `@Batched` field, which loads the field of all the objects at once.
+<3> The default value of an argument: the value itself for a string, and otherwise a number, a boolean or an enum constant.
+
+The annotations map as follows:
+
+|===
+|MicroProfile GraphQL |Micronaut GraphQL
+
+|`@GraphQLApi`
+|`@GraphQLApi`, a singleton bean
+
+|`@Query`, `@Mutation`, and the `@Subscription` of SmallRye GraphQL
+|`@Query`, `@Mutation`, `@Subscription`
+
+|A method with a `@Source` parameter
+|A `@Field` method, `@Batched` for a list of sources
+
+|`@Name`, and the names of `@Type`, `@Input`, `@Interface` and `@Enum`
+|`@GraphQLName`
+
+|`@Description`, `@Id`, `@Ignore`
+|`@GraphQLDescription`, `@GraphQLId`, `@GraphQLIgnore`
+
+|`@NonNull`
+|Non-null types, as other `@NonNull` annotations make them
+
+|`@DefaultValue` on an argument
+|`@Argument(defaultValue = ...)`
+|===
+
+`@DateFormat` and `@NumberFormat`, a `@DefaultValue` that is a JSON object or list, and a `@DefaultValue` that is not on an argument fail the build: Micronaut GraphQL does not support them, and ignoring them would change the schema. The CDI parts of MicroProfile, such as `@Inject` of `javax` or of CDI scopes, are not mapped: use the Jakarta Inject annotations that Micronaut supports.

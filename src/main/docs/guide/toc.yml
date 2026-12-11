@@ -12,6 +12,7 @@ configuration:
   security: Security and Introspection
   persisted-documents: Persisted Documents
   observability: Metrics and Tracing
+  microprofile: MicroProfile GraphQL
   multipart: GraphQL Multipart Requests
   data-loaders: Using DataLoaders
   graphql-ws: Configuring GraphQL over websockets

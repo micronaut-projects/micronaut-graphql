@@ -36,6 +36,7 @@ import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.errors.SchemaProblem;
+import graphql.schema.validation.InvalidSchemaException;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
@@ -169,6 +170,10 @@ final class SchemaValidator {
             new SchemaGenerator().makeExecutableSchema(parsed, RuntimeWiring.MOCKED_WIRING);
         } catch (SchemaProblem e) {
             context.fail("The GraphQL schema is invalid: " + messages(e.getErrors()), fallback);
+            return null;
+        } catch (InvalidSchemaException e) {
+            // the rules of the built schema, such as that a default value suits its type
+            context.fail("The GraphQL schema is invalid: " + e.getMessage(), fallback);
             return null;
         }
         return parsed;

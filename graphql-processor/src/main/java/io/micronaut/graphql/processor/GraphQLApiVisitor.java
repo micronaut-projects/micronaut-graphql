@@ -160,6 +160,15 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             if (schema == null) {
                 return;
             }
+        } else {
+            for (ResolverBinding binding : bindings) {
+                for (ResolverBinding.ArgumentBinding argument : binding.arguments()) {
+                    if (argument.parameter().stringValue(Argument.class, "defaultValue").filter(s -> !s.isBlank()).isPresent()) {
+                        context.fail("A default value of @Argument applies to a generated schema. Give the default of the argument "
+                                + argument.name() + " in the schema file", argument.parameter());
+                    }
+                }
+            }
         }
         writeIndex(context, SCHEMA_INDEX, schema.ownFiles().keySet(), originating);
         SchemaValidator validator = new SchemaValidator(context, schema, bindings, fallback);
