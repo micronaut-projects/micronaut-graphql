@@ -23,8 +23,12 @@ import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.baggage.Baggage;
+import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
@@ -39,6 +43,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -112,8 +117,11 @@ class ObservabilityTest {
 
         Map<String, SpanData> spans = SPANS.getFinishedSpanItems().stream()
                 .collect(Collectors.toMap(SpanData::getName, span -> span, (a, b) -> a));
-        SpanData operation = spans.get("query Books");
+        // named after the type alone, which bounds the names of spans
+        SpanData operation = spans.get("query");
         assertNotNull(operation, spans::toString);
+        assertEquals(SpanKind.SERVER, operation.getKind());
+        assertEquals("Books", operation.getAttributes().get(AttributeKey.stringKey("graphql.operation.name")));
         assertEquals(parent.getSpanContext().getSpanId(), operation.getParentSpanId());
         assertEquals("query", operation.getAttributes().asMap().entrySet().stream()
                 .filter(entry -> entry.getKey().getKey().equals("graphql.operation.type")).findFirst().orElseThrow().getValue());
@@ -132,6 +140,37 @@ class ObservabilityTest {
         assertEquals(StatusCode.ERROR, field.getStatus().getStatusCode());
         assertEquals(StatusCode.ERROR, operation.getStatus().getStatusCode());
         assertTrue(field.getEvents().stream().anyMatch(event -> event.getName().equals("exception")));
+    }
+
+    @Test
+    void theSpanOfAFieldWhosePublisherFailsAfterTheDataFetcherReturnedRecordsTheFailure() {
+        execute("{ late }");
+
+        SpanData field = SPANS.getFinishedSpanItems().stream()
+                .filter(span -> span.getName().equals("Query.late")).findFirst().orElseThrow();
+        assertEquals(StatusCode.ERROR, field.getStatus().getStatusCode());
+        assertTrue(field.getEndEpochNanos() - field.getStartEpochNanos() >= TimeUnit.MILLISECONDS.toNanos(50));
+        assertTrue(field.getEvents().stream().anyMatch(event -> event.getName().equals("exception")));
+        SpanData operation = SPANS.getFinishedSpanItems().stream()
+                .filter(span -> span.getName().equals("query")).findFirst().orElseThrow();
+        // the messages of errors are not exported with the operation
+        assertEquals("", operation.getStatus().getDescription());
+    }
+
+    @Test
+    void aFieldResolvedOnAnotherThreadRunsInTheContextOfItsOperation() {
+        Map<String, Object> data;
+        try (Scope ignored = Baggage.builder().put("region", "eu").build().storeInContext(Context.current()).makeCurrent()) {
+            data = executor.execute(GraphQLRequest.builder("{ asyncBooks { region } }").build())
+                    .toCompletableFuture().join().getData();
+        }
+
+        assertEquals(Map.of("asyncBooks", List.of(Map.of("region", "eu"), Map.of("region", "eu"))), data);
+        SpanData books = SPANS.getFinishedSpanItems().stream()
+                .filter(span -> span.getName().equals("Query.asyncBooks")).findFirst().orElseThrow();
+        assertTrue(SPANS.getFinishedSpanItems().stream()
+                .filter(span -> span.getName().equals("Book.region"))
+                .allMatch(span -> span.getParentSpanId().equals(books.getParentSpanId())));
     }
 
     private void execute(String query) {

@@ -332,9 +332,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      */
     private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request) {
         DataLoaderRegistry registry = dataLoaderRegistry == null ? null : dataLoaderRegistry.get();
+        if (dataLoaderRegistrars.isEmpty() && registry != null) {
+            // used as it is, so that a registry such as a ScheduledDataLoaderRegistry keeps how
+            // it dispatches; its own instrumentation is set when it is built
+            return registry;
+        }
         DataLoaderInstrumentation instrumentation = dataLoaderInstrumentation();
         if (dataLoaderRegistrars.isEmpty() && instrumentation == null) {
-            return registry;
+            return null;
         }
         DataLoaderRegistry registered = instrumentation == null
                 ? new DataLoaderRegistry()

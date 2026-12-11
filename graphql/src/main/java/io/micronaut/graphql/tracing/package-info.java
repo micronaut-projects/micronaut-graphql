@@ -24,7 +24,7 @@
 @Requires(property = GraphQLConfiguration.ENABLED_CONFIG, notEquals = StringUtils.FALSE)
 @Requires(classes = OpenTelemetry.class)
 @Requires(beans = OpenTelemetry.class)
-@Requires(property = GraphQLTracingInstrumentation.ENABLED_CONFIG, notEquals = StringUtils.FALSE)
+@Requires(property = GraphQLTracingConfiguration.ENABLED_CONFIG, notEquals = StringUtils.FALSE)
 package io.micronaut.graphql.tracing;
 
 import io.micronaut.context.annotation.Configuration;

@@ -16,6 +16,8 @@
 package io.micronaut.graphql.tracing;
 
 import graphql.ExecutionResult;
+import graphql.execution.ResultPath;
+import graphql.execution.instrumentation.FieldFetchingInstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationState;
 import graphql.execution.instrumentation.SimpleInstrumentationContext;
@@ -26,13 +28,15 @@ import graphql.execution.instrumentation.parameters.InstrumentationExecutionPara
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters;
 import graphql.language.OperationDefinition;
 import graphql.schema.DataFetcher;
+import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.GraphQLNamedType;
-import io.micronaut.context.annotation.Value;
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.graphql.GraphQLConfiguration;
+import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.propagation.ThreadPropagatedContextElement;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Context;
@@ -41,25 +45,23 @@ import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Locale;
-import java.util.concurrent.CompletionStage;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Starts a span for each operation, named after the
+ * Starts a server span for each operation, with the attributes of the
  * <a href="https://opentelemetry.io/docs/specs/semconv/graphql/graphql-spans/">GraphQL semantic
  * conventions</a>, as a child of the current span, such as that of the HTTP request, and a child
- * span of it for each field that is not resolved by a trivial property fetcher. The data fetcher
- * runs with its span current, so that the spans of the calls it makes are its children.
+ * span of it for each field that is not resolved by a trivial property fetcher. The span of a
+ * field ends once its value is fetched, a {@code CompletionStage} or a {@code Publisher}
+ * included, and its data fetcher runs with it current, so that the spans of the calls it makes
+ * are its children.
  *
  * @since 6.0.0
  */
 @Internal
 @Singleton
 final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentation {
-
-    /**
-     * The property that turns tracing off.
-     */
-    static final String ENABLED_CONFIG = GraphQLConfiguration.PREFIX + ".tracing.enabled";
 
     private static final AttributeKey<String> OPERATION_TYPE = AttributeKey.stringKey("graphql.operation.type");
     private static final AttributeKey<String> OPERATION_NAME = AttributeKey.stringKey("graphql.operation.name");
@@ -69,10 +71,9 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
     private final Tracer tracer;
     private final boolean dataFetchers;
 
-    GraphQLTracingInstrumentation(OpenTelemetry openTelemetry,
-                                  @Value("${graphql.tracing.data-fetchers:true}") boolean dataFetchers) {
+    GraphQLTracingInstrumentation(OpenTelemetry openTelemetry, GraphQLTracingConfiguration configuration) {
         this.tracer = openTelemetry.getTracer("io.micronaut.graphql");
-        this.dataFetchers = dataFetchers;
+        this.dataFetchers = configuration.isDataFetchers();
     }
 
     @Override
@@ -87,7 +88,10 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
             return null;
         }
         Context parent = Context.current();
-        Span span = tracer.spanBuilder("GraphQL Operation").setParent(parent).startSpan();
+        Span span = tracer.spanBuilder("GraphQL Operation")
+                .setParent(parent)
+                .setSpanKind(SpanKind.SERVER)
+                .startSpan();
         requestState.span = span;
         requestState.context = parent.with(span);
         return SimpleInstrumentationContext.whenCompleted((result, error) -> {
@@ -95,7 +99,8 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
                 span.recordException(error);
                 span.setStatus(StatusCode.ERROR);
             } else if (result != null && !result.getErrors().isEmpty()) {
-                span.setStatus(StatusCode.ERROR, result.getErrors().get(0).getMessage());
+                // without a description: the messages of errors can hold data of the request
+                span.setStatus(StatusCode.ERROR);
             }
             span.end();
         });
@@ -109,14 +114,40 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
             String type = operation.getOperation().name().toLowerCase(Locale.ROOT);
             Span span = requestState.span;
             span.setAttribute(OPERATION_TYPE, type);
+            // named after the type alone: clients choose the names of operations, without bound
+            span.updateName(type);
             if (operation.getName() != null) {
                 span.setAttribute(OPERATION_NAME, operation.getName());
-                span.updateName(type + " " + operation.getName());
-            } else {
-                span.updateName(type);
             }
         }
         return null;
+    }
+
+    @Override
+    public @Nullable FieldFetchingInstrumentationContext beginFieldFetching(InstrumentationFieldFetchParameters parameters,
+                                                                           @Nullable InstrumentationState state) {
+        if (!dataFetchers || parameters.isTrivialDataFetcher() || !(state instanceof State requestState) || requestState.context == null) {
+            return null;
+        }
+        DataFetchingEnvironment environment = parameters.getEnvironment();
+        String type = environment.getParentType() instanceof GraphQLNamedType named ? named.getName() : "?";
+        String coordinate = type + "." + environment.getFieldDefinition().getName();
+        ResultPath path = environment.getExecutionStepInfo().getPath();
+        Span span = tracer.spanBuilder(coordinate)
+                .setParent(requestState.context)
+                .setAttribute(FIELD_COORDINATE, coordinate)
+                .setAttribute(FIELD_PATH, path.toString())
+                .startSpan();
+        requestState.fields.put(path, span);
+        // completed once the value is fetched, a CompletionStage or a Publisher included
+        return FieldFetchingInstrumentationContext.adapter(SimpleInstrumentationContext.whenCompleted((value, error) -> {
+            requestState.fields.remove(path, span);
+            if (error != null) {
+                span.recordException(error);
+                span.setStatus(StatusCode.ERROR);
+            }
+            span.end();
+        }));
     }
 
     @Override
@@ -125,41 +156,43 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
         if (!dataFetchers || parameters.isTrivialDataFetcher() || !(state instanceof State requestState) || requestState.context == null) {
             return dataFetcher;
         }
-        Context parent = requestState.context;
+        Context operation = requestState.context;
         return environment -> {
-            String type = environment.getParentType() instanceof GraphQLNamedType named ? named.getName() : "?";
-            String coordinate = type + "." + environment.getFieldDefinition().getName();
-            Span span = tracer.spanBuilder(coordinate)
-                    .setParent(parent)
-                    .setAttribute(FIELD_COORDINATE, coordinate)
-                    .setAttribute(FIELD_PATH, environment.getExecutionStepInfo().getPath().toString())
-                    .startSpan();
-            Object value;
-            try (Scope ignored = span.makeCurrent()) {
-                value = dataFetcher.get(environment);
-            } catch (Exception | Error e) {
-                end(span, e);
-                throw e;
+            Span span = requestState.fields.get(environment.getExecutionStepInfo().getPath());
+            if (span == null) {
+                return dataFetcher.get(environment);
             }
-            if (value instanceof CompletionStage<?> stage) {
-                stage.whenComplete((result, error) -> end(span, error));
-            } else {
-                end(span, null);
+            // in the context of the operation, with its baggage, whatever the thread, and in the
+            // propagated context, which carries it to a resolver method that runs on another
+            // thread, such as a blocking method that is offloaded
+            Context field = operation.with(span);
+            try (PropagatedContext.Scope ignored = PropagatedContext.getOrEmpty().plus(new ContextElement(field)).propagate()) {
+                return dataFetcher.get(environment);
             }
-            return value;
         };
     }
 
-    private static void end(Span span, @Nullable Throwable error) {
-        if (error != null) {
-            span.recordException(error);
-            span.setStatus(StatusCode.ERROR);
+    /**
+     * Makes an OpenTelemetry context current on the thread of the propagated context.
+     *
+     * @param context the context
+     */
+    private record ContextElement(Context context) implements ThreadPropagatedContextElement<Scope> {
+
+        @Override
+        public Scope updateThreadContext() {
+            return context.makeCurrent();
         }
-        span.end();
+
+        @Override
+        public void restoreThreadContext(Scope scope) {
+            scope.close();
+        }
     }
 
     private static final class State implements InstrumentationState {
         private volatile @Nullable Span span;
         private volatile @Nullable Context context;
+        private final Map<ResultPath, Span> fields = new ConcurrentHashMap<>();
     }
 }

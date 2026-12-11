@@ -21,8 +21,15 @@ import io.micronaut.graphql.annotation.GraphQLApi;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Source;
 
+import io.opentelemetry.api.baggage.Baggage;
+import reactor.core.publisher.Mono;
+
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -39,6 +46,23 @@ public class BookApi {
     @Query
     public String failing() {
         throw new IllegalStateException("broken");
+    }
+
+    @Query
+    public CompletionStage<List<Book>> asyncBooks() {
+        // completes on another thread, which resolves the fields of the books
+        return CompletableFuture.supplyAsync(this::books, CompletableFuture.delayedExecutor(20, TimeUnit.MILLISECONDS));
+    }
+
+    @Query
+    public Mono<String> late() {
+        // fails after GraphQL Java subscribes, once the data fetcher has returned
+        return Mono.delay(Duration.ofMillis(50)).then(Mono.error(new IllegalStateException("late failure")));
+    }
+
+    @Field
+    public String region(@Source Book book) {
+        return Baggage.current().getEntryValue("region");
     }
 
     @Field

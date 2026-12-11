@@ -31,7 +31,10 @@ import io.micronaut.core.order.OrderUtil;
 import jakarta.inject.Singleton;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Completes the {@link GraphQL} bean:
@@ -88,14 +91,23 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
         if (limits.getMaxDepth() == null && limits.getMaxComplexity() == null && this.instrumentations.isEmpty()) {
             return instrumentation;
         }
-        List<Instrumentation> instrumentations = new ArrayList<>(4 + this.instrumentations.size());
-        // the beans' instrumentations, such as metrics and tracing, see every operation
-        instrumentations.addAll(this.instrumentations);
+        List<Instrumentation> chain = new ArrayList<>(4);
         if (instrumentation instanceof ChainedInstrumentation chained) {
-            instrumentations.addAll(chained.getInstrumentations());
+            chain.addAll(chained.getInstrumentations());
         } else if (instrumentation != SimplePerformantInstrumentation.INSTANCE) {
-            instrumentations.add(instrumentation);
+            chain.add(instrumentation);
         }
+        Set<Instrumentation> wired = Collections.newSetFromMap(new IdentityHashMap<>());
+        collect(chain, wired);
+        List<Instrumentation> instrumentations = new ArrayList<>(4 + this.instrumentations.size());
+        // the beans' instrumentations, such as metrics and tracing, see every operation, once:
+        // a bean that the GraphQL bean was already built with keeps its place
+        for (Instrumentation bean : this.instrumentations) {
+            if (!wired.contains(bean)) {
+                instrumentations.add(bean);
+            }
+        }
+        instrumentations.addAll(chain);
         if (limits.getMaxDepth() != null) {
             instrumentations.add(new MaxQueryDepthInstrumentation(limits.getMaxDepth()));
         }
@@ -103,6 +115,17 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
             instrumentations.add(new MaxQueryComplexityInstrumentation(limits.getMaxComplexity()));
         }
         return new ChainedInstrumentation(instrumentations);
+    }
+
+    /**
+     * Collects the instrumentations of a chain, and of the chains in it.
+     */
+    private static void collect(List<Instrumentation> instrumentations, Set<Instrumentation> collected) {
+        for (Instrumentation instrumentation : instrumentations) {
+            if (collected.add(instrumentation) && instrumentation instanceof ChainedInstrumentation chained) {
+                collect(chained.getInstrumentations(), collected);
+            }
+        }
     }
 
     private boolean usesSingletonPropertyDataFetcher(GraphQLCodeRegistry codeRegistry) {
