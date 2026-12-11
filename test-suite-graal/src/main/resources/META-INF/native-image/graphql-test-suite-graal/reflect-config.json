@@ -7,13 +7,13 @@
         },
         "methods": [
             {
-                "name": "getFirstName",
+                "name": "firstName",
                 "parameterTypes": [
 
                 ]
             },
             {
-                "name": "getLastName",
+                "name": "lastName",
                 "parameterTypes": [
 
                 ]
@@ -28,13 +28,13 @@
         },
         "methods": [
             {
-                "name": "getName",
+                "name": "name",
                 "parameterTypes": [
 
                 ]
             },
             {
-                "name": "getPageCount",
+                "name": "pageCount",
                 "parameterTypes": [
 
                 ]

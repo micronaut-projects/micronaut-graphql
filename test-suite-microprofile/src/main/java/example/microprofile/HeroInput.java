@@ -21,25 +21,5 @@ import org.eclipse.microprofile.graphql.NonNull;
 
 @Serdeable
 @Input("NewHero")
-public class HeroInput {
-
-    @NonNull
-    private String name;
-    private Power power;
-
-    public String getName() {
-        return name;
-    }
-
-    public void setName(String name) {
-        this.name = name;
-    }
-
-    public Power getPower() {
-        return power;
-    }
-
-    public void setPower(Power power) {
-        this.power = power;
-    }
+public record HeroInput(@NonNull String name, Power power) {
 }
