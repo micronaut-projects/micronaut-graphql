@@ -143,6 +143,8 @@ class MicroProfileGraphQLTest {
         assertEquals("TELEPATHY", ((EnumValue) argument(query, "heroesWithPower", "power").getDefaultValue()).getName());
         assertEquals("Hello \"you\"", ((StringValue) argument(query, "greet", "greeting").getDefaultValue()).getValue());
         assertEquals(2, ((IntValue) argument(query, "greet", "times").getDefaultValue()).getValue().intValue());
+        assertEquals("Superpower", AstPrinter.printAst(argument(query, "heroesWithPower", "power").getType()));
+        assertEquals("String", AstPrinter.printAst(argument(query, "greet", "greeting").getType()));
         assertEquals("Int!", AstPrinter.printAst(argument(query, "greet", "times").getType()));
     }
 
