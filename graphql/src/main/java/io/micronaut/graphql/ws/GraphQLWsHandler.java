@@ -263,8 +263,10 @@ public class GraphQLWsHandler {
             return;
         }
         long period = state.newIdlePeriod();
-        state.setIdleTimer(scheduler.schedule(idleTimeout, () -> {
-            if (state.isIdleSince(period) && session.isOpen()) {
+        // installed only while its period is current: an earlier call that installs last does not replace it
+        state.installIdleTimer(period, scheduler.schedule(idleTimeout, () -> {
+            // no operation can start once the close is claimed
+            if (state.claimIdleClose(period) && session.isOpen()) {
                 session.close(new CloseReason(CloseReason.NORMAL.getCode(), "Idle timeout."));
             }
         }));
@@ -283,12 +285,14 @@ public class GraphQLWsHandler {
                 "The connection already runs the maximum number of operations, " + maxOperations)))));
         }
         Disposable.Swap operation = Disposables.swap();
-        if (state.operations.putIfAbsent(id, operation) != null) {
+        SessionState.Admission admission = state.admit(id, operation);
+        if (admission == SessionState.Admission.CLOSING) {
+            // the idle timeout closes the connection
+            return Mono.empty();
+        }
+        if (admission == SessionState.Admission.DUPLICATE) {
             return subscriberAlreadyExists(id, session);
         }
-        // ends the idle period, whose timer may already run
-        state.newIdlePeriod();
-        state.setIdleTimer(null);
         SubscribeMessage.SubscribePayload payload = subscribeMessage.getSubscribePayload();
         GraphQLRequest graphQLRequest = GraphQLRequest.builder(payload.getQuery())
             .operationName(payload.getOperationName())
@@ -451,6 +455,8 @@ public class GraphQLWsHandler {
 
         private final AtomicLong idlePeriod = new AtomicLong();
 
+        private boolean idleClosing;
+
         private volatile boolean closed;
 
         private volatile Map<String, Object> initPayload = Map.of();
@@ -464,17 +470,68 @@ public class GraphQLWsHandler {
          *
          * @return the new idle period
          */
-        long newIdlePeriod() {
+        synchronized long newIdlePeriod() {
             return idlePeriod.incrementAndGet();
         }
 
         /**
-         * @param period an idle period
-         * @return whether the connection has run no operation since the period started: it is
-         * still the current period, and no operation runs
+         * Installs the timer of an idle period, if the period is still the current one, and
+         * cancels the timer it replaces. Otherwise, a later period has begun, and the timer is
+         * cancelled instead.
+         *
+         * @param period the idle period
+         * @param timer  its timer
          */
-        boolean isIdleSince(long period) {
-            return idlePeriod.get() == period && operations.isEmpty();
+        synchronized void installIdleTimer(long period, ScheduledFuture<?> timer) {
+            if (closed || idleClosing || idlePeriod.get() != period) {
+                timer.cancel(false);
+                return;
+            }
+            setIdleTimer(timer);
+        }
+
+        /**
+         * Claims the close of an idle connection: once claimed, no operation is admitted.
+         *
+         * @param period the idle period of the timer that expired
+         * @return whether the connection has run no operation since the period started, which it
+         * is now closed for
+         */
+        synchronized boolean claimIdleClose(long period) {
+            if (idleClosing || idlePeriod.get() != period || !operations.isEmpty()) {
+                return false;
+            }
+            idleClosing = true;
+            return true;
+        }
+
+        /**
+         * Admits an operation, which ends the idle period and cancels its timer, unless the idle
+         * timeout has claimed the close of the connection.
+         *
+         * @param id        the id of the operation
+         * @param operation the operation
+         * @return whether it is admitted
+         */
+        synchronized Admission admit(String id, Disposable operation) {
+            if (idleClosing) {
+                return Admission.CLOSING;
+            }
+            if (operations.putIfAbsent(id, operation) != null) {
+                return Admission.DUPLICATE;
+            }
+            idlePeriod.incrementAndGet();
+            setIdleTimer(null);
+            return Admission.ADMITTED;
+        }
+
+        /**
+         * Whether an operation is admitted.
+         */
+        enum Admission {
+            ADMITTED,
+            DUPLICATE,
+            CLOSING
         }
 
         /**
