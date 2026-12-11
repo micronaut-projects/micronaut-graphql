@@ -1,0 +1,25 @@
+plugins {
+    id("io.micronaut.build.internal.kotlin-kapt")
+    id("micronaut-graphql.docs-examples-conventions")
+}
+
+// The examples of the guide's page on security, in Kotlin.
+micronaut {
+    testRuntime "junit5"
+    version.set(libs.versions.micronaut.platform.get())
+    coreVersion.set(libs.versions.micronaut.asProvider().get())
+}
+
+dependencies {
+    kaptTest(projects.micronautGraphqlProcessor)
+    kaptTest(mnSerde.micronaut.serde.processor)
+    kaptTest(mnSecurity.micronaut.security.annotations)
+
+    implementation(mnSerde.micronaut.serde.jackson)
+
+    testImplementation(projects.micronautGraphqlTest)
+    testImplementation(mnSecurity.micronaut.security)
+    testImplementation(mn.jakarta.annotation.api)
+    testImplementation(mn.micronaut.http.client)
+    testRuntimeOnly(mn.snakeyaml)
+}
