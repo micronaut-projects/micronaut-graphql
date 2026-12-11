@@ -27,6 +27,7 @@ import graphql.schema.GraphQLSchema;
 import graphql.schema.SingletonPropertyDataFetcher;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
+import io.micronaut.core.order.OrderUtil;
 import jakarta.inject.Singleton;
 
 import java.util.ArrayList;
@@ -39,7 +40,8 @@ import java.util.List;
  *     introspection-aware variant while preserving explicit data fetchers;</li>
  *     <li>adds the {@link OperationTypeInstrumentation} that enforces the operation types a
  *     request may execute, and the configured depth and complexity limits;</li>
- *     <li>adds a cache of parsed documents, unless the bean has a document provider of its own.</li>
+ *     <li>adds a cache of parsed documents, unless the bean has a document provider of its own;</li>
+ *     <li>adds the {@link Instrumentation} beans of the application, in order.</li>
  * </ul>
  *
  * @since 1.0
@@ -48,9 +50,13 @@ import java.util.List;
 final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<GraphQL> {
 
     private final GraphQLExecutionConfiguration configuration;
+    private final List<Instrumentation> instrumentations;
 
-    GraphQLBeanCreatedEventListener(GraphQLExecutionConfiguration configuration) {
+    GraphQLBeanCreatedEventListener(GraphQLExecutionConfiguration configuration, List<Instrumentation> instrumentations) {
         this.configuration = configuration;
+        List<Instrumentation> sorted = new ArrayList<>(instrumentations);
+        OrderUtil.sort(sorted);
+        this.instrumentations = List.copyOf(sorted);
     }
 
     @Override
@@ -79,10 +85,12 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
     private Instrumentation instrumentation(Instrumentation existing) {
         Instrumentation instrumentation = OperationTypeInstrumentation.apply(existing);
         GraphQLExecutionConfiguration.LimitsConfiguration limits = configuration.getLimits();
-        if (limits.getMaxDepth() == null && limits.getMaxComplexity() == null) {
+        if (limits.getMaxDepth() == null && limits.getMaxComplexity() == null && this.instrumentations.isEmpty()) {
             return instrumentation;
         }
-        List<Instrumentation> instrumentations = new ArrayList<>(4);
+        List<Instrumentation> instrumentations = new ArrayList<>(4 + this.instrumentations.size());
+        // the beans' instrumentations, such as metrics and tracing, see every operation
+        instrumentations.addAll(this.instrumentations);
         if (instrumentation instanceof ChainedInstrumentation chained) {
             instrumentations.addAll(chained.getInstrumentations());
         } else if (instrumentation != SimplePerformantInstrumentation.INSTANCE) {
