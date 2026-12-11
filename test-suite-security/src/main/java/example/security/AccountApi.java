@@ -92,6 +92,12 @@ public class AccountApi {
         return "only for a role named isAnonymous()";
     }
 
+    @Query
+    @RolesAllowed(SecurityRule.DENY_ALL)
+    public @Nullable String oddRole() {
+        return "for a role named denyAll()";
+    }
+
     @Mutation
     @PermitAll
     public String ping() {
