@@ -1,0 +1,45 @@
+# tag::imports[]
+from typing import Annotated
+
+from micronaut.graphql.annotation import Field, GraphQLApi, GraphQLDescription, GraphQLId, Mutation, Query, Source
+from micronaut.graphql.pagination import Connection, DataConnections
+from org.jspecify.annotations import NonNull
+
+from .Book import Book
+from .BookInput import BookInput
+from .BookRepository import BookRepository
+from .Genre import Genre
+# end::imports[]
+
+
+# tag::clazz[]
+@GraphQLApi
+class CatalogApi:
+
+    def __init__(self, book_repository: BookRepository) -> None:
+        self._book_repository = book_repository
+
+    @Query
+    @GraphQLDescription("Lists the books, of one genre if given")
+    def books(self, genre: Genre | None) -> Annotated[list[Annotated[Book, NonNull]], NonNull]:
+        return [book for book in self._book_repository.find_all() if genre is None or book.genre == genre]
+
+    @Query
+    def book(self, id: Annotated[str, GraphQLId, NonNull]) -> Book | None:
+        return self._book_repository.find_by_id(id)
+
+    # tag::page[]
+    @Query("bookPage")
+    def book_page(self, first: int | None, after: str | None) -> Annotated[Connection[Book], NonNull]:
+        pageable = DataConnections.pageable(first, after)
+        return DataConnections.of(self._book_repository.find_page(pageable))
+    # end::page[]
+
+    @Mutation("addBook")
+    def add_book(self, input: Annotated[BookInput, NonNull]) -> Annotated[Book, NonNull]:
+        return self._book_repository.save(input.title, input.genre)
+
+    @Field
+    def summary(self, book: Annotated[Book, Source]) -> Annotated[str, NonNull]:
+        return f"{book.title} ({book.sold} sold)"
+# end::clazz[]

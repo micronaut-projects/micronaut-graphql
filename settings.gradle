@@ -45,6 +45,10 @@ include 'docs-examples:guide-kotlin'
 include 'docs-examples:code-first-kotlin'
 include 'docs-examples:security-kotlin'
 include 'docs-examples:microprofile-kotlin'
+include 'docs-examples:guide-python'
+include 'docs-examples:code-first-python'
+include 'docs-examples:security-python'
+include 'docs-examples:microprofile-python'
 
 [
         "chat",

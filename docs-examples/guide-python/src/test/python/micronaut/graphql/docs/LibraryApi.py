@@ -1,0 +1,61 @@
+# tag::imports[]
+from typing import Annotated
+
+from micronaut.graphql.annotation import Batched, Field, GraphQLApi, Mutation, Query, Source
+
+from .Author import Author
+from .Book import Book
+from .BookInput import BookInput
+from .BookNotFoundException import BookNotFoundException
+from .BookPatch import BookPatch
+# end::imports[]
+
+
+# tag::clazz[]
+@GraphQLApi  # <1>
+class LibraryApi:
+
+    def __init__(self) -> None:
+        self._authors = {
+            "banks": Author("banks", "Iain M. Banks"),
+            "leckie": Author("leckie", "Ann Leckie"),
+        }
+        self._books = {
+            "1": Book("1", "Excession", 451, "banks"),
+            "2": Book("2", "Ancillary Justice", 386, "leckie"),
+        }
+
+    @Query  # <2>
+    def books(self, first: int | None) -> list[Book]:
+        books = sorted(self._books.values(), key=lambda book: book.id)
+        return books if first is None else books[:first]
+
+    @Query
+    def book(self, id: str) -> Book | None:
+        return self._books.get(id)
+
+    @Mutation("addBook")
+    def add_book(self, input: BookInput) -> Book:  # <3>
+        book = Book(str(len(self._books) + 1), input.title, input.pages, input.author_id)
+        self._books[book.id] = book
+        return book
+
+    @Field  # <4>
+    @Batched
+    def author(self, books: Annotated[list[Book], Source]) -> dict[Book, Author]:
+        return {book: self._authors[book.author_id] for book in books}
+    # end::clazz[]
+
+    # tag::patch[]
+    @Mutation("updateBook")
+    def update_book(self, id: str, patch: BookPatch) -> Book:
+        book = self._books.get(id)
+        if book is None:
+            raise BookNotFoundException(id)
+        updated = Book(id,
+                       patch.title.orElse(book.title),
+                       patch.pages.orElse(book.pages),  # an omitted value keeps the current one
+                       book.author_id)
+        self._books[id] = updated
+        return updated
+    # end::patch[]

@@ -1,0 +1,38 @@
+type Query {
+    books(first: Int): [Book!]!
+    book(id: ID!): Book
+    partial: String
+}
+
+type Mutation {
+    addBook(input: BookInput!): Book!
+    updateBook(id: ID!, patch: BookPatch!): Book!
+}
+
+type Subscription {
+    ticks: Int!
+}
+
+type Book {
+    id: ID!
+    title: String!
+    pages: Int!
+    author: Author!
+}
+
+type Author {
+    name: String!
+}
+
+input BookInput {
+    title: String!
+    pages: Int!
+    authorId: ID!
+}
+
+input BookPatch {
+    title: String
+    pages: Int
+}
+
+scalar Url
