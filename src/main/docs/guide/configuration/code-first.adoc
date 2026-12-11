@@ -37,8 +37,9 @@ The processor writes the schema to `META-INF/graphql/schema.graphqls`, which the
 [source,graphql]
 ----
 type Query {
-  """Lists the books, of one genre if given"""
-  books(genre: Genre): [Book!]!
+  "Lists the books, of one genre if given"
+  books(
+  genre: Genre): [Book!]!
   book(id: ID!): Book
   bookPage(first: Int, after: String): BookConnection!
 }
@@ -47,7 +48,7 @@ type Mutation {
   addBook(input: BookInput!): Book!
 }
 
-"""A published book"""
+"A published book"
 type Book {
   id: ID!
   title: String!
@@ -64,7 +65,7 @@ input BookInput {
 ...
 ----
 
-The file is a build output that you can diff in review, publish to a schema registry, or check for breaking changes in CI. The generated schema is checked by the same <<annotated-resolvers, build-time validation>> as a written one.
+The file is a build output that you can diff in review, publish to a schema registry, or check for breaking changes in CI. It is built as a GraphQL Java syntax tree and printed by GraphQL Java, so descriptions are escaped and default values are written as the values they were parsed to: no text in a description or a default value can end it or change the rest of the schema. Names are written as they are, and the generated schema is checked by the same <<annotated-resolvers, build-time validation>> as a written one, which rejects a name that is not a valid GraphQL name, such as a `@GraphQLName("book-title")`.
 
 ==== Mapping Java types
 

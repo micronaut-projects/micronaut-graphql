@@ -15,6 +15,13 @@
  */
 package example.microprofile;
 
+import graphql.language.AstPrinter;
+import graphql.language.EnumValue;
+import graphql.language.InputValueDefinition;
+import graphql.language.IntValue;
+import graphql.language.ObjectTypeDefinition;
+import graphql.language.StringValue;
+import graphql.schema.idl.SchemaParser;
 import io.micronaut.graphql.test.GraphQLTester;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
@@ -117,8 +124,8 @@ class MicroProfileGraphQLTest {
             schema = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
         for (String expected : List.of(
-                "\"\"\"A hero, with powers\"\"\"\ntype Superhero {",
-                "\"\"\"Every hero\"\"\"\n  allHeroes: [Superhero]",
+                "\"A hero, with powers\"\ntype Superhero {",
+                "\"Every hero\"\n  allHeroes: [Superhero]",
                 "input NewHero {",
                 "enum Superpower {",
                 "  id: ID\n",
@@ -126,10 +133,23 @@ class MicroProfileGraphQLTest {
                 "superhero(name: String!): Superhero",
                 "currentLocation(hero: HeroInput): String",
                 "saveDraft(draft: SketchDraft): Sketch",
-                "heroesWithPower(power: Superpower = TELEPATHY)",
-                "greet(greeting: String = \"Hello \\\"you\\\"\", times: Int! = 2)")) {
+                "heroesWithPower(power: Superpower",
+                "greet(greeting: String")) {
             assertTrue(schema.contains(expected), () -> expected + " in\n" + schema);
         }
         assertTrue(!schema.contains("secret"), schema);
+
+        ObjectTypeDefinition query = new SchemaParser().parse(schema).getType("Query", ObjectTypeDefinition.class).orElseThrow();
+        assertEquals("TELEPATHY", ((EnumValue) argument(query, "heroesWithPower", "power").getDefaultValue()).getName());
+        assertEquals("Hello \"you\"", ((StringValue) argument(query, "greet", "greeting").getDefaultValue()).getValue());
+        assertEquals(2, ((IntValue) argument(query, "greet", "times").getDefaultValue()).getValue().intValue());
+        assertEquals("Superpower", AstPrinter.printAst(argument(query, "heroesWithPower", "power").getType()));
+        assertEquals("String", AstPrinter.printAst(argument(query, "greet", "greeting").getType()));
+        assertEquals("Int!", AstPrinter.printAst(argument(query, "greet", "times").getType()));
+    }
+
+    private static InputValueDefinition argument(ObjectTypeDefinition type, String field, String name) {
+        return type.getFieldDefinitions().stream().filter(f -> f.getName().equals(field)).findFirst().orElseThrow()
+                .getInputValueDefinitions().stream().filter(a -> a.getName().equals(name)).findFirst().orElseThrow();
     }
 }
