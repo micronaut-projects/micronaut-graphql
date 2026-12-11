@@ -452,7 +452,12 @@ final class SchemaValidator {
         if (constructor != null) {
             for (ParameterElement parameter : constructor.getParameters()) {
                 if (JavaTypes.isIgnored(type, parameter.getName())) {
-                    // the generator, or the schema author, leaves an ignored component out
+                    // not an input field: the runtime passes null, or InputValue.omitted()
+                    if (parameter.getType().isPrimitive() || JavaTypes.isNonNull(parameter, parameter.getGenericType())) {
+                        context.fail("The constructor parameter " + parameter.getName() + " of " + type.getName() + " is ignored"
+                                + " with @GraphQLIgnore, but the input type cannot be built without it. Make it nullable, or do"
+                                + " not ignore it", parameter);
+                    }
                     continue;
                 }
                 String name = JavaTypes.graphQLName(parameter, parameter.getName());
@@ -466,7 +471,8 @@ final class SchemaValidator {
         }
         for (PropertyElement property : type.getBeanProperties()) {
             String name = JavaTypes.graphQLName(property, property.getName());
-            if (!property.isReadOnly() && !targets.containsKey(name)) {
+            // the runtime never sets an ignored property, so an input field cannot bind to it
+            if (!property.isReadOnly() && !targets.containsKey(name) && !property.hasAnnotation(GraphQLIgnore.class)) {
                 targets.put(name, property);
                 targetTypes.put(name, property.getGenericType());
             }

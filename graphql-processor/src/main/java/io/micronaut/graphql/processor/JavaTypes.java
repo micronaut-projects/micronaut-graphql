@@ -36,6 +36,7 @@ final class JavaTypes {
     static final String OPTIONAL = "java.util.Optional";
     static final String INPUT_VALUE = "io.micronaut.graphql.binding.InputValue";
     static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
+    static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
     /**
      * Types that give one value later.
@@ -82,8 +83,6 @@ final class JavaTypes {
             "java.util.Locale",
             "org.dataloader.BatchLoaderEnvironment",
             "kotlin.coroutines.Continuation");
-
-    static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
 

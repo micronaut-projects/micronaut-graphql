@@ -170,6 +170,10 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (sdl == null) {
             return null;
         }
+        if (sdl.isEmpty()) {
+            // nothing to add to the schema of the dependencies: no resource, which would be empty
+            return schema;
+        }
         GeneratedFile file = context.visitMetaInfFile(path, originating).orElse(null);
         if (file == null) {
             // without the resource, the application would only fail when it starts

@@ -35,7 +35,8 @@ record OffsetPageable(long offset, int size, Sort sort, boolean requestTotal) im
 
     @Override
     public int getNumber() {
-        return Math.toIntExact(offset / size);
+        // the number of whole pages of this size before the offset, as far as an int counts
+        return (int) Math.min(offset / size, Integer.MAX_VALUE);
     }
 
     @Override
@@ -65,7 +66,7 @@ record OffsetPageable(long offset, int size, Sort sort, boolean requestTotal) im
 
     @Override
     public Pageable next() {
-        return new OffsetPageable(offset + size, size, sort, requestTotal);
+        return new OffsetPageable(Math.addExact(offset, size), size, sort, requestTotal);
     }
 
     @Override

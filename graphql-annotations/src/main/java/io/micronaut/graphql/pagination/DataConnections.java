@@ -92,15 +92,22 @@ public final class DataConnections {
      * @param first the number of items, or {@code null} for the default of 10
      * @param after the cursor of the item to start after, or {@code null} to start at the first item
      * @return the pageable
-     * @throws IllegalArgumentException if {@code first} is not positive, the cursor is not an
-     *                                  offset cursor, or it is not on a page boundary
+     * @throws IllegalArgumentException if {@code first} is not positive, or the cursor is not an
+     *                                  offset cursor of an item that another item can follow
      */
     public static Pageable pageable(@Nullable Integer first, @Nullable String after) {
         int size = first == null ? 10 : first;
         if (size <= 0) {
             throw new IllegalArgumentException("first must be positive, not " + size);
         }
-        long start = after == null ? 0 : offset(after) + 1;
+        long start = 0;
+        if (after != null) {
+            long offset = offset(after);
+            if (offset == Long.MAX_VALUE) {
+                throw new IllegalArgumentException("No item can follow the cursor " + after);
+            }
+            start = offset + 1;
+        }
         // the page starts right after the edge, whatever size the earlier pages had
         return new OffsetPageable(start, size, Sort.UNSORTED, true);
     }

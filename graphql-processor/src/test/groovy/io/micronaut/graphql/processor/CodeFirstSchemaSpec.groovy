@@ -405,6 +405,81 @@ enum Genre {
         e.message.contains("The constructor parameter limit of test.Filter is ignored with @GraphQLIgnore, but the input type cannot be built without it")
     }
 
+    void "a module that only resolves fields a dependency declares generates no schema"() {
+        when:
+        ClassLoader loader = withDependency('''
+                type Query { book(id: ID!): Book }
+                type Book { title: String! }
+                ''', []) {
+            buildClassLoader('test.Api', '''
+                package test;
+
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.graphql.annotation.*;
+
+                @Introspected
+                record Book(String title) {}
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    Book book(String id) { return null; }
+                }
+                ''')
+        }
+
+        then: "the binding is validated against the dependency, and no empty schema is written"
+        loader.getResource(GENERATED) == null
+    }
+
+    void "an ordinary object of a dependency named Mutation becomes the mutation root"() {
+        when:
+        String sdl = withDependency('''
+                schema { query: Root }
+                type Root { version: String }
+                type Mutation { existing: String }
+                ''', ['@query.version', '@mutation.existing']) {
+            generate('''
+                package test;
+
+                import io.micronaut.graphql.annotation.*;
+
+                @GraphQLApi
+                class Api {
+                    @Mutation
+                    String touch() { return ""; }
+                }
+                ''')
+        }
+
+        then:
+        sdl.contains('extend type Mutation {\n  touch: String\n}')
+        sdl.contains('extend schema {\n  mutation: Mutation\n}')
+
+        when: "only a field the object declares is resolved"
+        String extended = withDependency('''
+                schema { query: Root }
+                type Root { version: String }
+                type Mutation { existing: String }
+                ''', ['@query.version']) {
+            generate('''
+                package test;
+
+                import io.micronaut.graphql.annotation.*;
+
+                @GraphQLApi
+                class Api {
+                    @Mutation
+                    String existing() { return ""; }
+                }
+                ''')
+        }
+
+        then:
+        !extended.contains('extend type Mutation')
+        extended.contains('extend schema {\n  mutation: Mutation\n}')
+    }
+
     /**
      * Compiles with a dependency on the classpath that has the given SDL and resolver bindings,
      * as a library built with the processor has.

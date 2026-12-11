@@ -141,7 +141,7 @@ Each of these fails the build, reported on the element that reaches the type:
 ==== Names, descriptions and deprecation
 
 * `@GraphQLName` renames a type, a field, an argument or an enum value. Renamed enum values are converted to and from their Java constants at runtime, in schema-first modules too.
-* `@GraphQLIgnore` leaves a property out of the schema. On a record component of an input type, it also leaves the constructor parameter unset, which fails the build unless the parameter is nullable.
+* `@GraphQLIgnore` leaves a property out of the schema. On a record component of an input type, it also leaves the constructor parameter unset, which fails the build unless the parameter is nullable. The same holds in schema-first modules, where an input field of the SDL cannot bind to an ignored property either.
 * `@GraphQLDescription` gives a type, field, argument or enum value its description.
 * `@Deprecated` marks a field or enum value with the `@deprecated` directive.
 
@@ -162,6 +162,6 @@ public @NonNull Connection<Book> bookPage(@Nullable Integer first, @Nullable Str
 
 ==== Libraries
 
-A library can generate its schema too. Give its schema a path of its own with the `micronaut.graphql.schema.generated` annotation processor option, relative to `META-INF`, so that it does not hide the application's `META-INF/graphql/schema.graphqls`. An application that compiles against the library extends the library's root types and types, references its types by name, and fails the build if it would generate a schema at the same path as the library's. A resolver of a field that the library's SDL already declares is bound to that declaration, which is not declared again. When the library's schema definition names no root type for an operation the application adds, such as a mutation, the generated schema adds it with `extend schema`.
+A library can generate its schema too. Give its schema a path of its own with the `micronaut.graphql.schema.generated` annotation processor option, relative to `META-INF`, so that it does not hide the application's `META-INF/graphql/schema.graphqls`. An application that compiles against the library extends the library's root types and types, references its types by name, and fails the build if it would generate a schema at the same path as the library's. A resolver of a field that the library's SDL already declares is bound to that declaration, which is not declared again. When the library's schema definition names no root type for an operation the application adds, such as a mutation, the generated schema adds it with `extend schema`. An application that only resolves fields the library declares generates no schema.
 
 NOTE: A module whose SDL files are outside `src/main/resources/graphql`, and only found at runtime through `graphql.schema.locations`, must pass the `micronaut.graphql.schema.dir` option. Otherwise the processor finds no SDL files and generates a schema.
