@@ -17,6 +17,7 @@ package example.security;
 
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.security.rules.SecurityRule;
 import io.micronaut.security.authentication.AuthenticationFailureReason;
 import io.micronaut.security.authentication.AuthenticationRequest;
 import io.micronaut.security.authentication.AuthenticationResponse;
@@ -32,7 +33,8 @@ import java.util.Map;
 @Singleton
 class Users<B> implements HttpRequestAuthenticationProvider<B> {
 
-    private static final Map<String, List<String>> ROLES = Map.of("alice", List.of("USER"), "root", List.of("ADMIN"));
+    private static final Map<String, List<String>> ROLES = Map.of("alice", List.of("USER"), "root", List.of("ADMIN"),
+            "odd", List.of(SecurityRule.DENY_ALL));
 
     /**
      * @param token the token of a user, which, for the example, is "token-" and the user's name

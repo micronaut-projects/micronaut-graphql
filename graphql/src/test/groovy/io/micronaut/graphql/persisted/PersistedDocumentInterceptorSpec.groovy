@@ -23,6 +23,7 @@ import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.BeanProvider
+import io.micronaut.graphql.GraphQLExecutionConfiguration
 import io.micronaut.graphql.GraphQLInterceptor
 import io.micronaut.graphql.GraphQLRequest
 import spock.lang.Specification
@@ -88,6 +89,50 @@ class PersistedDocumentInterceptorSpec extends Specification {
         execution.isCancelled()
     }
 
+    void "cancelling the stage while the second store looks up the document cancels its lookup"() {
+        given:
+        CompletableFuture<String> second = new CompletableFuture<>()
+        def interceptor = interceptor([
+                { String id -> CompletableFuture.completedFuture(null) } as PersistedDocumentStore,
+                { String id -> second } as PersistedDocumentStore])
+
+        when:
+        CompletionStage<ExecutionResult> result = interceptor.intercept(GraphQLRequest.builder("").documentId("hello").build(), chain)
+        result.toCompletableFuture().cancel(false)
+
+        then:
+        second.isCancelled()
+        proceeded.isEmpty()
+    }
+
+    void "a version that is not exactly 1 is rejected: #version"() {
+        given:
+        def interceptor = interceptor([] as List<PersistedDocumentStore>)
+        def request = GraphQLRequest.builder("").extensions([persistedQuery: [version: version, sha256Hash: DocumentIds.sha256(HELLO)]]).build()
+
+        expect:
+        interceptor.intercept(request, chain).toCompletableFuture().join().errors[0].message ==
+                "The persistedQuery extension must have version 1 and a SHA-256 sha256Hash"
+
+        where:
+        version << [new BigDecimal("1.00000000000000001"), 1.5d, 2, Double.NaN]
+    }
+
+    void "a document over the token limit of the execution is not registered"() {
+        given:
+        def execution = new GraphQLExecutionConfiguration()
+        execution.limits.maxTokens = 2
+        def interceptor = interceptor([] as List<PersistedDocumentStore>, execution)
+        def extensions = [persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]
+
+        when:
+        interceptor.intercept(GraphQLRequest.builder(HELLO).extensions(extensions).build(), chain)
+        ExecutionResult lookup = interceptor.intercept(GraphQLRequest.builder("").extensions(extensions).build(), chain).toCompletableFuture().join()
+
+        then:
+        lookup.errors[0].message == "PersistedQueryNotFound"
+    }
+
     void "the first store that has a document gives it"() {
         given:
         def interceptor = interceptor([
@@ -108,7 +153,7 @@ class PersistedDocumentInterceptorSpec extends Specification {
         def configuration = new PersistedDocumentsConfiguration(trustedOnly: true)
         // a store whose identifiers look like digests, but are not
         def store = { String id -> CompletableFuture.completedFuture("{ other }") } as PersistedDocumentStore
-        def interceptor = new PersistedDocumentInterceptor([store], graphQL(), configuration)
+        def interceptor = new PersistedDocumentInterceptor([store], graphQL(), configuration, new GraphQLExecutionConfiguration())
 
         when:
         ExecutionResult result = interceptor.intercept(GraphQLRequest.builder(HELLO).build(), chain).toCompletableFuture().join()
@@ -118,8 +163,9 @@ class PersistedDocumentInterceptorSpec extends Specification {
         result.errors[0].message == "Only persisted documents may be executed"
     }
 
-    private PersistedDocumentInterceptor interceptor(List<PersistedDocumentStore> stores) {
-        return new PersistedDocumentInterceptor(stores, graphQL(), new PersistedDocumentsConfiguration())
+    private PersistedDocumentInterceptor interceptor(List<PersistedDocumentStore> stores,
+                                                     GraphQLExecutionConfiguration execution = new GraphQLExecutionConfiguration()) {
+        return new PersistedDocumentInterceptor(stores, graphQL(), new PersistedDocumentsConfiguration(), execution)
     }
 
     private static BeanProvider<GraphQL> graphQL() {

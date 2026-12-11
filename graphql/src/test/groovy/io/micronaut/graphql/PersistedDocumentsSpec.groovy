@@ -33,6 +33,7 @@ import io.micronaut.http.MediaType
 import io.micronaut.http.MutableHttpRequest
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
+import io.micronaut.http.client.multipart.MultipartBody
 import io.micronaut.http.uri.UriBuilder
 import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Singleton
@@ -195,6 +196,23 @@ class PersistedDocumentsSpec extends Specification {
 
         when:
         def answer = post([query: BUMP, documentId: "bump-v1"])
+
+        then:
+        answer.status == 400
+        answer.body.errors[0].message == "A request cannot have both a query and a documentId"
+        BUMPS.get() == 0
+    }
+
+    void "a multipart request with both a document and a document identifier is not executed"() {
+        given:
+        start(["graphql.persisted-documents.enabled": false, "graphql.http.multipart.enabled": true])
+        BUMPS.set(0)
+
+        when:
+        def answer = exchange(HttpRequest.POST("/graphql", MultipartBody.builder()
+                .addPart("operations", '{"query":"mutation { bump }","documentId":"bump-v1"}').addPart("map", "{}").build())
+                .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true"))
 
         then:
         answer.status == 400

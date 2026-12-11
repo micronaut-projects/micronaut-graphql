@@ -450,7 +450,9 @@ public class GraphQLController {
         if (!(operations instanceof Map<?, ?> operationsMap)) {
             throw new GraphQLRequestException(BAD_REQUEST, "The multipart operations field must be a JSON object");
         }
-        String query = requiredQuery(operationsMap.get(QUERY));
+        Map<String, Object> extensions = objectParameter(EXTENSIONS, operationsMap.get(EXTENSIONS));
+        String documentId = emptyToNull(stringParameter(DOCUMENT_ID, operationsMap.get(DOCUMENT_ID)));
+        String query = document(operationsMap.get(QUERY), documentId, extensions);
         Map<String, Object> variables = objectParameter(VARIABLES, operationsMap.get(VARIABLES));
         Map<String, Object> requestVariables = variables == null ? new LinkedHashMap<>() : new LinkedHashMap<>(variables);
         Map<String, Object> multipartMapping = decodeObject("map", partToBytes(getRequiredPart(parts, "map")));
@@ -464,10 +466,10 @@ public class GraphQLController {
             }
         }
         MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
-        GraphQLRequest request = graphQLRequest(query,
+        GraphQLRequest request = graphQLRequest(query, documentId,
                 stringParameter(OPERATION_NAME, operationsMap.get(OPERATION_NAME)),
-                requestVariables, objectParameter(EXTENSIONS, operationsMap.get(EXTENSIONS)),
-                POST_OPERATIONS, httpRequest, httpResponse);
+                requestVariables, extensions,
+                POST_OPERATIONS, GraphQLRequest.Transport.HTTP, httpRequest, httpResponse);
         return execute(request, httpResponse, responseType);
     }
 
