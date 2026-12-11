@@ -37,6 +37,10 @@ include 'docs-examples:hello-world-java'
 include 'docs-examples:hello-world-groovy'
 include 'docs-examples:hello-world-kotlin'
 include 'docs-examples:hello-world-python'
+include 'docs-examples:guide-java'
+include 'docs-examples:code-first-java'
+include 'docs-examples:security-java'
+include 'docs-examples:microprofile-java'
 
 [
         "chat",

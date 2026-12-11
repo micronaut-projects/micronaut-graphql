@@ -1,0 +1,49 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.docs;
+
+// tag::imports[]
+import io.micronaut.context.annotation.Bean;
+import io.micronaut.context.annotation.Factory;
+import io.micronaut.context.annotation.Requires;
+import io.micronaut.runtime.http.scope.RequestScope;
+import io.micronaut.scheduling.TaskExecutors;
+import jakarta.inject.Named;
+import org.dataloader.instrumentation.ChainedDataLoaderInstrumentation;
+import org.dataloader.instrumentation.DataLoaderInstrumentation;
+import org.dataloader.registries.ScheduledDataLoaderRegistry;
+
+import java.util.List;
+import java.util.concurrent.ScheduledExecutorService;
+// end::imports[]
+
+@Requires(property = "spec.name", value = "DataLoaderRegistryFactoryTest")
+@Factory
+class DataLoaderRegistryFactory {
+
+    // tag::registry[]
+    @RequestScope // <1>
+    @Bean(preDestroy = "close") // <2>
+    ScheduledDataLoaderRegistry registry(List<DataLoaderInstrumentation> instrumentations,
+                                         @Named(TaskExecutors.SCHEDULED) ScheduledExecutorService scheduler) {
+        return ScheduledDataLoaderRegistry.newScheduledRegistry()
+            .scheduledExecutorService(scheduler) // <3>
+            .instrumentation(new ChainedDataLoaderInstrumentation(instrumentations))
+            // register the data loaders and the dispatch predicate
+            .build();
+    }
+    // end::registry[]
+}

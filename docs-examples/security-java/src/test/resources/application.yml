@@ -1,0 +1,6 @@
+micronaut:
+  security:
+    intercept-url-map:
+      - pattern: /graphql
+        access:
+          - isAnonymous()
