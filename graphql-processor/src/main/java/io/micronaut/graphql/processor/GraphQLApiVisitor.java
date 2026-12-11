@@ -130,7 +130,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (!schema.isEmpty()) {
             SchemaValidator validator = new SchemaValidator(context, schema, bindings, apis.iterator().next());
             validator.validate();
-            writeIndex(context, ENUM_VALUES_INDEX, validator.renamedEnumValues(), originating);
+            writeIndex(context, ENUM_VALUES_INDEX, validator.enumValues(), originating);
         }
     }
 

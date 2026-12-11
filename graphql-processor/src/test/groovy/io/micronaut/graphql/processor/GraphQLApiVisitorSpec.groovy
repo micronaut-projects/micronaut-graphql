@@ -237,6 +237,45 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition.getExecutableMethods().first().stringValue(io.micronaut.graphql.annotation.Query).get() == "greeting"
     }
 
+    void "a Java enum must bind each value to the constant a dependency binds it to"() {
+        given:
+        schema(SCHEMA)
+
+        when: "a library binds Genre.FICTION to the constant FICTION, and this module to NOVEL"
+        withEnumValues(['Genre.FICTION=FICTION', 'Genre.HISTORY=HISTORY']) {
+            build(RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(KindInput input)"))
+        }
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The value FICTION of the enum Genre is bound to the constant FICTION of a Java enum of a dependency and to Kind.NOVEL")
+
+        when: "this module binds the values to the same constants"
+        BeanDefinition<?> definition = withEnumValues(['Genre.FICTION=FICTION', 'Genre.HISTORY=HISTORY']) {
+            build(RESOLVERS)
+        }
+
+        then:
+        definition.getExecutableMethods().size() == 4
+    }
+
+    /**
+     * Compiles with a dependency on the classpath whose Java enums bind the given values.
+     */
+    private <T> T withEnumValues(List<String> lines, Closure<T> build) {
+        Path library = Files.createTempDirectory("graphql-library")
+        Files.createDirectories(library.resolve("META-INF/micronaut/graphql"))
+        Files.writeString(library.resolve("META-INF/micronaut/graphql/enum-values"), lines.join("\n") + "\n")
+        String classPath = System.getProperty("java.class.path")
+        // the test compiler has no -classpath option, so javac reads this property
+        System.setProperty("java.class.path", classPath + File.pathSeparator + library)
+        try {
+            return build.call()
+        } finally {
+            System.setProperty("java.class.path", classPath)
+        }
+    }
+
     private void schema(String sdl) {
         Files.writeString(schemaDir.resolve("schema.graphqls"), sdl)
     }

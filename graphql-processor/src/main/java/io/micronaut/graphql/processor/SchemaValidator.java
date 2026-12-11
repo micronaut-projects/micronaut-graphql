@@ -82,12 +82,16 @@ final class SchemaValidator {
     private final Set<String> checkedOutputs = new HashSet<>();
     private final Set<String> checkedInputs = new HashSet<>();
     private final Set<String> checkedEnums = new HashSet<>();
-    private final Set<String> renamedEnumValues = new LinkedHashSet<>();
     /**
-     * For each schema enum, the Java constant each of its values is bound to, and the Java enum
-     * that binds it, as {@code Enum#CONSTANT}.
+     * The Java constant that each schema enum value this module binds is bound to, as
+     * {@code Enum.VALUE=CONSTANT}, renamed or not, which the runtime and the modules that depend
+     * on this one read.
      */
-    private final Map<String, Map<String, String>> enumConstants = new HashMap<>();
+    private final Set<String> enumValues = new LinkedHashSet<>();
+    /**
+     * For each schema enum, the Java constant each of its values is bound to, with what binds it.
+     */
+    private final Map<String, Map<String, EnumBinding>> enumConstants = new HashMap<>();
     private TypeDefinitionRegistry registry;
     private Map<String, String> rootTypes;
     private Set<String> resolvedFields;
@@ -146,8 +150,8 @@ final class SchemaValidator {
      * @return the enum values whose Java constant has another name, as
      * {@code Enum.VALUE=CONSTANT} lines
      */
-    Set<String> renamedEnumValues() {
-        return renamedEnumValues;
+    Set<String> enumValues() {
+        return enumValues;
     }
 
     private @Nullable TypeDefinitionRegistry parse() {
@@ -491,17 +495,15 @@ final class SchemaValidator {
         for (EnumConstantElement constant : enumElement.elements()) {
             String name = constant.stringValue(GraphQLName.class).orElse(constant.getName());
             javaValues.add(name);
-            String bound = type.getSimpleName() + "." + constant.getName();
-            String previous = enumConstants.computeIfAbsent(enumType.getName(), n -> new HashMap<>()).putIfAbsent(name, bound);
-            if (previous != null && !previous.substring(previous.indexOf('.') + 1).equals(constant.getName())) {
+            EnumBinding bound = new EnumBinding(constant.getName(), type.getSimpleName() + "." + constant.getName());
+            EnumBinding previous = enumConstants(enumType.getName()).putIfAbsent(name, bound);
+            if (previous != null && !previous.constant().equals(constant.getName())) {
                 // the runtime converts an enum value to a single constant name for every Java enum
-                context.fail("The value " + name + " of the enum " + enumType.getName() + " is bound to " + previous
-                        + " and to " + bound + ". Java enums bound to the same schema enum must use the same constant name"
-                        + " for each value", constant);
+                context.fail("The value " + name + " of the enum " + enumType.getName() + " is bound to " + previous.boundBy()
+                        + " and to " + bound.boundBy() + ". Java enums bound to the same schema enum must use the same constant"
+                        + " name for each value, in this module and the modules it depends on", constant);
             }
-            if (!name.equals(constant.getName())) {
-                renamedEnumValues.add(enumType.getName() + "." + name + "=" + constant.getName());
-            }
+            enumValues.add(enumType.getName() + "." + name + "=" + constant.getName());
             if (!schemaValues.contains(name)) {
                 context.fail("The constant " + constant.getName() + " of " + type.getName() + " is not a value of the enum "
                         + enumType.getName(), constant);
@@ -513,6 +515,26 @@ final class SchemaValidator {
                         + " has no constant for", type);
             }
         }
+    }
+
+    /**
+     * The constants that the values of a schema enum are bound to, starting with those of the
+     * Java enums of the modules on the classpath.
+     */
+    private Map<String, EnumBinding> enumConstants(String enumName) {
+        return enumConstants.computeIfAbsent(enumName, name -> {
+            Map<String, EnumBinding> constants = new HashMap<>();
+            String prefix = name + ".";
+            for (String line : files.externalEnumValues()) {
+                int equals = line.indexOf('=');
+                if (line.startsWith(prefix) && equals > prefix.length()) {
+                    String constant = line.substring(equals + 1);
+                    constants.putIfAbsent(line.substring(prefix.length(), equals),
+                            new EnumBinding(constant, "the constant " + constant + " of a Java enum of a dependency"));
+                }
+            }
+            return constants;
+        });
     }
 
     private void checkScalar(String scalar, ClassElement type, Element at, String what) {
@@ -579,5 +601,14 @@ final class SchemaValidator {
 
     private static String describe(MethodElement method) {
         return method.getOwningType().getSimpleName() + "." + method.getName();
+    }
+
+    /**
+     * The Java constant a schema enum value is bound to.
+     *
+     * @param constant the name of the constant
+     * @param boundBy  what binds it, for messages
+     */
+    private record EnumBinding(String constant, String boundBy) {
     }
 }

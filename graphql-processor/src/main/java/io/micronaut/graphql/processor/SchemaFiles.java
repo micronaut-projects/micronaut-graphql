@@ -43,10 +43,13 @@ import java.util.stream.Stream;
  *
  * @param ownFiles         the module's SDL files, by classpath path
  * @param externalFiles    the SDL files of the classpath, by classpath path
- * @param externalBindings the fields resolved by the classpath's resolver methods
+ * @param externalBindings   the fields resolved by the classpath's resolver methods
+ * @param externalEnumValues the Java constants that the classpath's Java enums bind schema enum
+ *                           values to, as {@code Enum.VALUE=CONSTANT}
  * @since 6.0.0
  */
-record SchemaFiles(Map<String, String> ownFiles, Map<String, String> externalFiles, Set<String> externalBindings) {
+record SchemaFiles(Map<String, String> ownFiles, Map<String, String> externalFiles, Set<String> externalBindings,
+                   Set<String> externalEnumValues) {
 
     private static final String DEFAULT_DIR = "src/main/resources/graphql";
     private static final String RESOURCES = "resources";
@@ -77,7 +80,8 @@ record SchemaFiles(Map<String, String> ownFiles, Map<String, String> externalFil
                 }
             }
         }
-        return new SchemaFiles(own, external, lines(context, "META-INF/" + GraphQLApiVisitor.BINDINGS_INDEX));
+        return new SchemaFiles(own, external, lines(context, "META-INF/" + GraphQLApiVisitor.BINDINGS_INDEX),
+                lines(context, "META-INF/" + GraphQLApiVisitor.ENUM_VALUES_INDEX));
     }
 
     private static Map<String, String> ownFiles(VisitorContext context) {
