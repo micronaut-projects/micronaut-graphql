@@ -1,5 +1,5 @@
 /*
- * Copyright 2017-2023 original authors
+ * Copyright 2017-2026 original authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -34,16 +34,30 @@ import io.micronaut.websocket.annotation.ServerWebSocket;
 import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.util.context.ContextView;
 
-import java.util.Optional;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.ConcurrentSkipListSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * WebSocket request handler for the graphql-ws protocol. Supports the 'graphql-transport-ws' WebSocket sub-protocol.
+ *
+ * <p>The handler is a singleton shared by every connection, so all protocol state lives in the
+ * {@link WebSocketSession}: operation ids are scoped to their connection, and closing a connection
+ * cancels its operations.</p>
+ *
+ * <p>Micronaut does not read the next frame of a connection until the publisher an
+ * {@link OnMessage} method returns has completed. Operations are therefore subscribed to here and
+ * tracked per session, and {@link #onMessage(Message, WebSocketSession)} returns at once, so that
+ * {@code complete}, {@code ping} and further {@code subscribe} messages are handled while an
+ * operation runs.</p>
  *
  * @author Jeremy Grelle
  * @since 4.0
@@ -57,17 +71,17 @@ public class GraphQLWsHandler {
 
     static final String HTTP_REQUEST_KEY = "httpRequest";
 
+    static final String STATE_KEY = "graphqlWsState";
+
     private static final Logger LOG = LoggerFactory.getLogger(GraphQLWsHandler.class);
+
+    private static final String INTERNAL_ERROR_MESSAGE = "Internal server error";
 
     private final ScheduledExecutorTaskScheduler scheduler;
 
     private final GraphQLInvocation graphQLInvocation;
 
     private final GraphQLWsConfiguration configuration;
-
-    private final ConcurrentSkipListSet<String> connections = new ConcurrentSkipListSet<>();
-
-    private final ConcurrentMap<String, Publisher<? extends Message>> subscriptions = new ConcurrentHashMap<>();
 
     /**
      * Constructor for the graphql-ws WebSocket handler.
@@ -93,8 +107,10 @@ public class GraphQLWsHandler {
     @SuppressWarnings("rawtypes")
     public void onOpen(WebSocketSession session, HttpRequest request) {
         session.put(HTTP_REQUEST_KEY, request);
+        SessionState state = new SessionState();
+        session.put(STATE_KEY, state);
         scheduler.schedule(configuration.getConnectionInitWaitTimeout(), () -> {
-            if (!connections.contains(session.getId())) {
+            if (!state.initialised.get() && session.isOpen()) {
                 session.close(new CloseReason(4408, "Connection initialisation timeout."));
             }
         });
@@ -104,7 +120,8 @@ public class GraphQLWsHandler {
     }
 
     /**
-     * Called on every message received from the client.
+     * Called on every message received from the client. The returned publisher completes once the
+     * message is handled, not when an operation it started finishes.
      *
      * @param message Message received from a client
      * @param session WebSocketSession
@@ -114,11 +131,15 @@ public class GraphQLWsHandler {
     public Publisher<Message> onMessage(
         Message message,
         WebSocketSession session) {
+        SessionState state = session.get(STATE_KEY, SessionState.class).orElse(null);
+        if (state == null) {
+            return Mono.error(new IllegalStateException("The graphql-ws state of the WebSocket connection could not be retrieved."));
+        }
         if (message instanceof ConnectionInitMessage) {
             if (LOG.isTraceEnabled()) {
                 LOG.trace("Received connection initialisation request for session id {}", session.getId());
             }
-            return connections.add(session.getId()) ? session.send(new ConnectionAckMessage()) : tooManyInitialisationRequests(session);
+            return state.initialised.compareAndSet(false, true) ? session.send(new ConnectionAckMessage()) : tooManyInitialisationRequests(session);
         } else if (message instanceof PingMessage) {
             if (LOG.isTraceEnabled()) {
                 LOG.trace("Received a ping message for session id {}", session.getId());
@@ -128,71 +149,97 @@ public class GraphQLWsHandler {
             if (LOG.isTraceEnabled()) {
                 LOG.trace("Received subscription message for session id {}", session.getId());
             }
-            if (!connections.contains(session.getId())) {
+            if (!state.initialised.get()) {
                 return unauthorized(session);
             }
-            if (subscriptions.containsKey(m.getId())) {
-                return subscriberAlreadyExists(m.getId(), session);
-            }
-            Publisher<Message> subscription = executeSubscribe(m, session).doFinally(s -> subscriptions.remove(m.getId()));
-            subscriptions.put(m.getId(), subscription);
-            return subscription;
+            // the operation outlives the returned publisher, so it is started with the context
+            // of the framework's subscriber, such as the originating request
+            return Mono.deferContextual(context -> subscribe(m, session, state, context));
         } else if (message instanceof CompleteMessage m) {
             if (LOG.isTraceEnabled()) {
                 LOG.trace("Received complete message for session id {}", session.getId());
             }
-            subscriptions.remove(m.getId());
+            Disposable operation = state.operations.remove(m.getId());
+            if (operation != null) {
+                // cancels the operation at once; the protocol sends no complete back
+                operation.dispose();
+            }
         }
         return Mono.empty();
     }
 
     @SuppressWarnings({"rawtypes"})
-    private Mono<Message> executeSubscribe(SubscribeMessage subscribeMessage, WebSocketSession session) {
-        GraphQLInvocationData invocationData = new GraphQLInvocationData(subscribeMessage.getSubscribePayload().getQuery(),
-            subscribeMessage.getSubscribePayload().getOperationName(), subscribeMessage.getSubscribePayload().getVariables());
+    private Mono<Message> subscribe(SubscribeMessage subscribeMessage, WebSocketSession session, SessionState state, ContextView context) {
+        String id = subscribeMessage.getId();
+        HttpRequest request = session.get(HTTP_REQUEST_KEY, HttpRequest.class).orElse(null);
+        if (request == null) {
+            return Mono.error(new IllegalStateException("The HTTP request from the original WebSocket connection could not be retrieved."));
+        }
+        Disposable.Swap operation = Disposables.swap();
+        if (state.operations.putIfAbsent(id, operation) != null) {
+            return subscriberAlreadyExists(id, session);
+        }
+        SubscribeMessage.SubscribePayload payload = subscribeMessage.getSubscribePayload();
+        GraphQLInvocationData invocationData = new GraphQLInvocationData(payload.getQuery(), payload.getOperationName(), payload.getVariables());
 
-        Optional<HttpRequest> httpRequest = session.get(HTTP_REQUEST_KEY, HttpRequest.class);
-        return httpRequest.<Mono<Message>>map(request -> Flux.from(graphQLInvocation.invoke(invocationData, request, null))
-            .flatMap(executionResult -> {
-                if (executionResult.isDataPresent() && executionResult.getData() != null && executionResult.getData() instanceof Publisher<?> p) {
-                    return handleExecutionResultPublisher(p);
-                }
-                return Flux.just(executionResult);
+        AtomicBoolean failed = new AtomicBoolean();
+        // deferred, so that an exception thrown by invoke itself ends the operation with an error
+        Flux<Message> messages = Flux.defer(() -> graphQLInvocation.invoke(invocationData, request, null))
+            .concatMap(GraphQLWsHandler::results)
+            .map(executionResult -> toMessage(id, executionResult))
+            .onErrorResume(e -> {
+                LOG.error("Error executing graphql-ws operation {} for session id {}: {}", id, session.getId(), e.getMessage(), e);
+                return Mono.just(new ErrorMessage(id, List.of(Map.of("message", INTERNAL_ERROR_MESSAGE))));
             })
-            .takeUntil(e -> !subscriptions.containsKey(subscribeMessage.getId()))
-            .flatMap(executionResult -> handleExecutionResult(subscribeMessage, session, executionResult))
-            .last()
-            .filter(NextMessage.class::isInstance)
-            .flatMap(m -> completeSubscription(subscribeMessage, session)))
-            .orElseGet(() -> Mono.error(new IllegalStateException("The HTTP request from the original WebSocket connection could not be retrieved.")));
+            // an error message ends the operation, without a complete message
+            .takeUntil(ErrorMessage.class::isInstance)
+            .doOnNext(m -> {
+                if (m instanceof ErrorMessage) {
+                    failed.set(true);
+                }
+            })
+            .concatWith(Mono.fromSupplier(() -> failed.get() ? null : new CompleteMessage(id)));
 
+        operation.update(messages
+            .concatMap(session::send)
+            .doFinally(signal -> state.operations.remove(id, operation))
+            .contextWrite(context)
+            .subscribe(
+                m -> { },
+                e -> {
+                    if (LOG.isDebugEnabled()) {
+                        LOG.debug("Error sending graphql-ws operation {} for session id {}: {}", id, session.getId(), e.getMessage());
+                    }
+                }));
+        return Mono.empty();
     }
 
-    private Flux<ExecutionResult> handleExecutionResultPublisher(Publisher<?> p) {
-        return Flux.from(p).map(o -> {
-            if (o instanceof ExecutionResult publishedExecutionResult) {
-                return publishedExecutionResult;
-            }
-            throw new IllegalArgumentException("Subscription data is an invalid type " + o.getClass().getName() + "- expected to be an ExecutionResult");
-        });
-    }
-
-    private Publisher<Message> handleExecutionResult(SubscribeMessage subscribeMessage, WebSocketSession session, ExecutionResult executionResult) {
-        if (!session.isOpen() && subscriptions.containsKey(subscribeMessage.getId())) {
-            return Mono.empty();
+    private static Flux<ExecutionResult> results(ExecutionResult executionResult) {
+        if (executionResult.isDataPresent() && executionResult.getData() instanceof Publisher<?> p) {
+            // a subscription: one execution result per event
+            return Flux.from(p).map(o -> {
+                if (o instanceof ExecutionResult publishedExecutionResult) {
+                    return publishedExecutionResult;
+                }
+                throw new IllegalArgumentException("Subscription data is an invalid type " + o.getClass().getName() + "- expected to be an ExecutionResult");
+            });
         }
-        if (executionResult.getErrors().isEmpty()) {
-            return session.send(new NextMessage(subscribeMessage.getId(), executionResult));
+        return Flux.just(executionResult);
+    }
+
+    /**
+     * A result with data, even with field errors in it, is a {@code next} message. A result
+     * without data is a request error, such as a document that does not validate, and is an
+     * {@code error} message.
+     */
+    private static Message toMessage(String id, ExecutionResult executionResult) {
+        if (executionResult.isDataPresent() || executionResult.getErrors().isEmpty()) {
+            return new NextMessage(id, executionResult);
         }
-        return session.send(ErrorMessage.of(subscribeMessage.getId(), executionResult.getErrors()));
+        return ErrorMessage.of(id, executionResult.getErrors());
     }
 
-    private Mono<CompleteMessage> completeSubscription(SubscribeMessage subscribeMessage, WebSocketSession session) {
-        return Mono.from(session.isOpen() && subscriptions.containsKey(subscribeMessage.getId())
-            ? session.send(new CompleteMessage(subscribeMessage.getId())) : Mono.empty());
-    }
-
-    private Publisher<Message> unauthorized(WebSocketSession session) {
+    private Mono<Message> unauthorized(WebSocketSession session) {
         session.close(new CloseReason(4401, "Unauthorized."));
         return Mono.empty();
     }
@@ -202,30 +249,30 @@ public class GraphQLWsHandler {
         return Mono.empty();
     }
 
-    private Publisher<Message> subscriberAlreadyExists(String id, WebSocketSession session) {
+    private Mono<Message> subscriberAlreadyExists(String id, WebSocketSession session) {
         session.close(new CloseReason(4409, "Subscriber for " + id + " already exists."));
         return Mono.empty();
     }
 
     /**
-     * Called when the websocket is closed.
+     * Called when the connection is closed. Cancels the operations of the connection.
      *
-     * @param session     The {@link WebSocketSession} being closed.
-     * @param closeReason The {@link CloseReason} describing why the socket has been closed.
+     * @param session WebSocketSession
+     * @param closeReason CloseReason
      */
     @OnClose
     public void onClose(WebSocketSession session, CloseReason closeReason) {
+        session.get(STATE_KEY, SessionState.class).ifPresent(SessionState::dispose);
         if (LOG.isTraceEnabled()) {
             LOG.trace("Closed websocket connection with id {} with reason {}", session.getId(), closeReason);
         }
     }
 
     /**
-     * Called when there is an error with the websocket. If a JSON decoding error is detected, the socket will be closed
-     * with a <code>4400</code> error as defined by the graphql-ws spec.
+     * Called when there is an error with the websocket.
      *
-     * @param session The {@link WebSocketSession} where an error occurred.
-     * @param t       {@link Throwable}, the cause of the error
+     * @param session WebSocketSession
+     * @param t Throwable, the cause of the error
      */
     @OnError
     public void onError(WebSocketSession session, Throwable t) {
@@ -234,6 +281,21 @@ public class GraphQLWsHandler {
         }
         if (t instanceof CodecException || t instanceof InstantiationError) {
             session.close(new CloseReason(4400, "Invalid message."));
+        }
+    }
+
+    /**
+     * The graphql-ws state of one connection.
+     */
+    static final class SessionState {
+
+        private final AtomicBoolean initialised = new AtomicBoolean();
+
+        private final ConcurrentMap<String, Disposable> operations = new ConcurrentHashMap<>();
+
+        private void dispose() {
+            operations.values().forEach(Disposable::dispose);
+            operations.clear();
         }
     }
 }
