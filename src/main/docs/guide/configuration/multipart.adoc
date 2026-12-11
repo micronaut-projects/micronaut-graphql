@@ -64,4 +64,4 @@ graphql:
 ----
 <1> Enables/disables multipart requests. When disabled they are rejected with `415 Unsupported Media Type`. Default `true`.
 <2> Whether a multipart request must carry one of the preflight headers. Only disable this if the endpoint is not reachable with ambient credentials such as cookies. Default `true`.
-<3> The headers, any one of which satisfies the requirement. A header that a browser can send to another origin without a preflight, such as `Content-Type`, `Origin`, `Authorization` or a `Sec-` header, is rejected at startup.
+<3> The headers, any one of which satisfies the requirement. The list can be narrowed to some of these three headers but not extended: another header might be added to a cross-origin request without a preflight, by the browser, an extension or a proxy, so any other name is rejected at startup.

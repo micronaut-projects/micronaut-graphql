@@ -941,7 +941,7 @@ class GraphQLControllerSpec extends Specification {
         executionInputs.size() == 1
     }
 
-    void "test preflight headers that need no preflight are rejected: #header"() {
+    void "test preflight headers other than the known ones are rejected: #header"() {
         when:
         ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLControllerSpec.simpleName, "graphql.http.multipart.preflight-headers": header])
         context.getBean(GraphQLHttpConfiguration)
@@ -954,18 +954,41 @@ class GraphQLControllerSpec extends Specification {
         context?.close()
 
         where:
-        header << ["Content-Type", "origin", "Authorization", "Sec-Fetch-Site", "User-Agent", " "]
+        header << ["Content-Type", "origin", "Authorization", "Sec-Fetch-Site", "X-Requested-With", "X-Forwarded-For", " "]
     }
 
-    void "test custom preflight headers are accepted"() {
+    void "test preflight headers can be narrowed and are stored in canonical form"() {
         given:
-        ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLControllerSpec.simpleName, "graphql.http.multipart.preflight-headers": "X-Requested-With"])
+        ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLControllerSpec.simpleName,
+                "graphql.http.multipart.preflight-headers": [" apollo-require-preflight ", "Apollo-Require-Preflight"]])
 
         expect:
-        context.getBean(GraphQLHttpConfiguration).multipart.preflightHeaders == ["X-Requested-With"]
+        context.getBean(GraphQLHttpConfiguration).multipart.preflightHeaders == ["Apollo-Require-Preflight"]
 
         cleanup:
         context.close()
+    }
+
+    void "test post with multipart form data body and a narrowed list of preflight headers"() {
+        given:
+        restartServer(["graphql.http.multipart.preflight-headers": [" apollo-require-preflight "]])
+
+        when: "a header that is no longer listed is sent"
+        httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", uploadBody())
+                .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true"), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.BAD_REQUEST
+
+        when: "the listed header is sent"
+        GraphQLResponseBody response = httpClient.toBlocking().retrieve(HttpRequest.POST("/graphql", uploadBody())
+                .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("Apollo-Require-Preflight", "true"), GraphQLResponseBody)
+
+        then:
+        response.getSpecification()["data"] == "bar"
     }
 
     private static Throwable rootCause(Throwable e) {

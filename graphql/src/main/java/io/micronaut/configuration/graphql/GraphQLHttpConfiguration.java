@@ -19,9 +19,8 @@ import io.micronaut.context.annotation.ConfigurationProperties;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.util.Toggleable;
 
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.Set;
 
 /**
  * Configuration of how the GraphQL HTTP endpoint accepts requests.
@@ -170,47 +169,6 @@ public class GraphQLHttpConfiguration {
             "X-Apollo-Operation-Name"
         );
 
-        /**
-         * Headers that a browser may send on a cross-origin request without a CORS preflight,
-         * whether set by the page or by the browser itself, such as cached Basic credentials.
-         * None of them shows that a preflight took place.
-         */
-        private static final Set<String> NON_PREFLIGHT_HEADERS = Set.of(
-            "accept",
-            "accept-charset",
-            "accept-encoding",
-            "accept-language",
-            "access-control-request-headers",
-            "access-control-request-method",
-            "authorization",
-            "cache-control",
-            "connection",
-            "content-language",
-            "content-length",
-            "content-type",
-            "cookie",
-            "cookie2",
-            "date",
-            "dnt",
-            "expect",
-            "host",
-            "keep-alive",
-            "origin",
-            "pragma",
-            "priority",
-            "range",
-            "referer",
-            "te",
-            "trailer",
-            "transfer-encoding",
-            "upgrade",
-            "upgrade-insecure-requests",
-            "user-agent",
-            "via"
-        );
-
-        private static final List<String> NON_PREFLIGHT_HEADER_PREFIXES = List.of("proxy-", "sec-");
-
         private boolean enabled = DEFAULT_ENABLED;
         private boolean requirePreflightHeader = DEFAULT_REQUIRE_PREFLIGHT_HEADER;
         private List<String> preflightHeaders = DEFAULT_PREFLIGHT_HEADERS;
@@ -271,43 +229,36 @@ public class GraphQLHttpConfiguration {
          * {@code GraphQL-Require-Preflight}, {@code Apollo-Require-Preflight} and
          * {@code X-Apollo-Operation-Name}.
          *
-         * <p>Each header must be one that a browser sends cross-origin only after a CORS
-         * preflight. A header that a page or the browser can send without one, such as
-         * {@code Content-Type}, {@code Origin}, {@code Authorization} or any {@code Sec-} header,
-         * is rejected, because it would let a cross-origin form post through.</p>
+         * <p>Only these three headers are accepted, so this setting can narrow the list but not
+         * extend it. Whether a browser, extension or proxy adds some other header to a
+         * cross-origin request without a CORS preflight cannot be known in general, and such a
+         * header would let a cross-origin form post through. Names are matched without regard to
+         * case or surrounding whitespace and stored in their canonical form.</p>
          *
          * @param preflightHeaders the preflight header names
-         * @throws ConfigurationException if the list is empty, or a name is blank or a header
-         * that does not need a preflight
+         * @throws ConfigurationException if the list is empty or names a header other than the
+         * three above
          */
         public void setPreflightHeaders(List<String> preflightHeaders) {
             if (preflightHeaders == null || preflightHeaders.isEmpty()) {
                 throw new ConfigurationException("graphql.http.multipart.preflight-headers must name at least one header. "
                     + "Set graphql.http.multipart.require-preflight-header to false to accept multipart requests without one.");
             }
+            List<String> canonical = new ArrayList<>(preflightHeaders.size());
             for (String header : preflightHeaders) {
-                if (header == null || header.isBlank()) {
-                    throw new ConfigurationException("graphql.http.multipart.preflight-headers must not contain a blank header name");
+                String match = header == null ? null : DEFAULT_PREFLIGHT_HEADERS.stream()
+                    .filter(known -> known.equalsIgnoreCase(header.strip()))
+                    .findFirst()
+                    .orElse(null);
+                if (match == null) {
+                    throw new ConfigurationException("graphql.http.multipart.preflight-headers must only contain "
+                        + String.join(", ", DEFAULT_PREFLIGHT_HEADERS) + ", not: " + header);
                 }
-                if (!isPreflightHeader(header)) {
-                    throw new ConfigurationException("graphql.http.multipart.preflight-headers must not contain " + header
-                        + ": a browser can send it cross-origin without a CORS preflight");
-                }
-            }
-            this.preflightHeaders = List.copyOf(preflightHeaders);
-        }
-
-        private static boolean isPreflightHeader(String header) {
-            String name = header.strip().toLowerCase(Locale.ROOT);
-            if (NON_PREFLIGHT_HEADERS.contains(name)) {
-                return false;
-            }
-            for (String prefix : NON_PREFLIGHT_HEADER_PREFIXES) {
-                if (name.startsWith(prefix)) {
-                    return false;
+                if (!canonical.contains(match)) {
+                    canonical.add(match);
                 }
             }
-            return true;
+            this.preflightHeaders = List.copyOf(canonical);
         }
     }
 }
