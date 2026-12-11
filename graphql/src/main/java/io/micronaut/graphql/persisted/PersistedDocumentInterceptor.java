@@ -1,0 +1,313 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.persisted;
+
+import graphql.ExecutionInput;
+import graphql.ExecutionResult;
+import graphql.GraphQL;
+import graphql.GraphqlErrorBuilder;
+import graphql.ParseAndValidate;
+import graphql.parser.ParserOptions;
+import io.micronaut.context.BeanProvider;
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.order.OrderUtil;
+import io.micronaut.graphql.GraphQLErrorType;
+import io.micronaut.graphql.GraphQLExecutionConfiguration;
+import io.micronaut.graphql.GraphQLInterceptor;
+import io.micronaut.graphql.GraphQLRequest;
+import jakarta.inject.Singleton;
+import org.jspecify.annotations.Nullable;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+
+/**
+ * Resolves the document of a request that names a persisted document: by its identifier, in the
+ * {@code documentId} parameter, or by its SHA-256 hash, in the {@code persistedQuery} extension
+ * of the <a href="https://github.com/apollographql/apollo-link-persisted-queries#protocol">automatic
+ * persisted queries protocol</a>. A request that sends a document with its hash registers it, if
+ * it parses and validates against the schema. When only trusted documents may be executed, a
+ * request that sends a document is executed only if a store has that same document.
+ *
+ * @author Graeme Rocher
+ * @since 6.0.0
+ */
+@Internal
+@Singleton
+final class PersistedDocumentInterceptor implements GraphQLInterceptor {
+
+    /**
+     * The extension of the automatic persisted queries protocol.
+     */
+    static final String PERSISTED_QUERY = "persistedQuery";
+
+    private static final String NOT_FOUND = "PersistedQueryNotFound";
+    private static final String NOT_FOUND_CODE = "PERSISTED_QUERY_NOT_FOUND";
+    private static final String SHA256_HASH = "sha256Hash";
+
+    private final List<PersistedDocumentStore> stores;
+    private final BeanProvider<GraphQL> graphQL;
+    private final boolean trustedOnly;
+    private final @Nullable Map<String, String> registered;
+    private final ParserOptions parserOptions;
+
+    PersistedDocumentInterceptor(List<PersistedDocumentStore> stores,
+                                 BeanProvider<GraphQL> graphQL,
+                                 PersistedDocumentsConfiguration configuration,
+                                 GraphQLExecutionConfiguration executionConfiguration) {
+        Integer maxTokens = executionConfiguration.getLimits().getMaxTokens();
+        this.parserOptions = maxTokens == null
+                ? ParserOptions.getDefaultOperationParserOptions()
+                : ParserOptions.getDefaultOperationParserOptions().transform(builder -> builder.maxTokens(maxTokens));
+        List<PersistedDocumentStore> sorted = new ArrayList<>(stores);
+        OrderUtil.sort(sorted);
+        this.stores = List.copyOf(sorted);
+        this.graphQL = graphQL;
+        this.trustedOnly = configuration.isTrustedOnly();
+        PersistedDocumentsConfiguration.AutomaticConfiguration automatic = configuration.getAutomatic();
+        this.registered = trustedOnly || !automatic.isEnabled() ? null : lru(Math.max(automatic.getMaxSize(), 0));
+    }
+
+    @Override
+    public int getOrder() {
+        // later interceptors see the document
+        return HIGHEST_PRECEDENCE;
+    }
+
+    @Override
+    public CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
+        String document = request.getDocument();
+        String documentId = request.getDocumentId();
+        Object persistedQuery = request.getExtensions().get(PERSISTED_QUERY);
+        if (documentId != null) {
+            if (!document.isEmpty()) {
+                return error(GraphQLErrorType.BAD_REQUEST, "A request cannot have both a document and a documentId", null);
+            }
+            return then(trusted(DocumentIds.canonical(documentId)), found -> found == null
+                    ? error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND, "No persisted document has the identifier " + documentId, null)
+                    : chain.proceed(request.mutate().document(found).build()));
+        }
+        if (persistedQuery == null) {
+            return trustedOnly ? ifTrusted(DocumentIds.sha256(document), request, chain) : chain.proceed(request);
+        }
+        String hash = hash(persistedQuery);
+        if (hash == null) {
+            return error(GraphQLErrorType.BAD_REQUEST, "The persistedQuery extension must have version 1 and a SHA-256 sha256Hash", null);
+        }
+        if (document.isEmpty()) {
+            return then(trusted(hash), found -> {
+                String resolved = found != null ? found : registered(hash);
+                return resolved == null
+                        ? error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND, NOT_FOUND, NOT_FOUND_CODE)
+                        : chain.proceed(request.mutate().document(resolved).build());
+            });
+        }
+        String mismatch = DocumentIds.mismatch(hash, document);
+        if (mismatch != null) {
+            return error(GraphQLErrorType.BAD_REQUEST, "The persistedQuery sha256Hash does not match the document. " + mismatch, null);
+        }
+        if (trustedOnly) {
+            return ifTrusted(hash, request, chain);
+        }
+        register(hash, document);
+        return chain.proceed(request);
+    }
+
+    /**
+     * Executes the document of a request only if a store has the same document by its hash.
+     */
+    private CompletionStage<ExecutionResult> ifTrusted(String hash, GraphQLRequest request, Chain chain) {
+        return then(trusted(hash), found -> request.getDocument().equals(found)
+                ? chain.proceed(request)
+                : error(GraphQLErrorType.PERSISTED_DOCUMENT_REQUIRED, "Only persisted documents may be executed", null));
+    }
+
+    /**
+     * Registers a document that parses and validates against the schema, which the request that
+     * sends it is not relied on to confirm: an interceptor or a customizer can answer it first.
+     */
+    private void register(String hash, String document) {
+        if (registered == null || registered(hash) != null) {
+            return;
+        }
+        // within the limits that the execution parses documents with
+        ExecutionInput input = ExecutionInput.newExecutionInput(document)
+                .graphQLContext(Map.of(ParserOptions.class, parserOptions))
+                .build();
+        if (ParseAndValidate.parseAndValidate(graphQL.get().getGraphQLSchema(), input).isFailure()) {
+            return;
+        }
+        synchronized (registered) {
+            registered.put(hash, document);
+        }
+    }
+
+    private @Nullable String registered(String hash) {
+        if (registered == null) {
+            return null;
+        }
+        synchronized (registered) {
+            return registered.get(hash);
+        }
+    }
+
+    /**
+     * @return a stage of the document that the first store that has it gives, or of {@code null}
+     */
+    private CompletionStage<@Nullable String> trusted(String id) {
+        CompletableFuture<@Nullable String> result = new CompletableFuture<>();
+        AtomicReference<@Nullable CompletableFuture<@Nullable String>> active = new AtomicReference<>();
+        find(id, 0, result, active);
+        // cancelling the result cancels the lookup of the store that is being asked
+        result.whenComplete((document, e) -> {
+            CompletableFuture<@Nullable String> lookup = active.get();
+            if (e instanceof CancellationException && lookup != null) {
+                lookup.cancel(false);
+            }
+        });
+        return result;
+    }
+
+    private void find(String id, int index, CompletableFuture<@Nullable String> result,
+                      AtomicReference<@Nullable CompletableFuture<@Nullable String>> active) {
+        if (result.isDone()) {
+            return;
+        }
+        if (index == stores.size()) {
+            result.complete(null);
+            return;
+        }
+        CompletableFuture<@Nullable String> lookup;
+        try {
+            lookup = stores.get(index).find(id).toCompletableFuture();
+        } catch (RuntimeException e) {
+            result.completeExceptionally(e);
+            return;
+        }
+        active.set(lookup);
+        if (result.isCancelled()) {
+            lookup.cancel(false);
+            return;
+        }
+        lookup.whenComplete((document, e) -> {
+            if (e != null) {
+                result.completeExceptionally(e);
+            } else if (document != null) {
+                result.complete(document);
+            } else {
+                find(id, index + 1, result, active);
+            }
+        });
+    }
+
+    /**
+     * Continues with the document a lookup finds. Cancelling the stage this returns cancels the
+     * lookup, or the stage that follows it, such as the execution, as cancelling the stage of an
+     * execution does.
+     */
+    private static CompletionStage<ExecutionResult> then(CompletionStage<@Nullable String> lookup,
+                                                         Function<@Nullable String, CompletionStage<ExecutionResult>> next) {
+        CompletableFuture<@Nullable String> found = lookup.toCompletableFuture();
+        if (found.isDone() && !found.isCompletedExceptionally()) {
+            // the stage of the execution itself, as for a request that names no persisted document
+            return next.apply(found.join());
+        }
+        CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
+        AtomicReference<@Nullable CompletionStage<ExecutionResult>> following = new AtomicReference<>();
+        found.whenComplete((document, error) -> {
+            if (error != null) {
+                result.completeExceptionally(error);
+                return;
+            }
+            if (result.isDone()) {
+                return;
+            }
+            CompletionStage<ExecutionResult> stage;
+            try {
+                stage = next.apply(document);
+            } catch (RuntimeException e) {
+                result.completeExceptionally(e);
+                return;
+            }
+            following.set(stage);
+            stage.whenComplete((executionResult, e) -> {
+                if (e != null) {
+                    result.completeExceptionally(e);
+                } else {
+                    result.complete(executionResult);
+                }
+            });
+            if (result.isCancelled()) {
+                stage.toCompletableFuture().cancel(false);
+            }
+        });
+        result.whenComplete((r, e) -> {
+            if (e instanceof CancellationException) {
+                found.cancel(false);
+                CompletionStage<ExecutionResult> stage = following.get();
+                if (stage != null) {
+                    stage.toCompletableFuture().cancel(false);
+                }
+            }
+        });
+        return result;
+    }
+
+    private static @Nullable String hash(Object persistedQuery) {
+        if (persistedQuery instanceof Map<?, ?> map
+                && map.get("version") instanceof Number version && isOne(version)
+                && map.get(SHA256_HASH) instanceof String hash) {
+            String canonical = DocumentIds.canonical(hash);
+            return DocumentIds.isDigest(canonical) ? canonical : null;
+        }
+        return null;
+    }
+
+    private static boolean isOne(Number version) {
+        // exactly: neither 1.5 nor 1.00000000000000001 is version 1
+        try {
+            return new BigDecimal(version.toString()).compareTo(BigDecimal.ONE) == 0;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    private static CompletionStage<ExecutionResult> error(GraphQLErrorType type, String message, @Nullable String code) {
+        GraphqlErrorBuilder<?> error = GraphqlErrorBuilder.newError().message(message).errorType(type);
+        if (code != null) {
+            // the code that clients of automatic persisted queries look for
+            error.extensions(Map.of("code", code));
+        }
+        return CompletableFuture.completedFuture(ExecutionResult.newExecutionResult().addError(error.build()).build());
+    }
+
+    private static Map<String, String> lru(int maxSize) {
+        return new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                return size() > maxSize;
+            }
+        };
+    }
+}

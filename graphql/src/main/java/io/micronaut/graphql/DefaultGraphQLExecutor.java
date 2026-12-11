@@ -197,6 +197,27 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         return intersection.isEmpty() ? null : request.mutate().allowedOperations(intersection).build();
     }
 
+    /**
+     * @return the result of a request that names a persisted document, which reaches the execution
+     * without its document only when persisted documents are not turned on, or {@code null}
+     */
+    private static @Nullable ExecutionResult persistedDocumentNotSupported(GraphQLRequest request) {
+        if (request.getExtensions().get("persistedQuery") != null) {
+            // the message and code that clients of automatic persisted queries look for
+            return ExecutionResult.newExecutionResult()
+                    .addError(GraphqlErrorBuilder.newError()
+                            .message("PersistedQueryNotSupported")
+                            .errorType(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED)
+                            .extensions(Map.of("code", "PERSISTED_QUERY_NOT_SUPPORTED"))
+                            .build())
+                    .build();
+        }
+        if (request.getDocumentId() != null) {
+            return notExecuted(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED, "Persisted documents are not supported");
+        }
+        return null;
+    }
+
     private static ExecutionResult notExecuted(GraphQLErrorType errorType, String message) {
         return ExecutionResult.newExecutionResult()
                 .addError(GraphqlErrorBuilder.newError().message(message).errorType(errorType).build())
@@ -204,6 +225,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     }
 
     private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request) {
+        if (request.getDocument().isEmpty()) {
+            ExecutionResult unsupported = persistedDocumentNotSupported(request);
+            if (unsupported != null) {
+                return CompletableFuture.completedFuture(unsupported);
+            }
+        }
         ExecutionInput executionInput;
         boolean mayIntrospect;
         try {

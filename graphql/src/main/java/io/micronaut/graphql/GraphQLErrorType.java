@@ -59,5 +59,27 @@ public enum GraphQLErrorType implements ErrorClassification {
      *
      * @since 6.0.0
      */
-    FORBIDDEN
+    FORBIDDEN,
+
+    /**
+     * The request names a persisted document that does not exist.
+     *
+     * @since 6.0.0
+     */
+    PERSISTED_DOCUMENT_NOT_FOUND,
+
+    /**
+     * The request names a persisted document, which the server does not support.
+     *
+     * @since 6.0.0
+     */
+    PERSISTED_DOCUMENT_NOT_SUPPORTED,
+
+    /**
+     * The request sends a document that is not a trusted persisted document, which is all that
+     * may be executed.
+     *
+     * @since 6.0.0
+     */
+    PERSISTED_DOCUMENT_REQUIRED
 }
