@@ -42,6 +42,7 @@ import java.util.function.Consumer;
 public final class GraphQLRequest {
 
     private final String document;
+    private final @Nullable String documentId;
     private final @Nullable String operationName;
     private final Map<String, Object> variables;
     private final Map<String, Object> extensions;
@@ -54,6 +55,7 @@ public final class GraphQLRequest {
 
     private GraphQLRequest(Builder builder) {
         this.document = Objects.requireNonNull(builder.document, "document");
+        this.documentId = builder.documentId == null || builder.documentId.isEmpty() ? null : builder.documentId;
         this.operationName = builder.operationName == null || builder.operationName.isEmpty() ? null : builder.operationName;
         this.variables = builder.variables == null ? Collections.emptyMap() : builder.variables;
         this.extensions = builder.extensions == null ? Collections.emptyMap() : builder.extensions;
@@ -76,10 +78,20 @@ public final class GraphQLRequest {
     }
 
     /**
-     * @return the GraphQL document
+     * @return the GraphQL document, which is empty when the request names a persisted document,
+     * until the document is found: interceptors run after it is
      */
     public String getDocument() {
         return document;
+    }
+
+    /**
+     * @return the identifier of a persisted document the client sent instead of, or with, the
+     * document, see {@code graphql.persisted-documents}; {@code null} if it sent none
+     * @since 6.0.0
+     */
+    public @Nullable String getDocumentId() {
+        return documentId;
     }
 
     /**
@@ -167,6 +179,7 @@ public final class GraphQLRequest {
      */
     public Builder mutate() {
         Builder builder = new Builder(document)
+                .documentId(documentId)
                 .operationName(operationName)
                 .variables(variables)
                 .extensions(extensions)
@@ -209,6 +222,7 @@ public final class GraphQLRequest {
     public static final class Builder {
 
         private String document;
+        private @Nullable String documentId;
         private @Nullable String operationName;
         private @Nullable Map<String, Object> variables;
         private @Nullable Map<String, Object> extensions;
@@ -295,6 +309,17 @@ public final class GraphQLRequest {
          */
         public Builder httpResponse(@Nullable MutableHttpResponse<?> httpResponse) {
             this.httpResponse = httpResponse;
+            return this;
+        }
+
+        /**
+         * @param documentId the identifier of a persisted document, such as
+         *                   {@code sha256:<hex digest>}, which the document is looked up by
+         * @return this builder
+         * @since 6.0.0
+         */
+        public Builder documentId(@Nullable String documentId) {
+            this.documentId = documentId;
             return this;
         }
 
