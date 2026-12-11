@@ -46,11 +46,16 @@ A `DataLoaderRegistry` bean is used as it is, when no resolver method is `@Batch
 [source,java]
 ----
 @RequestScope // <1>
-DataLoaderRegistry registry(List<DataLoaderInstrumentation> instrumentations) {
+@Bean(preDestroy = "close") // <2>
+ScheduledDataLoaderRegistry registry(List<DataLoaderInstrumentation> instrumentations,
+                                     @Named(TaskExecutors.SCHEDULED) ScheduledExecutorService scheduler) {
     return ScheduledDataLoaderRegistry.newScheduledRegistry()
+        .scheduledExecutorService(scheduler) // <3>
         .instrumentation(new ChainedDataLoaderInstrumentation(instrumentations))
         // register the data loaders and the dispatch predicate
         .build();
 }
 ----
 <1> A registry, and its data loaders, for each request, so that the values a data loader caches for one request, such as those one user may see, are not given to another. See <<data-loaders, Using DataLoaders>>.
+<2> Closed when the request ends, so that no dispatch it scheduled runs after it.
+<3> The application's scheduler, which the registry does not shut down when it is closed, rather than a scheduler of its own for each request.
