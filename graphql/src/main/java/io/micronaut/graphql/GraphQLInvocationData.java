@@ -66,7 +66,10 @@ public class GraphQLInvocationData {
         this.query = query;
         this.operationName = operationName;
         this.variables = variables != null ? variables : Collections.emptyMap();
-        this.allowedOperations = Collections.unmodifiableSet(EnumSet.copyOf(allowedOperations));
+        // EnumSet.copyOf rejects an empty collection that is not an EnumSet
+        EnumSet<OperationDefinition.Operation> allowed = EnumSet.noneOf(OperationDefinition.Operation.class);
+        allowed.addAll(allowedOperations);
+        this.allowedOperations = Collections.unmodifiableSet(allowed);
     }
 
     /**

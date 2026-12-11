@@ -31,6 +31,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -81,16 +82,22 @@ public class DefaultGraphQLInvocation implements GraphQLInvocation {
         if (dataLoaderRegistry != null) {
             executionInputBuilder.dataLoaderRegistry(dataLoaderRegistry.get());
         }
-        if (invocationData.getAllowedOperations().size() < OperationDefinition.Operation.values().length) {
+        Set<OperationDefinition.Operation> allowedOperations = invocationData.getAllowedOperations();
+        boolean restricted = allowedOperations.size() < OperationDefinition.Operation.values().length;
+        if (restricted) {
             // enforced on the operation GraphQL Java executes, see OperationTypeInstrumentation
-            executionInputBuilder.graphQLContext(Map.of(
-                    OperationTypeInstrumentation.ALLOWED_OPERATIONS_KEY, invocationData.getAllowedOperations()));
+            executionInputBuilder.graphQLContext(Map.of(OperationTypeInstrumentation.ALLOWED_OPERATIONS_KEY, allowedOperations));
         }
         ExecutionInput executionInput = executionInputBuilder.build();
         return Flux
                 .from(graphQLExecutionInputCustomizer.customize(executionInput, httpRequest, httpResponse))
                 .flatMap(customizedExecutionInput -> Mono.fromFuture(() -> {
                     try {
+                        if (restricted) {
+                            // a customizer may return an input with a context of its own, which
+                            // would otherwise lift the restriction
+                            customizedExecutionInput.getGraphQLContext().put(OperationTypeInstrumentation.ALLOWED_OPERATIONS_KEY, allowedOperations);
+                        }
                         return resolveGraphQL().executeAsync(customizedExecutionInput);
                     } catch (Throwable e) {
                         CompletableFuture<ExecutionResult> future = new CompletableFuture<>();

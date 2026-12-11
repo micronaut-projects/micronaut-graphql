@@ -2,6 +2,7 @@ package io.micronaut.graphql
 
 import graphql.ExecutionInput
 import graphql.GraphQL
+import graphql.language.OperationDefinition
 import graphql.execution.instrumentation.ChainedInstrumentation
 import graphql.execution.instrumentation.Instrumentation
 import graphql.execution.instrumentation.SimplePerformantInstrumentation
@@ -79,6 +80,26 @@ class GraphQLOperationGuardSpec extends Specification {
         MUTATIONS.get() == 1
     }
 
+    void "a GET query that a customizer replaces with a new input and context is not executed"() {
+        when:
+        Map response = httpClient.toBlocking().retrieve(HttpRequest.GET(UriBuilder.of("/graphql")
+                .queryParam("query", "{ foo }")
+                .build())
+                .header("X-Replace", "mutation { bump }"), Map)
+
+        then: "the restriction is applied to the input that is executed"
+        response.errors[0].message.contains("cannot execute a mutation")
+        MUTATIONS.get() == 0
+    }
+
+    void "the allowed operation types can be empty, whatever the set"() {
+        expect:
+        new GraphQLInvocationData("{ foo }", null, null, allowed).allowedOperations.isEmpty()
+
+        where:
+        allowed << [Set.of(), EnumSet.noneOf(OperationDefinition.Operation), [] as Set]
+    }
+
     void "the check is added once to an existing instrumentation"() {
         given:
         Instrumentation existing = new SimplePerformantInstrumentation()
@@ -119,6 +140,10 @@ class GraphQLOperationGuardSpec extends Specification {
         @Override
         Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
                                             MutableHttpResponse<String> httpResponse) {
+            String replace = httpRequest.headers.get("X-Replace")
+            if (replace != null) {
+                return Publishers.just(ExecutionInput.newExecutionInput().query(replace).build())
+            }
             String rewrite = httpRequest.headers.get("X-Rewrite")
             if (rewrite == null) {
                 return Publishers.just(executionInput)

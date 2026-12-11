@@ -202,11 +202,14 @@ public class GraphQLWsHandler {
 
         operation.update(messages
             .concatMap(session::send)
+            // the error message is part of the operation, so that its id is released only once
+            // the client has been told, and a new operation with the id cannot receive it
+            .onErrorResume(e -> sendFailed(id, session, e))
             .doFinally(signal -> state.operations.remove(id, operation))
             .contextWrite(context)
             .subscribe(
                 m -> { },
-                e -> sendFailed(id, session, e)));
+                e -> LOG.debug("graphql-ws operation {} for session id {} failed: {}", id, session.getId(), e.getMessage())));
         return Mono.empty();
     }
 
@@ -215,22 +218,22 @@ public class GraphQLWsHandler {
      * encoded. The operation has ended, so the client is told with an {@code error} message, or,
      * if that cannot be sent either, by closing the connection.
      */
-    private static void sendFailed(String id, WebSocketSession session, Throwable e) {
+    private static Mono<Message> sendFailed(String id, WebSocketSession session, Throwable e) {
         if (!session.isOpen()) {
             if (LOG.isDebugEnabled()) {
                 LOG.debug("Could not send graphql-ws operation {} to closed session id {}: {}", id, session.getId(), e.getMessage());
             }
-            return;
+            return Mono.empty();
         }
         LOG.error("Error sending graphql-ws operation {} for session id {}: {}", id, session.getId(), e.getMessage(), e);
-        Mono.from(session.send(new ErrorMessage(id, List.of(Map.of("message", INTERNAL_ERROR_MESSAGE)))))
-            .subscribe(
-                m -> { },
-                sendError -> {
-                    if (session.isOpen()) {
-                        session.close(new CloseReason(4500, INTERNAL_ERROR_MESSAGE + "."));
-                    }
-                });
+        Message errorMessage = new ErrorMessage(id, List.of(Map.of("message", INTERNAL_ERROR_MESSAGE)));
+        return Mono.from(session.send(errorMessage))
+            .onErrorResume(sendError -> {
+                if (session.isOpen()) {
+                    session.close(new CloseReason(4500, INTERNAL_ERROR_MESSAGE + "."));
+                }
+                return Mono.empty();
+            });
     }
 
     private static Flux<ExecutionResult> results(ExecutionResult executionResult) {
