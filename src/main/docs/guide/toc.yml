@@ -4,6 +4,7 @@ breaks: Breaking Changes
 quickStart: Quick Start
 configuration:
   title: Configuration
+  annotated-resolvers: Annotated Resolvers
   graphql-bean: Configuring the GraphQL Bean
   http-requests: HTTP Requests
   execution: Interceptors, Errors and Limits

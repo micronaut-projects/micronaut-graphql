@@ -1,0 +1,33 @@
+plugins {
+    id("io.micronaut.build.internal.graphql-module")
+}
+
+description = "Build-time binding and validation of Micronaut GraphQL resolvers"
+
+dependencies {
+    api(projects.micronautGraphqlAnnotations)
+    api(mn.micronaut.core.processor)
+    implementation(libs.managed.graphql.java)
+
+    testImplementation(mn.micronaut.inject.java.test)
+    testImplementation(mn.micronaut.inject.groovy.test)
+    testImplementation(projects.micronautGraphql)
+    testImplementation(mn.micronaut.http.server.netty)
+    testImplementation(mn.micronaut.http.client)
+    testImplementation(mnSerde.micronaut.serde.jackson)
+    testRuntimeOnly(mn.snakeyaml)
+}
+
+tasks.withType(Test).configureEach {
+    // The compiler's classpath is read through javac internals
+    jvmArgs("--add-opens", "jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
+            "--add-opens", "jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
+            "--add-opens", "jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED")
+}
+
+micronautBuild {
+    resolutionStrategy {
+        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java}"
+    }
+}
+

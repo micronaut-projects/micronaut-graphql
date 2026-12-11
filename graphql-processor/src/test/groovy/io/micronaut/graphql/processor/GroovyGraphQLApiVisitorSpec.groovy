@@ -1,0 +1,94 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor
+
+import io.micronaut.ast.transform.test.AbstractBeanDefinitionSpec
+import io.micronaut.graphql.annotation.Field
+import io.micronaut.inject.BeanDefinition
+import spock.lang.TempDir
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+class GroovyGraphQLApiVisitorSpec extends AbstractBeanDefinitionSpec {
+
+    @TempDir
+    Path schemaDir
+
+    void setup() {
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, schemaDir.toString())
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books: [Book!]! }
+            type Book { title: String! summary: String! }
+            ''')
+    }
+
+    void cleanup() {
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    void "Groovy resolvers are bound to the schema"() {
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<Book> books() { [] }
+
+                @Field
+                String summary(@Source Book book) { book.title }
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods().find { it.methodName == "summary" }.stringValue(Field, "type").get() == "Book"
+    }
+
+    void "a Groovy resolver that does not match the schema fails the compilation"() {
+        when:
+        buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                Book books() { null }
+            }
+            ''')
+
+        then:
+        def e = thrown(Throwable)
+        e.message.contains("The field Query.books is a list in the schema, but test.Book is not a collection")
+    }
+}
