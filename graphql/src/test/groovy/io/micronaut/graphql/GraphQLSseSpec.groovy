@@ -29,6 +29,7 @@ import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.client.HttpClient
+import io.micronaut.http.client.StreamingHttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
@@ -37,8 +38,12 @@ import spock.lang.AutoCleanup
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class GraphQLSseSpec extends Specification {
+
+    static volatile CountDownLatch OPEN_CANCELLED = new CountDownLatch(1)
 
     @AutoCleanup
     EmbeddedServer embeddedServer
@@ -63,6 +68,50 @@ class GraphQLSseSpec extends Specification {
                 [event: "next", data: [data: [ticks: 3]]],
                 [event: "complete", data: null],
         ]
+    }
+
+    void "a complete event has an empty data field, so that a client dispatches it"() {
+        given:
+        start([:])
+
+        when:
+        String body = stream([query: "{ hello }"]).body()
+
+        then:
+        body.endsWith("event: complete\ndata:\n\n")
+        dispatched(body)*.type == ["next", "complete"]
+        dispatched(body).last().data == ""
+    }
+
+    void "each result is sent as it is produced, and a client that goes away cancels the source"() {
+        given:
+        start([:])
+        OPEN_CANCELLED = new CountDownLatch(1)
+        StreamingHttpClient streaming = embeddedServer.applicationContext.createBean(StreamingHttpClient, embeddedServer.URL)
+        StringBuffer received = new StringBuffer()
+        CountDownLatch firstEvent = new CountDownLatch(1)
+
+        when: "the source emits once, then stays open"
+        def subscription = Flux.from(streaming.dataStream(HttpRequest.POST("/graphql", [query: "subscription { open }"])
+                .accept("text/event-stream")))
+                .subscribe { buffer ->
+                    received.append(buffer.toString(java.nio.charset.StandardCharsets.UTF_8))
+                    if (received.toString().contains("{\"open\":1}")) {
+                        firstEvent.countDown()
+                    }
+                }
+
+        then: "the first result arrives before the source ends"
+        firstEvent.await(10, TimeUnit.SECONDS)
+        received.toString().contains('data: {"data":{"open":1}}')
+        OPEN_CANCELLED.count == 1
+
+        when: "the client disconnects"
+        subscription.dispose()
+        streaming.close()
+
+        then:
+        OPEN_CANCELLED.await(10, TimeUnit.SECONDS)
     }
 
     void "a query and a mutation stream one result each"() {
@@ -119,7 +168,9 @@ class GraphQLSseSpec extends Specification {
         String body = stream([query: "subscription { slow }"]).body()
 
         then:
-        body.contains(":keep-alive") || body.contains(": keep-alive")
+        body.contains(": keep-alive\n\n")
+        // comments are not dispatched
+        dispatched(body)*.type == ["next", "complete"]
         events(body).last() == [event: "complete", data: null]
     }
 
@@ -172,6 +223,42 @@ class GraphQLSseSpec extends Specification {
         httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", body).accept("text/event-stream"), String)
     }
 
+    /**
+     * The events an EventSource dispatches for a body, as the HTML server-sent events parsing
+     * algorithm finds them.
+     */
+    private static List<Map<String, String>> dispatched(String body) {
+        List<Map<String, String>> events = []
+        String type = ""
+        StringBuilder data = new StringBuilder()
+        for (String line : body.split(/\r\n|\r|\n/, -1)) {
+            if (line.isEmpty()) {
+                if (data.length() > 0) {
+                    data.setLength(data.length() - 1)
+                    events << [type: type ?: "message", data: data.toString()]
+                }
+                type = ""
+                data.setLength(0)
+                continue
+            }
+            if (line.startsWith(":")) {
+                continue
+            }
+            int colon = line.indexOf(':')
+            String field = colon < 0 ? line : line.substring(0, colon)
+            String value = colon < 0 ? "" : line.substring(colon + 1)
+            if (value.startsWith(" ")) {
+                value = value.substring(1)
+            }
+            if (field == "event") {
+                type = value
+            } else if (field == "data") {
+                data.append(value).append('\n')
+            }
+        }
+        return events
+    }
+
     private List<Map> events(String body) {
         JsonMapper mapper = embeddedServer.applicationContext.getBean(JsonMapper)
         body.split(/\r?\n\r?\n/).findAll { block -> block.readLines().any { it.startsWith("event:") } }.collect { String block ->
@@ -196,7 +283,7 @@ class GraphQLSseSpec extends Specification {
             def registry = new SchemaParser().parse('''
                 type Query { hello: String }
                 type Mutation { touch: Boolean }
-                type Subscription { ticks: Int, failing: Int, slow: Int }
+                type Subscription { ticks: Int, failing: Int, slow: Int, open: Int }
                 ''')
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("hello", { "world" } as DataFetcher))
@@ -204,7 +291,8 @@ class GraphQLSseSpec extends Specification {
                     .type(TypeRuntimeWiring.newTypeWiring("Subscription")
                             .dataFetcher("ticks", { Flux.just(1, 2, 3) } as DataFetcher)
                             .dataFetcher("failing", { Flux.error(new IllegalStateException("boom")) } as DataFetcher)
-                            .dataFetcher("slow", { Flux.just(1).delayElements(Duration.ofMillis(300)) } as DataFetcher))
+                            .dataFetcher("slow", { Flux.just(1).delayElements(Duration.ofMillis(300)) } as DataFetcher)
+                            .dataFetcher("open", { Flux.just(1).concatWith(Flux.never()).doOnCancel { OPEN_CANCELLED.countDown() } } as DataFetcher))
                     .build()
             GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         }

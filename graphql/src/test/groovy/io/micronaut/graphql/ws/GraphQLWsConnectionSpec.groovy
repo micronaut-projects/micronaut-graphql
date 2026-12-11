@@ -149,6 +149,25 @@ class GraphQLWsConnectionSpec extends Specification {
         client.closeReason.reason == "Idle timeout."
     }
 
+    void "a connection whose client cancels its last operation is closed after the idle timeout"() {
+        given:
+        GraphQLWsClient client = start(["graphql.graphql-ws.idle-timeout": "500ms"])
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when: "the client starts and cancels operations several times, the last long before it would end"
+        (1..3).each { int i ->
+            client.send(new SubscribeMessage(String.valueOf(i), new SubscribeMessage.SubscribePayload("subscription { counter }")))
+            assert client.nextResponse() instanceof NextMessage
+            client.send(new CompleteMessage(String.valueOf(i)))
+        }
+
+        then: "the idle timer is armed again by the cancellation, not by the operation's end"
+        eventually { client.closed }
+        client.closeReason.code == 1000
+        client.closeReason.reason == "Idle timeout."
+    }
+
     void "the WebSocket endpoint can share the path of the HTTP endpoint"() {
         given:
         GraphQLWsClient client = start(["graphql.graphql-ws.path": "/graphql"])

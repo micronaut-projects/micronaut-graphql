@@ -38,7 +38,6 @@ import io.micronaut.http.exceptions.HttpStatusException;
 import io.micronaut.http.multipart.CompletedFileUpload;
 import io.micronaut.http.multipart.CompletedPart;
 import io.micronaut.http.server.multipart.MultipartBody;
-import io.micronaut.http.sse.Event;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.ExecuteOn;
 import org.jspecify.annotations.Nullable;
@@ -100,8 +99,6 @@ public class GraphQLController {
     private static final Set<OperationDefinition.Operation> POST_OPERATIONS = EnumSet.of(
             OperationDefinition.Operation.QUERY, OperationDefinition.Operation.MUTATION);
     private static final Set<OperationDefinition.Operation> SSE_OPERATIONS = EnumSet.allOf(OperationDefinition.Operation.class);
-    private static final String NEXT_EVENT = "next";
-    private static final String COMPLETE_EVENT = "complete";
     private static final int MIN_SUCCESS = 200;
     private static final int MAX_SUCCESS = 299;
     private static final int PARTIAL_SUCCESS = 294;
@@ -288,18 +285,18 @@ public class GraphQLController {
         });
     }
 
-    private Flux<Event<String>> events(ExecutionResult result, @Nullable Duration keepAlive) {
+    private Flux<GraphQLSseEventWriter.SseEvent> events(ExecutionResult result, @Nullable Duration keepAlive) {
         Flux<ExecutionResult> results = result.getData() instanceof Publisher<?> publisher
                 ? Flux.from(publisher).map(ExecutionResult.class::cast)
                 : Flux.just(result);
-        Flux<Event<String>> events = results
-                .map(next -> Event.of(graphQLJsonSerializer.serialize(next.toSpecification())).name(NEXT_EVENT))
+        Flux<GraphQLSseEventWriter.SseEvent> events = results
+                .map(next -> GraphQLSseEventWriter.SseEvent.next(graphQLJsonSerializer.serialize(next.toSpecification())))
                 .onErrorResume(e -> {
                     LOG.error("Error streaming GraphQL results: {}", e.getMessage(), e);
-                    return Mono.just(Event.of(graphQLJsonSerializer.serialize(
-                            errors(GraphQLExecutionConfiguration.ErrorsConfiguration.DEFAULT_MESSAGE))).name(NEXT_EVENT));
+                    return Mono.just(GraphQLSseEventWriter.SseEvent.next(graphQLJsonSerializer.serialize(
+                            errors(GraphQLExecutionConfiguration.ErrorsConfiguration.DEFAULT_MESSAGE))));
                 })
-                .concatWith(Mono.fromSupplier(() -> Event.of("").name(COMPLETE_EVENT)));
+                .concatWith(Mono.fromSupplier(GraphQLSseEventWriter.SseEvent::complete));
         if (keepAlive == null || keepAlive.isZero() || keepAlive.isNegative()) {
             return events;
         }
@@ -307,7 +304,9 @@ public class GraphQLController {
         return events
                 .doFinally(signal -> done.tryEmitEmpty())
                 .mergeWith(Flux.interval(keepAlive, keepAlive)
-                        .map(tick -> Event.of("").comment("keep-alive"))
+                        // a client that reads slowly misses heartbeats rather than results
+                        .onBackpressureDrop()
+                        .map(tick -> GraphQLSseEventWriter.SseEvent.keepAlive())
                         .takeUntilOther(done.asMono()));
     }
 

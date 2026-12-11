@@ -33,6 +33,7 @@ import io.micronaut.websocket.annotation.OnMessage;
 import io.micronaut.websocket.annotation.OnOpen;
 import io.micronaut.websocket.annotation.ServerWebSocket;
 import jakarta.inject.Inject;
+import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,14 +49,12 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * WebSocket request handler for the graphql-ws protocol. Supports the 'graphql-transport-ws' WebSocket sub-protocol.
@@ -201,6 +200,10 @@ public class GraphQLWsHandler {
             if (operation != null) {
                 // cancels the operation at once; the protocol sends no complete back
                 operation.dispose();
+                if (state.operations.isEmpty()) {
+                    // the operation's own end finds it already removed, so it is armed here
+                    armIdleTimer(session, state);
+                }
             }
         }
         return Mono.empty();
@@ -230,7 +233,7 @@ public class GraphQLWsHandler {
         return ackPayload.flatMap(entries -> {
             state.init.set(SessionState.ACKNOWLEDGED);
             startKeepAlive(session, state);
-            scheduleIdleCheck(session, state);
+            armIdleTimer(session, state);
             return Mono.from(session.send(entries.isEmpty() ? new ConnectionAckMessage() : new ConnectionAckMessage(entries)));
         });
     }
@@ -240,7 +243,7 @@ public class GraphQLWsHandler {
         if (keepAlive == null || keepAlive.isZero() || keepAlive.isNegative()) {
             return;
         }
-        state.timers.add(scheduler.scheduleAtFixedRate(keepAlive, keepAlive, () -> {
+        state.setKeepAlive(scheduler.scheduleAtFixedRate(keepAlive, keepAlive, () -> {
             if (session.isOpen()) {
                 session.sendAsync(new PingMessage());
             }
@@ -248,17 +251,17 @@ public class GraphQLWsHandler {
     }
 
     /**
-     * Closes the connection if it runs no operation for the idle timeout. Starting an operation
-     * moves the generation on, so that a check scheduled before it does nothing.
+     * Closes the connection if it runs no operation for the idle timeout. The session has one
+     * idle timer, which this replaces, and which starting an operation cancels.
      */
-    private void scheduleIdleCheck(WebSocketSession session, SessionState state) {
+    private void armIdleTimer(WebSocketSession session, SessionState state) {
         Duration idleTimeout = configuration.getIdleTimeout();
         if (idleTimeout == null || idleTimeout.isZero() || idleTimeout.isNegative()) {
             return;
         }
-        long generation = state.idleGeneration.incrementAndGet();
-        state.timers.add(scheduler.schedule(idleTimeout, () -> {
-            if (state.idleGeneration.get() == generation && state.operations.isEmpty() && session.isOpen()) {
+        state.setIdleTimer(scheduler.schedule(idleTimeout, () -> {
+            // an operation that started meanwhile, but had not yet cancelled the timer, keeps it open
+            if (state.operations.isEmpty() && session.isOpen()) {
                 session.close(new CloseReason(CloseReason.NORMAL.getCode(), "Idle timeout."));
             }
         }));
@@ -280,7 +283,7 @@ public class GraphQLWsHandler {
         if (state.operations.putIfAbsent(id, operation) != null) {
             return subscriberAlreadyExists(id, session);
         }
-        state.idleGeneration.incrementAndGet();
+        state.setIdleTimer(null);
         SubscribeMessage.SubscribePayload payload = subscribeMessage.getSubscribePayload();
         GraphQLRequest graphQLRequest = GraphQLRequest.builder(payload.getQuery())
             .operationName(payload.getOperationName())
@@ -321,7 +324,7 @@ public class GraphQLWsHandler {
             .onErrorResume(e -> sendFailed(id, session, e))
             .doFinally(signal -> {
                 if (state.operations.remove(id, operation) && state.operations.isEmpty()) {
-                    scheduleIdleCheck(session, state);
+                    armIdleTimer(session, state);
                 }
             })
             .contextWrite(context)
@@ -437,15 +440,40 @@ public class GraphQLWsHandler {
 
         private final ConcurrentMap<String, Disposable> operations = new ConcurrentHashMap<>();
 
-        private final Queue<ScheduledFuture<?>> timers = new ConcurrentLinkedQueue<>();
+        private final AtomicReference<@Nullable ScheduledFuture<?>> keepAlive = new AtomicReference<>();
 
-        private final AtomicLong idleGeneration = new AtomicLong();
+        private final AtomicReference<@Nullable ScheduledFuture<?>> idleTimer = new AtomicReference<>();
+
+        private volatile boolean closed;
 
         private volatile Map<String, Object> initPayload = Map.of();
 
+        private void setKeepAlive(ScheduledFuture<?> timer) {
+            replace(keepAlive, timer);
+        }
+
+        /**
+         * @param timer the new idle timer, or {@code null} to cancel the current one
+         */
+        private void setIdleTimer(@Nullable ScheduledFuture<?> timer) {
+            replace(idleTimer, timer);
+        }
+
+        private void replace(AtomicReference<@Nullable ScheduledFuture<?>> slot, @Nullable ScheduledFuture<?> timer) {
+            ScheduledFuture<?> previous = slot.getAndSet(timer);
+            if (previous != null) {
+                previous.cancel(false);
+            }
+            if (closed && timer != null && slot.compareAndSet(timer, null)) {
+                // armed while the session closed
+                timer.cancel(false);
+            }
+        }
+
         private void dispose() {
-            timers.forEach(timer -> timer.cancel(false));
-            timers.clear();
+            closed = true;
+            replace(keepAlive, null);
+            replace(idleTimer, null);
             operations.values().forEach(Disposable::dispose);
             operations.clear();
         }
