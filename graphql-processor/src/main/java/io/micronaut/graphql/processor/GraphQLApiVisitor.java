@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.processor;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.expressions.EvaluatedExpressionReference;
 import io.micronaut.core.annotation.Internal;
@@ -41,6 +42,7 @@ import java.io.IOException;
 import java.io.Writer;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -100,6 +102,11 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      * The access annotation of Micronaut Security, whose rules are checked for each field.
      */
     static final String SECURED = "io.micronaut.security.annotation.Secured";
+
+    /**
+     * The Jakarta access annotation that grants roles.
+     */
+    static final String ROLES_ALLOWED = "jakarta.annotation.security.RolesAllowed";
 
     private static final Map<Class<? extends Annotation>, ResolverBinding.Kind> KINDS = Map.of(
             Query.class, ResolverBinding.Kind.QUERY,
@@ -257,6 +264,12 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     + " Use roles, isAuthenticated(), isAnonymous() or denyAll()", method);
             return null;
         }
+        if (mixesAccessAnnotations(method.getDeclaredMetadata()) || mixesAccessAnnotations(method.getOwningType().getDeclaredMetadata())) {
+            // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are not rules of their own
+            context.fail("The resolver method, or its bean, has both @RolesAllowed and @Secured with rules of its own,"
+                    + " which cannot be combined. Use one of them", method);
+            return null;
+        }
         ResolverBinding.Kind kind = KINDS.get(annotation);
         String fieldName = method.stringValue(annotation).filter(s -> !s.isEmpty()).orElse(method.getName());
         if (JavaTypes.isBlockingFuture(method.getGenericReturnType())) {
@@ -341,5 +354,14 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             unwrapped = unwrapped.getFirstTypeArgument().get();
         }
         return unwrapped;
+    }
+
+    private static boolean mixesAccessAnnotations(AnnotationMetadata metadata) {
+        if (!metadata.hasStereotype(ROLES_ALLOWED) || !metadata.hasStereotype(SECURED)) {
+            return false;
+        }
+        Set<String> rules = new LinkedHashSet<>(Arrays.asList(metadata.stringValues(SECURED)));
+        Arrays.asList(metadata.stringValues(ROLES_ALLOWED)).forEach(rules::remove);
+        return !rules.isEmpty();
     }
 }

@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql
 
+import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.GraphQLContext
@@ -33,7 +34,10 @@ import io.micronaut.graphql.annotation.Query
 import jakarta.annotation.security.PermitAll
 import jakarta.annotation.security.RolesAllowed
 import io.micronaut.graphql.security.GraphQLRolesResolver
+import io.micronaut.core.async.publisher.Publishers
 import io.micronaut.http.HttpRequest
+import io.micronaut.http.MutableHttpResponse
+import org.reactivestreams.Publisher
 import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Specification
@@ -113,6 +117,29 @@ class GraphQLIntrospectionSpec extends Specification {
         HeaderRolesResolver.CALLS.get() == 1
     }
 
+    void "a customizer that gives the input a context of its own neither lifts the decision nor asks again: #roles"() {
+        given:
+        start(["graphql.execution.introspection.roles": ["ADMIN"], "spec.roles": true, "spec.fresh-input": true])
+        HeaderRolesResolver.CALLS.set(0)
+
+        when:
+        ExecutionResult result = execute(SCHEMA_QUERY, roles)
+
+        then:
+        FreshInputCustomizer.CALLS.get() > 0
+        HeaderRolesResolver.CALLS.get() == 1
+        if (allowed) {
+            assert result.data == [__schema: [queryType: [name: "Query"]]]
+        } else {
+            assert result.errors[0].errorType.toString() == "IntrospectionDisabled"
+        }
+
+        where:
+        roles   | allowed
+        "USER"  | false
+        "ADMIN" | true
+    }
+
     private void start(Map<String, Object> properties) {
         context = ApplicationContext.run(["spec.name": GraphQLIntrospectionSpec.simpleName] + properties)
     }
@@ -156,6 +183,26 @@ class GraphQLIntrospectionSpec extends Specification {
             CALLS.incrementAndGet()
             String roles = request.httpRequest?.headers?.get("X-Roles")
             return roles == null ? null : roles.split(",").toList()
+        }
+    }
+
+    /**
+     * Gives the input a new context, without what the executor put in it.
+     */
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLIntrospectionSpec")
+    @Requires(property = "spec.fresh-input")
+    static class FreshInputCustomizer implements GraphQLExecutionInputCustomizer {
+
+        static final AtomicInteger CALLS = new AtomicInteger()
+
+        @Override
+        Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
+                                            MutableHttpResponse<String> httpResponse) {
+            CALLS.incrementAndGet()
+            return Publishers.just(ExecutionInput.newExecutionInput(executionInput.query)
+                    .graphQLContext([(GraphQLRequest): executionInput.graphQLContext.get(GraphQLRequest)])
+                    .build())
         }
     }
 

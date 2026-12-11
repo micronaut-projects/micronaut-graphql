@@ -29,7 +29,7 @@ public class AccountApi {
 
 The rules are checked each time the field is resolved. A user who may not resolve a field gets `null` for it, and an error with the classification `UNAUTHORIZED` if the request is not authenticated, or `FORBIDDEN` if it is. The rest of the response is resolved as usual. As with any field error, a `null` for a non-null field makes its parent `null`, so declare a secured field nullable to keep its siblings.
 
-The `@Secured` rules `isAnonymous()`, `isAuthenticated()`, `denyAll()` and role names are supported, and any one of them grants access, except `denyAll()`, which denies everyone whatever the other values are, as in Micronaut Security. An expression, such as `@Secured("#{ ... }")`, fails the build. The values of `@RolesAllowed` are role names only.
+The `@Secured` rules `isAnonymous()`, `isAuthenticated()`, `denyAll()` and role names are supported, and any one of them grants access, except `denyAll()`, which denies everyone whatever the other values are, as in Micronaut Security. An expression, such as `@Secured("#{ ... }")`, fails the build. The values of `@RolesAllowed` are role names only. A method, or a bean, cannot have both `@RolesAllowed` and a `@Secured` rule of its own, as the two would be read differently: that fails the build, and the start of the application.
 
 To give the endpoint itself to anonymous requests and leave access to the resolvers, map it in the security configuration:
 
