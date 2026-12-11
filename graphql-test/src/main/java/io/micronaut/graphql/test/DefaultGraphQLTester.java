@@ -53,10 +53,10 @@ import java.util.function.Predicate;
  */
 @Internal
 final class DefaultGraphQLTester implements GraphQLTester {
-
     static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
 
     private static final Object MISSING = new Object();
+    private static final Object CANCELLED = new Object();
 
     private final GraphQLTransport transport;
     private final JsonMapper jsonMapper;
@@ -136,14 +136,19 @@ final class DefaultGraphQLTester implements GraphQLTester {
         public Response execute() {
             GraphQLRequest request = request();
             CompletableFuture<Map<String, Object>> response = new CompletableFuture<>();
-            AtomicReference<CompletionStage<Map<String, Object>>> dispatched = new AtomicReference<>();
+            // the transport's stage, or CANCELLED once the request has timed out, so that a stage
+            // the transport returns after the timeout is cancelled too
+            AtomicReference<Object> dispatched = new AtomicReference<>();
             // dispatched on a thread of its own, since an in-process execution runs synchronous
             // data fetchers on the thread that dispatches it: the timeout applies to them too. The
             // thread runs in the caller's propagated context, as the fetchers would otherwise
             Thread dispatch = Thread.ofVirtual().name("graphql-tester").unstarted(PropagatedContext.wrapCurrent(() -> {
                 try {
                     CompletionStage<Map<String, Object>> stage = transport.execute(request);
-                    dispatched.set(stage);
+                    if (!dispatched.compareAndSet(null, stage)) {
+                        stage.toCompletableFuture().cancel(true);
+                        return;
+                    }
                     stage.whenComplete((result, error) -> {
                         if (error != null) {
                             response.completeExceptionally(error instanceof CompletionException && error.getCause() != null ? error.getCause() : error);
@@ -162,8 +167,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
                 // stops what is still running: a fetcher on the dispatching thread, if it can be
                 // interrupted, and the execution, if its transport can cancel it
                 dispatch.interrupt();
-                CompletionStage<Map<String, Object>> stage = dispatched.get();
-                if (stage != null) {
+                if (dispatched.getAndSet(CANCELLED) instanceof CompletionStage<?> stage) {
                     stage.toCompletableFuture().cancel(true);
                 }
                 throw fail("No response within " + timeout);

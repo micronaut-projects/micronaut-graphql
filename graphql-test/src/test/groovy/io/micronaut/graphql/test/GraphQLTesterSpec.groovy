@@ -27,9 +27,10 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
-import io.micronaut.core.type.Argument
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.propagation.PropagatedContextElement
+import io.micronaut.core.type.Argument
+import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Controller
@@ -39,13 +40,17 @@ import io.micronaut.http.annotation.ServerFilter
 import io.micronaut.http.client.HttpClient
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
+import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
 import spock.lang.Unroll
+import spock.util.concurrent.PollingConditions
 
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -324,6 +329,46 @@ class GraphQLTesterSpec extends Specification {
         then:
         thrown(AssertionError)
         INTERRUPTED.get().await(5, TimeUnit.SECONDS)
+    }
+
+    void "a stage that the transport returns after the timeout is cancelled"() {
+        given: "a transport that returns its stage only after the request has timed out"
+        def timedOut = new CountDownLatch(1)
+        def late = new CompletableFuture<Map<String, Object>>()
+        def transport = new GraphQLTransport() {
+            @Override
+            CompletionStage<Map<String, Object>> execute(GraphQLRequest request) {
+                // waits without giving up on an interrupt, as a transport may
+                while (true) {
+                    try {
+                        if (timedOut.await(10, TimeUnit.MILLISECONDS)) {
+                            return late
+                        }
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+            }
+
+            @Override
+            Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request) {
+                throw new UnsupportedOperationException()
+            }
+        }
+        def tester = GraphQLTester.create(transport, jsonMapper).withTimeout(Duration.ofMillis(50))
+
+        when:
+        tester.document("{ books { title } }").execute()
+
+        then:
+        thrown(AssertionError)
+
+        when:
+        timedOut.countDown()
+
+        then:
+        new PollingConditions(timeout: 5).eventually {
+            assert late.isCancelled()
+        }
     }
 
     @Unroll
