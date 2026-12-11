@@ -1,12 +1,12 @@
 [
   {
-    "name": "io.micronaut.configuration.graphql.GraphQLRequestBody",
+    "name": "io.micronaut.graphql.GraphQLRequestBody",
     "allDeclaredFields": true,
     "allPublicMethods": true,
     "allDeclaredConstructors": true
   },
   {
-    "name": "io.micronaut.configuration.graphql.GraphQLResponseBody",
+    "name": "io.micronaut.graphql.GraphQLResponseBody",
     "allDeclaredFields": true,
     "allPublicMethods": true,
     "allDeclaredConstructors": true

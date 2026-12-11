@@ -1,5 +1,11 @@
 This section documents breaking changes between Micronaut GraphQL versions:
 
+=== Micronaut GraphQL 6.0.0
+
+- The module's classes have moved from the `io.micronaut.configuration.graphql` package to `io.micronaut.graphql`, and its subpackages with them, for example `io.micronaut.configuration.graphql.ws` to `io.micronaut.graphql.ws`. Update imports and any logger names. Configuration properties are unchanged.
+- The deprecated `DefaultGraphQLInvocation` constructor that took a `GraphQL` instance has been removed. The invocation resolves the `GraphQL` bean from the `BeanContext`.
+- The deprecated `GraphQLController` constructor without a `GraphQLHttpConfiguration` argument has been removed.
+
 === Micronaut GraphQL 5.2.0
 
 The HTTP endpoint no longer executes requests that a page on another origin can send with the user's cookies, and the graphql-ws handler now follows the protocol more closely. See <<http-requests, HTTP Requests>>.
@@ -16,7 +22,7 @@ The HTTP endpoint no longer executes requests that a page on another origin can 
 
 - The Apollo Websocket protocol (subscriptions-transport-ws) classes and configuration deprecated previously have all been removed. Refer to the version 4.0.0 breaking changes notes for details.
 
-- The Controller class api:configuration.graphql.GraphiQLController[] was previously instantiated with the deprecated `GraphQLApolloWsConfiguration` type. That is changed to `GraphQLConfiguration`.
+- The Controller class api:graphql.GraphiQLController[] was previously instantiated with the deprecated `GraphQLApolloWsConfiguration` type. That is changed to `GraphQLConfiguration`.
 
 === Micronaut GraphQL 4.0.0
 
