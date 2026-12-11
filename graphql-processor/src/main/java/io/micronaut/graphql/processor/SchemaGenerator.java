@@ -418,7 +418,7 @@ final class SchemaGenerator {
 
     private @Nullable String objectType(ClassElement type, Element at, String what) {
         String name = JavaTypes.graphQLName(type);
-        Claim claim = claim(name, "the class " + type.getName(), at, what);
+        Claim claim = claim(name, "the class " + JavaTypes.describe(type), at, what);
         if (claim != Claim.NEW) {
             return claim == Claim.EXISTING ? name : null;
         }
@@ -592,7 +592,7 @@ final class SchemaGenerator {
     private @Nullable String inputObject(ClassElement type, Element at, String what) {
         String name = type.stringValue(GraphQLName.class)
                 .orElseGet(() -> type.getSimpleName().endsWith("Input") ? type.getSimpleName() : type.getSimpleName() + "Input");
-        Claim claim = claim(name, "the input class " + type.getName(), at, what);
+        Claim claim = claim(name, "the input class " + JavaTypes.describe(type), at, what);
         if (claim != Claim.NEW) {
             return claim == Claim.EXISTING ? name : null;
         }
@@ -656,7 +656,8 @@ final class SchemaGenerator {
             return Claim.EXISTING;
         }
         fail(what + " maps " + owner + " to the GraphQL type " + name + ", which " + previous
-                + " already maps to. Give one of them another name with @GraphQLName", at);
+                + " already maps to. Give one of them another name with @GraphQLName"
+                + (owner.contains("<") ? ", or use a subclass of the generic class for each type argument" : ""), at);
         return Claim.CONFLICT;
     }
 

@@ -160,12 +160,6 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         String path = option == null || option.isBlank() ? DEFAULT_GENERATED_SCHEMA : option.strip();
         String classpathPath = "META-INF/" + path;
-        if (schema.externalFiles().containsKey(classpathPath)) {
-            context.fail("A dependency already has the generated schema " + classpathPath + ", which the schema of this module"
-                    + " would hide. Set the " + GENERATED_SCHEMA_OPTION + " option of the library that generates it, or of this"
-                    + " module, to another path", fallback);
-            return null;
-        }
         String sdl = new SchemaGenerator(context, bindings, schema, fallback).generate();
         if (sdl == null) {
             return null;
@@ -173,6 +167,12 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (sdl.isEmpty()) {
             // nothing to add to the schema of the dependencies: no resource, which would be empty
             return schema;
+        }
+        if (schema.externalFiles().containsKey(classpathPath)) {
+            context.fail("A dependency already has the generated schema " + classpathPath + ", which the schema of this module"
+                    + " would hide. Set the " + GENERATED_SCHEMA_OPTION + " option of the library that generates it, or of this"
+                    + " module, to another path", fallback);
+            return null;
         }
         GeneratedFile file = context.visitMetaInfFile(path, originating).orElse(null);
         if (file == null) {
