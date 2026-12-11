@@ -15,26 +15,27 @@
  */
 package io.micronaut.graphql.test;
 
+import io.micronaut.core.io.buffer.ByteArrayBufferFactory;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLMediaType;
 import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.body.ByteBody;
+import io.micronaut.http.body.ByteBodyFactory;
+import io.micronaut.http.body.CloseableAvailableByteBody;
 import io.micronaut.http.client.HttpClient;
+import io.micronaut.http.client.RawHttpClient;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
-import io.micronaut.http.client.StreamingHttpClient;
 import io.micronaut.json.JsonMapper;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-import org.jspecify.annotations.Nullable;
-
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,14 +50,17 @@ import java.util.concurrent.CompletionStage;
  * GraphQLTester tester = GraphQLTester.create(new HttpGraphQLTransport(client, "/graphql", jsonMapper), jsonMapper);
  * }</pre>
  *
- * <p>A response with an error status, such as that of a document that does not validate, is
- * given as its body, with its errors.</p>
+ * <p>A response with an error status whose body is a GraphQL response, such as that of a document
+ * that does not validate, is given as that response, with its errors. Any other response with an
+ * error status, such as a {@code 404} of a path that is not the GraphQL endpoint, fails the
+ * request.</p>
  *
  * @since 6.0.0
  */
 public final class HttpGraphQLTransport implements GraphQLTransport {
 
     private static final Argument<Map<String, Object>> RESPONSE = Argument.mapOf(String.class, Object.class);
+    private static final ByteBodyFactory BODIES = ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE);
 
     private final HttpClient client;
     private final String path;
@@ -65,7 +69,7 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
     /**
      * @param client     the client, such as one injected with {@code @Client("/")}
      * @param path       the path of the GraphQL endpoint, such as {@code /graphql}
-     * @param jsonMapper reads the events of subscriptions
+     * @param jsonMapper writes the requests and reads the events of subscriptions
      */
     public HttpGraphQLTransport(HttpClient client, String path, JsonMapper jsonMapper) {
         this.client = client;
@@ -80,6 +84,7 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
             .accept(GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE, MediaType.APPLICATION_JSON_TYPE);
         return Mono.from(client.retrieve(httpRequest, RESPONSE, RESPONSE))
             .onErrorResume(HttpClientResponseException.class, e -> e.getResponse().getBody(RESPONSE)
+                .filter(HttpGraphQLTransport::isGraphQLResponse)
                 .map(Mono::just)
                 .orElseGet(() -> Mono.error(e)))
             .toFuture();
@@ -87,32 +92,66 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
 
     @Override
     public Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request) {
-        if (!(client instanceof StreamingHttpClient streamingClient)) {
+        if (!(client instanceof RawHttpClient rawClient)) {
             return Flux.error(new UnsupportedOperationException("The HTTP client cannot stream a response: " + client));
         }
-        HttpRequest<?> httpRequest = HttpRequest.POST(path, body(request))
-            .contentType(MediaType.APPLICATION_JSON_TYPE)
-            .accept(MediaType.TEXT_EVENT_STREAM_TYPE, GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE);
         return Flux.defer(() -> {
-            EventParser parser = new EventParser();
-            return Flux.from(streamingClient.exchangeStream(httpRequest))
-                .concatMapIterable(response -> {
-                    if (!response.getContentType().map(MediaType.TEXT_EVENT_STREAM_TYPE::matches).orElse(false)) {
-                        // a request error, answered with a JSON response instead of a stream
-                        parser.json = true;
-                    }
-                    return parser.feed(response.body().toByteArray());
-                })
-                .concatWith(Flux.defer(() -> Flux.fromIterable(parser.finish())))
+            byte[] json;
+            try {
+                json = jsonMapper.writeValueAsBytes(body(request));
+            } catch (IOException e) {
+                return Flux.error(new UncheckedIOException(e));
+            }
+            HttpRequest<?> httpRequest = HttpRequest.POST(path, null)
+                .contentType(MediaType.APPLICATION_JSON_TYPE)
+                .accept(MediaType.TEXT_EVENT_STREAM_TYPE, GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE);
+            // a raw exchange gives the response whatever its status, so that the body of an error
+            // response is read from the one request that was sent
+            return Flux.from(rawClient.exchange(httpRequest, BODIES.adapt(json), null))
+                .concatMap(this::results);
+        });
+    }
+
+    private Publisher<Map<String, Object>> results(HttpResponse<?> response) {
+        if (!(response instanceof ByteBodyHttpResponse<?> bodyResponse)) {
+            return Flux.error(new IllegalStateException("The response has no body to read: " + response));
+        }
+        ByteBody body = bodyResponse.byteBody();
+        boolean stream = response.getContentType().map(MediaType.TEXT_EVENT_STREAM_TYPE::matches).orElse(false);
+        if (stream && response.getStatus().getCode() < 300) {
+            ServerSentEventParser parser = new ServerSentEventParser();
+            return Flux.from(body.toByteArrayPublisher())
+                .concatMapIterable(parser::feed)
                 .takeWhile(event -> !"complete".equals(event.name()))
                 .filter(event -> "next".equals(event.name()))
-                .map(event -> read(event.data()));
-        }).onErrorResume(HttpClientResponseException.class, e -> {
-            // the server answers with an error status only a request that it did not execute,
-            // and the streaming client does not read the body of such a response: the request
-            // is sent again for its JSON response, which has the errors
-            return Mono.fromCompletionStage(() -> execute(request));
-        });
+                .map(event -> read(event.data()))
+                .doFinally(signal -> bodyResponse.close());
+        }
+        // a request that the server did not execute, answered with a JSON response: its errors are
+        // the only result, as long as it is a GraphQL response
+        return Mono.fromCompletionStage(body::buffer)
+            .map(buffered -> {
+                try (CloseableAvailableByteBody bytes = buffered) {
+                    return bytes.toByteArray();
+                }
+            })
+            .<Map<String, Object>>handle((bytes, sink) -> {
+                Map<String, Object> result = bytes.length == 0 ? null : readOrNull(bytes);
+                if (result != null && isGraphQLResponse(result)) {
+                    sink.next(result);
+                } else {
+                    sink.error(new IllegalStateException("The response is not a GraphQL response: " + response.getStatus().getCode()
+                        + " " + response.reason()));
+                }
+            })
+            .doFinally(signal -> bodyResponse.close());
+    }
+
+    /**
+     * @return whether the map is a GraphQL response, which has data, errors or both
+     */
+    private static boolean isGraphQLResponse(Map<String, Object> response) {
+        return response.containsKey("data") || response.get("errors") instanceof List<?>;
     }
 
     private Map<String, Object> read(String json) {
@@ -120,6 +159,14 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
             return jsonMapper.readValue(json, RESPONSE);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        }
+    }
+
+    private Map<String, Object> readOrNull(byte[] json) {
+        try {
+            return jsonMapper.readValue(json, RESPONSE);
+        } catch (IOException | RuntimeException e) {
+            return null;
         }
     }
 
@@ -136,95 +183,5 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
             body.put("extensions", request.getExtensions());
         }
         return body;
-    }
-
-    /**
-     * An event of a stream.
-     *
-     * @param name the name of the event
-     * @param data its data
-     */
-    private record ServerSentEvent(String name, String data) {
-    }
-
-    /**
-     * Reads the events of a stream, from its chunks, as the
-     * <a href="https://html.spec.whatwg.org/multipage/server-sent-events.html">specification</a>
-     * defines, without the fields that GraphQL does not use.
-     */
-    private static final class EventParser {
-
-        private final ByteArrayOutputStream pending = new ByteArrayOutputStream();
-        private boolean json;
-
-        List<ServerSentEvent> feed(byte[] chunk) {
-            pending.writeBytes(chunk);
-            if (json) {
-                return List.of();
-            }
-            byte[] bytes = pending.toByteArray();
-            int end = lastBlankLine(bytes);
-            if (end < 0) {
-                return List.of();
-            }
-            // decoded only up to the end of an event, so that a character split between two
-            // chunks is decoded whole
-            String text = new String(bytes, 0, end, StandardCharsets.UTF_8).replace("\r\n", "\n");
-            pending.reset();
-            pending.write(bytes, end, bytes.length - end);
-            List<ServerSentEvent> events = new ArrayList<>();
-            for (String block : text.split("\n\n")) {
-                ServerSentEvent event = event(block);
-                if (event != null) {
-                    events.add(event);
-                }
-            }
-            return events;
-        }
-
-        /**
-         * @return the index after the last blank line, which ends an event, or -1
-         */
-        private static int lastBlankLine(byte[] bytes) {
-            for (int i = bytes.length - 1; i > 0; i--) {
-                if (bytes[i] == '\n' && (bytes[i - 1] == '\n' || i > 2 && bytes[i - 1] == '\r' && bytes[i - 2] == '\n')) {
-                    return i + 1;
-                }
-            }
-            return -1;
-        }
-
-        List<ServerSentEvent> finish() {
-            String text = pending.toString(StandardCharsets.UTF_8);
-            if (json) {
-                // the response to a request that was not executed, as a single result
-                return text.isBlank() ? List.of() : List.of(new ServerSentEvent("next", text));
-            }
-            ServerSentEvent event = text.isBlank() ? null : event(text);
-            return event == null ? List.of() : List.of(event);
-        }
-
-        private static @Nullable ServerSentEvent event(String block) {
-            String name = "message";
-            StringBuilder data = null;
-            for (String line : block.split("\n")) {
-                if (line.startsWith(":")) {
-                    // a comment, such as a keep-alive
-                    continue;
-                }
-                int colon = line.indexOf(':');
-                String field = colon < 0 ? line : line.substring(0, colon);
-                String value = colon < 0 ? "" : line.substring(colon + 1);
-                if (value.startsWith(" ")) {
-                    value = value.substring(1);
-                }
-                if (field.equals("event")) {
-                    name = value;
-                } else if (field.equals("data")) {
-                    data = data == null ? new StringBuilder(value) : data.append('\n').append(value);
-                }
-            }
-            return data == null ? null : new ServerSentEvent(name, data.toString());
-        }
     }
 }

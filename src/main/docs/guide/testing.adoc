@@ -94,4 +94,4 @@ class BookHttpTest {
 }
 ----
 
-A response with an error status, such as that of a document that does not validate, is given with its errors, as one that the tester runs in process is. Implement api:graphql.test.GraphQLTransport[] to send requests another way.
+A response with an error status whose body is a GraphQL response, such as that of a document that does not validate, is given with its errors, as one that the tester runs in process is. Any other response with an error status, such as a `404` of a path that is not the GraphQL endpoint, fails the request. Implement api:graphql.test.GraphQLTransport[] to send requests another way.
