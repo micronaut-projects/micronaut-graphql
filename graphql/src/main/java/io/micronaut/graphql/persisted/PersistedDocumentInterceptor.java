@@ -20,15 +20,18 @@ import graphql.ExecutionResult;
 import graphql.GraphQL;
 import graphql.GraphqlErrorBuilder;
 import graphql.ParseAndValidate;
+import graphql.parser.ParserOptions;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.graphql.GraphQLErrorType;
+import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLInterceptor;
 import io.micronaut.graphql.GraphQLRequest;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -67,10 +70,16 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
     private final BeanProvider<GraphQL> graphQL;
     private final boolean trustedOnly;
     private final @Nullable Map<String, String> registered;
+    private final ParserOptions parserOptions;
 
     PersistedDocumentInterceptor(List<PersistedDocumentStore> stores,
                                  BeanProvider<GraphQL> graphQL,
-                                 PersistedDocumentsConfiguration configuration) {
+                                 PersistedDocumentsConfiguration configuration,
+                                 GraphQLExecutionConfiguration executionConfiguration) {
+        Integer maxTokens = executionConfiguration.getLimits().getMaxTokens();
+        this.parserOptions = maxTokens == null
+                ? ParserOptions.getDefaultOperationParserOptions()
+                : ParserOptions.getDefaultOperationParserOptions().transform(builder -> builder.maxTokens(maxTokens));
         List<PersistedDocumentStore> sorted = new ArrayList<>(stores);
         OrderUtil.sort(sorted);
         this.stores = List.copyOf(sorted);
@@ -142,7 +151,10 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         if (registered == null || registered(hash) != null) {
             return;
         }
-        ExecutionInput input = ExecutionInput.newExecutionInput(document).build();
+        // within the limits that the execution parses documents with
+        ExecutionInput input = ExecutionInput.newExecutionInput(document)
+                .graphQLContext(Map.of(ParserOptions.class, parserOptions))
+                .build();
         if (ParseAndValidate.parseAndValidate(graphQL.get().getGraphQLSchema(), input).isFailure()) {
             return;
         }
@@ -164,30 +176,49 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
      * @return a stage of the document that the first store that has it gives, or of {@code null}
      */
     private CompletionStage<@Nullable String> trusted(String id) {
-        return find(id, 0);
-    }
-
-    private CompletionStage<@Nullable String> find(String id, int index) {
-        if (index == stores.size()) {
-            return CompletableFuture.completedFuture(null);
-        }
-        CompletionStage<@Nullable String> found;
-        try {
-            found = stores.get(index).find(id);
-        } catch (RuntimeException e) {
-            return CompletableFuture.failedFuture(e);
-        }
-        CompletableFuture<@Nullable String> lookup = found.toCompletableFuture();
-        CompletableFuture<@Nullable String> result = lookup.thenCompose(document -> document != null
-                ? CompletableFuture.completedFuture(document)
-                : find(id, index + 1));
-        // cancelling the result cancels the store's lookup
+        CompletableFuture<@Nullable String> result = new CompletableFuture<>();
+        AtomicReference<@Nullable CompletableFuture<@Nullable String>> active = new AtomicReference<>();
+        find(id, 0, result, active);
+        // cancelling the result cancels the lookup of the store that is being asked
         result.whenComplete((document, e) -> {
-            if (e instanceof CancellationException) {
+            CompletableFuture<@Nullable String> lookup = active.get();
+            if (e instanceof CancellationException && lookup != null) {
                 lookup.cancel(false);
             }
         });
         return result;
+    }
+
+    private void find(String id, int index, CompletableFuture<@Nullable String> result,
+                      AtomicReference<@Nullable CompletableFuture<@Nullable String>> active) {
+        if (result.isDone()) {
+            return;
+        }
+        if (index == stores.size()) {
+            result.complete(null);
+            return;
+        }
+        CompletableFuture<@Nullable String> lookup;
+        try {
+            lookup = stores.get(index).find(id).toCompletableFuture();
+        } catch (RuntimeException e) {
+            result.completeExceptionally(e);
+            return;
+        }
+        active.set(lookup);
+        if (result.isCancelled()) {
+            lookup.cancel(false);
+            return;
+        }
+        lookup.whenComplete((document, e) -> {
+            if (e != null) {
+                result.completeExceptionally(e);
+            } else if (document != null) {
+                result.complete(document);
+            } else {
+                find(id, index + 1, result, active);
+            }
+        });
     }
 
     /**
@@ -254,8 +285,12 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
     }
 
     private static boolean isOne(Number version) {
-        // 1.5 is not version 1
-        return version.doubleValue() == 1 && version.longValue() == 1;
+        // exactly: neither 1.5 nor 1.00000000000000001 is version 1
+        try {
+            return new BigDecimal(version.toString()).compareTo(BigDecimal.ONE) == 0;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     private static CompletionStage<ExecutionResult> error(GraphQLErrorType type, String message, @Nullable String code) {
