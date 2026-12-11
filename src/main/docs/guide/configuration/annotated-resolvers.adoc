@@ -62,7 +62,7 @@ public record Book(String id, String title, String authorId) { } // <5>
 public record BookInput(String title, String authorId) { }
 ----
 <1> A `@GraphQLApi` class is a singleton bean.
-<2> `@Query`, `@Mutation` and `@Subscription` bind a method to a field of the root type of that operation: the type the `schema` definition and its extensions name, or else the type named `Query`, `Mutation` or `Subscription`. The field name is the method name, or the annotation's value. `@GraphQLQuery` is an alias of `@Query`, for classes that also use Micronaut Data's `@Query`.
+<2> `@Query`, `@Mutation` and `@Subscription` bind a method to a field of the root type of that operation: the type the `schema` definition names, or else the type named `Query`, `Mutation` or `Subscription`, and any type an `extend schema` definition names. The field name is the method name, or the annotation's value. `@GraphQLQuery` is an alias of `@Query`, for classes that also use Micronaut Data's `@Query`.
 <3> Parameters bind to the field's arguments by name. An input object is built from the argument through bean introspection.
 <4> `@Field` binds a method to a field of an object type. The `@Source` parameter receives the object, and its type selects the GraphQL type: the class's simple name, or its `@GraphQLName`.
 <5> A field that no method resolves is read from the property of the same name. Annotate the types you return with `@Introspected`, so that the properties are read without reflection.
@@ -79,7 +79,7 @@ The processor parses the SDL files when the application compiles, and checks the
 * a list field bound to a type that is not a collection, and the reverse;
 * a scalar bound to a Java type it cannot be, such as an `Int` to a `String`;
 * a nullable argument bound to a primitive parameter;
-* an enum whose constants and values differ, in either direction;
+* an enum whose constants and values differ, in either direction, or two Java enums that bind one value of a schema enum to constants of different names;
 * an input type that is not introspected, or that has a field the Java type cannot be built with;
 * a sealed type whose permitted subtypes are not all members of the union it is returned as;
 * an SDL file that does not parse, or a schema that is not valid.

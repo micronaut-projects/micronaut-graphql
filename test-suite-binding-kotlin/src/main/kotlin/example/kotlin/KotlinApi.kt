@@ -18,6 +18,7 @@ package example.kotlin
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.Mutation
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Source
 import io.micronaut.graphql.annotation.Subscription
@@ -50,6 +51,9 @@ open class KotlinApi {
         delay(1)
         return "${book.title} is a classic"
     }
+
+    @Mutation
+    open fun shout(text: String): String = text.uppercase()
 
     @Subscription
     open fun ticks(count: Int): Flow<Int> = flow {

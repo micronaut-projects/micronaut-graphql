@@ -83,6 +83,11 @@ final class SchemaValidator {
     private final Set<String> checkedInputs = new HashSet<>();
     private final Set<String> checkedEnums = new HashSet<>();
     private final Set<String> renamedEnumValues = new LinkedHashSet<>();
+    /**
+     * For each schema enum, the Java constant each of its values is bound to, and the Java enum
+     * that binds it, as {@code Enum#CONSTANT}.
+     */
+    private final Map<String, Map<String, String>> enumConstants = new HashMap<>();
     private TypeDefinitionRegistry registry;
     private Map<String, String> rootTypes;
     private Set<String> resolvedFields;
@@ -180,18 +185,22 @@ final class SchemaValidator {
     static Map<String, String> rootTypes(TypeDefinitionRegistry registry) {
         Map<String, String> roots = new LinkedHashMap<>();
         if (registry.schemaDefinition().isPresent()) {
-            List<OperationTypeDefinition> operations = new ArrayList<>(registry.schemaDefinition().get().getOperationTypeDefinitions());
-            registry.getSchemaExtensionDefinitions().forEach(extension -> operations.addAll(extension.getOperationTypeDefinitions()));
-            for (OperationTypeDefinition operation : operations) {
+            for (OperationTypeDefinition operation : registry.schemaDefinition().get().getOperationTypeDefinitions()) {
                 roots.put(operation.getName(), operation.getTypeName().getName());
             }
-            return roots;
-        }
-        for (Map.Entry<String, String> root : Map.of("query", "Query", "mutation", "Mutation", "subscription", "Subscription").entrySet()) {
-            if (registry.getTypeOrNull(root.getValue()) != null) {
-                roots.put(root.getKey(), root.getValue());
+        } else {
+            for (Map.Entry<String, String> root : Map.of("query", "Query", "mutation", "Mutation", "subscription", "Subscription").entrySet()) {
+                if (registry.getTypeOrNull(root.getValue()) != null) {
+                    roots.put(root.getKey(), root.getValue());
+                }
             }
         }
+        // an extension adds operation types, to a schema definition or to the implicit one
+        registry.getSchemaExtensionDefinitions().forEach(extension -> {
+            for (OperationTypeDefinition operation : extension.getOperationTypeDefinitions()) {
+                roots.put(operation.getName(), operation.getTypeName().getName());
+            }
+        });
         return roots;
     }
 
@@ -482,6 +491,14 @@ final class SchemaValidator {
         for (EnumConstantElement constant : enumElement.elements()) {
             String name = constant.stringValue(GraphQLName.class).orElse(constant.getName());
             javaValues.add(name);
+            String bound = type.getSimpleName() + "." + constant.getName();
+            String previous = enumConstants.computeIfAbsent(enumType.getName(), n -> new HashMap<>()).putIfAbsent(name, bound);
+            if (previous != null && !previous.substring(previous.indexOf('.') + 1).equals(constant.getName())) {
+                // the runtime converts an enum value to a single constant name for every Java enum
+                context.fail("The value " + name + " of the enum " + enumType.getName() + " is bound to " + previous
+                        + " and to " + bound + ". Java enums bound to the same schema enum must use the same constant name"
+                        + " for each value", constant);
+            }
             if (!name.equals(constant.getName())) {
                 renamedEnumValues.add(enumType.getName() + "." + name + "=" + constant.getName());
             }

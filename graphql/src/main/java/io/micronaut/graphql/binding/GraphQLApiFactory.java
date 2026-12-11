@@ -243,16 +243,20 @@ final class GraphQLApiFactory {
     static Map<String, String> rootTypes(TypeDefinitionRegistry registry) {
         Map<String, String> roots = new HashMap<>();
         if (registry.schemaDefinition().isPresent()) {
-            List<OperationTypeDefinition> operations = new ArrayList<>(registry.schemaDefinition().get().getOperationTypeDefinitions());
-            registry.getSchemaExtensionDefinitions().forEach(extension -> operations.addAll(extension.getOperationTypeDefinitions()));
-            for (OperationTypeDefinition operation : operations) {
+            for (OperationTypeDefinition operation : registry.schemaDefinition().get().getOperationTypeDefinitions()) {
                 roots.put(operation.getName(), operation.getTypeName().getName());
             }
-            return roots;
+        } else {
+            Map.of("query", "Query", "mutation", "Mutation", "subscription", "Subscription").forEach((operation, name) -> {
+                if (registry.getTypeOrNull(name) != null) {
+                    roots.put(operation, name);
+                }
+            });
         }
-        Map.of("query", "Query", "mutation", "Mutation", "subscription", "Subscription").forEach((operation, name) -> {
-            if (registry.getTypeOrNull(name) != null) {
-                roots.put(operation, name);
+        // an extension adds operation types, to a schema definition or to the implicit one
+        registry.getSchemaExtensionDefinitions().forEach(extension -> {
+            for (OperationTypeDefinition operation : extension.getOperationTypeDefinitions()) {
+                roots.put(operation.getName(), operation.getTypeName().getName());
             }
         });
         return roots;

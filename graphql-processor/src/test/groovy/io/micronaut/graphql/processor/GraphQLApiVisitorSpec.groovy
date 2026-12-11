@@ -56,6 +56,12 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         @Introspected
         record BookInput(String title, Genre genre) {}
+
+        enum Kind { @io.micronaut.graphql.annotation.GraphQLName("FICTION") NOVEL, HISTORY }
+
+        @Introspected
+        @io.micronaut.graphql.annotation.GraphQLName("BookInput")
+        record KindInput(String title, Kind genre) {}
         '''
 
     static final String RESOLVERS = '''
@@ -125,6 +131,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "an enum bound twice, mismatched"  | SCHEMA.replace("input BookInput { title: String! genre: Genre! }", "input BookInput { title: String! genre: Kind! } enum Kind { FICTION }") | RESOLVERS | "The constant HISTORY of test.Genre is not a value of the enum Kind"
         "a mutation with no mutation root" | "schema { query: Query }\n" + SCHEMA.replace("type Mutation", "type Changes") | RESOLVERS                    | "The schema has no mutation type for Api.addBook to resolve a field of"
         "a field a dependency resolves"    | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n libraryBook: Book") | RESOLVERS + '@Query @Nullable Book libraryBook() { return null; }' | "The field Query.libraryBook is already resolved by a resolver method of a dependency"
+        "two Java enums for one value"     | SCHEMA                                                  | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(KindInput input)") | "Java enums bound to the same schema enum must use the same constant name for each value"
         "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
     }
 
@@ -158,6 +165,17 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         then:
         definition.getExecutableMethods().size() == 3
+    }
+
+    void "a mutation root that an extension of the implicit schema names is bound"() {
+        given:
+        schema(SCHEMA.replace("type Mutation", "type Changes") + "\nextend schema { mutation: Changes }")
+
+        when:
+        BeanDefinition<?> definition = build(RESOLVERS)
+
+        then:
+        definition.getExecutableMethods().size() == 4
     }
 
     void "a sealed type may bind to a union whose members an extension in another file adds"() {

@@ -40,6 +40,17 @@ class KotlinApiTest {
     lateinit var executor: GraphQLExecutor
 
     @Test
+    fun aMutationRootNamedByASchemaExtensionIsBound() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "mutation { shout(text: \"hi\") }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(mapOf("shout" to "HI"), response["data"])
+    }
+
+    @Test
     fun suspendFunctionsResolveFields() {
         val response = client.toBlocking().retrieve(
             HttpRequest.POST("/graphql", mapOf("query" to "{ greeting(name: \"Kotlin\") shelf { title subtitle blurb } }")),
