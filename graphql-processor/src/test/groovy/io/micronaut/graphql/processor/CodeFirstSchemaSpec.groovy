@@ -1,0 +1,596 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor
+
+import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.SchemaGenerator
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeDefinitionRegistry
+import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import spock.lang.TempDir
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
+
+    static final String GENERATED = "META-INF/graphql/schema.graphqls"
+
+    @TempDir
+    Path emptySchemaDir
+
+    void setup() {
+        // no SDL files, so the schema is generated
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, emptySchemaDir.toString())
+    }
+
+    void cleanup() {
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    void "the schema is generated from the resolver methods and the types they reach"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.annotation.NonNull;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import org.jspecify.annotations.Nullable;
+            import java.math.BigDecimal;
+            import java.time.LocalDate;
+            import java.util.List;
+            import java.util.Optional;
+            import java.util.concurrent.CompletionStage;
+            import org.reactivestreams.Publisher;
+
+            @GraphQLDescription("The genre of a book")
+            enum Genre { FICTION, @Deprecated HISTORY, @GraphQLName("SCIENCE_FICTION") SCIFI }
+
+            @Introspected
+            @GraphQLDescription("A published book")
+            record Book(@GraphQLId @NonNull String id, @NonNull String title, int pages, @Nullable Genre genre,
+                        @NonNull List<@NonNull String> tags, LocalDate published, BigDecimal price, long sold,
+                        @GraphQLIgnore String secret) {}
+
+            @Introspected
+            record Author(@NonNull String name) {}
+
+            @Introspected
+            record BookInput(@NonNull @GraphQLDescription("The title") String title, Genre genre, @Nullable Integer pages) {}
+
+            sealed interface SearchResult permits Book2, Magazine {}
+
+            @Introspected
+            record Book2(@NonNull String title) implements SearchResult {}
+
+            @Introspected
+            record Magazine(@NonNull String issue) implements SearchResult {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                @GraphQLDescription("Lists the books")
+                @NonNull List<@NonNull Book> books(@Nullable Integer first, @Nullable Genre genre) { return List.of(); }
+
+                @Query
+                Optional<Book> book(@GraphQLId @NonNull String id) { return Optional.empty(); }
+
+                @Query
+                @NonNull Connection<Book> bookPage(int first, @Nullable String after) { return Connection.empty(); }
+
+                @Query
+                List<SearchResult> search(@NonNull String text) { return List.of(); }
+
+                @Mutation
+                CompletionStage<@NonNull Book> addBook(@NonNull BookInput input) { return null; }
+
+                @Subscription
+                Publisher<@NonNull Book> bookAdded() { return null; }
+
+                @Field
+                @NonNull Author author(@Source Book book) { return new Author("x"); }
+            }
+            ''')
+
+        then:
+        sdl.contains('''type Query {
+  """Lists the books"""
+  books(first: Int, genre: Genre): [Book!]!
+  book(id: ID!): Book
+  bookPage(first: Int!, after: String): BookConnection!
+  search(text: String!): [SearchResult]
+}''')
+        sdl.contains('''type Mutation {
+  addBook(input: BookInput!): Book!
+}''')
+        sdl.contains('''type Subscription {
+  bookAdded: Book!
+}''')
+        sdl.contains('''"""A published book"""
+type Book {
+  id: ID!
+  title: String!
+  pages: Int!
+  genre: Genre
+  tags: [String!]!
+  published: Date
+  price: BigDecimal
+  sold: Long!
+  author: Author!
+}''')
+        !sdl.contains("secret")
+        sdl.contains('''"""The genre of a book"""
+enum Genre {
+  FICTION
+  HISTORY @deprecated
+  SCIENCE_FICTION
+}''')
+        sdl.contains('''input BookInput {
+  "The title" title: String!
+  genre: Genre
+  pages: Int
+}''')
+        sdl.contains('union SearchResult = Book2 | Magazine')
+        sdl.contains('''type BookConnection {
+  edges: [BookEdge!]!
+  pageInfo: PageInfo!
+}''')
+        sdl.contains('''type BookEdge {
+  node: Book!
+  cursor: String!
+}''')
+        sdl.contains('type PageInfo {')
+        sdl.contains('scalar BigDecimal')
+        sdl.contains('scalar Date')
+        sdl.contains('scalar Long')
+
+        and: "the generated schema is valid"
+        new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(sdl), RuntimeWiring.MOCKED_WIRING)
+    }
+
+    void "a sealed type with properties becomes an interface that its subtypes implement"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.annotation.NonNull;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+
+            @Introspected
+            sealed abstract class Node permits Person, Robot {
+                @NonNull public String getId() { return "1"; }
+            }
+
+            @Introspected
+            final class Person extends Node {
+                public String getName() { return "n"; }
+            }
+
+            @Introspected
+            final class Robot extends Node {
+                public int getModel() { return 1; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                List<Node> nodes() { return List.of(); }
+            }
+            ''')
+
+        then:
+        sdl.contains('''interface Node {
+  id: String!
+}''')
+        sdl.contains('type Person implements Node {')
+        sdl.contains('type Robot implements Node {')
+        new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(sdl), RuntimeWiring.MOCKED_WIRING)
+    }
+
+    void "#description fails the build"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+            import java.util.Map;
+
+            record Plain(String name) {}
+
+            @Introspected
+            record Named(String name) {}
+
+            @Introspected
+            @GraphQLName("Named")
+            record Other(String other) {}
+
+            interface Open { String getName(); }
+
+            @GraphQLApi
+            class Api {
+                ''' + resolver + '''
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                      | resolver                                                              | message
+        "a type that is not introspected" | '@Query Plain plain() { return null; }'                              | "has the type test.Plain, whose properties are read through bean introspection, but it is not annotated with @Introspected"
+        "a map result"                   | '@Query Map<String, String> map() { return null; }'                  | "The field Query.map is a Map, which has no GraphQL type"
+        "an untyped result"              | '@Query Object any() { return null; }'                               | "java.lang.Object stands for any value"
+        "an interface that is not sealed" | '@Query Open open() { return null; }'                               | "which is not sealed, so the classes that implement it cannot be known"
+        "two types with one name"        | '@Query Named named() { return null; }\n@Query Other other() { return null; }' | "to the GraphQL type Named, which the class test.Named already maps to"
+        "no query"                       | '@Mutation String change() { return ""; }'                           | "A schema needs a query type, but no @Query method was found"
+        "a void result"                  | '@Mutation void change() { }\n@Query String q() { return ""; }'      | "The field Mutation.change has no value"
+        "an interface argument"          | '@Query String find(Open open) { return ""; }'                       | "An input must be a concrete class or record"
+    }
+
+    void "a dependency's fields are bound, its types extended and its explicit schema extended"() {
+        when:
+        String sdl = withDependency('''
+                schema { query: Root }
+                type Root { book(id: ID!): Book }
+                type Book { title: String! }
+                ''', []) {
+            generate('''
+                package test;
+
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.graphql.annotation.*;
+
+                @Introspected
+                record Book(String title) {}
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    String version() { return "1"; }
+
+                    @Query("book")
+                    Book bookById(String id) { return null; }
+
+                    @Field
+                    String summary(@Source Book book) { return ""; }
+
+                    @Mutation
+                    String touch() { return ""; }
+                }
+                ''')
+        }
+
+        then: "the field the dependency declares is not declared again"
+        !sdl.contains('book(')
+        sdl.contains('extend type Root {\n  version: String\n}')
+
+        and: "a local field method extends the dependency's type that a local query returns"
+        sdl.contains('extend type Book {\n  summary: String\n}')
+
+        and: "the new mutation root is added to the dependency's schema definition"
+        sdl.contains('type Mutation {\n  touch: String\n}')
+        sdl.contains('extend schema {\n  mutation: Mutation\n}')
+
+        and: "the schemas together are valid"
+        TypeDefinitionRegistry registry = new SchemaParser().parse('''
+                schema { query: Root }
+                type Root { book(id: ID!): Book }
+                type Book { title: String! }
+                ''')
+        registry.merge(new SchemaParser().parse(sdl))
+        def schema = new SchemaGenerator().makeExecutableSchema(registry, RuntimeWiring.MOCKED_WIRING)
+        schema.mutationType.name == 'Mutation'
+        schema.queryType.getFieldDefinition('version') != null
+    }
+
+    void "a sealed hierarchy with an intermediate sealed interface is a union of its concrete types"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+
+            sealed interface Result permits Hit, Group {}
+
+            sealed interface Group extends Result permits Team, Club {}
+
+            @Introspected
+            record Hit(String text) implements Result {}
+
+            @Introspected
+            record Team(String name) implements Group {}
+
+            @Introspected
+            record Club(String name, int members) implements Group {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                List<Result> search() { return List.of(); }
+            }
+            ''')
+
+        then:
+        sdl.contains('union Result = Hit | Team | Club')
+    }
+
+    void "a non-null stage of a nullable value gives a nullable field"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.concurrent.CompletionStage;
+
+            @Introspected
+            record Book(String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                @io.micronaut.core.annotation.NonNull
+                CompletionStage<@org.jspecify.annotations.Nullable Book> later() { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('  later: Book\n')
+    }
+
+    void "a record component ignored with @GraphQLIgnore is not an input field"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Filter(String text, @GraphQLIgnore String internal) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String find(Filter filter) { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.contains('input FilterInput {\n  text: String\n}')
+    }
+
+    void "an ignored record component that cannot be null fails the build"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Filter(String text, @GraphQLIgnore int limit) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String find(Filter filter) { return ""; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The constructor parameter limit of test.Filter is ignored with @GraphQLIgnore, but the input type cannot be built without it")
+    }
+
+    void "a module that only resolves fields a dependency declares generates no schema"() {
+        when:
+        ClassLoader loader = withDependency('''
+                type Query { book(id: ID!): Book }
+                type Book { title: String! }
+                ''', []) {
+            buildClassLoader('test.Api', '''
+                package test;
+
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.graphql.annotation.*;
+
+                @Introspected
+                record Book(String title) {}
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    Book book(String id) { return null; }
+                }
+                ''')
+        }
+
+        then: "the binding is validated against the dependency, and no empty schema is written"
+        loader.getResource(GENERATED) == null
+    }
+
+    void "an ordinary object of a dependency named Mutation becomes the mutation root"() {
+        when:
+        String sdl = withDependency('''
+                schema { query: Root }
+                type Root { version: String }
+                type Mutation { existing: String }
+                ''', ['@query.version', '@mutation.existing']) {
+            generate('''
+                package test;
+
+                import io.micronaut.graphql.annotation.*;
+
+                @GraphQLApi
+                class Api {
+                    @Mutation
+                    String touch() { return ""; }
+                }
+                ''')
+        }
+
+        then:
+        sdl.contains('extend type Mutation {\n  touch: String\n}')
+        sdl.contains('extend schema {\n  mutation: Mutation\n}')
+
+        when: "only a field the object declares is resolved"
+        String extended = withDependency('''
+                schema { query: Root }
+                type Root { version: String }
+                type Mutation { existing: String }
+                ''', ['@query.version']) {
+            generate('''
+                package test;
+
+                import io.micronaut.graphql.annotation.*;
+
+                @GraphQLApi
+                class Api {
+                    @Mutation
+                    String existing() { return ""; }
+                }
+                ''')
+        }
+
+        then:
+        !extended.contains('extend type Mutation')
+        extended.contains('extend schema {\n  mutation: Mutation\n}')
+    }
+
+    void "a module that only resolves fields of a dependency's generated schema compiles"() {
+        when: "the dependency generated its schema at the default path"
+        ClassLoader loader = withDependency('''
+                type Query { book(id: ID!): Book }
+                type Book { title: String! }
+                ''', [], GENERATED.substring("META-INF/".length())) {
+            buildClassLoader('test.Api', '''
+                package test;
+
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.graphql.annotation.*;
+
+                @Introspected
+                record Book(String title) {}
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    Book book(String id) { return null; }
+                }
+                ''')
+        }
+
+        then: "it compiles, and writes no schema that would hide the dependency's"
+        loader.getResource(GENERATED) == null
+    }
+
+    void "two uses of a generic class with different type arguments fail the build"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Box<T>(T value) {}
+
+            @Introspected
+            record Book(String title) {}
+
+            @Introspected
+            record Author(String name) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Box<Book> book() { return null; }
+
+                @Query
+                Box<Author> author() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("maps the class test.Box<test.Author> to the GraphQL type Box, which the class test.Box<test.Book> already maps to")
+        e.message.contains("or use a subclass of the generic class for each type argument")
+    }
+
+    void "an ignored InputValue component need not be nullable"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.annotation.NonNull;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.binding.InputValue;
+
+            @Introspected
+            record Filter(String text, @GraphQLIgnore @NonNull InputValue<String> source) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String find(Filter filter) { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.contains('input FilterInput {\n  text: String\n}')
+    }
+
+    /**
+     * Compiles with a dependency on the classpath that has the given SDL and resolver bindings,
+     * as a library built with the processor has.
+     */
+    private <T> T withDependency(String sdl, List<String> bindings, Closure<T> build) {
+        return withDependency(sdl, bindings, "graphql/library.graphqls", build)
+    }
+
+    private <T> T withDependency(String sdl, List<String> bindings, String sdlPath, Closure<T> build) {
+        Path library = Files.createTempDirectory("graphql-library")
+        Files.createDirectories(library.resolve("META-INF/micronaut/graphql"))
+        String classpathPath = sdlPath.startsWith("graphql/") ? sdlPath : "META-INF/" + sdlPath
+        Files.createDirectories(library.resolve(classpathPath).parent)
+        Files.writeString(library.resolve(classpathPath), sdl)
+        Files.writeString(library.resolve("META-INF/micronaut/graphql/schema-files"), classpathPath + "\n")
+        Files.writeString(library.resolve("META-INF/micronaut/graphql/bindings"), bindings.join("\n") + "\n")
+        String classPath = System.getProperty("java.class.path")
+        // the test compiler has no -classpath option, so javac reads this property
+        System.setProperty("java.class.path", classPath + File.pathSeparator + library)
+        try {
+            return build.call()
+        } finally {
+            System.setProperty("java.class.path", classPath)
+        }
+    }
+
+    private String generate(String source) {
+        return buildAndReadResourceAsString(GENERATED, source)
+    }
+}

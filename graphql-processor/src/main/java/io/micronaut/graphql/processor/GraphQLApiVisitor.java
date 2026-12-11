@@ -65,6 +65,19 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     public static final String SCHEMA_DIR_OPTION = "micronaut.graphql.schema.dir";
 
     /**
+     * The option, or system property, that sets where the schema of a module without SDL files
+     * is written, relative to {@code META-INF}. Default {@value #DEFAULT_GENERATED_SCHEMA}. A
+     * library that generates its schema sets a path of its own, so that it does not hide the
+     * schema of the application or of another library.
+     */
+    public static final String GENERATED_SCHEMA_OPTION = "micronaut.graphql.schema.generated";
+
+    /**
+     * The default path of a generated schema, relative to {@code META-INF}.
+     */
+    static final String DEFAULT_GENERATED_SCHEMA = "graphql/schema.graphqls";
+
+    /**
      * The index of the SDL files of a module, relative to {@code META-INF}.
      */
     static final String SCHEMA_INDEX = "micronaut/graphql/schema-files";
@@ -98,7 +111,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
 
     @Override
     public Set<String> getSupportedOptions() {
-        return Set.of(SCHEMA_DIR_OPTION);
+        return Set.of(SCHEMA_DIR_OPTION, GENERATED_SCHEMA_OPTION);
     }
 
     @Override
@@ -124,14 +137,56 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         finished = true;
         Element[] originating = apis.toArray(Element[]::new);
+        Element fallback = apis.iterator().next();
         SchemaFiles schema = SchemaFiles.load(context);
         writeIndex(context, BINDINGS_INDEX, bindingCoordinates(), originating);
-        writeIndex(context, SCHEMA_INDEX, schema.ownFiles().keySet(), originating);
-        if (!schema.isEmpty()) {
-            SchemaValidator validator = new SchemaValidator(context, schema, bindings, apis.iterator().next());
-            validator.validate();
-            writeIndex(context, ENUM_VALUES_INDEX, validator.enumValues(), originating);
+        if (schema.ownFiles().isEmpty()) {
+            // code-first: the schema is derived from the resolver methods
+            schema = generate(context, schema, fallback, originating);
+            if (schema == null) {
+                return;
+            }
         }
+        writeIndex(context, SCHEMA_INDEX, schema.ownFiles().keySet(), originating);
+        SchemaValidator validator = new SchemaValidator(context, schema, bindings, fallback);
+        validator.validate();
+        writeIndex(context, ENUM_VALUES_INDEX, validator.enumValues(), originating);
+    }
+
+    private @Nullable SchemaFiles generate(VisitorContext context, SchemaFiles schema, Element fallback, Element... originating) {
+        String option = context.getOptions().get(GENERATED_SCHEMA_OPTION);
+        if (option == null) {
+            option = System.getProperty(GENERATED_SCHEMA_OPTION);
+        }
+        String path = option == null || option.isBlank() ? DEFAULT_GENERATED_SCHEMA : option.strip();
+        String classpathPath = "META-INF/" + path;
+        String sdl = new SchemaGenerator(context, bindings, schema, fallback).generate();
+        if (sdl == null) {
+            return null;
+        }
+        if (sdl.isEmpty()) {
+            // nothing to add to the schema of the dependencies: no resource, which would be empty
+            return schema;
+        }
+        if (schema.externalFiles().containsKey(classpathPath)) {
+            context.fail("A dependency already has the generated schema " + classpathPath + ", which the schema of this module"
+                    + " would hide. Set the " + GENERATED_SCHEMA_OPTION + " option of the library that generates it, or of this"
+                    + " module, to another path", fallback);
+            return null;
+        }
+        GeneratedFile file = context.visitMetaInfFile(path, originating).orElse(null);
+        if (file == null) {
+            // without the resource, the application would only fail when it starts
+            context.fail("Unable to create the generated schema " + classpathPath, fallback);
+            return null;
+        }
+        try (Writer writer = file.openWriter()) {
+            writer.write(sdl);
+        } catch (IOException e) {
+            context.fail("Unable to write " + classpathPath + ": " + e.getMessage(), fallback);
+            return null;
+        }
+        return schema.withOwnFile(classpathPath, sdl);
     }
 
     private Set<String> bindingCoordinates() {

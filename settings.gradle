@@ -19,6 +19,7 @@ micronautBuild {
     importMicronautCatalog("micronaut-serde")
     importMicronautCatalog("micronaut-reactor")
     importMicronautCatalog("micronaut-validation")
+    importMicronautCatalog("micronaut-data")
 }
 
 rootProject.name = 'graphql-parent'
@@ -50,3 +51,4 @@ include 'test-suite-serde'
 include 'test-suite-jackson'
 include 'test-suite-binding'
 include 'test-suite-binding-kotlin'
+include 'test-suite-codefirst'

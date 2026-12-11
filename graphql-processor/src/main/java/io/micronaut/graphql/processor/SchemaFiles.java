@@ -56,6 +56,19 @@ record SchemaFiles(Map<String, String> ownFiles, Map<String, String> externalFil
     private static final String DEFAULT_PREFIX = "graphql";
     private static final List<String> EXTENSIONS = List.of(".graphqls", ".gqls", ".graphql");
 
+    /**
+     * @param path    the classpath path of a generated SDL file
+     * @param content its content
+     * @return these files, with the generated one among the module's own
+     */
+    SchemaFiles withOwnFile(String path, String content) {
+        Map<String, String> own = new LinkedHashMap<>(ownFiles);
+        own.put(path, content);
+        Map<String, String> external = new LinkedHashMap<>(externalFiles);
+        external.remove(path);
+        return new SchemaFiles(own, external, externalBindings, externalEnumValues);
+    }
+
     boolean isEmpty() {
         return ownFiles.isEmpty() && externalFiles.isEmpty();
     }

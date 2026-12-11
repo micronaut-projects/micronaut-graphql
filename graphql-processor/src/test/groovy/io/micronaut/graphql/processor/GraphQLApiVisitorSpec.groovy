@@ -62,6 +62,22 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         @Introspected
         @io.micronaut.graphql.annotation.GraphQLName("BookInput")
         record KindInput(String title, Kind genre) {}
+
+        @Introspected
+        @io.micronaut.graphql.annotation.GraphQLName("BookInput")
+        record LimitedInput(String title, Genre genre, @io.micronaut.graphql.annotation.GraphQLIgnore int limit) {}
+
+        @Introspected
+        @io.micronaut.graphql.annotation.GraphQLName("BookInput")
+        class NoteInput {
+            private String title;
+            private Genre genre;
+            public String getTitle() { return title; }
+            public void setTitle(String title) { this.title = title; }
+            public Genre getGenre() { return genre; }
+            @io.micronaut.graphql.annotation.GraphQLIgnore
+            public void setGenre(Genre genre) { this.genre = genre; }
+        }
         '''
 
     static final String RESOLVERS = '''
@@ -132,6 +148,8 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a mutation with no mutation root" | "schema { query: Query }\n" + SCHEMA.replace("type Mutation", "type Changes") | RESOLVERS                    | "The schema has no mutation type for Api.addBook to resolve a field of"
         "a field a dependency resolves"    | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n libraryBook: Book") | RESOLVERS + '@Query @Nullable Book libraryBook() { return null; }' | "The field Query.libraryBook is already resolved by a resolver method of a dependency"
         "two Java enums for one value"     | SCHEMA                                                  | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(KindInput input)") | "Java enums bound to the same schema enum must use the same constant name for each value"
+        "an ignored primitive input parameter" | SCHEMA                                              | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(LimitedInput input)") | "The constructor parameter limit of test.LimitedInput is ignored with @GraphQLIgnore, but the input type cannot be built without it"
+        "an input field of an ignored property" | SCHEMA                                             | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(NoteInput input)") | "The input type BookInput has the field genre, but test.NoteInput has no constructor parameter or writable property named genre"
         "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
     }
 

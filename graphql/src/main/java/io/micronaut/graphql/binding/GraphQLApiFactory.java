@@ -23,6 +23,7 @@ import graphql.language.TypeDefinition;
 import graphql.language.UnionTypeDefinition;
 import graphql.schema.DataFetcher;
 import graphql.schema.GraphQLSchema;
+import graphql.schema.GraphQLScalarType;
 import graphql.schema.idl.RuntimeWiring;
 import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
@@ -116,6 +117,13 @@ final class GraphQLApiFactory {
         TypeDefinitionRegistry registry = typeDefinitions(beanContext.getClassLoader(), resourceResolver, configuration);
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring();
         bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), wiring);
+        registry.scalars().forEach((name, scalar) -> {
+            GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
+            if (builtIn != null) {
+                // a configurer that wires a scalar of the same name replaces it
+                wiring.scalar(builtIn);
+            }
+        });
         wireRenamedEnumValues(beanContext.getClassLoader(), registry, wiring);
         for (TypeDefinition<?> type : registry.types().values()) {
             if (type instanceof InterfaceTypeDefinition || type instanceof UnionTypeDefinition) {

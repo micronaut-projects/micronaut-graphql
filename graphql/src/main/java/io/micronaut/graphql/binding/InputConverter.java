@@ -21,10 +21,14 @@ import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Array;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -91,6 +95,15 @@ final class InputConverter {
         if (wrapper.isInstance(value)) {
             return value;
         }
+        if (value instanceof OffsetDateTime dateTime) {
+            // the DateTime scalar of a code-first schema gives an OffsetDateTime
+            if (type == Instant.class) {
+                return dateTime.toInstant();
+            }
+            if (type == ZonedDateTime.class) {
+                return dateTime.toZonedDateTime();
+            }
+        }
         return conversionService.convertRequired(value, target);
     }
 
@@ -133,11 +146,16 @@ final class InputConverter {
             Argument<?> argument = constructorArguments[i];
             String name = graphQLName(argument.getAnnotationMetadata(), argument.getName());
             constructed.add(argument.getName());
+            if (introspection.getProperty(argument.getName()).map(property -> property.hasAnnotation(GraphQLIgnore.class)).orElse(false)) {
+                // not an input field: a record component the schema ignores
+                arguments[i] = argument.getType() == InputValue.class ? InputValue.omitted() : null;
+                continue;
+            }
             arguments[i] = convert(values.containsKey(name), values.get(name), argument);
         }
         T bean = introspection.instantiate(false, arguments);
         for (BeanProperty<T, Object> property : introspection.getBeanProperties()) {
-            if (property.isReadOnly() || constructed.contains(property.getName())) {
+            if (property.isReadOnly() || constructed.contains(property.getName()) || property.hasAnnotation(GraphQLIgnore.class)) {
                 continue;
             }
             String name = graphQLName(property.getAnnotationMetadata(), property.getName());

@@ -270,7 +270,11 @@ final class SchemaValidator {
             type = JavaTypes.elementType(type);
             nullable = false;
         }
-        type = GraphQLApiVisitor.unwrapSingle(type);
+        if (JavaTypes.isSingle(type)) {
+            type = GraphQLApiVisitor.unwrapSingle(type);
+            // a stage declared non-null can still complete with null
+            nullable = nullable || JavaTypes.isNullableType(type);
+        }
         if (binding.batched()) {
             List<ClassElement> arguments = JavaTypes.typeArguments(type);
             if (JavaTypes.isMap(type)) {
@@ -379,7 +383,7 @@ final class SchemaValidator {
         for (Type<?> member : memberTypes) {
             members.add(((TypeName) member).getName());
         }
-        for (ClassElement subtype : type.getPermittedSubclasses()) {
+        for (ClassElement subtype : JavaTypes.concreteSubtypes(type)) {
             String name = JavaTypes.graphQLName(subtype);
             if (!members.contains(name)) {
                 context.fail("The permitted subtype " + subtype.getName() + " of " + type.getName() + " maps to the type " + name
@@ -447,6 +451,17 @@ final class SchemaValidator {
         MethodElement constructor = type.getPrimaryConstructor().orElse(null);
         if (constructor != null) {
             for (ParameterElement parameter : constructor.getParameters()) {
+                if (JavaTypes.isIgnored(type, parameter.getName())) {
+                    // not an input field: the runtime passes null, or InputValue.omitted()
+                    // InputValue.omitted() is not null
+                    boolean inputValue = parameter.getType().getName().equals(JavaTypes.INPUT_VALUE);
+                    if (parameter.getType().isPrimitive() || !inputValue && JavaTypes.isNonNull(parameter, parameter.getGenericType())) {
+                        context.fail("The constructor parameter " + parameter.getName() + " of " + type.getName() + " is ignored"
+                                + " with @GraphQLIgnore, but the input type cannot be built without it. Make it nullable, or do"
+                                + " not ignore it", parameter);
+                    }
+                    continue;
+                }
                 String name = JavaTypes.graphQLName(parameter, parameter.getName());
                 targets.put(name, parameter);
                 targetTypes.put(name, parameter.getGenericType());
@@ -458,7 +473,8 @@ final class SchemaValidator {
         }
         for (PropertyElement property : type.getBeanProperties()) {
             String name = JavaTypes.graphQLName(property, property.getName());
-            if (!property.isReadOnly() && !targets.containsKey(name)) {
+            // the runtime never sets an ignored property, so an input field cannot bind to it
+            if (!property.isReadOnly() && !targets.containsKey(name) && !property.hasAnnotation(GraphQLIgnore.class)) {
                 targets.put(name, property);
                 targetTypes.put(name, property.getGenericType());
             }
