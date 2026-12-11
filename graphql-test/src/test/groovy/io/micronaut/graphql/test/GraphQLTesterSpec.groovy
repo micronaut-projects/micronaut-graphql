@@ -28,6 +28,12 @@ import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.type.Argument
+import io.micronaut.core.propagation.PropagatedContext
+import io.micronaut.core.propagation.PropagatedContextElement
+import io.micronaut.http.HttpResponse
+import io.micronaut.http.MediaType
+import io.micronaut.http.annotation.Controller
+import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.RequestFilter
 import io.micronaut.http.annotation.ServerFilter
 import io.micronaut.http.client.HttpClient
@@ -40,7 +46,10 @@ import spock.lang.Specification
 import spock.lang.Unroll
 
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class GraphQLTesterSpec extends Specification {
 
@@ -294,6 +303,55 @@ class GraphQLTesterSpec extends Specification {
         e.message == "No response within PT0.05S"
     }
 
+    void "a request runs in the propagated context of its caller"() {
+        when:
+        String value
+        try (PropagatedContext.Scope ignored = PropagatedContext.getOrEmpty().plus(new Marker("bound")).propagate()) {
+            value = inProcess.document("{ contextual }").execute().path("contextual").entity(String).get()
+        }
+
+        then:
+        value == "bound"
+    }
+
+    void "a fetcher that takes longer than the timeout is interrupted"() {
+        given:
+        INTERRUPTED.set(new CountDownLatch(1))
+
+        when:
+        inProcess.withTimeout(Duration.ofMillis(50)).document("{ interruptible }").execute()
+
+        then:
+        thrown(AssertionError)
+        INTERRUPTED.get().await(5, TimeUnit.SECONDS)
+    }
+
+    @Unroll
+    void "an error response whose body is not a GraphQL response fails the request: #body"() {
+        given:
+        def broken = GraphQLTester.create(new HttpGraphQLTransport(client, "/broken/" + kind, jsonMapper), jsonMapper)
+
+        when:
+        broken.document("{ books { title } }").executeAndVerify()
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "The request failed: The response is not a GraphQL response: 500 Internal Server Error"
+
+        when:
+        broken.document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        IllegalStateException streamed = thrown()
+        streamed.message == "The response is not a GraphQL response: 500 Internal Server Error"
+
+        where:
+        kind      | body
+        "empty"   | '{"errors":[]}'
+        "data"    | '{"data":"unavailable"}'
+        "message" | '{"errors":[{"code":1}]}'
+    }
+
     void "a response that does not come in time fails"() {
         when:
         inProcess.withTimeout(Duration.ofMillis(50)).document("{ slow }").execute()
@@ -301,6 +359,21 @@ class GraphQLTesterSpec extends Specification {
         then:
         AssertionError e = thrown()
         e.message == "No response within PT0.05S"
+    }
+
+    static final AtomicReference<CountDownLatch> INTERRUPTED = new AtomicReference<>(new CountDownLatch(1))
+
+    static record Marker(String value) implements PropagatedContextElement {
+    }
+
+    @Controller("/broken")
+    @Requires(property = "spec.name", value = "GraphQLTesterSpec")
+    static class BrokenEndpoint {
+        @Post(value = "/{kind}", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> broken(String kind) {
+            String body = [empty: '{"errors":[]}', data: '{"data":"unavailable"}', message: '{"errors":[{"code":1}]}'][kind]
+            return HttpResponse.serverError(body).contentType(MediaType.APPLICATION_JSON_TYPE)
+        }
     }
 
     @ServerFilter("/graphql")
@@ -321,7 +394,7 @@ class GraphQLTesterSpec extends Specification {
         @Bean
         GraphQL graphQL() {
             def registry = new SchemaParser().parse('''
-                type Query { books(minPages: Int): [Book!]!, partial: String, slow: String, blocking: String }
+                type Query { books(minPages: Int): [Book!]!, partial: String, slow: String, blocking: String, interruptible: String, contextual: String }
                 type Book { title: String!, pages: Int! }
                 type Subscription { ticks: Int }
                 ''')
@@ -336,6 +409,18 @@ class GraphQLTesterSpec extends Specification {
                                 DataFetcherResult.newResult()
                                         .error(GraphqlErrorBuilder.newError(env).message("partial failed").build())
                                         .build()
+                            } as DataFetcher)
+                            .dataFetcher("interruptible", { env ->
+                                try {
+                                    new CountDownLatch(1).await(10, TimeUnit.SECONDS)
+                                } catch (InterruptedException e) {
+                                    INTERRUPTED.get().countDown()
+                                    throw e
+                                }
+                                "late"
+                            } as DataFetcher)
+                            .dataFetcher("contextual", { env ->
+                                PropagatedContext.getOrEmpty().find(Marker).map { it.value() }.orElse("none")
                             } as DataFetcher)
                             .dataFetcher("blocking", { env ->
                                 Thread.sleep(500)
