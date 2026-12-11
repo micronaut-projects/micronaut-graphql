@@ -62,6 +62,22 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         @Introspected
         @io.micronaut.graphql.annotation.GraphQLName("BookInput")
         record KindInput(String title, Kind genre) {}
+
+        @Introspected
+        @io.micronaut.graphql.annotation.GraphQLName("BookInput")
+        record LimitedInput(String title, Genre genre, @io.micronaut.graphql.annotation.GraphQLIgnore int limit) {}
+
+        @Introspected
+        @io.micronaut.graphql.annotation.GraphQLName("BookInput")
+        class NoteInput {
+            private String title;
+            private Genre genre;
+            public String getTitle() { return title; }
+            public void setTitle(String title) { this.title = title; }
+            public Genre getGenre() { return genre; }
+            @io.micronaut.graphql.annotation.GraphQLIgnore
+            public void setGenre(Genre genre) { this.genre = genre; }
+        }
         '''
 
     static final String RESOLVERS = '''
@@ -132,6 +148,8 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a mutation with no mutation root" | "schema { query: Query }\n" + SCHEMA.replace("type Mutation", "type Changes") | RESOLVERS                    | "The schema has no mutation type for Api.addBook to resolve a field of"
         "a field a dependency resolves"    | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n libraryBook: Book") | RESOLVERS + '@Query @Nullable Book libraryBook() { return null; }' | "The field Query.libraryBook is already resolved by a resolver method of a dependency"
         "two Java enums for one value"     | SCHEMA                                                  | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(KindInput input)") | "Java enums bound to the same schema enum must use the same constant name for each value"
+        "an ignored primitive input parameter" | SCHEMA                                              | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(LimitedInput input)") | "The constructor parameter limit of test.LimitedInput is ignored with @GraphQLIgnore, but the input type cannot be built without it"
+        "an input field of an ignored property" | SCHEMA                                             | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(NoteInput input)") | "The input type BookInput has the field genre, but test.NoteInput has no constructor parameter or writable property named genre"
         "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
     }
 
@@ -235,6 +253,45 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         then:
         definition.getExecutableMethods().first().stringValue(io.micronaut.graphql.annotation.Query).get() == "greeting"
+    }
+
+    void "a Java enum must bind each value to the constant a dependency binds it to"() {
+        given:
+        schema(SCHEMA)
+
+        when: "a library binds Genre.FICTION to the constant FICTION, and this module to NOVEL"
+        withEnumValues(['Genre.FICTION=FICTION', 'Genre.HISTORY=HISTORY']) {
+            build(RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(KindInput input)"))
+        }
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The value FICTION of the enum Genre is bound to the constant FICTION of a Java enum of a dependency and to Kind.NOVEL")
+
+        when: "this module binds the values to the same constants"
+        BeanDefinition<?> definition = withEnumValues(['Genre.FICTION=FICTION', 'Genre.HISTORY=HISTORY']) {
+            build(RESOLVERS)
+        }
+
+        then:
+        definition.getExecutableMethods().size() == 4
+    }
+
+    /**
+     * Compiles with a dependency on the classpath whose Java enums bind the given values.
+     */
+    private <T> T withEnumValues(List<String> lines, Closure<T> build) {
+        Path library = Files.createTempDirectory("graphql-library")
+        Files.createDirectories(library.resolve("META-INF/micronaut/graphql"))
+        Files.writeString(library.resolve("META-INF/micronaut/graphql/enum-values"), lines.join("\n") + "\n")
+        String classPath = System.getProperty("java.class.path")
+        // the test compiler has no -classpath option, so javac reads this property
+        System.setProperty("java.class.path", classPath + File.pathSeparator + library)
+        try {
+            return build.call()
+        } finally {
+            System.setProperty("java.class.path", classPath)
+        }
     }
 
     private void schema(String sdl) {

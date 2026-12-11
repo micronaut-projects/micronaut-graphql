@@ -308,18 +308,27 @@ final class GraphQLApiFactory {
      * GraphQL Java then converts a value of the enum to the constant's name, which arguments are
      * converted from, and serializes a constant by finding the value whose name it has.
      */
-    private static void wireRenamedEnumValues(ClassLoader classLoader, TypeDefinitionRegistry registry, RuntimeWiring.Builder wiring) {
-        Map<String, Map<String, String>> renamed = new HashMap<>();
+    static void wireRenamedEnumValues(ClassLoader classLoader, TypeDefinitionRegistry registry, RuntimeWiring.Builder wiring) {
+        Map<String, Map<String, String>> constants = new HashMap<>();
         for (String line : indexLines(classLoader, ENUM_VALUES_INDEX)) {
             int dot = line.indexOf('.');
             int equals = line.indexOf('=');
             if (dot > 0 && equals > dot) {
-                renamed.computeIfAbsent(line.substring(0, dot), name -> new HashMap<>())
-                        .put(line.substring(dot + 1, equals), line.substring(equals + 1));
+                String enumName = line.substring(0, dot);
+                String value = line.substring(dot + 1, equals);
+                String constant = line.substring(equals + 1);
+                String previous = constants.computeIfAbsent(enumName, name -> new HashMap<>()).putIfAbsent(value, constant);
+                if (previous != null && !previous.equals(constant)) {
+                    // modules compiled separately: each passed its own build
+                    throw new ConfigurationException("The value " + value + " of the GraphQL enum " + enumName
+                            + " is bound to the Java constant " + previous + " in one module and to " + constant
+                            + " in another. Java enums bound to the same schema enum must use the same constant name for each value");
+                }
             }
         }
-        renamed.forEach((enumName, values) -> {
-            if (registry.getTypeOrNull(enumName) instanceof EnumTypeDefinition) {
+        constants.forEach((enumName, values) -> {
+            boolean renamed = values.entrySet().stream().anyMatch(entry -> !entry.getKey().equals(entry.getValue()));
+            if (renamed && registry.getTypeOrNull(enumName) instanceof EnumTypeDefinition) {
                 wiring.type(TypeRuntimeWiring.newTypeWiring(enumName).enumValues(name -> values.getOrDefault(name, name)));
             }
         });

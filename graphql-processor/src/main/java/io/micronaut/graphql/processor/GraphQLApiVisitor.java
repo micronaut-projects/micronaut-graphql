@@ -150,7 +150,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         writeIndex(context, SCHEMA_INDEX, schema.ownFiles().keySet(), originating);
         SchemaValidator validator = new SchemaValidator(context, schema, bindings, fallback);
         validator.validate();
-        writeIndex(context, ENUM_VALUES_INDEX, validator.renamedEnumValues(), originating);
+        writeIndex(context, ENUM_VALUES_INDEX, validator.enumValues(), originating);
     }
 
     private @Nullable SchemaFiles generate(VisitorContext context, SchemaFiles schema, Element fallback, Element... originating) {
@@ -170,14 +170,21 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (sdl == null) {
             return null;
         }
+        if (sdl.isEmpty()) {
+            // nothing to add to the schema of the dependencies: no resource, which would be empty
+            return schema;
+        }
         GeneratedFile file = context.visitMetaInfFile(path, originating).orElse(null);
-        if (file != null) {
-            try (Writer writer = file.openWriter()) {
-                writer.write(sdl);
-            } catch (IOException e) {
-                context.fail("Unable to write " + classpathPath + ": " + e.getMessage(), fallback);
-                return null;
-            }
+        if (file == null) {
+            // without the resource, the application would only fail when it starts
+            context.fail("Unable to create the generated schema " + classpathPath, fallback);
+            return null;
+        }
+        try (Writer writer = file.openWriter()) {
+            writer.write(sdl);
+        } catch (IOException e) {
+            context.fail("Unable to write " + classpathPath + ": " + e.getMessage(), fallback);
+            return null;
         }
         return schema.withOwnFile(classpathPath, sdl);
     }

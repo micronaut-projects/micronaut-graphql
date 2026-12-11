@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.PropertyElement;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -35,6 +36,7 @@ final class JavaTypes {
     static final String OPTIONAL = "java.util.Optional";
     static final String INPUT_VALUE = "io.micronaut.graphql.binding.InputValue";
     static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
+    static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
     /**
      * Types that give one value later.
@@ -82,8 +84,6 @@ final class JavaTypes {
             "org.dataloader.BatchLoaderEnvironment",
             "kotlin.coroutines.Continuation");
 
-    static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
-
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
 
     private JavaTypes() {
@@ -116,6 +116,41 @@ final class JavaTypes {
      */
     static boolean isList(ClassElement type) {
         return !type.isArray() && type.isAssignable("java.util.List");
+    }
+
+    /**
+     * @param type a sealed type
+     * @return its concrete permitted subtypes, found through any sealed interfaces and abstract
+     * classes between them
+     */
+    static List<ClassElement> concreteSubtypes(ClassElement type) {
+        List<ClassElement> subtypes = new ArrayList<>();
+        concreteSubtypes(type, subtypes);
+        return subtypes;
+    }
+
+    private static void concreteSubtypes(ClassElement type, List<ClassElement> subtypes) {
+        for (ClassElement subtype : type.getPermittedSubclasses()) {
+            if (subtype.isInterface() || subtype.isAbstract()) {
+                concreteSubtypes(subtype, subtypes);
+            } else {
+                subtypes.add(subtype);
+            }
+        }
+    }
+
+    /**
+     * @param type a class
+     * @param name the name of one of its properties or record components
+     * @return whether the property is annotated with {@code @GraphQLIgnore}
+     */
+    static boolean isIgnored(ClassElement type, String name) {
+        for (PropertyElement property : type.getBeanProperties()) {
+            if (property.getName().equals(name)) {
+                return property.hasAnnotation("io.micronaut.graphql.annotation.GraphQLIgnore");
+            }
+        }
+        return false;
     }
 
     static boolean isCollection(ClassElement type) {

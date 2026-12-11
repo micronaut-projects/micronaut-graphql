@@ -79,7 +79,7 @@ The processor parses the SDL files when the application compiles, and checks the
 * a list field bound to a type that is not a collection, and the reverse;
 * a scalar bound to a Java type it cannot be, such as an `Int` to a `String`;
 * a nullable argument bound to a primitive parameter;
-* an enum whose constants and values differ, in either direction, or two Java enums that bind one value of a schema enum to constants of different names;
+* an enum whose constants and values differ, in either direction, or two Java enums that bind one value of a schema enum to constants of different names, in one module or in a module and a dependency it compiles against. An application that combines modules compiled apart which disagree fails at startup;
 * an input type that is not introspected, or that has a field the Java type cannot be built with;
 * a sealed type whose permitted subtypes are not all members of the union it is returned as;
 * an SDL file that does not parse, or a schema that is not valid.

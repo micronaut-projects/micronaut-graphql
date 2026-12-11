@@ -42,7 +42,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@MicronautTest
+// each test gets its own catalog, which a mutation changes
+@MicronautTest(rebuildContext = true)
 @Property(name = "graphql.schema.printer.enabled", value = "true")
 class CodeFirstTest {
 
@@ -113,6 +114,16 @@ class CodeFirstTest {
 
         assertEquals(List.of("Middlemarch", "Hyperion"), titles(next));
         assertEquals(Map.of("hasNextPage", false, "hasPreviousPage", true), next.get("pageInfo"));
+
+        // a client can change the page size, and resume after any edge
+        Map<String, Object> resized = data("{ bookPage(first: 3, after: \"" + pageInfo.get("endCursor") + "\") { edges { node { title } } } }");
+        assertEquals(List.of("Middlemarch", "Hyperion"), titles((Map<?, ?>) resized.get("bookPage")));
+        Object firstCursor = ((Map<?, ?>) ((List<?>) page.get("edges")).get(0)).get("cursor");
+        Map<String, Object> interior = data("{ bookPage(first: 3, after: \"" + firstCursor
+                + "\") { edges { node { title } } pageInfo { hasNextPage hasPreviousPage } } }");
+        Map<?, ?> fromInterior = (Map<?, ?>) interior.get("bookPage");
+        assertEquals(List.of("SPQR", "Middlemarch", "Hyperion"), titles(fromInterior));
+        assertEquals(Map.of("hasNextPage", false, "hasPreviousPage", true), fromInterior.get("pageInfo"));
     }
 
     @Test
@@ -129,6 +140,15 @@ class CodeFirstTest {
         Map<String, Object> data = data("mutation { addBook(input: {title: \"Emma\", genre: FICTION, published: \"1815-12-23\"}) { title genre published sold } }");
 
         assertEquals(Map.of("title", "Emma", "genre", "FICTION", "published", "1815-12-23", "sold", 0), data.get("addBook"));
+    }
+
+    @Test
+    void anIgnoredRecordComponentIsNotAnInputField() {
+        HttpClientResponseException e = assertThrows(HttpClientResponseException.class, () ->
+                data("mutation { addBook(input: {title: \"Emma\", importedBy: \"me\"}) { title } }"));
+
+        assertEquals(422, e.getStatus().getCode());
+        assertTrue(e.getResponse().getBody(String.class).orElse("").contains("importedBy"));
     }
 
     @Test

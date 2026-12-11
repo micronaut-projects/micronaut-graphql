@@ -18,6 +18,7 @@ package io.micronaut.graphql.pagination;
 import io.micronaut.data.model.CursoredPage;
 import io.micronaut.data.model.Page;
 import io.micronaut.data.model.Pageable;
+import io.micronaut.data.model.Sort;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.charset.StandardCharsets;
@@ -83,26 +84,32 @@ public final class DataConnections {
     /**
      * Turns the {@code first} and {@code after} arguments of a connection field into the
      * {@link Pageable} of the page they ask for, for a connection built by {@link #of(Page)}. The
-     * page starts right after the item of the cursor, so the size is {@code first} and the page
-     * number counts pages of that size: a client pages forward by passing the {@code endCursor}
-     * of the previous page.
+     * page starts right after the item of the cursor, at any offset, and holds {@code first}
+     * items: a client pages forward by passing the {@code endCursor} of the previous page, and can
+     * change the page size or resume after any edge. The returned {@code Pageable} reports that
+     * offset from {@link Pageable#getOffset()}, which Micronaut Data queries with.
      *
      * @param first the number of items, or {@code null} for the default of 10
      * @param after the cursor of the item to start after, or {@code null} to start at the first item
      * @return the pageable
-     * @throws IllegalArgumentException if {@code first} is not positive, the cursor is not an
-     *                                  offset cursor, or it is not on a page boundary
+     * @throws IllegalArgumentException if {@code first} is not positive, or the cursor is not an
+     *                                  offset cursor of an item that another item can follow
      */
     public static Pageable pageable(@Nullable Integer first, @Nullable String after) {
         int size = first == null ? 10 : first;
         if (size <= 0) {
             throw new IllegalArgumentException("first must be positive, not " + size);
         }
-        long start = after == null ? 0 : offset(after) + 1;
-        if (start % size != 0) {
-            throw new IllegalArgumentException("The cursor " + after + " does not end a page of " + size + " items");
+        long start = 0;
+        if (after != null) {
+            long offset = offset(after);
+            if (offset == Long.MAX_VALUE) {
+                throw new IllegalArgumentException("No item can follow the cursor " + after);
+            }
+            start = offset + 1;
         }
-        return Pageable.from(Math.toIntExact(start / size), size);
+        // the page starts right after the edge, whatever size the earlier pages had
+        return new OffsetPageable(start, size, Sort.UNSORTED, true);
     }
 
     /**
