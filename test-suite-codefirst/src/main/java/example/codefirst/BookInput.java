@@ -18,11 +18,12 @@ package example.codefirst;
 import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.annotation.NonNull;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
+import io.micronaut.graphql.binding.InputValue;
 import org.jspecify.annotations.Nullable;
 
 import java.time.LocalDate;
 
 @Introspected
 public record BookInput(@NonNull String title, @Nullable Genre genre, @Nullable LocalDate published,
-                        @GraphQLIgnore @Nullable String importedBy) {
+                        @GraphQLIgnore @Nullable String importedBy, @GraphQLIgnore @NonNull InputValue<String> source) {
 }

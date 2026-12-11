@@ -480,16 +480,105 @@ enum Genre {
         extended.contains('extend schema {\n  mutation: Mutation\n}')
     }
 
+    void "a module that only resolves fields of a dependency's generated schema compiles"() {
+        when: "the dependency generated its schema at the default path"
+        ClassLoader loader = withDependency('''
+                type Query { book(id: ID!): Book }
+                type Book { title: String! }
+                ''', [], GENERATED.substring("META-INF/".length())) {
+            buildClassLoader('test.Api', '''
+                package test;
+
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.graphql.annotation.*;
+
+                @Introspected
+                record Book(String title) {}
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    Book book(String id) { return null; }
+                }
+                ''')
+        }
+
+        then: "it compiles, and writes no schema that would hide the dependency's"
+        loader.getResource(GENERATED) == null
+    }
+
+    void "two uses of a generic class with different type arguments fail the build"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Box<T>(T value) {}
+
+            @Introspected
+            record Book(String title) {}
+
+            @Introspected
+            record Author(String name) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Box<Book> book() { return null; }
+
+                @Query
+                Box<Author> author() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("maps the class test.Box<test.Author> to the GraphQL type Box, which the class test.Box<test.Book> already maps to")
+        e.message.contains("or use a subclass of the generic class for each type argument")
+    }
+
+    void "an ignored InputValue component need not be nullable"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.annotation.NonNull;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.binding.InputValue;
+
+            @Introspected
+            record Filter(String text, @GraphQLIgnore @NonNull InputValue<String> source) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String find(Filter filter) { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.contains('input FilterInput {\n  text: String\n}')
+    }
+
     /**
      * Compiles with a dependency on the classpath that has the given SDL and resolver bindings,
      * as a library built with the processor has.
      */
     private <T> T withDependency(String sdl, List<String> bindings, Closure<T> build) {
+        return withDependency(sdl, bindings, "graphql/library.graphqls", build)
+    }
+
+    private <T> T withDependency(String sdl, List<String> bindings, String sdlPath, Closure<T> build) {
         Path library = Files.createTempDirectory("graphql-library")
         Files.createDirectories(library.resolve("META-INF/micronaut/graphql"))
-        Files.createDirectories(library.resolve("graphql"))
-        Files.writeString(library.resolve("graphql/library.graphqls"), sdl)
-        Files.writeString(library.resolve("META-INF/micronaut/graphql/schema-files"), "graphql/library.graphqls\n")
+        String classpathPath = sdlPath.startsWith("graphql/") ? sdlPath : "META-INF/" + sdlPath
+        Files.createDirectories(library.resolve(classpathPath).parent)
+        Files.writeString(library.resolve(classpathPath), sdl)
+        Files.writeString(library.resolve("META-INF/micronaut/graphql/schema-files"), classpathPath + "\n")
         Files.writeString(library.resolve("META-INF/micronaut/graphql/bindings"), bindings.join("\n") + "\n")
         String classPath = System.getProperty("java.class.path")
         // the test compiler has no -classpath option, so javac reads this property

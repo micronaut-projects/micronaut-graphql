@@ -453,7 +453,9 @@ final class SchemaValidator {
             for (ParameterElement parameter : constructor.getParameters()) {
                 if (JavaTypes.isIgnored(type, parameter.getName())) {
                     // not an input field: the runtime passes null, or InputValue.omitted()
-                    if (parameter.getType().isPrimitive() || JavaTypes.isNonNull(parameter, parameter.getGenericType())) {
+                    // InputValue.omitted() is not null
+                    boolean inputValue = parameter.getType().getName().equals(JavaTypes.INPUT_VALUE);
+                    if (parameter.getType().isPrimitive() || !inputValue && JavaTypes.isNonNull(parameter, parameter.getGenericType())) {
                         context.fail("The constructor parameter " + parameter.getName() + " of " + type.getName() + " is ignored"
                                 + " with @GraphQLIgnore, but the input type cannot be built without it. Make it nullable, or do"
                                 + " not ignore it", parameter);

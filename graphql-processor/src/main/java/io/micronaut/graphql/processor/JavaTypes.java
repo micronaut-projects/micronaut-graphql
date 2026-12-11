@@ -24,7 +24,9 @@ import io.micronaut.inject.ast.PropertyElement;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 
 /**
  * How the processor classifies Java types.
@@ -137,6 +139,26 @@ final class JavaTypes {
                 subtypes.add(subtype);
             }
         }
+    }
+
+    /**
+     * @param type a class
+     * @return its name with its type arguments, such as {@code test.Box<test.Book>}, which tells
+     * the GraphQL types of two uses of a generic class apart
+     */
+    static String describe(ClassElement type) {
+        return describe(type, 0);
+    }
+
+    private static String describe(ClassElement type, int depth) {
+        Map<String, ClassElement> arguments = type.getTypeArguments();
+        // a recursive bound, such as T extends Comparable<T>, is not followed far
+        if (arguments.isEmpty() || depth > 3) {
+            return type.getName();
+        }
+        StringJoiner joiner = new StringJoiner(", ", type.getName() + "<", ">");
+        arguments.values().forEach(argument -> joiner.add(describe(argument, depth + 1)));
+        return joiner.toString();
     }
 
     /**
