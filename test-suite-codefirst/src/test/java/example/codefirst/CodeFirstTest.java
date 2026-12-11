@@ -1,0 +1,164 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package example.codefirst;
+
+import graphql.ExecutionResult;
+import io.micronaut.context.annotation.Property;
+import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.GraphQLExecutor;
+import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.client.HttpClient;
+import io.micronaut.http.client.annotation.Client;
+import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.Test;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@MicronautTest
+@Property(name = "graphql.schema.printer.enabled", value = "true")
+class CodeFirstTest {
+
+    @Inject
+    @Client("/")
+    HttpClient client;
+
+    @Inject
+    GraphQLExecutor executor;
+
+    @Test
+    void theSchemaIsGeneratedIntoTheBuildOutput() throws IOException {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/graphql/schema.graphqls")) {
+            assertNotNull(in);
+            String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(sdl.contains("books(genre: Genre): [Book!]!"), sdl);
+        assertTrue(sdl.contains("bookPage(first: Int, after: String): BookConnection!"), sdl);
+            assertTrue(sdl.contains("union Media = Book | Podcast"), sdl);
+        }
+        String served = client.toBlocking().retrieve("/graphql/schema");
+        assertTrue(served.contains("bookPage(after: String, first: Int): BookConnection!"), served);
+        assertTrue(served.contains("scalar Date"), served);
+    }
+
+    @Test
+    void resolvesPropertiesFieldMethodsEnumsAndScalars() {
+        Map<String, Object> data = data("{ books(genre: SCIENCE_FICTION) { id title genre published sold tags summary } totalSold }");
+
+        assertEquals(List.of(
+                Map.of("id", "1", "title", "Dune", "genre", "SCIENCE_FICTION", "published", "1965-08-01",
+                        "sold", 20_000_000_000L, "tags", List.of("classic", "desert"), "summary", "Dune (1965)"),
+                Map.of("id", "4", "title", "Hyperion", "genre", "SCIENCE_FICTION", "published", "1989-05-26",
+                        "sold", 2_000_000, "tags", List.of("pilgrimage"), "summary", "Hyperion (1989)")),
+                data.get("books"));
+        assertEquals(20_008_000_000L, ((Number) data.get("totalSold")).longValue());
+    }
+
+    @Test
+    void optionalResultsAndScalarArguments() {
+        Map<String, Object> data = data("{ book(id: \"9\") { id } since: publishedSince(date: \"1980-01-01\") { title } }");
+
+        assertNull(data.get("book"));
+        assertEquals(List.of(Map.of("title", "SPQR"), Map.of("title", "Hyperion")), data.get("since"));
+    }
+
+    @Test
+    void anInvalidScalarArgumentIsAValidationError() {
+        HttpClientResponseException e = assertThrows(HttpClientResponseException.class, () -> client.toBlocking().exchange(
+                HttpRequest.POST("/graphql", Map.of("query", "{ publishedSince(date: \"yesterday\") { title } }")), String.class));
+
+        assertEquals(422, e.getStatus().getCode());
+        assertTrue(e.getResponse().getBody(String.class).orElse("").contains("Expected an ISO-8601 Date"));
+    }
+
+    @Test
+    void aConnectionPagesWithCursors() {
+        Map<String, Object> first = data("{ bookPage(first: 2) { edges { node { title } cursor } pageInfo { hasNextPage hasPreviousPage endCursor } } }");
+        Map<?, ?> page = (Map<?, ?>) first.get("bookPage");
+        Map<?, ?> pageInfo = (Map<?, ?>) page.get("pageInfo");
+
+        assertEquals(List.of("Dune", "SPQR"), titles(page));
+        assertEquals(true, pageInfo.get("hasNextPage"));
+        assertEquals(false, pageInfo.get("hasPreviousPage"));
+
+        Map<String, Object> second = data("{ bookPage(first: 2, after: \"" + pageInfo.get("endCursor")
+                + "\") { edges { node { title } } pageInfo { hasNextPage hasPreviousPage } } }");
+        Map<?, ?> next = (Map<?, ?>) second.get("bookPage");
+
+        assertEquals(List.of("Middlemarch", "Hyperion"), titles(next));
+        assertEquals(Map.of("hasNextPage", false, "hasPreviousPage", true), next.get("pageInfo"));
+    }
+
+    @Test
+    void aSealedInterfaceIsAUnion() {
+        Map<String, Object> data = data("{ search(text: \"H\") { __typename ... on Book { title } ... on Podcast { name episodes } } }");
+
+        assertEquals(List.of(
+                Map.of("__typename", "Book", "title", "Hyperion"),
+                Map.of("__typename", "Podcast", "name", "History Hour", "episodes", 120)), data.get("search"));
+    }
+
+    @Test
+    void inputTypesAreBuiltFromRecords() {
+        Map<String, Object> data = data("mutation { addBook(input: {title: \"Emma\", genre: FICTION, published: \"1815-12-23\"}) { title genre published sold } }");
+
+        assertEquals(Map.of("title", "Emma", "genre", "FICTION", "published", "1815-12-23", "sold", 0), data.get("addBook"));
+    }
+
+    @Test
+    void subscriptionsStreamEvents() {
+        ExecutionResult result = executor.execute(GraphQLRequest.builder("subscription { bookFeed(count: 2) { title } }").build())
+                .toCompletableFuture().join();
+        assertTrue(result.getErrors().isEmpty(), () -> result.getErrors().toString());
+        Publisher<ExecutionResult> events = result.getData();
+
+        List<Object> titles = Flux.from(events)
+                .map(event -> (Object) ((Map<?, ?>) event.<Map<String, Object>>getData().get("bookFeed")).get("title"))
+                .collectList()
+                .block();
+
+        assertEquals(List.of("Dune", "SPQR"), titles);
+    }
+
+    private static List<Object> titles(Map<?, ?> connection) {
+        return ((List<?>) connection.get("edges")).stream()
+                .map(edge -> (Object) ((Map<?, ?>) ((Map<?, ?>) edge).get("node")).get("title"))
+                .toList();
+    }
+
+    private Map<String, Object> data(String query) {
+        Map<String, Object> response = client.toBlocking().retrieve(
+                HttpRequest.POST("/graphql", Map.of("query", query)),
+                Argument.mapOf(String.class, Object.class));
+        assertNull(response.get("errors"), () -> String.valueOf(response.get("errors")));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> data = (Map<String, Object>) response.get("data");
+        return data;
+    }
+}

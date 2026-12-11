@@ -1,0 +1,141 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.pagination;
+
+import io.micronaut.data.model.CursoredPage;
+import io.micronaut.data.model.Page;
+import io.micronaut.data.model.Pageable;
+import org.jspecify.annotations.Nullable;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.function.Function;
+
+/**
+ * Builds a {@link Connection} from a Micronaut Data page. Requires {@code micronaut-data-model}.
+ *
+ * <p>The items of a {@link Page} get offset cursors, which {@link #pageable(Integer, String)} turns
+ * back into the {@link Pageable} of the page that follows. The items of a {@link CursoredPage} get
+ * the cursors of the page, encoded by a function the application gives, since only it knows how
+ * to encode the values of its sort columns.</p>
+ *
+ * @since 6.0.0
+ */
+public final class DataConnections {
+
+    private static final String OFFSET_PREFIX = "offset:";
+
+    private DataConnections() {
+    }
+
+    /**
+     * Builds a connection from an offset page. Each item's cursor is its offset in the whole list.
+     *
+     * @param page the page
+     * @param <T>  the type of the items
+     * @return the connection
+     */
+    public static <T> Connection<T> of(Page<T> page) {
+        List<T> content = page.getContent();
+        List<Edge<T>> edges = new ArrayList<>(content.size());
+        long offset = page.getPageable().isUnpaged() ? 0 : page.getOffset();
+        for (int i = 0; i < content.size(); i++) {
+            edges.add(new Edge<>(content.get(i), offsetCursor(offset + i)));
+        }
+        return Connection.of(edges, page.hasNext(), offset > 0);
+    }
+
+    /**
+     * Builds a connection from a cursored page.
+     *
+     * @param page   the page
+     * @param cursor encodes the cursor of an item as a string
+     * @param <T>    the type of the items
+     * @return the connection
+     */
+    public static <T> Connection<T> of(CursoredPage<T> page, Function<Pageable.Cursor, String> cursor) {
+        List<T> content = page.getContent();
+        List<Edge<T>> edges = new ArrayList<>(content.size());
+        for (int i = 0; i < content.size(); i++) {
+            int index = i;
+            Pageable.Cursor itemCursor = page.getCursor(i)
+                    .orElseThrow(() -> new IllegalArgumentException("The page has no cursor for item " + index));
+            edges.add(new Edge<>(content.get(i), cursor.apply(itemCursor)));
+        }
+        return Connection.of(edges, page.hasNext(), page.hasPrevious());
+    }
+
+    /**
+     * Turns the {@code first} and {@code after} arguments of a connection field into the
+     * {@link Pageable} of the page they ask for, for a connection built by {@link #of(Page)}. The
+     * page starts right after the item of the cursor, so the size is {@code first} and the page
+     * number counts pages of that size: a client pages forward by passing the {@code endCursor}
+     * of the previous page.
+     *
+     * @param first the number of items, or {@code null} for the default of 10
+     * @param after the cursor of the item to start after, or {@code null} to start at the first item
+     * @return the pageable
+     * @throws IllegalArgumentException if {@code first} is not positive, the cursor is not an
+     *                                  offset cursor, or it is not on a page boundary
+     */
+    public static Pageable pageable(@Nullable Integer first, @Nullable String after) {
+        int size = first == null ? 10 : first;
+        if (size <= 0) {
+            throw new IllegalArgumentException("first must be positive, not " + size);
+        }
+        long start = after == null ? 0 : offset(after) + 1;
+        if (start % size != 0) {
+            throw new IllegalArgumentException("The cursor " + after + " does not end a page of " + size + " items");
+        }
+        return Pageable.from(Math.toIntExact(start / size), size);
+    }
+
+    /**
+     * @param offset the offset of an item in the whole list
+     * @return its cursor
+     */
+    public static String offsetCursor(long offset) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString((OFFSET_PREFIX + offset).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * @param cursor a cursor made by {@link #offsetCursor(long)}
+     * @return the offset of its item
+     * @throws IllegalArgumentException if it is not an offset cursor
+     */
+    public static long offset(String cursor) {
+        String decoded;
+        try {
+            decoded = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid cursor: " + cursor, e);
+        }
+        if (!decoded.startsWith(OFFSET_PREFIX)) {
+            throw new IllegalArgumentException("Invalid cursor: " + cursor);
+        }
+        try {
+            long offset = Long.parseLong(decoded.substring(OFFSET_PREFIX.length()));
+            if (offset < 0) {
+                throw new IllegalArgumentException("Invalid cursor: " + cursor);
+            }
+            return offset;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid cursor: " + cursor, e);
+        }
+    }
+}

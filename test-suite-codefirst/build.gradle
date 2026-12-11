@@ -1,0 +1,18 @@
+plugins {
+    id("io.micronaut.build.internal.graphql.test-suite-serialization")
+}
+
+application {
+    mainClass = "example.codefirst.Application"
+}
+
+dependencies {
+    annotationProcessor(projects.micronautGraphqlProcessor)
+    annotationProcessor(mnSerde.micronaut.serde.processor)
+    annotationProcessor(mnData.micronaut.data.processor)
+    testAnnotationProcessor(mnData.micronaut.data.processor)
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
+    implementation(mnSerde.micronaut.serde.jackson)
+    implementation(mnData.micronaut.data.model)
+    runtimeOnly(mn.snakeyaml)
+}

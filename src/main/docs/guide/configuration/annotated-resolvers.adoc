@@ -1,4 +1,4 @@
-Instead of writing data fetchers and runtime wiring by hand, you can resolve the fields of an SDL schema with the methods of annotated beans. An annotation processor binds the methods to the schema when the application compiles, and fails the build when they do not match it. At runtime the methods are invoked without reflection.
+Instead of writing data fetchers and runtime wiring by hand, you can resolve the fields of an SDL schema with the methods of annotated beans, or derive the schema from them, as described in <<code-first, Code-first Schemas>>. An annotation processor binds the methods to the schema when the application compiles, and fails the build when they do not match it. At runtime the methods are invoked without reflection.
 
 Add the annotation processor:
 

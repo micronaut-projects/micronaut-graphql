@@ -6,4 +6,6 @@ description = "Annotations for binding Micronaut beans to a GraphQL schema"
 
 dependencies {
     api(mn.micronaut.inject)
+    compileOnly(mnData.micronaut.data.model)
+    testImplementation(mnData.micronaut.data.model)
 }

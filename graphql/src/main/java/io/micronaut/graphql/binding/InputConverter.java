@@ -25,6 +25,9 @@ import io.micronaut.graphql.annotation.GraphQLName;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Array;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -90,6 +93,15 @@ final class InputConverter {
         Class<?> wrapper = target.getWrapperType();
         if (wrapper.isInstance(value)) {
             return value;
+        }
+        if (value instanceof OffsetDateTime dateTime) {
+            // the DateTime scalar of a code-first schema gives an OffsetDateTime
+            if (type == Instant.class) {
+                return dateTime.toInstant();
+            }
+            if (type == ZonedDateTime.class) {
+                return dateTime.toZonedDateTime();
+            }
         }
         return conversionService.convertRequired(value, target);
     }

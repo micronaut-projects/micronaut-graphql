@@ -174,6 +174,35 @@ final class JavaTypes {
         return isNullable(type.getTypeAnnotationMetadata());
     }
 
+    /**
+     * @param element an element
+     * @param type    its type
+     * @return whether a non-null annotation marks the element or its type
+     */
+    static boolean isNonNull(Element element, ClassElement type) {
+        return isNonNull(element.getAnnotationMetadata()) || isNonNull(type.getTypeAnnotationMetadata());
+    }
+
+    /**
+     * @param type a type
+     * @return whether a non-null annotation marks the type
+     */
+    static boolean isNonNullType(ClassElement type) {
+        return isNonNull(type.getTypeAnnotationMetadata());
+    }
+
+    private static boolean isNonNull(AnnotationMetadata annotationMetadata) {
+        if (annotationMetadata.hasStereotype(AnnotationUtil.NON_NULL)) {
+            return true;
+        }
+        for (String name : annotationMetadata.getAnnotationNames()) {
+            if (name.endsWith(".NonNull") || name.endsWith(".NotNull") || name.endsWith(".Nonnull")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean isNullable(AnnotationMetadata annotationMetadata) {
         if (annotationMetadata.hasStereotype(AnnotationUtil.NULLABLE)) {
             return true;
