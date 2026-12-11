@@ -74,7 +74,8 @@ import static java.util.Map.entry;
  * Derives the schema of a module that has no SDL files from its resolver methods and every Java
  * type reachable from them: the code-first schema. A type that cannot be mapped fails the build,
  * reported on the element that reaches it. The schema is built as the syntax tree of GraphQL Java
- * and printed by it, so that names, descriptions and values are always written as valid SDL.
+ * and printed by it, so that descriptions are escaped and default values are written as the values they
+ * were parsed to. Names are written as they are: the validation of the generated schema rejects an invalid one.
  *
  * <ul>
  *     <li>The {@code @Query}, {@code @Mutation} and {@code @Subscription} methods are the fields of

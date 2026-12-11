@@ -15,6 +15,8 @@
  */
 package io.micronaut.graphql.processor
 
+import graphql.language.AstPrinter
+import graphql.language.StringValue
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
@@ -269,7 +271,33 @@ enum Genre {
             ''')
 
         then:
-        sdl.contains('find(ids: [Int] = [1, 2], text: String = "a\\"b"): String')
+        def find = new SchemaParser().parse(sdl).getType('Query').get().fieldDefinitions.find { it.name == 'find' }
+        find.inputValueDefinitions*.name == ['ids', 'text']
+        AstPrinter.printAst(find.inputValueDefinitions[0].defaultValue) == '[1, 2]'
+        (find.inputValueDefinitions[1].defaultValue as StringValue).value == 'a"b'
+    }
+
+    void "a name that is not a valid GraphQL name fails the build"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Book(@GraphQLName("book-title") String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The GraphQL schema file META-INF/graphql/schema.graphqls is invalid: Invalid syntax")
     }
 
     void "a description is written so that no text in it can end it or add to the schema"() {
