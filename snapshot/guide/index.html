@@ -101,15 +101,17 @@
         
         <div class="toc-item" style="margin-left:10px" id="toc-item-graphql-bean"><a href="#graphql-bean"><strong>5.1</strong><span>Configuring the GraphQL Bean</span></a></div>
         
-        <div class="toc-item" style="margin-left:10px" id="toc-item-multipart"><a href="#multipart"><strong>5.2</strong><span>GraphQL Multipart Requests</span></a></div>
+        <div class="toc-item" style="margin-left:10px" id="toc-item-http-requests"><a href="#http-requests"><strong>5.2</strong><span>HTTP Requests</span></a></div>
         
-        <div class="toc-item" style="margin-left:10px" id="toc-item-data-loaders"><a href="#data-loaders"><strong>5.3</strong><span>Using DataLoaders</span></a></div>
+        <div class="toc-item" style="margin-left:10px" id="toc-item-multipart"><a href="#multipart"><strong>5.3</strong><span>GraphQL Multipart Requests</span></a></div>
         
-        <div class="toc-item" style="margin-left:10px" id="toc-item-graphql-ws"><a href="#graphql-ws"><strong>5.4</strong><span>Configuring GraphQL over websockets</span></a></div>
+        <div class="toc-item" style="margin-left:10px" id="toc-item-data-loaders"><a href="#data-loaders"><strong>5.4</strong><span>Using DataLoaders</span></a></div>
         
-        <div class="toc-item" style="margin-left:10px" id="toc-item-graphiql"><a href="#graphiql"><strong>5.5</strong><span>Configuring GraphiQL</span></a></div>
+        <div class="toc-item" style="margin-left:10px" id="toc-item-graphql-ws"><a href="#graphql-ws"><strong>5.5</strong><span>Configuring GraphQL over websockets</span></a></div>
         
-        <div class="toc-item" style="margin-left:10px" id="toc-item-jackson"><a href="#jackson"><strong>5.6</strong><span>Notes on using Jackson serialization</span></a></div>
+        <div class="toc-item" style="margin-left:10px" id="toc-item-graphiql"><a href="#graphiql"><strong>5.6</strong><span>Configuring GraphiQL</span></a></div>
+        
+        <div class="toc-item" style="margin-left:10px" id="toc-item-jackson"><a href="#jackson"><strong>5.7</strong><span>Notes on using Jackson serialization</span></a></div>
         
         <div class="toc-item" style="margin-left:0px" id="toc-item-graphqlGuides"><a href="#graphqlGuides"><strong>6</strong><span>Guides</span></a></div>
         
@@ -129,7 +131,7 @@
 <h1 id="introduction"><a class="anchor" href="#introduction"></a>1 Introduction</h1>
 
 <div class='contribute-btn'>
-    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/6.0.x/src/main/docs/guide/introduction.adoc"'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/introduction.adoc"'>
         <i class='fa fa-pencil-square-o'></i> Improve this doc
     </button>
 </div>
@@ -142,7 +144,7 @@
 <h1 id="releaseHistory"><a class="anchor" href="#releaseHistory"></a>2 Release History</h1>
 
 <div class='contribute-btn'>
-    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/6.0.x/src/main/docs/guide/releaseHistory.adoc"'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/releaseHistory.adoc"'>
         <i class='fa fa-pencil-square-o'></i> Improve this doc
     </button>
 </div>
@@ -158,7 +160,7 @@
 <h1 id="breaks"><a class="anchor" href="#breaks"></a>3 Breaking Changes</h1>
 
 <div class='contribute-btn'>
-    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/6.0.x/src/main/docs/guide/breaks.adoc"'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/breaks.adoc"'>
         <i class='fa fa-pencil-square-o'></i> Improve this doc
     </button>
 </div>
@@ -166,6 +168,37 @@
 
 <div class="paragraph">
 <p>This section documents breaking changes between Micronaut GraphQL versions:</p>
+</div>
+<div class="sect2">
+<h3 id="_micronaut_graphql_5_2_0">Micronaut GraphQL 5.2.0</h3>
+<div class="paragraph">
+<p>The HTTP endpoint no longer executes requests that a page on another origin can send with the user&#8217;s cookies, and the graphql-ws handler now follows the protocol more closely. See <a href="#http-requests">HTTP Requests</a>.</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>A <code>GET</code> request for a mutation or subscription is rejected with <code>405 Method Not Allowed</code> and an <code>Allow: POST</code> header instead of being executed. Send mutations with <code>POST</code>.</p>
+</li>
+<li>
+<p>A <code>POST</code> request whose content type is not <code>application/json</code> or <code>application/graphql</code> is rejected with <code>415 Unsupported Media Type</code>. Previously a <code>POST</code> with the document in the <code>query</code> query parameter was executed whatever its content type, or without one, and other requests were rejected with <code>422 Unprocessable Entity</code>.</p>
+</li>
+<li>
+<p>A <code>multipart/form-data</code> request must include a <code>GraphQL-Require-Preflight</code>, <code>Apollo-Require-Preflight</code> or <code>X-Apollo-Operation-Name</code> header, or it is rejected with <code>400 Bad Request</code>. Set <code>graphql.http.multipart.require-preflight-header</code> to <code>false</code> to restore the previous behavior.</p>
+</li>
+<li>
+<p>A batched request with more than 10 operations is rejected with <code>400 Bad Request</code>. Set <code>graphql.http.batching.max-size</code> to change the limit.</p>
+</li>
+<li>
+<p>graphql-ws: a result that has data and field errors is sent as a <code>next</code> message containing both, instead of an <code>error</code> message that dropped the data and ended the operation.</p>
+</li>
+<li>
+<p>graphql-ws: operation ids are scoped to their connection, so two connections can use the same id. A <code>complete</code> message from the client cancels the operation at once, and closing a connection cancels its operations.</p>
+</li>
+<li>
+<p>The <code>GraphQLController</code> constructor without a <code>GraphQLHttpConfiguration</code> argument is deprecated.</p>
+</li>
+</ul>
+</div>
 </div>
 <div class="sect2">
 <h3 id="_micronaut_graphql_5_0_0">Micronaut GraphQL 5.0.0</h3>
@@ -203,7 +236,7 @@
 <h1 id="quickStart"><a class="anchor" href="#quickStart"></a>4 Quick Start</h1>
 
 <div class='contribute-btn'>
-    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/6.0.x/src/main/docs/guide/quickStart.adoc"'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/quickStart.adoc"'>
         <i class='fa fa-pencil-square-o'></i> Improve this doc
     </button>
 </div>
@@ -628,7 +661,7 @@ Start your application by running <code>./gradlew run</code>, open your browser 
 <h1 id="configuration"><a class="anchor" href="#configuration"></a>5 Configuration</h1>
 
 <div class='contribute-btn'>
-    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/6.0.x/src/main/docs/guide/configuration.adoc"'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/configuration.adoc"'>
         <i class='fa fa-pencil-square-o'></i> Improve this doc
     </button>
 </div>
@@ -673,10 +706,13 @@ runtime = [
 <div class="ulist">
 <ul>
 <li>
-<p><code>GET</code> request with <code>query</code>, <code>operationName</code> and <code>variables</code> query parameters. The <code>variables</code> query parameter must be json encoded.</p>
+<p><code>GET</code> request with <code>query</code>, <code>operationName</code> and <code>variables</code> query parameters. The <code>variables</code> query parameter must be json encoded. Only query operations are executed over <code>GET</code>: a mutation or subscription is rejected with <code>405 Method Not Allowed</code> and an <code>Allow: POST</code> header.</p>
 </li>
 <li>
-<p><code>POST</code> request with <code>application/json</code> body and keys <code>query</code> (String), <code>operationName</code> (String) and <code>variables</code> (Map).</p>
+<p><code>POST</code> request with <code>application/json</code> body and keys <code>query</code> (String), <code>operationName</code> (String) and <code>variables</code> (Map). The body can also be an array of such objects, see <a href="#http-requests">HTTP Requests</a>.</p>
+</li>
+<li>
+<p><code>POST</code> request with <code>application/graphql</code> body containing the GraphQL document, or with the <code>query</code>, <code>operationName</code> and <code>variables</code> query parameters.</p>
 </li>
 <li>
 <p><code>POST</code> request with <code>multipart/form-data</code> body using the <a href="https://github.com/jaydenseric/graphql-multipart-request-spec">GraphQL multipart request specification</a>.</p>
@@ -684,7 +720,7 @@ runtime = [
 </ul>
 </div>
 <div class="paragraph">
-<p>Both produce a <code>application/json</code> response.</p>
+<p>All produce a <code>application/json</code> response. A <code>POST</code> request with any other content type is rejected with <code>415 Unsupported Media Type</code>.</p>
 </div>
 <div class="paragraph">
 <p>By default, the GraphQL endpoint is exposed on <code>/graphql</code> but this can be changed via the <code>graphql.path</code> application property.</p>
@@ -764,7 +800,7 @@ path = "/graphql"</code></pre>
 <h2 id="graphql-bean"><a class="anchor" href="#graphql-bean"></a>5.1 Configuring the GraphQL Bean</h2>
 
 <div class='contribute-btn'>
-    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/6.0.x/src/main/docs/guide/configuration/graphql-bean.adoc"'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/configuration/graphql-bean.adoc"'>
         <i class='fa fa-pencil-square-o'></i> Improve this doc
     </button>
 </div>
@@ -979,10 +1015,121 @@ provided in the repository.</p>
 section and the <code>todo-java-tools</code> example in this repository.</p>
 </div>
 
-<h2 id="multipart"><a class="anchor" href="#multipart"></a>5.2 GraphQL Multipart Requests</h2>
+<h2 id="http-requests"><a class="anchor" href="#http-requests"></a>5.2 HTTP Requests</h2>
 
 <div class='contribute-btn'>
-    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/6.0.x/src/main/docs/guide/configuration/multipart.adoc"'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/configuration/http-requests.adoc"'>
+        <i class='fa fa-pencil-square-o'></i> Improve this doc
+    </button>
+</div>
+
+
+<div class="paragraph">
+<p>The GraphQL endpoint only executes requests that a browser cannot send from another origin without a CORS preflight, so that a page on another site cannot run a mutation with the user&#8217;s cookies:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>GET</code> requests execute query operations only. A mutation or subscription is rejected with <code>405 Method Not Allowed</code> and an <code>Allow: POST</code> header, as the <a href="https://graphql.github.io/graphql-over-http/draft/">GraphQL over HTTP specification</a> requires. Unless the document contains only queries, the request must select exactly one operation, by <code>operationName</code> when the document has several; otherwise it is rejected the same way. A document that does not parse is reported as a syntax error without being executed.</p>
+</li>
+<li>
+<p><code>POST</code> requests must use the <code>application/json</code> or <code>application/graphql</code> content type. A form post, a <code>text/plain</code> body or a <code>POST</code> without a body is rejected with <code>415 Unsupported Media Type</code>, including when the GraphQL document is passed in the <code>query</code> query parameter.</p>
+</li>
+<li>
+<p><code>multipart/form-data</code> requests must carry a preflight header. See <a href="#multipart">GraphQL Multipart Requests</a>.</p>
+</li>
+</ul>
+</div>
+<div class="sect2">
+<h3 id="http-batching">Batched requests</h3>
+<div class="paragraph">
+<p>A <code>POST</code> request with an <code>application/json</code> body can contain an array of operations. They are executed in order and the response is an array of results. A batch can contain at most 10 operations by default, and a larger batch is rejected with <code>400 Bad Request</code>.</p>
+</div>
+<div class="openblock">
+<div class="title">src/main/resources/application.yml</div>
+<div class="content">
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-properties hljs" data-lang="properties">graphql.http.batching.enabled=true
+graphql.http.batching.max-size=10</code></pre>
+</div>
+</div>
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-yaml hljs" data-lang="yaml">graphql:
+  http:
+    batching:
+      enabled: true # <b class="conum">(1)</b>
+      max-size: 10 # <b class="conum">(2)</b></code></pre>
+</div>
+</div>
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-toml hljs" data-lang="toml">[graphql.http.batching]
+enabled = true
+max-size = 10</code></pre>
+</div>
+</div>
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-groovy-config hljs" data-lang="groovy-config">graphql {
+  http {
+    batching {
+      enabled = true
+      maxSize = 10
+    }
+  }
+}</code></pre>
+</div>
+</div>
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-hocon hljs" data-lang="hocon">{
+  graphql {
+    http {
+      batching {
+        enabled = true
+        max-size = 10
+      }
+    }
+  }
+}</code></pre>
+</div>
+</div>
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-json-config hljs" data-lang="json-config">{
+  "graphql": {
+    "http": {
+      "batching": {
+        "enabled": true,
+        "max-size": 10
+      }
+    }
+  }
+}</code></pre>
+</div>
+</div>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Enables/disables batched requests. Default <code>true</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>The maximum number of operations in a batch. Default <code>10</code>.</td>
+</tr>
+</table>
+</div>
+</div>
+
+<h2 id="multipart"><a class="anchor" href="#multipart"></a>5.3 GraphQL Multipart Requests</h2>
+
+<div class='contribute-btn'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/configuration/multipart.adoc"'>
         <i class='fa fa-pencil-square-o'></i> Improve this doc
     </button>
 </div>
@@ -1028,11 +1175,12 @@ type Mutation {
 </div>
 </div>
 <div class="paragraph">
-<p>After registering an <code>Upload</code> scalar, a multipart upload can be sent like this:</p>
+<p>After registering an <code>Upload</code> scalar, a multipart upload can be sent like this. The <code>GraphQL-Require-Preflight</code> header is required, see <a href="#multipart-preflight">Preflight header</a>:</p>
 </div>
 <div class="listingblock">
 <div class="content">
 <pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">curl "$MICRONAUT_URL/graphql" \
+  -H 'GraphQL-Require-Preflight: true' \
   -F 'operations={"query":"mutation ($input: UploadInput!) { upload(input: $input) }","variables":{"input":{"files":[null]}}}' \
   -F 'map={"0":["variables.input.files.0"]}' \
   -F '0=@upload.txt;type=text/plain'</code></pre>
@@ -1041,11 +1189,131 @@ type Mutation {
 <div class="paragraph">
 <p>The GraphQL data fetcher can then read the injected upload from the variables as a <code>CompletedFileUpload</code>.</p>
 </div>
+<div class="sect2">
+<h3 id="multipart-preflight">Preflight header</h3>
+<div class="paragraph">
+<p><code>multipart/form-data</code> is a content type that a browser sends to another origin without a CORS preflight. To stop a page on another site from submitting a mutation with the user&#8217;s cookies, a multipart request must include one of the following headers with a non-empty value, otherwise it is rejected with <code>400 Bad Request</code>:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>GraphQL-Require-Preflight</code></p>
+</li>
+<li>
+<p><code>Apollo-Require-Preflight</code></p>
+</li>
+<li>
+<p><code>X-Apollo-Operation-Name</code></p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>A browser sends a custom header to another origin only after a preflight that your CORS configuration allows. Apollo Client and <code>apollo-upload-client</code> can be configured to send <code>Apollo-Require-Preflight: true</code>.</p>
+</div>
+<div class="openblock">
+<div class="title">src/main/resources/application.yml</div>
+<div class="content">
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-properties hljs" data-lang="properties">graphql.http.multipart.enabled=true
+graphql.http.multipart.require-preflight-header=true
+graphql.http.multipart.preflight-headers[0]=GraphQL-Require-Preflight
+graphql.http.multipart.preflight-headers[1]=Apollo-Require-Preflight
+graphql.http.multipart.preflight-headers[2]=X-Apollo-Operation-Name</code></pre>
+</div>
+</div>
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-yaml hljs" data-lang="yaml">graphql:
+  http:
+    multipart:
+      enabled: true # <b class="conum">(1)</b>
+      require-preflight-header: true # <b class="conum">(2)</b>
+      preflight-headers: # <b class="conum">(3)</b>
+        - GraphQL-Require-Preflight
+        - Apollo-Require-Preflight
+        - X-Apollo-Operation-Name</code></pre>
+</div>
+</div>
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-toml hljs" data-lang="toml">[graphql.http.multipart]
+enabled = true
+require-preflight-header = true
+preflight-headers = [
+  "GraphQL-Require-Preflight",
+  "Apollo-Require-Preflight",
+  "X-Apollo-Operation-Name",
+]</code></pre>
+</div>
+</div>
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-groovy-config hljs" data-lang="groovy-config">graphql {
+  http {
+    multipart {
+      enabled = true
+      requirePreflightHeader = true
+      preflightHeaders = ["GraphQL-Require-Preflight", "Apollo-Require-Preflight", "X-Apollo-Operation-Name"]
+    }
+  }
+}</code></pre>
+</div>
+</div>
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-hocon hljs" data-lang="hocon">{
+  graphql {
+    http {
+      multipart {
+        enabled = true
+        require-preflight-header = true
+        preflight-headers = ["GraphQL-Require-Preflight", "Apollo-Require-Preflight", "X-Apollo-Operation-Name"]
+      }
+    }
+  }
+}</code></pre>
+</div>
+</div>
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-json-config hljs" data-lang="json-config">{
+  "graphql": {
+    "http": {
+      "multipart": {
+        "enabled": true,
+        "require-preflight-header": true,
+        "preflight-headers": ["GraphQL-Require-Preflight", "Apollo-Require-Preflight", "X-Apollo-Operation-Name"]
+      }
+    }
+  }
+}</code></pre>
+</div>
+</div>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Enables/disables multipart requests. When disabled they are rejected with <code>415 Unsupported Media Type</code>. Default <code>true</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Whether a multipart request must carry one of the preflight headers. Only disable this if the endpoint is not reachable with ambient credentials such as cookies. Default <code>true</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>The headers, any one of which satisfies the requirement. The list can be narrowed to some of these three headers but not extended: another header might be added to a cross-origin request without a preflight, by the browser, an extension or a proxy, so any other name is rejected at startup.</td>
+</tr>
+</table>
+</div>
+</div>
 
-<h2 id="data-loaders"><a class="anchor" href="#data-loaders"></a>5.3 Using DataLoaders</h2>
+<h2 id="data-loaders"><a class="anchor" href="#data-loaders"></a>5.4 Using DataLoaders</h2>
 
 <div class='contribute-btn'>
-    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/6.0.x/src/main/docs/guide/configuration/data-loaders.adoc"'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/configuration/data-loaders.adoc"'>
         <i class='fa fa-pencil-square-o'></i> Improve this doc
     </button>
 </div>
@@ -1110,10 +1378,10 @@ field that should be batched.</p>
 </ul>
 </div>
 
-<h2 id="graphql-ws"><a class="anchor" href="#graphql-ws"></a>5.4 Configuring GraphQL over websockets</h2>
+<h2 id="graphql-ws"><a class="anchor" href="#graphql-ws"></a>5.5 Configuring GraphQL over websockets</h2>
 
 <div class='contribute-btn'>
-    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/6.0.x/src/main/docs/guide/configuration/graphql-ws.adoc"'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/configuration/graphql-ws.adoc"'>
         <i class='fa fa-pencil-square-o'></i> Improve this doc
     </button>
 </div>
@@ -1215,15 +1483,18 @@ connection-init-wait-timeout = "5s"</code></pre>
 </table>
 </div>
 <div class="paragraph">
+<p>Each connection keeps its own operations: operation ids only need to be unique within a connection, several operations can run at once on one connection, a <code>complete</code> message from the client cancels its operation at once, and closing the connection cancels all of its operations. Field errors that occur while data is produced are sent in a <code>next</code> message together with the data. An <code>error</code> message is only sent when an operation fails before it produces data, for example when the document does not validate.</p>
+</div>
+<div class="paragraph">
 <p>There is an example present <a href="https://github.com/micronaut-projects/micronaut-graphql/tree/master/examples/chat">chat</a>, that features a very basic chat application.
 For real applications the subscriptions are usually based on some pub/sub solution.
 An example using subscriptions with kafka can be found here, <a href="https://github.com/openweb-nl/kafka-graphql-examples/tree/ge-micronaut/graphql-endpoint">graphql-endpoint using micronaut</a>.</p>
 </div>
 
-<h2 id="graphiql"><a class="anchor" href="#graphiql"></a>5.5 Configuring GraphiQL</h2>
+<h2 id="graphiql"><a class="anchor" href="#graphiql"></a>5.6 Configuring GraphiQL</h2>
 
 <div class='contribute-btn'>
-    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/6.0.x/src/main/docs/guide/configuration/graphiql.adoc"'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/configuration/graphiql.adoc"'>
         <i class='fa fa-pencil-square-o'></i> Improve this doc
     </button>
 </div>
@@ -1319,10 +1590,10 @@ In that case it could also be useful to dynamically replace additional parameter
 application property.</p>
 </div>
 
-<h2 id="jackson"><a class="anchor" href="#jackson"></a>5.6 Notes on using Jackson serialization</h2>
+<h2 id="jackson"><a class="anchor" href="#jackson"></a>5.7 Notes on using Jackson serialization</h2>
 
 <div class='contribute-btn'>
-    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/6.0.x/src/main/docs/guide/configuration/jackson.adoc"'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/configuration/jackson.adoc"'>
         <i class='fa fa-pencil-square-o'></i> Improve this doc
     </button>
 </div>
@@ -1384,7 +1655,7 @@ serialization-inclusion = "ALWAYS"</code></pre>
 <h1 id="graphqlGuides"><a class="anchor" href="#graphqlGuides"></a>6 Guides</h1>
 
 <div class='contribute-btn'>
-    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/6.0.x/src/main/docs/guide/graphqlGuides.adoc"'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/graphqlGuides.adoc"'>
         <i class='fa fa-pencil-square-o'></i> Improve this doc
     </button>
 </div>
@@ -1400,7 +1671,7 @@ serialization-inclusion = "ALWAYS"</code></pre>
 <h1 id="repository"><a class="anchor" href="#repository"></a>7 Repository</h1>
 
 <div class='contribute-btn'>
-    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/6.0.x/src/main/docs/guide/repository.adoc"'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/repository.adoc"'>
         <i class='fa fa-pencil-square-o'></i> Improve this doc
     </button>
 </div>

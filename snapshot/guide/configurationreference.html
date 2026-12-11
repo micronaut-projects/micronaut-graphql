@@ -186,6 +186,90 @@
 </tbody>
 </table>
 <div style="page-break-after: always;"></div>
+<a id="io.micronaut.configuration.graphql.GraphQLHttpConfiguration$BatchingConfiguration" href="#io.micronaut.configuration.graphql.GraphQLHttpConfiguration$BatchingConfiguration">&#128279;</a>
+<table class="tableblock frame-all grid-all stretch">
+<caption class="title">Table 4. Configuration Properties for <a href="../api/io/micronaut/configuration/graphql/GraphQLHttpConfiguration.BatchingConfiguration.html">GraphQLHttpConfiguration$BatchingConfiguration</a></caption>
+<colgroup>
+<col style="width: 25%;">
+<col style="width: 25%;">
+<col style="width: 25%;">
+<col style="width: 25%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Property</th>
+<th class="tableblock halign-left valign-top">Type</th>
+<th class="tableblock halign-left valign-top">Description</th>
+<th class="tableblock halign-left valign-top">Default value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.http.batching.enabled</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">boolean</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Sets whether batched requests are accepted. Default true.</p></td>
+<td class="tableblock halign-left valign-top"></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.http.batching.max-size</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">int</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Sets the maximum number of operations in a batch. Default 10.</p></td>
+<td class="tableblock halign-left valign-top"></td>
+</tr>
+</tbody>
+</table>
+<div style="page-break-after: always;"></div>
+<a id="io.micronaut.configuration.graphql.GraphQLHttpConfiguration$MultipartConfiguration" href="#io.micronaut.configuration.graphql.GraphQLHttpConfiguration$MultipartConfiguration">&#128279;</a>
+<table class="tableblock frame-all grid-all stretch">
+<caption class="title">Table 5. Configuration Properties for <a href="../api/io/micronaut/configuration/graphql/GraphQLHttpConfiguration.MultipartConfiguration.html">GraphQLHttpConfiguration$MultipartConfiguration</a></caption>
+<colgroup>
+<col style="width: 25%;">
+<col style="width: 25%;">
+<col style="width: 25%;">
+<col style="width: 25%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Property</th>
+<th class="tableblock halign-left valign-top">Type</th>
+<th class="tableblock halign-left valign-top">Description</th>
+<th class="tableblock halign-left valign-top">Default value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.http.multipart.enabled</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">boolean</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Sets whether multipart requests are accepted. Default true.</p></td>
+<td class="tableblock halign-left valign-top"></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.http.multipart.require-preflight-header</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">boolean</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Sets whether a multipart request must carry one of the preflight headers, with a
+ non-empty value. {@code multipart/form-data} is a content type that a browser sends
+ cross-origin without a CORS preflight, so without this check a page on another origin
+ can submit a mutation with the user&#8217;s cookies. A browser sends a custom header only
+ after a preflight that the server&#8217;s CORS configuration allowed.
+ Default true.</p></td>
+<td class="tableblock halign-left valign-top"></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.http.multipart.preflight-headers</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">java.util.List</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Sets the headers, any one of which satisfies the preflight requirement. Default
+ {@code GraphQL-Require-Preflight}, {@code Apollo-Require-Preflight} and
+ {@code X-Apollo-Operation-Name}.</p>
+<p class="tableblock"> &lt;p&gt;Only these three headers are accepted, so this setting can narrow the list but not
+ extend it. Whether a browser, extension or proxy adds some other header to a
+ cross-origin request without a CORS preflight cannot be known in general, and such a
+ header would let a cross-origin form post through. Names are matched without regard to
+ case or surrounding whitespace and stored in their canonical form.&lt;/p&gt;</p></td>
+<td class="tableblock halign-left valign-top"></td>
+</tr>
+</tbody>
+</table>
+<div style="page-break-after: always;"></div>
 </div>
         </div>
     </div>
