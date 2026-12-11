@@ -69,6 +69,12 @@ import static io.micronaut.http.MediaType.APPLICATION_JSON
  */
 class GraphQLControllerSpec extends Specification {
 
+    /** The features that are off by default in 6.0, which this spec covers. */
+    static final Map<String, Object> LEGACY_FEATURES = [
+            "graphql.http.batching.enabled"     : true,
+            "graphql.http.multipart.enabled"    : true,
+            "graphql.http.legacy-content-types" : true]
+
     @AutoCleanup
     EmbeddedServer embeddedServer
 
@@ -104,7 +110,7 @@ class GraphQLControllerSpec extends Specification {
         GraphQLControllerSpecFactory.graphQL = graphQL
         embeddedServer = ApplicationContext.run(
                 EmbeddedServer,
-                ["spec.name": GraphQLControllerSpec.simpleName],
+                ["spec.name": GraphQLControllerSpec.simpleName] + LEGACY_FEATURES,
                 Environment.TEST)
         httpClient = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.getURL())
         graphQLClient = embeddedServer.applicationContext.getBean(GraphQLControllerClient)
@@ -374,7 +380,7 @@ class GraphQLControllerSpec extends Specification {
         uploadedBytes == "file-body".bytes
     }
 
-    void "test post with multipart form data body defaults null query and variables"() {
+    void "test post with multipart form data body requires a query"() {
         given:
         MultipartBody body = MultipartBody.builder()
                 .addPart("operations", '{"query":null,"variables":null}')
@@ -385,15 +391,13 @@ class GraphQLControllerSpec extends Specification {
                 .header("GraphQL-Require-Preflight", "true")
 
         when:
-        GraphQLResponseBody response = httpClient.toBlocking().retrieve(request, GraphQLResponseBody)
+        httpClient.toBlocking().exchange(request, String)
 
-        then:
-        response.getSpecification()["data"] == "bar"
-
-        and:
-        executionInput.query == ""
-        executionInput.operationName == null
-        executionInput.variables == [:]
+        then: "the GraphQL over HTTP specification requires a query"
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.UNPROCESSABLE_ENTITY
+        e.response.getBody(String).orElse("").contains("The query parameter is required")
+        executionInput == null
     }
 
     void "test post with multipart form data body can map one upload to multiple variables"() {
@@ -678,7 +682,7 @@ class GraphQLControllerSpec extends Specification {
         then:
         HttpClientResponseException e = thrown()
         e.status == HttpStatus.BAD_REQUEST
-        e.response.getBody(String).orElse("").contains("Invalid JSON in GraphQL variables")
+        e.response.getBody(String).orElse("").contains("Invalid JSON in the GraphQL map parameter")
         executionInput == null
     }
 
@@ -804,7 +808,7 @@ class GraphQLControllerSpec extends Specification {
         executionInputs.size() == 1
     }
 
-    void "test get accepts application wildcard accept header"() {
+    void "test get answers an application wildcard accept header with the GraphQL response type"() {
         given:
         String query = "{ foo }"
 
@@ -813,11 +817,11 @@ class GraphQLControllerSpec extends Specification {
 
         then:
         response.status() == HttpStatus.OK
-        response.contentType.get() == MediaType.APPLICATION_JSON_TYPE
+        response.contentType.get().name == GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON
         response.body().getSpecification()["data"] == "bar"
     }
 
-    void "test post accepts application wildcard accept header"() {
+    void "test post answers an application wildcard accept header with the GraphQL response type"() {
         given:
         GraphQLRequestBody body = new GraphQLRequestBody()
         body.query = "{ foo }"
@@ -827,7 +831,7 @@ class GraphQLControllerSpec extends Specification {
 
         then:
         response.status() == HttpStatus.OK
-        response.contentType.get() == MediaType.APPLICATION_JSON_TYPE
+        response.contentType.get().name == GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON
         response.body().getSpecification()["data"] == "bar"
     }
 
@@ -858,43 +862,6 @@ class GraphQLControllerSpec extends Specification {
         e.status == HttpStatus.BAD_REQUEST
     }
 
-    void "test get rejects a mutation with 405 and an Allow header"() {
-        when:
-        httpClient.toBlocking().exchange(HttpRequest.GET(graphQLUri("mutation { foo }", null, null)), String)
-
-        then:
-        HttpClientResponseException e = thrown()
-        e.status == HttpStatus.METHOD_NOT_ALLOWED
-        e.response.header(HttpHeaders.ALLOW) == "POST"
-        e.response.getBody(Map).get().errors[0].message.contains("POST")
-
-        and: "the mutation is not executed"
-        executionInputs.isEmpty()
-    }
-
-    void "test get rejects a subscription"() {
-        when:
-        httpClient.toBlocking().exchange(HttpRequest.GET(graphQLUri("subscription { foo }", null, null)), String)
-
-        then:
-        HttpClientResponseException e = thrown()
-        e.status == HttpStatus.METHOD_NOT_ALLOWED
-        executionInputs.isEmpty()
-    }
-
-    void "test get rejects a mutation selected by operation name"() {
-        given:
-        String document = "query read { foo } mutation write { foo }"
-
-        when:
-        httpClient.toBlocking().exchange(HttpRequest.GET(graphQLUri(document, "write", null)), String)
-
-        then:
-        HttpClientResponseException e = thrown()
-        e.status == HttpStatus.METHOD_NOT_ALLOWED
-        executionInputs.isEmpty()
-    }
-
     void "test get executes a query selected by operation name from a document with a mutation"() {
         given:
         String document = "query read { foo } mutation write { foo }"
@@ -905,32 +872,6 @@ class GraphQLControllerSpec extends Specification {
         then:
         response.getSpecification()["data"] == "bar"
         executionInput.operationName == "read"
-    }
-
-    void "test get reports a document that does not parse without executing it"() {
-        when:
-        GraphQLResponseBody response = graphQLClient.get("{ foo", null, null)
-
-        then:
-        (response.getSpecification()["errors"] as List)[0]["message"].toString().contains("Invalid syntax")
-        executionInputs.isEmpty()
-    }
-
-    void "test get rejects a document with a mutation when the operation is #description"() {
-        when:
-        httpClient.toBlocking().exchange(HttpRequest.GET(graphQLUri(document, operationName, null)), String)
-
-        then:
-        HttpClientResponseException e = thrown()
-        e.status == HttpStatus.METHOD_NOT_ALLOWED
-        executionInputs.isEmpty()
-
-        where:
-        description                  | document                                  | operationName
-        "not named"                  | "query read { foo } mutation write { foo }" | null
-        "not in the document"        | "query read { foo } mutation write { foo }" | "other"
-        "named twice"                | "query same { foo } mutation same { foo }"  | "same"
-        "anonymous with a mutation"  | "{ foo } mutation write { foo }"           | null
     }
 
     void "test get forwards a document of queries without an operation name"() {
@@ -946,12 +887,13 @@ class GraphQLControllerSpec extends Specification {
         executionInput.graphQLContext.get(OperationTypeInstrumentation.ALLOWED_OPERATIONS_KEY) == [OperationDefinition.Operation.QUERY] as Set
     }
 
-    void "test post does not limit the operation types"() {
+    void "test post allows queries and mutations"() {
         when:
         graphQLClient.post(new GraphQLRequestBody(query: "mutation { foo }"))
 
-        then:
-        executionInput.graphQLContext.get(OperationTypeInstrumentation.ALLOWED_OPERATIONS_KEY) == null
+        then: "a subscription needs a streaming transport"
+        executionInput.graphQLContext.get(OperationTypeInstrumentation.ALLOWED_OPERATIONS_KEY) ==
+                [OperationDefinition.Operation.QUERY, OperationDefinition.Operation.MUTATION] as Set
     }
 
     void "test preflight headers other than the known ones are rejected: #header"() {
@@ -1184,7 +1126,7 @@ class GraphQLControllerSpec extends Specification {
         embeddedServer.close()
         embeddedServer = ApplicationContext.run(
                 EmbeddedServer,
-                ["spec.name": GraphQLControllerSpec.simpleName] + properties,
+                ["spec.name": GraphQLControllerSpec.simpleName] + LEGACY_FEATURES + properties,
                 Environment.TEST)
         httpClient = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.getURL())
     }

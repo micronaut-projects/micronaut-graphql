@@ -17,8 +17,11 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Primary
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.async.publisher.Publishers
+import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
+import io.micronaut.http.HttpStatus
 import io.micronaut.http.MediaType
+import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.MutableHttpResponse
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.uri.UriBuilder
@@ -49,14 +52,16 @@ class GraphQLOperationGuardSpec extends Specification {
 
     void "a GET query that a customizer turns into a mutation is not executed"() {
         when:
-        Map response = httpClient.toBlocking().retrieve(HttpRequest.GET(UriBuilder.of("/graphql")
+        httpClient.toBlocking().exchange(HttpRequest.GET(UriBuilder.of("/graphql")
                 .queryParam("query", "{ foo }")
                 .build())
-                .header("X-Rewrite", "mutation { bump }"), Map)
+                .header("X-Rewrite", "mutation { bump }"), String)
 
         then:
-        response.errors[0].message.contains("cannot execute a mutation")
-        response.data == null
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.METHOD_NOT_ALLOWED
+        e.response.header(HttpHeaders.ALLOW) == "POST"
+        e.response.getBody(String).get().contains("cannot execute a mutation")
         MUTATIONS.get() == 0
     }
 
@@ -82,22 +87,38 @@ class GraphQLOperationGuardSpec extends Specification {
 
     void "a GET query that a customizer replaces with a new input and context is not executed"() {
         when:
-        Map response = httpClient.toBlocking().retrieve(HttpRequest.GET(UriBuilder.of("/graphql")
+        httpClient.toBlocking().exchange(HttpRequest.GET(UriBuilder.of("/graphql")
                 .queryParam("query", "{ foo }")
                 .build())
-                .header("X-Replace", "mutation { bump }"), Map)
+                .header("X-Replace", "mutation { bump }"), String)
 
         then: "the restriction is applied to the input that is executed"
-        response.errors[0].message.contains("cannot execute a mutation")
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.METHOD_NOT_ALLOWED
+        e.response.getBody(String).get().contains("cannot execute a mutation")
         MUTATIONS.get() == 0
     }
 
-    void "the allowed operation types can be empty, whatever the set"() {
-        expect:
-        new GraphQLInvocationData("{ foo }", null, null, allowed).allowedOperations.isEmpty()
+    void "a request must allow an operation type, whatever the set: #allowed"() {
+        when:
+        GraphQLRequest.builder("{ foo }").allowedOperations(allowed)
+
+        then:
+        IllegalArgumentException e = thrown()
+        e.message.contains("at least one operation type")
 
         where:
         allowed << [Set.of(), EnumSet.noneOf(OperationDefinition.Operation), [] as Set]
+    }
+
+    void "a request copies its allowed operation types, whatever the set"() {
+        expect:
+        GraphQLRequest.builder("{ foo }").allowedOperations(allowed).build().allowedOperations ==
+                [OperationDefinition.Operation.QUERY] as Set
+
+        where:
+        allowed << [Set.of(OperationDefinition.Operation.QUERY), EnumSet.of(OperationDefinition.Operation.QUERY),
+                    [OperationDefinition.Operation.QUERY] as Set]
     }
 
     void "the check is added once to an existing instrumentation"() {

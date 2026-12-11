@@ -41,8 +41,8 @@ class GraphQLConfigurationSpec extends Specification {
                                                              "graphql.factory": false], Environment.TEST)
 
         expect:
-        !context.containsBean(GraphQLExecutionResultHandler)
-        !context.containsBean(GraphQLInvocation)
+        !context.containsBean(GraphQLExecutor)
+        !context.containsBean(GraphQLController)
         !context.containsBean(GraphQLController)
 
         cleanup:
@@ -54,8 +54,8 @@ class GraphQLConfigurationSpec extends Specification {
         ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLConfigurationSpec.simpleName], Environment.TEST)
 
         expect:
-        context.containsBean(GraphQLExecutionResultHandler)
-        context.containsBean(GraphQLInvocation)
+        context.containsBean(GraphQLExecutor)
+        context.containsBean(GraphQLController)
         context.containsBean(GraphQLController)
         context.getBeanDefinition(GraphQLController).getAnnotation(Controller).getRequiredValue(String) == "/graphql"
 
@@ -69,8 +69,8 @@ class GraphQLConfigurationSpec extends Specification {
                                                              "graphql.path": "/custom-graphql"], Environment.TEST)
 
         expect:
-        context.containsBean(GraphQLExecutionResultHandler)
-        context.containsBean(GraphQLInvocation)
+        context.containsBean(GraphQLExecutor)
+        context.containsBean(GraphQLController)
         context.containsBean(GraphQLController)
         context.getBeanDefinition(GraphQLController).getAnnotation(Controller).getRequiredValue(String) == "/custom-graphql"
         context.getBean(GraphQLConfiguration).path == "/custom-graphql"
@@ -85,8 +85,8 @@ class GraphQLConfigurationSpec extends Specification {
                                                              "graphql.enabled": false], Environment.TEST)
 
         expect:
-        !context.containsBean(GraphQLExecutionResultHandler)
-        !context.containsBean(GraphQLInvocation)
+        !context.containsBean(GraphQLExecutor)
+        !context.containsBean(GraphQLController)
         !context.containsBean(GraphQLController)
 
         cleanup:

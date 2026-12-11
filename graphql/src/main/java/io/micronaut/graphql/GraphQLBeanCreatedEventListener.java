@@ -16,7 +16,12 @@
 package io.micronaut.graphql;
 
 import graphql.GraphQL;
+import graphql.analysis.MaxQueryComplexityInstrumentation;
+import graphql.analysis.MaxQueryDepthInstrumentation;
+import graphql.execution.instrumentation.ChainedInstrumentation;
 import graphql.execution.instrumentation.Instrumentation;
+import graphql.execution.instrumentation.SimplePerformantInstrumentation;
+import graphql.execution.preparsed.NoOpPreparsedDocumentProvider;
 import graphql.schema.GraphQLCodeRegistry;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.SingletonPropertyDataFetcher;
@@ -24,28 +29,72 @@ import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
 import jakarta.inject.Singleton;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
- * Replaces GraphQL Java's reflective default property fetcher with a Micronaut
- * introspection-aware variant while preserving explicit data fetchers, and adds the
- * {@link OperationTypeInstrumentation} that enforces the operation types a request may execute.
+ * Completes the {@link GraphQL} bean:
+ * <ul>
+ *     <li>replaces GraphQL Java's reflective default property fetcher with a Micronaut
+ *     introspection-aware variant while preserving explicit data fetchers;</li>
+ *     <li>adds the {@link OperationTypeInstrumentation} that enforces the operation types a
+ *     request may execute, and the configured depth and complexity limits;</li>
+ *     <li>adds a cache of parsed documents, unless the bean has a document provider of its own.</li>
+ * </ul>
  *
  * @since 1.0
  */
 @Singleton
 final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<GraphQL> {
 
+    private final GraphQLExecutionConfiguration configuration;
+
+    GraphQLBeanCreatedEventListener(GraphQLExecutionConfiguration configuration) {
+        this.configuration = configuration;
+    }
+
     @Override
     public GraphQL onCreated(BeanCreatedEvent<GraphQL> event) {
         GraphQL graphQL = event.getBean();
         GraphQLSchema graphQLSchema = graphQL.getGraphQLSchema();
-        Instrumentation instrumentation = OperationTypeInstrumentation.apply(graphQL.getInstrumentation());
-        if (!usesSingletonPropertyDataFetcher(graphQLSchema.getCodeRegistry())) {
-            return graphQL.transform(builder -> builder.instrumentation(instrumentation));
+        Instrumentation instrumentation = instrumentation(graphQL.getInstrumentation());
+        GraphQLExecutionConfiguration.DocumentCacheConfiguration documentCache = configuration.getDocumentCache();
+        boolean cacheDocuments = documentCache.isEnabled()
+                && graphQL.getPreparsedDocumentProvider() == NoOpPreparsedDocumentProvider.INSTANCE;
+        GraphQLSchema schema = usesSingletonPropertyDataFetcher(graphQLSchema.getCodeRegistry())
+                ? graphQLSchema.transform(builder -> builder.codeRegistry(graphQLSchema.getCodeRegistry().transform(codeRegistry ->
+                        codeRegistry.defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory()))))
+                : graphQLSchema;
+        return graphQL.transform(builder -> {
+            builder.instrumentation(instrumentation);
+            if (schema != graphQLSchema) {
+                builder.schema(schema);
+            }
+            if (cacheDocuments) {
+                builder.preparsedDocumentProvider(new CachingPreparsedDocumentProvider(documentCache.getMaximumSize()));
+            }
+        });
+    }
+
+    private Instrumentation instrumentation(Instrumentation existing) {
+        Instrumentation instrumentation = OperationTypeInstrumentation.apply(existing);
+        GraphQLExecutionConfiguration.LimitsConfiguration limits = configuration.getLimits();
+        if (limits.getMaxDepth() == null && limits.getMaxComplexity() == null) {
+            return instrumentation;
         }
-        GraphQLCodeRegistry codeRegistry = graphQLSchema.getCodeRegistry().transform(builder ->
-                builder.defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory()));
-        GraphQLSchema updatedSchema = graphQLSchema.transform(builder -> builder.codeRegistry(codeRegistry));
-        return graphQL.transform(builder -> builder.schema(updatedSchema).instrumentation(instrumentation));
+        List<Instrumentation> instrumentations = new ArrayList<>(4);
+        if (instrumentation instanceof ChainedInstrumentation chained) {
+            instrumentations.addAll(chained.getInstrumentations());
+        } else if (instrumentation != SimplePerformantInstrumentation.INSTANCE) {
+            instrumentations.add(instrumentation);
+        }
+        if (limits.getMaxDepth() != null) {
+            instrumentations.add(new MaxQueryDepthInstrumentation(limits.getMaxDepth()));
+        }
+        if (limits.getMaxComplexity() != null) {
+            instrumentations.add(new MaxQueryComplexityInstrumentation(limits.getMaxComplexity()));
+        }
+        return new ChainedInstrumentation(instrumentations);
     }
 
     private boolean usesSingletonPropertyDataFetcher(GraphQLCodeRegistry codeRegistry) {

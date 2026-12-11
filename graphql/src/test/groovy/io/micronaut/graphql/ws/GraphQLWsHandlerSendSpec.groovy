@@ -1,15 +1,16 @@
 package io.micronaut.graphql.ws
 
 import graphql.ExecutionResult
-import io.micronaut.graphql.GraphQLInvocation
+import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.http.HttpRequest
 import io.micronaut.scheduling.ScheduledExecutorTaskScheduler
 import io.micronaut.websocket.CloseReason
 import io.micronaut.websocket.WebSocketSession
-import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import reactor.core.publisher.Sinks
 import spock.lang.Specification
+
+import java.util.concurrent.CompletableFuture
 
 /**
  * Drives the handler with a session whose sends are under the test's control.
@@ -30,11 +31,11 @@ class GraphQLWsHandlerSendSpec extends Specification {
         close(_) >> { args -> closeReasons << (args[0] as CloseReason) }
     }
 
-    GraphQLInvocation invocation = Stub() {
-        invoke(_, _, _) >> Flux.just(ExecutionResult.newExecutionResult().data([foo: "bar"]).build())
+    GraphQLExecutor executor = Stub() {
+        execute(_) >> { CompletableFuture.completedFuture(ExecutionResult.newExecutionResult().data([foo: "bar"]).build()) }
     }
 
-    GraphQLWsHandler handler = new GraphQLWsHandler(Stub(ScheduledExecutorTaskScheduler), invocation, new GraphQLWsConfiguration())
+    GraphQLWsHandler handler = new GraphQLWsHandler(Stub(ScheduledExecutorTaskScheduler), executor, new GraphQLWsConfiguration())
 
     private Mono<Message> send(Message message) {
         sent << message
