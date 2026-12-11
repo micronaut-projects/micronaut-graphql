@@ -91,27 +91,17 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
         if (limits.getMaxDepth() == null && limits.getMaxComplexity() == null && this.instrumentations.isEmpty()) {
             return instrumentation;
         }
+        // each instrumentation runs once, however many chains have it: a bean that the GraphQL
+        // bean was already built with keeps its place, and the beans' other instrumentations,
+        // such as metrics and tracing, come first, to see every operation
+        Set<Instrumentation> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         List<Instrumentation> chain = new ArrayList<>(4);
-        if (instrumentation instanceof ChainedInstrumentation chained) {
-            chain.addAll(chained.getInstrumentations());
-        } else if (instrumentation != SimplePerformantInstrumentation.INSTANCE) {
-            chain.add(instrumentation);
-        }
-        Set<Instrumentation> wired = Collections.newSetFromMap(new IdentityHashMap<>());
-        collect(chain, wired);
-        for (Instrumentation bean : this.instrumentations) {
-            if (bean instanceof ChainedInstrumentation chained) {
-                // a bean that is also in a chain bean runs with that chain
-                collect(chained.getInstrumentations(), wired);
-            }
+        if (instrumentation != SimplePerformantInstrumentation.INSTANCE) {
+            flatten(instrumentation, seen, chain);
         }
         List<Instrumentation> instrumentations = new ArrayList<>(4 + this.instrumentations.size());
-        // the beans' instrumentations, such as metrics and tracing, see every operation, once:
-        // a bean that the GraphQL bean was already built with keeps its place
         for (Instrumentation bean : this.instrumentations) {
-            if (!wired.contains(bean)) {
-                instrumentations.add(bean);
-            }
+            flatten(bean, seen, instrumentations);
         }
         instrumentations.addAll(chain);
         if (limits.getMaxDepth() != null) {
@@ -124,13 +114,17 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
     }
 
     /**
-     * Collects the instrumentations of a chain, and of the chains in it.
+     * Adds the instrumentations of a {@link ChainedInstrumentation}, and of the chains in it, in
+     * order, or the instrumentation itself, unless it was added already. A subclass of the chain
+     * may change what its instrumentations see, so it is added as it is.
      */
-    private static void collect(List<Instrumentation> instrumentations, Set<Instrumentation> collected) {
-        for (Instrumentation instrumentation : instrumentations) {
-            if (collected.add(instrumentation) && instrumentation instanceof ChainedInstrumentation chained) {
-                collect(chained.getInstrumentations(), collected);
+    private static void flatten(Instrumentation instrumentation, Set<Instrumentation> seen, List<Instrumentation> flattened) {
+        if (instrumentation.getClass() == ChainedInstrumentation.class) {
+            for (Instrumentation chained : ((ChainedInstrumentation) instrumentation).getInstrumentations()) {
+                flatten(chained, seen, flattened);
             }
+        } else if (seen.add(instrumentation)) {
+            flattened.add(instrumentation);
         }
     }
 

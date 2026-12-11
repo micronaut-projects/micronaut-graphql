@@ -33,6 +33,7 @@ import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Requires
+import jakarta.inject.Named
 import jakarta.inject.Singleton
 import org.dataloader.BatchLoader
 import org.dataloader.DataLoaderFactory
@@ -59,6 +60,17 @@ class GraphQLInstrumentationBeansSpec extends Specification {
 
         then:
         counting.executions.get() == 1
+    }
+
+    void "an instrumentation that two chain beans share runs once per operation"() {
+        given:
+        def shared = context.getBean(SharedInstrumentation)
+
+        when:
+        execute("{ hello }")
+
+        then:
+        shared.executions.get() == 1
     }
 
     void "an instrumentation bean that a chain bean has runs once per operation, with the chain"() {
@@ -110,9 +122,35 @@ class GraphQLInstrumentationBeansSpec extends Specification {
     @Factory
     @Requires(property = "spec.name", value = "GraphQLInstrumentationBeansSpec")
     static class ChainFactory {
+
+        // not a bean of its own: only in the two chains
+        final SharedInstrumentation shared = new SharedInstrumentation()
+
         @Singleton
+        @Named("first")
         ChainedInstrumentation chain(DelegateInstrumentation delegate) {
-            return new ChainedInstrumentation([delegate] as List<Instrumentation>)
+            return new ChainedInstrumentation([delegate, shared] as List<Instrumentation>)
+        }
+
+        @Singleton
+        @Named("second")
+        ChainedInstrumentation secondChain() {
+            return new ChainedInstrumentation([shared] as List<Instrumentation>)
+        }
+
+        @Singleton
+        SharedInstrumentation shared() {
+            return shared
+        }
+    }
+
+    static class SharedInstrumentation extends SimplePerformantInstrumentation {
+        final AtomicInteger executions = new AtomicInteger()
+
+        @Override
+        InstrumentationContext<ExecutionResult> beginExecution(InstrumentationExecutionParameters parameters, InstrumentationState state) {
+            executions.incrementAndGet()
+            return null
         }
     }
 
