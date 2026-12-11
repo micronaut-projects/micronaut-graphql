@@ -21,9 +21,11 @@ import graphql.ExecutionResult;
 import graphql.GraphQL;
 import graphql.GraphQLError;
 import graphql.GraphqlErrorBuilder;
+import graphql.language.OperationDefinition;
 import graphql.parser.ParserOptions;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
+import io.micronaut.inject.BeanDefinition;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MutableHttpResponse;
@@ -39,15 +41,17 @@ import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The default {@link GraphQLExecutor}.
@@ -106,18 +110,55 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
 
     @Override
     public CompletionStage<ExecutionResult> execute(GraphQLRequest request) {
-        return proceed(0, request);
+        return proceed(0, request, request.getAllowedOperations());
     }
 
-    private CompletionStage<ExecutionResult> proceed(int index, GraphQLRequest request) {
-        if (index == interceptors.size()) {
-            return executeRequest(request);
-        }
+    /**
+     * Passes a request to the next interceptor, or executes it after the last. The operation
+     * types a request may execute can only narrow along the chain: an interceptor that passes on
+     * a request of its own, built without {@link GraphQLRequest#mutate()}, keeps the restriction
+     * of the request it received, such as the query-only restriction of a GET request.
+     */
+    private CompletionStage<ExecutionResult> proceed(int index, GraphQLRequest request, Set<OperationDefinition.Operation> allowed) {
+        GraphQLRequest restricted;
         try {
-            return interceptors.get(index).intercept(request, next -> proceed(index + 1, next));
+            restricted = restrict(request, allowed);
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(e);
         }
+        if (restricted == null) {
+            return CompletableFuture.completedFuture(notExecuted(GraphQLErrorType.OPERATION_NOT_ALLOWED,
+                    "This request cannot execute any operation"));
+        }
+        if (index == interceptors.size()) {
+            return executeRequest(restricted);
+        }
+        Set<OperationDefinition.Operation> restrictedOperations = restricted.getAllowedOperations();
+        try {
+            return interceptors.get(index).intercept(restricted, next -> proceed(index + 1, next, restrictedOperations));
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    /**
+     * @return the request, allowed only the operation types that both it and {@code allowed}
+     * allow, or {@code null} when they have none in common
+     */
+    private static @Nullable GraphQLRequest restrict(GraphQLRequest request, Set<OperationDefinition.Operation> allowed) {
+        Set<OperationDefinition.Operation> requested = request.getAllowedOperations();
+        if (allowed.containsAll(requested)) {
+            return request;
+        }
+        EnumSet<OperationDefinition.Operation> intersection = EnumSet.copyOf(requested);
+        intersection.retainAll(allowed);
+        return intersection.isEmpty() ? null : request.mutate().allowedOperations(intersection).build();
+    }
+
+    private static ExecutionResult notExecuted(GraphQLErrorType errorType, String message) {
+        return ExecutionResult.newExecutionResult()
+                .addError(GraphqlErrorBuilder.newError().message(message).errorType(errorType).build())
+                .build();
     }
 
     private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request) {
@@ -127,17 +168,55 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(e);
         }
-        if (executionInputCustomizer instanceof DefaultGraphQLExecutionInputCustomizer) {
+        if (executionInputCustomizer.getClass() == DefaultGraphQLExecutionInputCustomizer.class) {
+            // the built-in customizer returns the input unchanged
             return execute(executionInput, request);
         }
         @SuppressWarnings("unchecked")
         MutableHttpResponse<String> httpResponse = (MutableHttpResponse<String>) request.getHttpResponse();
         HttpRequest<?> httpRequest = request.getHttpRequest();
-        return Mono.from(executionInputCustomizer.customize(executionInput, httpRequest, httpResponse))
-                // a customizer may read the originating request from the Reactor context
-                .contextWrite(context -> httpRequest == null ? context : context.put(ServerRequestContext.KEY, httpRequest))
-                .toFuture()
-                .thenCompose(customized -> execute(customized == null ? executionInput : customized, request));
+        CompletableFuture<ExecutionInput> customized;
+        try {
+            customized = Mono.from(executionInputCustomizer.customize(executionInput, httpRequest, httpResponse))
+                    // a customizer may read the originating request from the Reactor context
+                    .contextWrite(context -> httpRequest == null ? context : context.put(ServerRequestContext.KEY, httpRequest))
+                    .toFuture();
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+        CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
+        AtomicReference<CompletableFuture<?>> active = new AtomicReference<>(customized);
+        customized.whenComplete((input, error) -> {
+            if (error != null) {
+                result.completeExceptionally(unwrap(error));
+            } else if (input == null) {
+                // a customizer that completes empty stops the request, as it did before 6.0
+                result.complete(notExecuted(GraphQLErrorType.BAD_REQUEST, "The request was not executed"));
+            } else {
+                CompletableFuture<ExecutionResult> execution = execute(input, request);
+                active.set(execution);
+                if (result.isCancelled()) {
+                    execution.cancel(false);
+                } else {
+                    execution.whenComplete((executionResult, e) -> complete(result, executionResult, e));
+                }
+            }
+        });
+        // cancelling the result cancels the stage in progress: the customizer, or the execution
+        result.whenComplete((r, e) -> {
+            if (e instanceof CancellationException) {
+                active.get().cancel(false);
+            }
+        });
+        return result;
+    }
+
+    private static <T> void complete(CompletableFuture<T> future, @Nullable T value, @Nullable Throwable error) {
+        if (error != null) {
+            future.completeExceptionally(error);
+        } else {
+            future.complete(value);
+        }
     }
 
     private ExecutionInput executionInput(GraphQLRequest request) {
@@ -172,7 +251,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * of its own can lift them.
      */
     private void enforceLimits(ExecutionInput executionInput, GraphQLRequest request) {
-        if (request.getAllowedOperations().size() < graphql.language.OperationDefinition.Operation.values().length) {
+        if (request.getAllowedOperations().size() < OperationDefinition.Operation.values().length) {
             // enforced on the operation GraphQL Java executes, see OperationTypeInstrumentation
             executionInput.getGraphQLContext().put(OperationTypeInstrumentation.ALLOWED_OPERATIONS_KEY, request.getAllowedOperations());
         }
@@ -182,6 +261,24 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     }
 
     private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request) {
+        CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
+        Duration timeout = configuration.getTimeout();
+        if (timeout != null) {
+            // the deadline starts before execution, which runs synchronous data fetchers on this thread
+            ExecutionResult timedOut = notExecuted(GraphQLErrorType.TIMEOUT, "The operation did not complete within " + timeout);
+            result.completeOnTimeout(timedOut, timeout.toMillis(), TimeUnit.MILLISECONDS);
+            result.thenAccept(executionResult -> {
+                if (executionResult == timedOut) {
+                    executionInput.cancel();
+                }
+            });
+        }
+        // cancelling the result, for example because the client went away, cancels the execution
+        result.whenComplete((r, e) -> {
+            if (e instanceof CancellationException) {
+                executionInput.cancel();
+            }
+        });
         CompletableFuture<ExecutionResult> execution;
         try {
             enforceLimits(executionInput, request);
@@ -189,36 +286,20 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         } catch (RuntimeException e) {
             execution = CompletableFuture.failedFuture(e);
         }
-        Duration timeout = configuration.getTimeout();
-        if (timeout != null) {
-            execution = execution.orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS);
-        }
-        CompletableFuture<ExecutionResult> result = execution
-                .handle((executionResult, e) -> {
-                    if (e != null) {
-                        return failed(executionInput, unwrap(e));
-                    }
-                    return mapErrors(executionResult);
-                });
-        // cancelling the result, for example because the client went away, cancels the execution
-        result.whenComplete((r, e) -> {
-            if (e instanceof CancellationException) {
-                executionInput.cancel();
+        execution.whenComplete((executionResult, e) -> {
+            if (result.isDone()) {
+                return;
+            }
+            try {
+                result.complete(e != null ? failed(unwrap(e)) : mapErrors(executionResult));
+            } catch (RuntimeException failure) {
+                result.completeExceptionally(failure);
             }
         });
         return result;
     }
 
-    private ExecutionResult failed(ExecutionInput executionInput, Throwable e) {
-        if (e instanceof TimeoutException) {
-            executionInput.cancel();
-            return ExecutionResult.newExecutionResult()
-                    .addError(GraphqlErrorBuilder.newError()
-                            .message("The operation did not complete within " + configuration.getTimeout())
-                            .errorType(GraphQLErrorType.TIMEOUT)
-                            .build())
-                    .build();
-        }
+    private ExecutionResult failed(Throwable e) {
         if (e instanceof GraphQLError graphQLError) {
             return ExecutionResult.newExecutionResult().addError(graphQLError).build();
         }
@@ -329,8 +410,13 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             return beanContext.getProxyTargetBean(GraphQL.class, null);
         }
         GraphQL resolved = graphQL;
-        if (resolved == null) {
-            resolved = beanContext.getBean(GraphQL.class);
+        if (resolved != null) {
+            return resolved;
+        }
+        BeanDefinition<GraphQL> definition = beanContext.getBeanDefinition(GraphQL.class);
+        resolved = beanContext.getBean(definition);
+        if (definition.isSingleton()) {
+            // only a singleton is held: a bean of another scope is resolved for each request
             graphQL = resolved;
         }
         return resolved;

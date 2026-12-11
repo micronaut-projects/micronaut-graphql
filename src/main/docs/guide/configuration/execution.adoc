@@ -16,7 +16,7 @@ An api:graphql.GraphQLInterceptor[] bean sees every request before it is execute
 
 * read the request: its document, variables, `extensions`, transport, locale, and the HTTP request it arrived with (for a WebSocket, the upgrade request);
 * add to the `ExecutionInput`, for example to put values in the `GraphQLContext`, with `request.configureExecutionInput(...)`;
-* replace the request with `request.mutate()...build()` before passing it on;
+* replace the request with `request.mutate()...build()` before passing it on. A replacement can only narrow the operation types the request may execute: a `GET` request stays limited to queries, even when an interceptor passes on a request it built with `GraphQLRequest.builder(...)`;
 * refuse the request by throwing an `HttpStatusException`, which the HTTP endpoint answers with that status and a GraphQL-shaped error;
 * answer the request itself, without calling `chain.proceed`, or change the result it returns;
 * set headers and cookies on `request.getHttpResponse()`, for an HTTP request.
@@ -40,7 +40,9 @@ public class TenantInterceptor implements GraphQLInterceptor {
 
 The `GraphQLContext` of every request also holds the api:graphql.GraphQLRequest[] under the `GraphQLRequest` class, and the HTTP request under the `HttpRequest` class.
 
-NOTE: A `GraphQLExecutionInputCustomizer` bean still runs, after the interceptors, but interceptors replace it.
+NOTE: A `GraphQLExecutionInputCustomizer` bean still runs, after the interceptors, but interceptors replace it. A customizer whose publisher completes empty stops the request: it is not executed, and the result has a `BAD_REQUEST` error.
+
+The `GraphQL` bean is resolved once when it is a singleton. A bean of another scope, such as `@Prototype` or `@Refreshable`, is resolved for each request.
 
 [[errors]]
 === Errors
@@ -105,7 +107,7 @@ graphql:
       max-complexity: 200 # <3>
       max-tokens: 15000 # <4>
 ----
-<1> How long an operation may run. When it runs longer, GraphQL Java stops fetching fields and the request is answered with an error classified `TIMEOUT`, and over HTTP with `503 Service Unavailable`. For a subscription, it covers only the start. Default none.
+<1> How long an operation may run. When it runs longer, GraphQL Java stops fetching fields and the request is answered with an error classified `TIMEOUT`, and over HTTP with `503 Service Unavailable`. The time counts from the start of the execution, so it includes data fetchers that run synchronously; such a fetcher still holds its thread until it returns, but its result is discarded. For a subscription, it covers only the start. Default none.
 <2> The maximum depth of a selection. A deeper document is not executed. Default none.
 <3> The maximum complexity of a document, where each field counts one. A more complex document is not executed. Default none.
 <4> The maximum number of grammar tokens in a document. Parsing stops beyond it. Default GraphQL Java's limit, `15000`.

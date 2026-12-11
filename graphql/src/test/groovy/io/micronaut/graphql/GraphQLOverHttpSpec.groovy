@@ -240,6 +240,39 @@ class GraphQLOverHttpSpec extends Specification {
         answer.body.data.hello == "world"
     }
 
+    void "the partial success status must allow a body: #status"() {
+        when:
+        ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLOverHttpSpec.simpleName,
+                "graphql.http.partial-success-status": status])
+        context.getBean(GraphQLHttpConfiguration)
+
+        then:
+        Exception e = thrown()
+        rootCause(e).message.contains("must allow a response body")
+
+        where:
+        status << [204, 205]
+    }
+
+    void "a response declares that it varies by Accept, keeping other Vary values"() {
+        when:
+        Answer graphql = get([query: "{ hello }"])
+        Answer json = get([query: "{ hello }"], "application/json")
+        Answer error = get([query: "{"], "application/json")
+
+        then:
+        graphql.contentType.startsWith(GRAPHQL_RESPONSE)
+        json.contentType.startsWith("application/json")
+        [graphql, json, error].every { it.headers.get(HttpHeaders.VARY) == HttpHeaders.ACCEPT }
+
+        when:
+        Answer withOrigin = send(HttpRequest.GET(UriBuilder.of("/graphql").queryParam("query", "{ hello }").build())
+                .header("X-Vary", "Origin"))
+
+        then:
+        withOrigin.allHeaders.get(HttpHeaders.VARY).collectMany { it.split(",")*.trim() } as Set == ["Origin", "Accept"] as Set
+    }
+
     void "the partial success status must be a 2xx status"() {
         when:
         ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLOverHttpSpec.simpleName,
@@ -258,6 +291,19 @@ class GraphQLOverHttpSpec extends Specification {
         expect:
         post([query: "{ nope }"], "application/json").status == 200
         post([query: "{ nope }"]).status == 422
+    }
+
+    void "legacy status codes keep 405 for a GET mutation"() {
+        given:
+        start(["graphql.http.legacy-status-codes": true])
+
+        when:
+        Answer answer = get([query: "mutation { bump }"], "application/json")
+
+        then:
+        answer.status == 405
+        answer.headers.get(HttpHeaders.ALLOW) == "POST"
+        EXECUTIONS.get() == 0
     }
 
     void "the message of an exception thrown by a data fetcher is hidden"() {
@@ -308,6 +354,18 @@ class GraphQLOverHttpSpec extends Specification {
 
         when:
         Answer answer = post([query: "{ slow }"])
+
+        then:
+        answer.status == 503
+        answer.body.errors[0].extensions.classification == "TIMEOUT"
+    }
+
+    void "a synchronous data fetcher that runs longer than the timeout times out"() {
+        given:
+        start(["graphql.execution.timeout": "200ms"])
+
+        when:
+        Answer answer = post([query: "{ slowSync }"])
 
         then:
         answer.status == 503
@@ -387,8 +445,9 @@ class GraphQLOverHttpSpec extends Specification {
         when:
         Answer answer = send(HttpRequest.POST("/graphql", [query: "{ hello }"]).header("X-Deny", "true"))
 
-        then:
+        then: "the headers the interceptor set are kept"
         answer.status == 401
+        answer.headers.get(HttpHeaders.WWW_AUTHENTICATE) == "Bearer"
         answer.body.errors[0].message == "Denied"
         EXECUTIONS.get() == 0
     }
@@ -469,6 +528,7 @@ class GraphQLOverHttpSpec extends Specification {
         return new Answer(status: response.code(),
                 contentType: response.headers.get(HttpHeaders.CONTENT_TYPE),
                 headers: response.headers.asMap().collectEntries { k, v -> [k, v[0]] },
+                allHeaders: response.headers.asMap(),
                 body: body ? embeddedServer.applicationContext.getBean(JsonMapper).readValue(body, Argument.OBJECT_ARGUMENT) : null)
     }
 
@@ -491,6 +551,7 @@ class GraphQLOverHttpSpec extends Specification {
         int status
         String contentType
         Map<String, String> headers
+        Map<String, List<String>> allHeaders
         def body
     }
 
@@ -531,6 +592,7 @@ class GraphQLOverHttpSpec extends Specification {
                     notFound: String
                     resolved: String
                     slow: String
+                    slowSync: String
                     tenant: String
                     locale: String
                     node: Node
@@ -551,6 +613,7 @@ class GraphQLOverHttpSpec extends Specification {
                             .dataFetcher("notFound", { throw new NotFoundException() } as DataFetcher)
                             .dataFetcher("resolved", { throw new ResolvableException() } as DataFetcher)
                             .dataFetcher("slow", { env -> CompletableFuture.supplyAsync { sleep(2000); "late" } } as DataFetcher)
+                            .dataFetcher("slowSync", { env -> sleep(1000); "late" } as DataFetcher)
                             .dataFetcher("tenant", { env -> env.graphQlContext.get("tenant") } as DataFetcher)
                             .dataFetcher("locale", { env -> env.locale.toLanguageTag() } as DataFetcher)
                             .dataFetcher("node", { [name: "root", child: [name: "child", child: [name: "leaf"]]] } as DataFetcher))
@@ -587,7 +650,12 @@ class GraphQLOverHttpSpec extends Specification {
         @Override
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
             if (request.httpRequest?.headers?.get("X-Deny")) {
+                request.httpResponse.header(HttpHeaders.WWW_AUTHENTICATE, "Bearer")
                 throw new HttpStatusException(HttpStatus.UNAUTHORIZED, "Denied")
+            }
+            String vary = request.httpRequest?.headers?.get("X-Vary")
+            if (vary) {
+                request.httpResponse.header(HttpHeaders.VARY, vary)
             }
             if (request.httpRequest?.headers?.get("X-Cached")) {
                 request.httpResponse.header("X-Cache", "hit")

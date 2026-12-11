@@ -275,7 +275,7 @@ public class GraphQLController {
                                                                  MediaType responseType) {
         return executeSafely(request).handle((result, e) -> {
             if (e != null) {
-                return failed(e);
+                return failed(httpResponse, e);
             }
             int status = status(result, request, responseType);
             if (status == HttpStatus.METHOD_NOT_ALLOWED.getCode()) {
@@ -311,7 +311,7 @@ public class GraphQLController {
         }
         return chain.handle((ignored, e) -> {
             if (e != null) {
-                return failed(e);
+                return failed(httpResponse, e);
             }
             return respond(httpResponse, HttpStatus.OK.getCode(), responseType, results);
         });
@@ -460,6 +460,11 @@ public class GraphQLController {
      * is a success, and a result without data is a request error, by the kind of error.
      */
     private int status(ExecutionResult result, GraphQLRequest request, MediaType responseType) {
+        boolean get = HttpMethod.GET.equals(request.getHttpRequest() == null ? null : request.getHttpRequest().getMethod());
+        if (!result.isDataPresent() && get && hasError(result, GraphQLErrorType.OPERATION_NOT_ALLOWED)) {
+            // the method is wrong for the operation, which legacy status codes do not hide
+            return HttpStatus.METHOD_NOT_ALLOWED.getCode();
+        }
         if (httpConfiguration.isLegacyStatusCodes() && APPLICATION_JSON_TYPE.equals(responseType)) {
             return HttpStatus.OK.getCode();
         }
@@ -472,9 +477,7 @@ public class GraphQLController {
                 return BAD_REQUEST.getCode();
             }
             if (classification == GraphQLErrorType.OPERATION_NOT_ALLOWED) {
-                return HttpMethod.GET.equals(request.getHttpRequest() == null ? null : request.getHttpRequest().getMethod())
-                        ? HttpStatus.METHOD_NOT_ALLOWED.getCode()
-                        : UNPROCESSABLE_ENTITY.getCode();
+                return UNPROCESSABLE_ENTITY.getCode();
             }
             if (classification == GraphQLErrorType.TIMEOUT) {
                 return HttpStatus.SERVICE_UNAVAILABLE.getCode();
@@ -482,6 +485,15 @@ public class GraphQLController {
         }
         // validation, an operation that cannot be determined, variables that cannot be coerced, a limit
         return UNPROCESSABLE_ENTITY.getCode();
+    }
+
+    private static boolean hasError(ExecutionResult result, ErrorClassification classification) {
+        for (GraphQLError error : result.getErrors()) {
+            if (error.getErrorType() == classification) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private MutableHttpResponse<byte[]> respond(MutableHttpResponse<byte[]> httpResponse, int status, MediaType responseType, Object body) {
@@ -494,15 +506,37 @@ public class GraphQLController {
         } else {
             httpResponse.status(status);
         }
-        return httpResponse
+        return varyByAccept(httpResponse)
                 .contentType(contentType)
                 .body(graphQLJsonSerializer.serializeToBytes(body));
     }
 
     private MutableHttpResponse<byte[]> requestError(HttpStatus status, String message) {
-        return HttpResponse.<byte[]>status(status)
+        return requestError(HttpResponse.status(status), status, message);
+    }
+
+    private MutableHttpResponse<byte[]> requestError(MutableHttpResponse<byte[]> httpResponse, HttpStatus status, String message) {
+        return varyByAccept(httpResponse.status(status))
                 .contentType(APPLICATION_GRAPHQL_RESPONSE_JSON_UTF8)
                 .body(graphQLJsonSerializer.serializeToBytes(errors(message)));
+    }
+
+    /**
+     * Declares that the response depends on the {@code Accept} header, which picks its media type,
+     * so that a cache does not serve one representation to a client that asked for the other. The
+     * {@code Vary} values already on the response are kept.
+     */
+    private static MutableHttpResponse<byte[]> varyByAccept(MutableHttpResponse<byte[]> httpResponse) {
+        for (String value : httpResponse.getHeaders().getAll(HttpHeaders.VARY)) {
+            for (String field : value.split(",")) {
+                String name = field.trim();
+                if (name.equals("*") || name.equalsIgnoreCase(HttpHeaders.ACCEPT)) {
+                    return httpResponse;
+                }
+            }
+        }
+        httpResponse.getHeaders().add(HttpHeaders.VARY, HttpHeaders.ACCEPT);
+        return httpResponse;
     }
 
     private MutableHttpResponse<byte[]> notAcceptable() {
@@ -510,20 +544,24 @@ public class GraphQLController {
                 + APPLICATION_GRAPHQL_RESPONSE_JSON + " or " + APPLICATION_JSON);
     }
 
-    private MutableHttpResponse<byte[]> failed(Throwable e) {
+    /**
+     * Builds the error response on the response the request was given, so that headers an
+     * interceptor set before failing, such as a {@code WWW-Authenticate} challenge, reach the client.
+     */
+    private MutableHttpResponse<byte[]> failed(MutableHttpResponse<byte[]> httpResponse, Throwable e) {
         Throwable cause = e;
         while (cause instanceof CompletionException && cause.getCause() != null) {
             cause = cause.getCause();
         }
         if (cause instanceof GraphQLRequestException requestException) {
-            return requestError(requestException.getStatus(), requestException.getMessage());
+            return requestError(httpResponse, requestException.getStatus(), requestException.getMessage());
         }
         if (cause instanceof HttpStatusException statusException) {
             // thrown by an interceptor, for example to refuse an unauthenticated request
-            return requestError(statusException.getStatus(), statusException.getMessage());
+            return requestError(httpResponse, statusException.getStatus(), statusException.getMessage());
         }
         LOG.error("Error executing GraphQL request: {}", cause.getMessage(), cause);
-        return requestError(HttpStatus.INTERNAL_SERVER_ERROR, GraphQLExecutionConfiguration.ErrorsConfiguration.DEFAULT_MESSAGE);
+        return requestError(httpResponse, HttpStatus.INTERNAL_SERVER_ERROR, GraphQLExecutionConfiguration.ErrorsConfiguration.DEFAULT_MESSAGE);
     }
 
     private static Map<String, Object> errors(String message) {

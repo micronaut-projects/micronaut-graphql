@@ -82,12 +82,16 @@ public class GraphQLHttpConfiguration {
      * recommends {@code 294}, but clients that predate it may treat an unknown status as an error.
      * Default {@value #DEFAULT_PARTIAL_SUCCESS_STATUS}.
      *
-     * @param partialSuccessStatus a 2xx status
+     * @param partialSuccessStatus a 2xx status that allows a body, so not {@code 204} or {@code 205}
      * @since 6.0.0
      */
     public void setPartialSuccessStatus(int partialSuccessStatus) {
         if (partialSuccessStatus < 200 || partialSuccessStatus > 299) {
             throw new ConfigurationException("graphql.http.partial-success-status must be a 2xx status, not " + partialSuccessStatus);
+        }
+        if (partialSuccessStatus == 204 || partialSuccessStatus == 205) {
+            throw new ConfigurationException("graphql.http.partial-success-status must allow a response body, which "
+                    + partialSuccessStatus + " does not, so the data and errors of a partial success can be sent");
         }
         this.partialSuccessStatus = partialSuccessStatus;
     }

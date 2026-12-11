@@ -60,8 +60,10 @@ graphql:
     partial-success-status: 294 # <1>
     legacy-status-codes: false # <2>
 ----
-<1> The status of a response that has both data and errors. Must be a `2xx` status. Default `200`.
-<2> Answers every request that prefers `application/json` with `200`, even when it failed, as before 6.0. Default `false`.
+<1> The status of a response that has both data and errors. Must be a `2xx` status that allows a body, so not `204` or `205`. Default `200`.
+<2> Answers every request that prefers `application/json` with `200`, even when it failed, as before 6.0. A `GET` request for a mutation is still answered with `405`. Default `false`.
+
+Since the `Accept` header picks the media type of a response, every response carries `Vary: Accept`, added to any `Vary` values already set, so that a cache does not serve one representation to a client that asked for the other.
 
 [[http-requests-rules]]
 === Requests
