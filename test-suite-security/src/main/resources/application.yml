@@ -1,0 +1,15 @@
+micronaut:
+  application:
+    name: security
+  security:
+    authentication: basic
+    intercept-url-map:
+      # the endpoint is open, and the resolvers decide who may resolve each field
+      - pattern: /graphql
+        access:
+          - isAnonymous()
+graphql:
+  execution:
+    introspection:
+      roles:
+        - ADMIN

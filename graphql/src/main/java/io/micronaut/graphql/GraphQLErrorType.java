@@ -45,5 +45,19 @@ public enum GraphQLErrorType implements ErrorClassification {
     /**
      * The request could not be executed, for example because its body is not a GraphQL request.
      */
-    BAD_REQUEST
+    BAD_REQUEST,
+
+    /**
+     * A field needs an authenticated user, and the request is not authenticated.
+     *
+     * @since 6.0.0
+     */
+    UNAUTHORIZED,
+
+    /**
+     * The user may not access a field.
+     *
+     * @since 6.0.0
+     */
+    FORBIDDEN
 }

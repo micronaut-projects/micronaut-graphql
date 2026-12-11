@@ -1,0 +1,123 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql
+
+import graphql.ExecutionResult
+import graphql.GraphQL
+import graphql.schema.DataFetcher
+import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.SchemaGenerator
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeRuntimeWiring
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Requires
+import io.micronaut.context.exceptions.BeanInstantiationException
+import io.micronaut.graphql.security.GraphQLRolesResolver
+import io.micronaut.http.HttpRequest
+import jakarta.inject.Singleton
+import spock.lang.AutoCleanup
+import spock.lang.Specification
+
+class GraphQLIntrospectionSpec extends Specification {
+
+    private static final String SCHEMA_QUERY = "{ __schema { queryType { name } } }"
+
+    @AutoCleanup
+    ApplicationContext context
+
+    void "introspection can be turned off, which leaves __typename"() {
+        given:
+        start(["graphql.execution.introspection.enabled": false])
+
+        expect:
+        execute(SCHEMA_QUERY).errors[0].errorType.toString() == "IntrospectionDisabled"
+        execute("{ __type(name: \"Query\") { name } }").errors[0].errorType.toString() == "IntrospectionDisabled"
+        execute("{ __typename hello }").data == [__typename: "Query", hello: "world"]
+    }
+
+    void "introspection is open by default"() {
+        given:
+        start([:])
+
+        expect:
+        execute(SCHEMA_QUERY).data == [__schema: [queryType: [name: "Query"]]]
+    }
+
+    void "introspection restricted to roles is open to a user with one of them"() {
+        given:
+        start(["graphql.execution.introspection.roles": ["ADMIN"], "spec.roles": true])
+
+        expect:
+        execute(SCHEMA_QUERY, "ADMIN,USER").data == [__schema: [queryType: [name: "Query"]]]
+        execute(SCHEMA_QUERY, "USER").errors[0].errorType.toString() == "IntrospectionDisabled"
+        execute(SCHEMA_QUERY, null).errors[0].errorType.toString() == "IntrospectionDisabled"
+    }
+
+    void "introspection roles without a roles resolver fail at startup"() {
+        when:
+        start(["graphql.execution.introspection.roles": ["ADMIN"]])
+        context.getBean(GraphQLExecutor)
+
+        then:
+        def e = thrown(BeanInstantiationException)
+        e.message.contains("graphql.execution.introspection.roles is set, but no bean finds the roles of a request's user")
+    }
+
+    private void start(Map<String, Object> properties) {
+        context = ApplicationContext.run(["spec.name": GraphQLIntrospectionSpec.simpleName] + properties)
+    }
+
+    private ExecutionResult execute(String query, String roles = null) {
+        def httpRequest = HttpRequest.POST("/graphql", "")
+        if (roles != null) {
+            httpRequest.header("X-Roles", roles)
+        }
+        return context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(query).httpRequest(httpRequest).build())
+                .toCompletableFuture().join()
+    }
+
+    @Factory
+    @Requires(property = "spec.name", value = "GraphQLIntrospectionSpec")
+    static class SchemaFactory {
+
+        @Bean
+        @Singleton
+        GraphQL graphQL() {
+            def registry = new SchemaParser().parse("type Query { hello: String }")
+            def wiring = RuntimeWiring.newRuntimeWiring()
+                    .type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("hello", { "world" } as DataFetcher))
+                    .build()
+            return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+        }
+    }
+
+    /**
+     * Roles from a header, as an application without Micronaut Security might find them.
+     */
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLIntrospectionSpec")
+    @Requires(property = "spec.roles")
+    static class HeaderRolesResolver implements GraphQLRolesResolver {
+
+        @Override
+        Collection<String> roles(GraphQLRequest request) {
+            String roles = request.httpRequest?.headers?.get("X-Roles")
+            return roles == null ? null : roles.split(",").toList()
+        }
+    }
+}

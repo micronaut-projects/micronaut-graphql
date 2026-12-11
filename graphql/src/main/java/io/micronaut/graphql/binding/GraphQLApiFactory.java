@@ -46,6 +46,7 @@ import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Source;
 import io.micronaut.graphql.annotation.Subscription;
+import io.micronaut.graphql.security.GraphQLRolesResolver;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.inject.qualifiers.Qualifiers;
@@ -105,6 +106,7 @@ final class GraphQLApiFactory {
      * @param configuration     the schema configuration
      * @param configurers       the runtime wiring configurers
      * @param conversionService converts arguments
+     * @param rolesResolver     finds the roles of a request's user, for access annotations
      * @return the GraphQL instance
      */
     @Singleton
@@ -113,10 +115,11 @@ final class GraphQLApiFactory {
                     ResourceResolver resourceResolver,
                     GraphQLSchemaConfiguration configuration,
                     List<RuntimeWiringConfigurer> configurers,
-                    ConversionService conversionService) {
+                    ConversionService conversionService,
+                    @Nullable GraphQLRolesResolver rolesResolver) {
         TypeDefinitionRegistry registry = typeDefinitions(beanContext.getClassLoader(), resourceResolver, configuration);
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring();
-        bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), wiring);
+        bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), rolesResolver, wiring);
         registry.scalars().forEach((name, scalar) -> {
             GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
             if (builtIn != null) {
@@ -157,6 +160,7 @@ final class GraphQLApiFactory {
                                GraphQLSchemaConfiguration configuration,
                                InputConverter converter,
                                Map<String, String> rootTypes,
+                               @Nullable GraphQLRolesResolver rolesResolver,
                                RuntimeWiring.Builder wiring) {
         Map<String, ExecutableMethod<?, ?>> bound = new HashMap<>();
         for (BeanDefinition<?> definition : beanContext.getBeanDefinitions(Qualifiers.byStereotype(GraphQLApi.class))) {
@@ -177,12 +181,33 @@ final class GraphQLApiFactory {
                 @SuppressWarnings("unchecked")
                 ResolverMethod method = new ResolverMethod((ExecutableMethod<Object, Object>) executableMethod, bean,
                         executor(beanContext, configuration, executableMethod, subscription));
-                DataFetcher<?> dataFetcher = executableMethod.hasAnnotation(Batched.class)
+                DataFetcher<?> resolver = executableMethod.hasAnnotation(Batched.class)
                         ? new BatchedDataFetcher(coordinate, method)
                         : new ResolverDataFetcher(method, converter, subscription);
+                DataFetcher<?> dataFetcher = secured(executableMethod, coordinate, rolesResolver, resolver);
                 wiring.type(typeName, builder -> builder.dataFetcher(fieldName, dataFetcher));
             }
         }
+    }
+
+    /**
+     * Checks the access annotations of a resolver method, or of its bean, before it is called.
+     */
+    private static DataFetcher<?> secured(ExecutableMethod<?, ?> method,
+                                          String coordinate,
+                                          @Nullable GraphQLRolesResolver rolesResolver,
+                                          DataFetcher<?> resolver) {
+        AccessRule rule = AccessRule.of(method.getAnnotationMetadata()).orElse(null);
+        if (rule == null) {
+            return resolver;
+        }
+        if (rolesResolver == null && !rule.permitAll()) {
+            // the field would be open to anyone, unlike what the annotation says
+            throw new ConfigurationException("The resolver of " + coordinate + ", " + method.getDescription(true)
+                    + ", has an access annotation, but no bean finds the roles of a request's user. Add Micronaut Security,"
+                    + " or a bean of type " + GraphQLRolesResolver.class.getName());
+        }
+        return rolesResolver == null ? resolver : new SecuredDataFetcher(rule, rolesResolver, resolver);
     }
 
     private static @Nullable String typeName(ExecutableMethod<?, ?> method, Map<String, String> rootTypes) {

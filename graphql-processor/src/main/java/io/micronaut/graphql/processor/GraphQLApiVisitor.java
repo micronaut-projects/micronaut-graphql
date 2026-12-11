@@ -15,6 +15,8 @@
  */
 package io.micronaut.graphql.processor;
 
+import io.micronaut.core.annotation.AnnotationValue;
+import io.micronaut.core.expressions.EvaluatedExpressionReference;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Batched;
@@ -89,10 +91,15 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     static final String BINDINGS_INDEX = "micronaut/graphql/bindings";
 
     /**
-     * The index of the enum values whose Java constant has another name, relative to
+     * The index of the Java constant each schema enum value is bound to, relative to
      * {@code META-INF}: {@code Enum.VALUE=CONSTANT} lines.
      */
     static final String ENUM_VALUES_INDEX = "micronaut/graphql/enum-values";
+
+    /**
+     * The access annotation of Micronaut Security, whose rules are checked for each field.
+     */
+    static final String SECURED = "io.micronaut.security.annotation.Secured";
 
     private static final Map<Class<? extends Annotation>, ResolverBinding.Kind> KINDS = Map.of(
             Query.class, ResolverBinding.Kind.QUERY,
@@ -241,6 +248,13 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         if (method.isPrivate() || method.isStatic()) {
             context.fail("A resolver method must be a non-private instance method", method);
+            return null;
+        }
+        AnnotationValue<Annotation> secured = method.getAnnotation(SECURED);
+        if (secured != null && secured.getValues().values().stream().anyMatch(EvaluatedExpressionReference.class::isInstance)) {
+            // the rules of a resolver are checked for each field, against the roles of the user
+            context.fail("The @Secured rule of a resolver method is an expression, which resolver methods do not support."
+                    + " Use roles, isAuthenticated(), isAnonymous() or denyAll()", method);
             return null;
         }
         ResolverBinding.Kind kind = KINDS.get(annotation);

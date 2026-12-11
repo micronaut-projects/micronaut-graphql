@@ -7,6 +7,7 @@ dependencies {
     compileOnly(mnSerde.micronaut.serde.api)
     compileOnly(mn.jackson.annotations)
     compileOnly(mnValidation.micronaut.validation)
+    compileOnly(mnSecurity.micronaut.security)
     compileOnly(mn.kotlin.stdlib)
     compileOnly(mn.kotlinx.coroutines.core)
     compileOnly(mn.kotlinx.coroutines.reactive)
