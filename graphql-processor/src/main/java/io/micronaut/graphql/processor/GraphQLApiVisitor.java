@@ -150,7 +150,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         writeIndex(context, SCHEMA_INDEX, schema.ownFiles().keySet(), originating);
         SchemaValidator validator = new SchemaValidator(context, schema, bindings, fallback);
         validator.validate();
-        writeIndex(context, ENUM_VALUES_INDEX, validator.renamedEnumValues(), originating);
+        writeIndex(context, ENUM_VALUES_INDEX, validator.enumValues(), originating);
     }
 
     private @Nullable SchemaFiles generate(VisitorContext context, SchemaFiles schema, Element fallback, Element... originating) {
