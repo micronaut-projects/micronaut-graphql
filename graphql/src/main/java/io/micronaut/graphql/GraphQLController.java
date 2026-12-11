@@ -37,6 +37,7 @@ import io.micronaut.http.annotation.QueryValue;
 import io.micronaut.http.exceptions.HttpStatusException;
 import io.micronaut.http.multipart.CompletedFileUpload;
 import io.micronaut.http.multipart.CompletedPart;
+import io.micronaut.http.sse.Event;
 import io.micronaut.http.server.multipart.MultipartBody;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.ExecuteOn;
@@ -285,18 +286,20 @@ public class GraphQLController {
         });
     }
 
-    private Flux<GraphQLSseEventWriter.SseEvent> events(ExecutionResult result, @Nullable Duration keepAlive) {
+    private Flux<Event<String>> events(ExecutionResult result, @Nullable Duration keepAlive) {
         Flux<ExecutionResult> results = result.getData() instanceof Publisher<?> publisher
                 ? Flux.from(publisher).map(ExecutionResult.class::cast)
                 : Flux.just(result);
-        Flux<GraphQLSseEventWriter.SseEvent> events = results
-                .map(next -> GraphQLSseEventWriter.SseEvent.next(graphQLJsonSerializer.serialize(next.toSpecification())))
+        Flux<Event<String>> events = results
+                .map(next -> next(graphQLJsonSerializer.serialize(next.toSpecification())))
                 .onErrorResume(e -> {
                     LOG.error("Error streaming GraphQL results: {}", e.getMessage(), e);
-                    return Mono.just(GraphQLSseEventWriter.SseEvent.next(graphQLJsonSerializer.serialize(
+                    return Mono.just(next(graphQLJsonSerializer.serialize(
                             errors(GraphQLExecutionConfiguration.ErrorsConfiguration.DEFAULT_MESSAGE))));
                 })
-                .concatWith(Mono.fromSupplier(GraphQLSseEventWriter.SseEvent::complete));
+                // the empty data field of a complete event is written as "data:", without which a
+                // client would not dispatch the event
+                .concatWith(Mono.fromSupplier(() -> Event.of("").name("complete")));
         if (keepAlive == null || keepAlive.isZero() || keepAlive.isNegative()) {
             return events;
         }
@@ -306,8 +309,20 @@ public class GraphQLController {
                 .mergeWith(Flux.interval(keepAlive, keepAlive)
                         // a client that reads slowly misses heartbeats rather than results
                         .onBackpressureDrop()
-                        .map(tick -> GraphQLSseEventWriter.SseEvent.keepAlive())
+                        .map(tick -> keepAliveComment())
                         .takeUntilOther(done.asMono()));
+    }
+
+    private static Event<String> next(String json) {
+        return Event.of(json).name("next");
+    }
+
+    /**
+     * A comment that a client ignores, written without a data field, since an event with data,
+     * even empty data, is dispatched.
+     */
+    private static Event<String> keepAliveComment() {
+        return Event.of(Event.of("").comment("keep-alive"), (String) null);
     }
 
     private static CompletionStage<byte[]> readBody(HttpRequest<?> httpRequest) {
