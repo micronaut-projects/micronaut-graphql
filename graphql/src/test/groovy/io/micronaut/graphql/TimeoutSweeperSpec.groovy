@@ -62,8 +62,12 @@ class TimeoutSweeperSpec extends Specification {
         timedOut.errors[0].message == "The operation did not complete within PT0.1S"
         elapsed >= 100
         elapsed < 100 + 10 + 500
-        slow.input.cancelled
         !slow.entry.holdsResult()
+
+        and: "the input is cancelled after the result completes"
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert slow.input.cancelled
+        }
 
         and:
         fast.result.get().is(answer)
@@ -96,11 +100,11 @@ class TimeoutSweeperSpec extends Specification {
         registering*.join()
         List<Operation> all = operations.flatten() as List<Operation>
 
-        then:
+        then: "every operation completes, and those that timed out are cancelled after"
         new PollingConditions(timeout: 10, delay: 0.1).eventually {
             assert all.every { it.result.done }
+            assert all.findAll { it.input.cancelled }.size() == threads * perThread / 10
         }
-        all.findAll { it.input.cancelled }.size() == threads * perThread / 10
         all.every { op -> op.input.cancelled == (op.result.get().errors.size() == 1) }
         all.every { !it.entry.holdsResult() }
 
@@ -128,10 +132,10 @@ class TimeoutSweeperSpec extends Specification {
         second.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
     }
 
-    void "a closed sweeper stops and times out nothing more"() {
+    void "closing the sweeper ends the operations in flight and those registered after, and stops it"() {
         given:
-        Operation operation = new Operation()
-        operation.register(sweeper, Duration.ofMillis(100))
+        Operation inFlight = new Operation()
+        inFlight.register(sweeper, Duration.ofSeconds(30))
 
         when:
         sweeper.close()
@@ -139,14 +143,89 @@ class TimeoutSweeperSpec extends Specification {
         then:
         new PollingConditions(timeout: 10, delay: 0.05).eventually {
             assert sweeper.terminated
+            assert inFlight.input.cancelled
         }
         !sweeper.running
+        inFlight.result.get().errors[0].errorType == GraphQLErrorType.TIMEOUT
+        inFlight.result.get().errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+        !inFlight.entry.holdsResult()
 
         when:
-        Thread.sleep(300)
+        Operation late = new Operation()
+        late.register(sweeper, Duration.ofSeconds(30))
 
         then:
-        !operation.result.done
+        late.result.get(5, TimeUnit.SECONDS).errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert late.input.cancelled
+        }
+    }
+
+    void "an operation whose completion blocks does not hold up the timeout of another"() {
+        given:
+        CountDownLatch release = new CountDownLatch(1)
+        CountDownLatch blocking = new CountDownLatch(1)
+        Operation blocked = new Operation()
+        blocked.result.whenComplete { r, e ->
+            blocking.countDown()
+            release.await(30, TimeUnit.SECONDS)
+        }
+        blocked.register(sweeper, Duration.ofMillis(20))
+        Operation other = new Operation()
+
+        when:
+        assert blocking.await(5, TimeUnit.SECONDS)
+        other.register(sweeper, Duration.ofMillis(20))
+
+        then: "the second operation times out while the first one's callback is still running"
+        other.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
+        release.count == 1
+
+        cleanup:
+        release.countDown()
+    }
+
+    void "a shorter timeout than the sweeper has seen shortens its tick and brings its next sweep forward"() {
+        given:
+        Operation slow = new Operation()
+        slow.register(sweeper, Duration.ofSeconds(10))
+
+        expect:
+        sweeper.tickNanos() == TimeUnit.MILLISECONDS.toNanos(50)
+
+        when:
+        Operation quick = new Operation()
+        quick.register(sweeper, Duration.ofMillis(5))
+
+        then:
+        sweeper.tickNanos() == TimeUnit.MILLISECONDS.toNanos(2)
+        sweeper.nextSweepNanos() <= TimeUnit.MILLISECONDS.toNanos(2)
+        quick.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
+        !slow.result.done
+    }
+
+    void "a timeout too long or too negative for nanoseconds is clamped: #timeout"() {
+        given:
+        Operation operation = new Operation()
+
+        when:
+        operation.register(sweeper, timeout)
+
+        then:
+        noExceptionThrown()
+        if (expired) {
+            assert operation.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
+        } else {
+            Thread.sleep(100)
+            assert !operation.result.done
+        }
+
+        where:
+        timeout                          | expired
+        Duration.ofDays(-365L * 400)     | true
+        Duration.ofSeconds(Long.MIN_VALUE) | true
+        Duration.ofDays(365L * 400)      | false
+        Duration.ofSeconds(Long.MAX_VALUE) | false
     }
 
     /**

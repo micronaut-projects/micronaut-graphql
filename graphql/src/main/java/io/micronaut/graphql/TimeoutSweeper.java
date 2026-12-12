@@ -25,7 +25,9 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -39,9 +41,12 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>Each operation adds an entry to a linked list that one sweeper thread owns: an atomic swap of
  * the tail and a store that links it, as in a multi-producer, single-consumer queue. An operation
  * that completes clears its entry's references, so that a finished entry holds no result. The
- * sweeper wakes up once a tick, a tenth of the timeout, at most {@value #MAX_TICK_MILLIS} ms and at
- * least {@value #MIN_TICK_MILLIS} ms, walks the list, unlinks the entries of finished operations
- * and times out those past their deadline. A timeout therefore fires up to one tick late.</p>
+ * sweeper wakes up once a tick, a tenth of the shortest timeout it has seen since it started, at
+ * most {@value #MAX_TICK_MILLIS} ms and at least {@value #MIN_TICK_MILLIS} ms. It walks the list as
+ * far as the tail it finds when it starts the walk, unlinks the entries of finished operations and
+ * hands those past their deadline to an executor, which completes them with an error and cancels
+ * them, so that what runs when an operation completes never holds up the sweeper. A timeout
+ * therefore fires up to one tick late.</p>
  *
  * <p>Unlike a queue that only drops entries from its head as their deadlines pass, which would hold
  * an entry for every operation of the last timeout (900,000 entries at 30,000 operations a second
@@ -51,7 +56,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>The sweeper stops when the list has been empty for a while, so that an idle application
  * has no ticking thread, and its thread ends soon after; the first operation after that starts it
- * again. {@link #close()} stops it for good.</p>
+ * again. {@link #close()} stops it for good, and ends the operations still in flight with an error
+ * and cancels them.</p>
  *
  * @author Graeme Rocher
  * @since 6.0.0
@@ -64,6 +70,10 @@ final class TimeoutSweeper implements AutoCloseable {
      * How long the sweeper keeps ticking once the list is empty, before it stops.
      */
     static final Duration DEFAULT_LINGER = Duration.ofSeconds(1);
+    /**
+     * The message of the error that ends an operation still in flight when the sweeper closes.
+     */
+    static final String SHUTDOWN_MESSAGE = "The operation was stopped because the application is shutting down";
 
     private static final Logger LOG = LoggerFactory.getLogger(TimeoutSweeper.class);
     private static final long MAX_TICK = TimeUnit.MILLISECONDS.toNanos(MAX_TICK_MILLIS);
@@ -72,9 +82,16 @@ final class TimeoutSweeper implements AutoCloseable {
      * The longest timeout kept exactly, so that deadlines never overflow (about 73 years).
      */
     private static final long MAX_TIMEOUT = Long.MAX_VALUE / 4;
+    private static final Duration LONGEST = Duration.ofNanos(MAX_TIMEOUT);
+    private static final Duration MOST_NEGATIVE = Duration.ofNanos(-MAX_TIMEOUT);
+    /**
+     * How long {@link #close()} waits for the sweeper to hand over the operations in flight.
+     */
+    private static final long CLOSE_WAIT = TimeUnit.SECONDS.toNanos(1);
     private static final AtomicInteger THREADS = new AtomicInteger();
 
     private final long linger;
+    private final Executor completer;
     private final ScheduledThreadPoolExecutor scheduler;
     private final Runnable sweep = this::sweep;
     /**
@@ -85,8 +102,13 @@ final class TimeoutSweeper implements AutoCloseable {
      * Whether a sweep is scheduled or running.
      */
     private final AtomicBoolean running = new AtomicBoolean();
+    /**
+     * Guards {@link #scheduled}, so that only one sweep is ever scheduled.
+     */
+    private final Object lock = new Object();
     private volatile boolean closed;
     private volatile long tick = MAX_TICK;
+    private @Nullable ScheduledFuture<?> scheduled;
     /**
      * An entry that is no longer in the list and before its first entry. Only the sweeper reads
      * and writes it, and the {@code next} links of the entries after it.
@@ -105,7 +127,18 @@ final class TimeoutSweeper implements AutoCloseable {
      * @param linger how long the sweeper keeps ticking once the list is empty
      */
     TimeoutSweeper(Duration linger) {
+        // the executor of CompletableFuture's async methods: the common pool, or a thread for each
+        // task when the common pool has a single thread
+        this(linger, new CompletableFuture<Void>().defaultExecutor());
+    }
+
+    /**
+     * @param linger    how long the sweeper keeps ticking once the list is empty
+     * @param completer the executor that completes and cancels the operations that time out
+     */
+    TimeoutSweeper(Duration linger, Executor completer) {
         this.linger = linger.toNanos();
+        this.completer = completer;
         Entry stub = new Entry();
         this.head = stub;
         this.tail = new AtomicReference<>(stub);
@@ -119,6 +152,9 @@ final class TimeoutSweeper implements AutoCloseable {
         // the thread ends when the sweeper has stopped
         scheduler.setKeepAliveTime(Math.max(this.linger, TimeUnit.SECONDS.toNanos(1)), TimeUnit.NANOSECONDS);
         scheduler.allowCoreThreadTimeOut(true);
+        // a sweep rescheduled sooner leaves no cancelled task behind, and none runs after close
+        scheduler.setRemoveOnCancelPolicy(true);
+        scheduler.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
     }
 
     /**
@@ -138,8 +174,16 @@ final class TimeoutSweeper implements AutoCloseable {
         // links the entry for the sweeper, which may see the tail before the link; a release
         // store, so that the sweeper sees the entry's fields, without a full fence
         Entry.NEXT.setRelease(previous, entry);
+        if (closed) {
+            // the sweeper ended the operations in flight when it closed, perhaps before this one
+            settle(entry, SHUTDOWN_MESSAGE);
+            return entry;
+        }
+        long needed = tick(nanos);
         if (!running.get() && running.compareAndSet(false, true)) {
-            start(nanos);
+            start(needed);
+        } else if (needed < tick) {
+            shorten(needed);
         }
         return entry;
     }
@@ -165,10 +209,51 @@ final class TimeoutSweeper implements AutoCloseable {
         return scheduler.getPoolSize() > 0;
     }
 
+    /**
+     * @return the sweeper's current tick, in nanoseconds
+     */
+    long tickNanos() {
+        return tick;
+    }
+
+    /**
+     * @return how long until the next sweep, in nanoseconds, or {@link Long#MAX_VALUE} when none
+     * is scheduled
+     */
+    long nextSweepNanos() {
+        synchronized (lock) {
+            ScheduledFuture<?> next = scheduled;
+            return next == null || next.isDone() ? Long.MAX_VALUE : next.getDelay(TimeUnit.NANOSECONDS);
+        }
+    }
+
+    /**
+     * Stops the sweeper for good. The operations still in flight are completed with an error
+     * classified {@link GraphQLErrorType#TIMEOUT} and cancelled, as are those registered after.
+     */
     @Override
     public void close() {
-        closed = true;
-        scheduler.shutdownNow();
+        synchronized (lock) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (scheduled != null) {
+                scheduled.cancel(false);
+            }
+        }
+        try {
+            // on the sweeper's thread, which owns the list
+            scheduler.execute(this::drain);
+        } catch (RejectedExecutionException e) {
+            // already shut down
+        }
+        scheduler.shutdown();
+        try {
+            scheduler.awaitTermination(CLOSE_WAIT, TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
@@ -179,26 +264,60 @@ final class TimeoutSweeper implements AutoCloseable {
     }
 
     private static long nanos(Duration timeout) {
-        if (timeout.compareTo(Duration.ofNanos(MAX_TIMEOUT)) > 0) {
+        // clamped before converting, which fails for durations beyond about 292 years either way
+        if (timeout.compareTo(LONGEST) > 0) {
             return MAX_TIMEOUT;
         }
-        // a negative timeout is past, as it was with CompletableFuture.completeOnTimeout
-        return Math.max(timeout.toNanos(), -MAX_TIMEOUT);
-    }
-
-    private void start(long timeoutNanos) {
-        if (closed) {
-            return;
+        if (timeout.compareTo(MOST_NEGATIVE) < 0) {
+            // a negative timeout is past, as it was with CompletableFuture.completeOnTimeout
+            return -MAX_TIMEOUT;
         }
-        tick = tick(timeoutNanos);
-        schedule();
+        return timeout.toNanos();
     }
 
-    private void schedule() {
+    private void start(long needed) {
+        synchronized (lock) {
+            if (closed) {
+                return;
+            }
+            tick = needed;
+            scheduleLocked(needed);
+        }
+    }
+
+    /**
+     * Shortens the tick for an operation with a shorter timeout than the sweeper has seen, and
+     * brings the next sweep forward if it is further away than the new tick.
+     */
+    private void shorten(long needed) {
+        synchronized (lock) {
+            if (closed || needed >= tick) {
+                return;
+            }
+            tick = needed;
+            ScheduledFuture<?> next = scheduled;
+            // a sweep that is running reschedules itself with the new tick
+            if (next != null && next.getDelay(TimeUnit.NANOSECONDS) > needed && next.cancel(false)) {
+                scheduleLocked(needed);
+            }
+        }
+    }
+
+    private void reschedule(long started) {
+        synchronized (lock) {
+            if (closed) {
+                return;
+            }
+            // the tick counts from the start of the sweep, so the time spent walking is not added
+            scheduleLocked(Math.max(0, tick - (System.nanoTime() - started)));
+        }
+    }
+
+    private void scheduleLocked(long delay) {
         try {
-            scheduler.schedule(sweep, tick, TimeUnit.NANOSECONDS);
+            scheduled = scheduler.schedule(sweep, delay, TimeUnit.NANOSECONDS);
         } catch (RejectedExecutionException e) {
-            // closed: the operations of a closed application context are not timed out
+            // closed
         }
     }
 
@@ -206,41 +325,46 @@ final class TimeoutSweeper implements AutoCloseable {
         if (closed) {
             return;
         }
-        long now = System.nanoTime();
+        long started = System.nanoTime();
         boolean active = true;
         try {
-            active = sweep(now) || tail.get() != head;
+            active = walk(started) || tail.get() != head;
         } finally {
             // the sweeper keeps ticking whatever happens to one walk
             if (active) {
-                lastActive = now;
-                schedule();
-            } else if (now - lastActive < linger) {
-                schedule();
+                lastActive = started;
+                reschedule(started);
+            } else if (started - lastActive < linger) {
+                reschedule(started);
             } else {
                 running.set(false);
                 // an operation that added an entry after the walk either saw the sweeper
                 // running, or starts it, or the sweeper sees its entry here
                 if (tail.get() != head && running.compareAndSet(false, true)) {
-                    schedule();
+                    reschedule(started);
                 }
             }
         }
     }
 
     /**
-     * Walks the list once: unlinks the entries of finished operations and times out those past
-     * their deadline.
+     * Walks the list once, as far as the tail when the walk starts, so that operations added
+     * during the walk never keep it from finishing: unlinks the entries of finished operations
+     * and times out those past their deadline.
      *
      * @return whether the list had any entry
      */
-    private boolean sweep(long now) {
+    private boolean walk(long now) {
+        Entry last = tail.get();
         Entry previous = head;
+        if (last == previous) {
+            return false;
+        }
         Entry entry = previous.next();
         boolean any = entry != null;
         while (entry != null) {
             Entry next = entry.next();
-            if (!entry.expire(now)) {
+            if (!expire(entry, now)) {
                 previous = entry;
             } else if (previous == head) {
                 // the first entry becomes the head, as a queue's poll does
@@ -253,9 +377,80 @@ final class TimeoutSweeper implements AutoCloseable {
                 // the last entry, which an operation that is being added may link to, goes later
                 previous = entry;
             }
+            if (entry == last) {
+                break;
+            }
             entry = next;
         }
         return any;
+    }
+
+    /**
+     * Ends the operations in flight when the sweeper closes. An operation registered after it
+     * reads the tail sees that the sweeper is closed and ends itself.
+     */
+    private void drain() {
+        Entry last = tail.get();
+        Entry entry = head;
+        while (entry != last) {
+            Entry next = entry.next();
+            while (next == null) {
+                // an operation between swapping the tail and linking its entry, a few instructions
+                Thread.onSpinWait();
+                next = entry.next();
+            }
+            settle(next, SHUTDOWN_MESSAGE);
+            entry = next;
+        }
+        head = last;
+    }
+
+    /**
+     * @return whether the entry can leave the list: its operation is finished or timed out
+     */
+    private boolean expire(Entry entry, long now) {
+        CompletableFuture<ExecutionResult> future = entry.result;
+        if (future == null) {
+            return true;
+        }
+        if (future.isDone()) {
+            entry.done();
+            return true;
+        }
+        if (now - entry.deadline < 0) {
+            return false;
+        }
+        settle(entry, "The operation did not complete within " + entry.timeout);
+        return true;
+    }
+
+    /**
+     * Lets go of an operation, and has the completer complete it with an error and cancel it,
+     * unless it is finished.
+     */
+    private void settle(Entry entry, String message) {
+        CompletableFuture<ExecutionResult> future = entry.result;
+        ExecutionInput input = entry.input;
+        entry.done();
+        if (future == null || future.isDone()) {
+            return;
+        }
+        Runnable timeOut = () -> timeOut(future, input, message);
+        try {
+            completer.execute(timeOut);
+        } catch (RejectedExecutionException e) {
+            timeOut.run();
+        }
+    }
+
+    private static void timeOut(CompletableFuture<ExecutionResult> future, @Nullable ExecutionInput input, String message) {
+        try {
+            if (future.complete(DefaultGraphQLExecutor.notExecuted(GraphQLErrorType.TIMEOUT, message)) && input != null) {
+                input.cancel();
+            }
+        } catch (RuntimeException e) {
+            LOG.error("An operation could not be timed out", e);
+        }
     }
 
     /**
@@ -311,37 +506,6 @@ final class TimeoutSweeper implements AutoCloseable {
          */
         boolean holdsResult() {
             return result != null;
-        }
-
-        /**
-         * Times out the operation if it is past its deadline. Run by the sweeper.
-         *
-         * @return whether the entry can leave the list: its operation is finished or timed out
-         */
-        private boolean expire(long now) {
-            CompletableFuture<ExecutionResult> future = result;
-            if (future == null) {
-                return true;
-            }
-            if (future.isDone()) {
-                done();
-                return true;
-            }
-            if (now - deadline < 0) {
-                return false;
-            }
-            // read before the result completes, which lets go of it
-            ExecutionInput executionInput = input;
-            try {
-                if (future.complete(DefaultGraphQLExecutor.notExecuted(GraphQLErrorType.TIMEOUT,
-                        "The operation did not complete within " + timeout)) && executionInput != null) {
-                    executionInput.cancel();
-                }
-            } catch (RuntimeException e) {
-                LOG.error("An operation could not be timed out", e);
-            }
-            done();
-            return true;
         }
     }
 }

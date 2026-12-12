@@ -656,7 +656,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
 
     /**
      * Stops the sweeper that times out operations, with the application context. Operations
-     * still running are no longer timed out.
+     * still running are completed with an error classified {@link GraphQLErrorType#TIMEOUT} and
+     * cancelled, which releases their data loader registries.
      */
     @PreDestroy
     void closeTimeoutSweeper() {

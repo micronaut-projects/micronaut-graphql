@@ -82,10 +82,12 @@ class ExecutionTimeoutSpec extends Specification {
         // the margin is for a busy build machine
         elapsed < 200 + tick + 500
 
-        and: "the execution is cancelled and its registry released"
-        LAST_INPUT.get().cancelled
-        REGISTRIES.size() == 1
-        REGISTRIES[0].closed
+        and: "the execution is cancelled and its registry released, after the result completes"
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert LAST_INPUT.get().cancelled
+            assert REGISTRIES.size() == 1
+            assert REGISTRIES[0].closed
+        }
     }
 
     void "a fast operation is not timed out, and its entry lets go of its result while a slower one is in flight"() {
@@ -151,11 +153,11 @@ class ExecutionTimeoutSpec extends Specification {
         }
     }
 
-    void "closing the context stops the sweeper"() {
+    void "closing the context stops the sweeper, and ends the operations in flight, releasing their registries"() {
         given:
-        start("30s")
+        start("30s", [("spec.customizer"): "capture", ("spec.registry"): "prototype"])
         DefaultGraphQLExecutor executor = executor()
-        // keeps the sweeper ticking
+        // a fetcher whose stage never completes keeps the operation in flight
         CompletableFuture<ExecutionResult> pending = executor.execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
         TimeoutSweeper sweeper = executor.timeoutSweeper()
 
@@ -163,6 +165,8 @@ class ExecutionTimeoutSpec extends Specification {
         sweeper.running
         sweeper.hasThread()
         !pending.done
+        REGISTRIES.size() == 1
+        !REGISTRIES[0].closed
 
         when:
         context.close()
@@ -170,9 +174,14 @@ class ExecutionTimeoutSpec extends Specification {
         then:
         new PollingConditions(timeout: 10, delay: 0.1).eventually {
             assert sweeper.terminated
+            assert pending.done
+            assert LAST_INPUT.get().cancelled
+            assert REGISTRIES[0].closed
         }
         !sweeper.running
         executor.timeoutSweeper() == null
+        pending.get().errors[0].errorType == GraphQLErrorType.TIMEOUT
+        pending.get().errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
     }
 
     void "without a timeout the executor has no sweeper"() {
