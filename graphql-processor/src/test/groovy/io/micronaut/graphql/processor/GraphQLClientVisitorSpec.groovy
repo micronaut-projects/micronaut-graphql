@@ -32,7 +32,9 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
             books: [Book!]!
             book(id: ID!): Book
             search(title: String, genre: Genre = FICTION, first: Int): [Book!]!
+            library: Library
         }
+        type Library { book(id: ID!): Book }
         type Mutation {
             addBook(input: BookInput!): Book!
         }
@@ -223,6 +225,17 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
             @GraphQLOperation("query ($a: Boolean!, $b: Boolean!) { book(id: 1) @include(if: $a) { author { name } author { __typename } } book(id: 1) @include(if: $b) { author { name } } }")
             @GraphQLPath("book")
             @Nullable WithAuthor grouped(boolean a, boolean b);
+
+            @GraphQLOperation("query ($show: Boolean!) { library @include(if: $show) { book(id: 1) { author { name } } book(id: 1) { author { __typename } } } }")
+            @Nullable LibraryView library(boolean show);
+
+            @GraphQLOperation("query ($show: Boolean!) { book(id: 1) @include(if: $show) { author { name } author { __typename } } }")
+            @GraphQLPath("book")
+            @Nullable WithAuthor shared(boolean show);
+
+            @GraphQLOperation("query ($show: Boolean!) { book(id: 1) @include(if: $show) { ... on Book { author { name } } author { __typename } } }")
+            @GraphQLPath("book")
+            @Nullable WithAuthor sharedFragment(boolean show);
             ''')
 
         then:
@@ -230,6 +243,9 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         prepared(definition, "either").stringValues(PreparedOperation, "path") == ["book"] as String[]
         prepared(definition, "firstBooks").stringValues(PreparedOperation, "variables") == ["first"] as String[]
         prepared(definition, "grouped").stringValues(PreparedOperation, "path") == ["book"] as String[]
+        prepared(definition, "library").stringValues(PreparedOperation, "path") == ["library"] as String[]
+        prepared(definition, "shared").stringValues(PreparedOperation, "path") == ["book"] as String[]
+        prepared(definition, "sharedFragment").stringValues(PreparedOperation, "path") == ["book"] as String[]
     }
 
     @Unroll
@@ -286,6 +302,7 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         "a map for a list field"          | METHODS + '@GraphQLOperation("{ books { title } }") java.util.Map<String, Object> bookMap();'                  | "The field Query.books is a list in the schema, but the return type of LibraryClient.bookMap is java.util.Map, which is not a collection"
         "a @JsonValue of an object"       | METHODS + '@GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }") @Nullable Title find(WrappedTitle id);' | "The variable \$id has the type ID in the schema, but the @JsonValue value of the parameter id of LibraryClient.find is test.Title, which the client writes as an object"
         "a @JsonValue list"               | METHODS + '@GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }") @Nullable Title find(Ids id);'   | "The variable \$id is not a list in the schema, but the @JsonValue ids of the parameter id of LibraryClient.find is a collection, java.util.List"
+        "a nullable @JsonValue, defaulted" | METHODS + '@GraphQLOperation("subscription ($count: Int! = 10) { ticks(count: $count) }") org.reactivestreams.Publisher<Integer> maybeTicks(MaybeCount count);' | "The variable \$count is non-null in the schema, but the @JsonValue value of the parameter count of LibraryClient.maybeTicks is declared nullable"
         "a nullable @JsonValue"           | METHODS.replace("ticks(int count)", "ticks(MaybeCount count)")                                                | "The variable \$count is non-null in the schema, but the @JsonValue value of the parameter count of LibraryClient.ticks is declared nullable"
         "a @JsonValue of another scalar"  | METHODS.replace("ticks(int count)", "ticks(Label count)")                                                     | "The variable \$count has the type Int in the schema, but the @JsonValue label of the parameter count is java.lang.String"
         "a field only under @include"     | METHODS + '@GraphQLOperation("query ($all: Boolean!) { book(id: 1) { title } book(id: 1) @include(if: $all) { year } }") @GraphQLPath("book") @Nullable Year year(boolean all);' | "The field Book.year may be left out of the response, as it is selected under @skip or @include, or in a fragment on another type, but the property year of Year is the primitive type int"
@@ -375,6 +392,9 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
             @Serdeable
             record WithAuthor(RequiredName author) {}
+
+            @Serdeable
+            record LibraryView(WithAuthor book) {}
 
             @Serdeable
             record WrappedTitle(Title value) {
