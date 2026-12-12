@@ -3,22 +3,21 @@ releaseHistory: Release History
 breaks: Breaking Changes
 migration: Upgrading from 5.x
 quickStart: Quick Start
-configuration:
-  title: Configuration
-  annotated-resolvers: Annotated Resolvers
-  code-first: Code-first Schemas
-  graphql-bean: Configuring the GraphQL Bean
-  http-requests: HTTP Requests
-  execution: Interceptors, Errors and Limits
-  security: Security and Introspection
-  persisted-documents: Persisted Documents
-  observability: Metrics and Tracing
-  microprofile: MicroProfile GraphQL
-  multipart: GraphQL Multipart Requests
-  data-loaders: Using DataLoaders
-  graphql-ws: Configuring GraphQL over websockets
-  graphiql: Configuring GraphiQL
-  jackson: Notes on using Jackson serialization
+setup: Setup
+annotated-resolvers: Annotated Resolvers
+code-first: Code-first Schemas
+graphql-bean: Configuring the GraphQL Bean
+http-requests: HTTP Requests
+execution: Interceptors, Errors and Limits
+security: Security and Introspection
+persisted-documents: Persisted Documents
+observability: Metrics and Tracing
+microprofile: MicroProfile GraphQL
+multipart: GraphQL Multipart Requests
+data-loaders: Using DataLoaders
+graphql-ws: Configuring GraphQL over websockets
+graphiql: Configuring GraphiQL
+jackson: Notes on using Jackson serialization
 testing: Testing
 graphqlGuides: Guides
 repository: Repository

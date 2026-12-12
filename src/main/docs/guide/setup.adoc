@@ -1,4 +1,4 @@
-Micronaut 5.3.1 or above is required, and you must have the `micronaut-graphql` dependency on your classpath:
+Micronaut 5.3.1 or above is required. Add the `micronaut-graphql` dependency to your classpath:
 
 dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 
@@ -30,6 +30,6 @@ graphql:
 <1> Enables/disables the GraphQL integration. Default `true`.
 <2> Configures the GraphQL endpoint path. Default `/graphql`.
 
-You only must configure a bean of type `graphql.GraphQL` containing the GraphQL schema and runtime wiring.
+With <<annotated-resolvers, annotated resolvers>> the module builds the `graphql.GraphQL` bean for you. Without them, declare a `graphql.GraphQL` bean containing the schema and runtime wiring, see <<graphql-bean, Configuring the GraphQL Bean>>.
 
 When GraphQL Java resolves nested fields through its default property lookup, Micronaut GraphQL first uses Micronaut bean introspection before falling back to GraphQL Java's default behavior. This means `@Introspected` result types work without additional reflection metadata in native image builds, while applications with a custom GraphQL Java default data fetcher keep their existing behavior.
