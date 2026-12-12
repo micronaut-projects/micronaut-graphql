@@ -147,6 +147,17 @@ public interface GraphQLTester {
          * @return the subscription
          */
         Subscription executeSubscription();
+
+        /**
+         * Runs an operation that defers fragments with {@code @defer}, which needs
+         * {@code graphql.execution.incremental.enabled}. The responses are its initial result,
+         * then each incremental payload, whose deferred data is under {@code incremental} in its
+         * {@linkplain Response#toMap() map}.
+         *
+         * @return the responses
+         * @since 6.0.0
+         */
+        Subscription executeIncremental();
     }
 
     /**

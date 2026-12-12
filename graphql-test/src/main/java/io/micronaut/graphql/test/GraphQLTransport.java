@@ -43,4 +43,17 @@ public interface GraphQLTransport {
      * @return each response, as the specification defines it
      */
     Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request);
+
+    /**
+     * Runs an operation that may defer fragments with {@code @defer}, which needs
+     * {@code graphql.execution.incremental.enabled}. By default, it runs as a subscription does,
+     * since a transport that streams the events of a subscription streams incremental payloads too.
+     *
+     * @param request the request, which {@linkplain GraphQLRequest#isIncrementalDelivery() can deliver incremental results}
+     * @return the initial result, then each incremental payload, as the specification defines them
+     * @since 6.0.0
+     */
+    default Publisher<Map<String, Object>> executeIncremental(GraphQLRequest request) {
+        return executeSubscription(request);
+    }
 }

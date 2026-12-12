@@ -46,6 +46,9 @@ A response with data has status `200`, including one that also has field errors.
 
 | The `Accept` header allows neither response media type
 | `406 Not Acceptable`
+
+| The operation defers a fragment with `@defer`, and the `Accept` header does not allow `multipart/mixed`, when <<http-incremental-delivery, incremental delivery>> is enabled
+| `406 Not Acceptable`
 |===
 
 Every error response has a GraphQL-shaped body, `{"errors":[{"message":"..."}]}`.
@@ -143,3 +146,66 @@ graphql:
 ----
 <1> Enables/disables streams of server-sent events. When disabled, a request that accepts only `text/event-stream` gets `406 Not Acceptable`. Default `true`.
 <2> The interval at which a comment is sent on an open stream, so that proxies keep it open. Default none.
+
+[[http-incremental-delivery]]
+=== Incremental delivery with @defer
+
+An operation can ask for some of its fragments to be sent after the rest of its result with the `@defer` directive of the https://github.com/graphql/graphql-spec/pull/742[incremental delivery RFC]. The server answers with the initial result first, then with a payload for each deferred fragment, as soon as it is ready. Incremental delivery relies on the experimental support of GraphQL Java, and is off by default:
+
+.src/main/resources/application.yml
+[configuration]
+----
+graphql:
+  execution:
+    incremental:
+      enabled: true # <1>
+----
+<1> Delivers deferred fragments after the initial result. Default `false`. GraphQL Java declares `@defer` in every schema, so an operation can always use it. While incremental delivery is off, a deferred fragment runs with the rest of its operation, in a single result.
+
+[source,graphql]
+----
+{
+  book(id: "1") {
+    title
+    ... @defer(label: "author") {
+      author { name }
+    }
+  }
+}
+----
+
+An HTTP client asks for incremental results with an `Accept` header that names `multipart/mixed`, as Apollo Client and other clients send it: `multipart/mixed;deferSpec=20220824, application/json`. A `multipart/mixed` range without a version is accepted too. The response follows the incremental delivery RFC of the GraphQL over HTTP specification, https://github.com/graphql/graphql-over-http/blob/main/rfcs/IncrementalDelivery.md[`multipart/mixed` with the boundary `-`]. Each result is a part with a JSON body, in the format of the `20220824` version, which GraphQL Java writes: the initial result has `hasNext: true`, each later payload has an `incremental` list with the `data`, `path`, `label` and any `errors` of a deferred fragment, and the last one has `hasNext: false`. The closing delimiter ends the response:
+
+[source]
+----
+HTTP/1.1 200 OK
+Content-Type: multipart/mixed; boundary="-"; deferSpec=20220824
+
+---
+Content-Type: application/json; charset=utf-8
+
+{"data":{"book":{"title":"Excession"}},"hasNext":true}
+---
+Content-Type: application/json; charset=utf-8
+
+{"hasNext":false,"incremental":[{"path":["book"],"label":"author","data":{"author":{"name":"Iain M. Banks"}}}]}
+-----
+----
+
+Each part is sent with the delimiter that follows it, so that a client can read it as soon as it arrives. A result without deferred fragments is a JSON response, unless the client accepts only `multipart/mixed`. A request that is not executed, such as one whose document does not validate, gets a status code and a JSON body, as any other request does.
+
+The GraphQL over HTTP specification does not yet say what a server does with an operation that defers fragments when the client does not accept `multipart/mixed`. As its editors lean to in https://github.com/graphql/graphql-over-http/issues/167[graphql-over-http#167], and as Apollo Server does, such a request is refused with `406 Not Acceptable` before its operation runs, rather than answered with a single result that the client may not expect. An error of type `INCREMENTAL_DELIVERY_NOT_ACCEPTED` says why. A fragment whose `@defer` has `if: false` is not deferred.
+
+A request for <<http-sse, server-sent events>> gets a `next` event for the initial result and for each payload, and the payloads are `next` messages on <<graphql-ws, graphql-ws>>. Both protocols carry these incremental results in their `next` events and messages. A batched request never defers a fragment.
+
+Deferred fields are fetched as any other: through the operation's data loaders, with errors reported as <<errors, configured>>, and with spans and metrics for their data fetchers. The operation's data loader registry is released once its last payload is sent. Closing the connection, or a `complete` message on graphql-ws, cancels the fragments that are still deferred and releases the registry. Interceptors and the `graphql.execution.timeout` see the initial result, which is a `graphql.incremental.IncrementalExecutionResult` whose payloads are published by `getIncrementalItemPublisher()`. The span and the request timer of the operation also end with the initial result.
+
+In a test, `executeIncremental()` of a api:graphql.test.GraphQLTester[] request gives the initial result and each payload:
+
+snippet::io.micronaut.graphql.docs.DeferTest[project-base="docs-examples/guide", tags="defer"]
+
+<1> Runs the operation, which may deliver its results incrementally.
+<2> The initial result, without the deferred author.
+<3> The payload of the deferred fragment, whose data is under `incremental`.
+
+To run an operation that defers fragments with the api:graphql.GraphQLExecutor[], build its api:graphql.GraphQLRequest[] with `incrementalDelivery(true)`, and subscribe to the payloads of the result. A request that cannot deliver incremental results, the default, is refused with an `INCREMENTAL_DELIVERY_NOT_ACCEPTED` error if its operation defers a fragment.

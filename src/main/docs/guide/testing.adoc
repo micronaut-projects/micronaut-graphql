@@ -26,6 +26,8 @@ snippet::io.micronaut.graphql.docs.ErrorsTest[project-base="docs-examples/guide"
 
 snippet::io.micronaut.graphql.docs.SubscriptionTest[project-base="docs-examples/guide", tags="subscription"]
 
+`executeIncremental()` gives the initial result and the payloads of an operation that defers fragments with `@defer`, see <<http-incremental-delivery, Incremental delivery>>.
+
 ==== Over HTTP
 
 To test the HTTP layer too, create a tester with an api:graphql.test.HttpGraphQLTransport[], which sends a query or a mutation as a JSON `POST`, and a subscription as a `POST` whose response is a stream of server-sent events, as the GraphQL over HTTP specification defines:

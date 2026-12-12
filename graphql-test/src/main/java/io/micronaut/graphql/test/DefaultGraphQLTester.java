@@ -186,7 +186,15 @@ final class DefaultGraphQLTester implements GraphQLTester {
 
         @Override
         public Subscription executeSubscription() {
-            Publisher<Map<String, Object>> responses = transport.executeSubscription(request());
+            return subscription(transport.executeSubscription(request()));
+        }
+
+        @Override
+        public Subscription executeIncremental() {
+            return subscription(transport.executeIncremental(request().mutate().incrementalDelivery(true).build()));
+        }
+
+        private Subscription subscription(Publisher<Map<String, Object>> responses) {
             return new Subscription() {
                 @Override
                 public Publisher<Response> toPublisher() {

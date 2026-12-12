@@ -16,6 +16,8 @@
 package io.micronaut.graphql.test;
 
 import graphql.ExecutionResult;
+import graphql.incremental.DelayedIncrementalPartialResult;
+import graphql.incremental.IncrementalExecutionResult;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
@@ -49,9 +51,19 @@ final class ExecutorGraphQLTransport implements GraphQLTransport {
     @Override
     public Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request) {
         return Mono.fromCompletionStage(() -> executor.execute(request))
-            .flatMapMany(result -> result.getData() instanceof Publisher<?> events
-                // each event of a subscription is an execution result
-                ? Flux.from(events).map(event -> ((ExecutionResult) event).toSpecification())
-                : Flux.just(result.toSpecification()));
+            .flatMapMany(ExecutorGraphQLTransport::results);
+    }
+
+    private static Flux<Map<String, Object>> results(ExecutionResult result) {
+        if (result instanceof IncrementalExecutionResult incremental) {
+            // the initial result, then the payload of each deferred fragment
+            return Flux.concat(
+                Mono.fromSupplier(incremental::toSpecification),
+                Flux.from(incremental.getIncrementalItemPublisher()).map(DelayedIncrementalPartialResult::toSpecification));
+        }
+        return result.getData() instanceof Publisher<?> events
+            // each event of a subscription is an execution result
+            ? Flux.from(events).map(event -> ((ExecutionResult) event).toSpecification())
+            : Flux.just(result.toSpecification());
     }
 }

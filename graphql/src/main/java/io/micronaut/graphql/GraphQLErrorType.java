@@ -81,5 +81,15 @@ public enum GraphQLErrorType implements ErrorClassification {
      *
      * @since 6.0.0
      */
-    PERSISTED_DOCUMENT_REQUIRED
+    PERSISTED_DOCUMENT_REQUIRED,
+
+    /**
+     * The operation defers a fragment with {@code @defer}, and the request cannot receive
+     * incremental results, such as an HTTP request whose {@code Accept} header does not allow
+     * {@code multipart/mixed}.
+     *
+     * @since 6.0.0
+     * @see GraphQLRequest#isIncrementalDelivery()
+     */
+    INCREMENTAL_DELIVERY_NOT_ACCEPTED
 }

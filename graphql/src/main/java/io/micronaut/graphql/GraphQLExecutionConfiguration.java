@@ -41,6 +41,7 @@ public class GraphQLExecutionConfiguration {
     private LimitsConfiguration limits = new LimitsConfiguration();
     private ErrorsConfiguration errors = new ErrorsConfiguration();
     private IntrospectionConfiguration introspection = new IntrospectionConfiguration();
+    private IncrementalConfiguration incremental = new IncrementalConfiguration();
 
     /**
      * @return how long an operation may run before it is cancelled, or {@code null} for no limit
@@ -115,6 +116,22 @@ public class GraphQLExecutionConfiguration {
      */
     public void setIntrospection(IntrospectionConfiguration introspection) {
         this.introspection = introspection;
+    }
+
+    /**
+     * @return the configuration of incremental delivery, {@code @defer}
+     * @since 6.0.0
+     */
+    public IncrementalConfiguration getIncremental() {
+        return incremental;
+    }
+
+    /**
+     * @param incremental the configuration of incremental delivery, {@code @defer}
+     * @since 6.0.0
+     */
+    public void setIncremental(IncrementalConfiguration incremental) {
+        this.incremental = incremental;
     }
 
     /**
@@ -363,6 +380,43 @@ public class GraphQLExecutionConfiguration {
          */
         public void setRoles(List<String> roles) {
             this.roles = List.copyOf(roles);
+        }
+    }
+
+    /**
+     * Configuration of incremental delivery: the {@code @defer} directive of the
+     * <a href="https://github.com/graphql/graphql-spec/pull/742">incremental delivery RFC</a>, with
+     * which a client asks for some fragments of a result to be sent after the rest. It relies on
+     * the experimental support of GraphQL Java, and is off by default.
+     *
+     * @since 6.0.0
+     */
+    @ConfigurationProperties(IncrementalConfiguration.PREFIX)
+    public static class IncrementalConfiguration implements Toggleable {
+
+        /**
+         * The prefix of the incremental delivery configuration properties.
+         */
+        public static final String PREFIX = "incremental";
+
+        private boolean enabled;
+
+        @Override
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        /**
+         * Sets whether a fragment that an operation defers with {@code @defer} is delivered after
+         * the initial result: over graphql-ws, as server-sent events, and as a
+         * {@code multipart/mixed} response to an HTTP request that accepts one. Default
+         * {@code false}: GraphQL Java declares {@code @defer} in every schema, and runs a deferred
+         * fragment with the rest of the operation, in a single result.
+         *
+         * @param enabled whether incremental delivery is enabled
+         */
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
         }
     }
 }

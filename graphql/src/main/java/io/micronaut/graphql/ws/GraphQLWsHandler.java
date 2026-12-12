@@ -16,6 +16,7 @@
 package io.micronaut.graphql.ws;
 
 import graphql.ExecutionResult;
+import graphql.incremental.IncrementalExecutionResult;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
@@ -301,6 +302,8 @@ public class GraphQLWsHandler {
             .locale(((HttpRequest<?>) request).getLocale().orElse(null))
             .httpRequest(request)
             .transport(GraphQLRequest.Transport.WEBSOCKET)
+            // each incremental payload of an operation that defers fragments is a next message
+            .incrementalDelivery(true)
             .build();
         Map<String, Object> initPayload = state.initPayload;
         graphQLRequest.configureExecutionInput(input -> input.graphQLContext(Map.of(
@@ -311,8 +314,7 @@ public class GraphQLWsHandler {
         // deferred, so that an exception thrown by execute itself ends the operation with an error;
         // disposing the operation cancels the execution
         Flux<Message> messages = Mono.fromCompletionStage(() -> executor.execute(graphQLRequest))
-            .flatMapMany(GraphQLWsHandler::results)
-            .map(executionResult -> toMessage(id, executionResult))
+            .flatMapMany(executionResult -> messages(id, executionResult))
             .onErrorResume(e -> {
                 LOG.error("Error executing graphql-ws operation {} for session id {}: {}", id, session.getId(), e.getMessage(), e);
                 return Mono.just(new ErrorMessage(id, List.of(Map.of("message", INTERNAL_ERROR_MESSAGE))));
@@ -364,6 +366,22 @@ public class GraphQLWsHandler {
                 }
                 return Mono.empty();
             });
+    }
+
+    /**
+     * @return the messages of the results of an operation: one for a query or a mutation, one for
+     * each event of a subscription, or one for the initial result of an operation that defers
+     * fragments and one for each of its incremental payloads, as the {@code next} message of the
+     * graphql-ws protocol carries an {@code ExecutionResult} or an {@code ExecutionPatchResult}
+     */
+    private static Flux<Message> messages(String id, ExecutionResult executionResult) {
+        if (executionResult instanceof IncrementalExecutionResult incremental) {
+            return Flux.concat(
+                Mono.fromSupplier(() -> toMessage(id, incremental)),
+                Flux.from(incremental.getIncrementalItemPublisher())
+                    .map(payload -> new NextMessage(id, payload.toSpecification())));
+        }
+        return results(executionResult).map(result -> toMessage(id, result));
     }
 
     private static Flux<ExecutionResult> results(ExecutionResult executionResult) {
