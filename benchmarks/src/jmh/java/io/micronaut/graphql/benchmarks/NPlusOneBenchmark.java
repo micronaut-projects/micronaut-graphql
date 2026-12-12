@@ -44,7 +44,9 @@ import java.util.concurrent.TimeUnit;
  * resolved either by a {@code @Batched} method, called once for the 100 authors, or by a
  * per-author {@code @Field} method, called 100 times. Each call stands for a backend call, which
  * costs {@code callCost} {@code Blackhole.consumeCPU} tokens: with {@code 0}, the result is the
- * overhead of the data loader itself; with more, what batching saves when calls are not free.
+ * cost of the two instrumented resolver paths without backend work, not the data loader alone, as
+ * the naive path also looks up and increments the request's counter 100 times a query and the
+ * batched path once; with more, what batching saves when calls are not free.
  *
  * <p>Every query counts its own backend calls, with a {@link BackendCalls} counter in its
  * extensions, so that queries running at the same time on other threads ({@code -t}) don't count
