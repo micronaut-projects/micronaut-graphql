@@ -407,11 +407,11 @@ public class GraphQLExecutionConfiguration {
         }
 
         /**
-         * Sets whether a fragment that an operation defers with {@code @defer} is delivered after
-         * the initial result: over graphql-ws, as server-sent events, and as a
-         * {@code multipart/mixed} response to an HTTP request that accepts one. Default
-         * {@code false}: GraphQL Java declares {@code @defer} in every schema, and runs a deferred
-         * fragment with the rest of the operation, in a single result.
+         * Sets whether a fragment that an operation defers with @defer is delivered after the
+         * initial result: over graphql-ws, as server-sent events, and as a multipart/mixed
+         * response to an HTTP request that accepts one. Default false: GraphQL Java declares the
+         * directive @defer in every schema, and runs a deferred fragment with the rest of the
+         * operation, in a single result.
          *
          * @param enabled whether incremental delivery is enabled
          */
