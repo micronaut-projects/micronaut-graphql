@@ -1,0 +1,43 @@
+plugins {
+    id("micronaut-graphql.docs-examples-conventions")
+    id "groovy"
+}
+
+// The examples of the guide's page on the declarative GraphQL client, in Groovy. The service is in the same application:
+// its schema is in src/main/resources/graphql, and the client's copy of it, which the processor validates the documents
+// of the client against, with the document files, in src/main/resources/graphql-client. The Groovy compiler runs the
+// processor's visitors from the compile classpath.
+micronaut {
+    version.set(libs.versions.micronaut.platform.get())
+    coreVersion.set(libs.versions.micronaut.asProvider().get())
+}
+
+dependencies {
+    testCompileOnly(projects.micronautGraphqlProcessor)
+    testCompileOnly(mnSerde.micronaut.serde.processor)
+
+    implementation(mn.groovy)
+    implementation(mnSerde.micronaut.serde.jackson)
+
+    testImplementation(projects.micronautGraphqlClient)
+    testImplementation(mn.micronaut.http.client)
+    testImplementation(mn.micronaut.websocket)
+    testImplementation(mnTest.micronaut.test.spock)
+    testRuntimeOnly(mnTest.junit.platform.suite)
+}
+
+tasks.named("compileTestGroovy") {
+    inputs.dir("src/main/resources/graphql")
+    inputs.dir("src/main/resources/graphql-client")
+    groovyOptions.parameters = true
+    // The processor finds its directories from the project directory, which the Groovy compiler only gives on the first
+    // compilation of a clean build (see guide-groovy), so the directories are set here.
+    groovyOptions.forkOptions.jvmArgs += [
+            "-Dmicronaut.graphql.schema.dir=${file("src/main/resources/graphql")}".toString(),
+            "-Dmicronaut.graphql.client.dir=${file("src/main/resources/graphql-client")}".toString()
+    ]
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+}
