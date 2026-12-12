@@ -343,7 +343,23 @@ final class JavaTypes {
      * @return the name of the GraphQL type it maps to
      */
     static String graphQLName(ClassElement type) {
-        return type.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElseGet(type::getSimpleName);
+        return type.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElseGet(() -> simpleName(type));
+    }
+
+    /**
+     * @param type a type
+     * @return its simple name as {@link Class#getSimpleName()} gives it at runtime: without the
+     * names of the classes that enclose a nested class
+     */
+    private static String simpleName(ClassElement type) {
+        String name = type.getSimpleName();
+        if (type.isInner()) {
+            int nested = name.lastIndexOf('$');
+            if (nested >= 0) {
+                return name.substring(nested + 1);
+            }
+        }
+        return name;
     }
 
     /**

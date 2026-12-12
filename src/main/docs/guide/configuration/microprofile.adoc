@@ -41,6 +41,9 @@ The annotations map as follows:
 |`@Ignore` on a field, a getter or a setter
 |`@GraphQLIgnore` for both the object type and the input type, the object type only, or the input type only
 
+|The `@JsonbProperty` and `@JsonbTransient` of JSON-B, which MicroProfile GraphQL reads as `@Name` and `@Ignore`
+|`@GraphQLName`, `@GraphQLIgnore`
+
 |`@NonNull`
 |Non-null types, as other `@NonNull` annotations make them
 
@@ -49,3 +52,13 @@ The annotations map as follows:
 |===
 
 `@DateFormat` and `@NumberFormat`, a `@DefaultValue` that is a JSON object or list, and a `@DefaultValue` that is not on an argument, such as one on a field of an input class, fail the build: Micronaut GraphQL does not support them, and ignoring them would change the schema. The CDI parts of MicroProfile, such as `@Inject` of `javax` or of CDI scopes, are not mapped: use the Jakarta Inject annotations that Micronaut supports.
+
+The build of Micronaut GraphQL runs the https://github.com/eclipse/microprofile-graphql[MicroProfile GraphQL TCK] 2.0 against this module, as a regression suite rather than as a claim of compatibility. The suite compiles the applications of the TCK with a few changes that Micronaut needs, each checked to apply where expected: their model classes are `@Introspected`, their interfaces sealed, their CDI beans singletons, and the annotations that fail the build are removed. Of its 236 tests, 120 pass: the schema is served, and the queries, mutations, sources, interfaces, enums, IDs, descriptions, names and error messages that do not depend on what follows come out as the TCK expects. The others are listed, with their causes, in `test-suite-microprofile-tck/src/test/resources/tck-known-failures.properties`. The main gaps are:
+
+* date and number formats, which more than half of the failures need, directly or through the data they leave behind;
+* `@DefaultValue` on fields of input types, and as JSON objects;
+* a name or a nullability that differs between the getter and the setter of a property, which Micronaut GraphQL gives to the object type and the input type alike;
+* `long` and `LocalDateTime`, which map to the `Long` and `LocalDateTime` scalars rather than to `BigInteger` and `DateTime`;
+* the partial results of a MicroProfile `GraphQLException`;
+* messages of checked exceptions, which Micronaut GraphQL hides unless `graphql.execution.errors.show-messages-for` lists them;
+* the TCK's expectation of the validation messages of an older graphql-java.

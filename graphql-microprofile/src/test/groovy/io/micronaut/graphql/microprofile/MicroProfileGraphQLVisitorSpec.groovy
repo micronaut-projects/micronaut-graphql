@@ -16,10 +16,12 @@
 package io.micronaut.graphql.microprofile
 
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.graphql.annotation.Argument
 import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.GraphQLName
 import io.micronaut.graphql.annotation.Mutation
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.processor.GraphQLApiVisitor
@@ -109,6 +111,61 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         sdl.contains("save(draft: DraftInput): Sketch")
         sdl.contains("type Sketch {\n  owner: String\n}")
         sdl.contains("input DraftInput {\n  note: String\n}")
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    void "the @JsonbProperty and @JsonbTransient of JSON-B name and leave out what MicroProfile GraphQL names and leaves out"() {
+        given: "no schema files, so the schema is generated"
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+        String source = '''
+            package test;
+
+            import jakarta.json.bind.annotation.JsonbProperty;
+            import jakarta.json.bind.annotation.JsonbTransient;
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Hero {
+                @JsonbProperty("colorOfCostume")
+                private String costumeColor;
+                private String secret;
+                private String enemies;
+                public String getCostumeColor() { return costumeColor; }
+                public void setCostumeColor(String costumeColor) { this.costumeColor = costumeColor; }
+                @JsonbTransient
+                public String getSecret() { return secret; }
+                public void setSecret(String secret) { this.secret = secret; }
+                public String getEnemies() { return enemies; }
+                @JsonbTransient
+                public void setEnemies(String enemies) { this.enemies = enemies; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Mutation
+                public Hero save(Hero hero) { return hero; }
+
+                @Query
+                @JsonbProperty("testIntPrimitive")
+                public int intPrimitive() { return 1; }
+            }
+            '''
+
+        when:
+        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", source)
+
+        then:
+        sdl.contains("testIntPrimitive: Int!")
+        sdl.contains("type Hero {\n  colorOfCostume: String\n  enemies: String\n}")
+        sdl.contains("input HeroInput {\n  colorOfCostume: String\n  secret: String\n}")
+
+        when: "the runtime reads the name of the property"
+        BeanIntrospection<?> introspection = buildBeanIntrospection("test.Hero", source)
+
+        then:
+        introspection.getRequiredProperty("costumeColor", String).stringValue(GraphQLName).get() == "colorOfCostume"
 
         cleanup:
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)

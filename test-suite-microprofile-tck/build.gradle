@@ -1,0 +1,207 @@
+plugins {
+    id("io.micronaut.application")
+}
+
+// Runs the MicroProfile GraphQL TCK against Micronaut GraphQL, as a regression suite: no
+// compatibility is claimed. The TCK's applications are compiled from its sources jar with the
+// annotation processors of Micronaut GraphQL, the TCK's tests run with TestNG and Arquillian, and
+// an Arquillian container (src/test) starts the compiled applications on an embedded server.
+
+micronaut {
+    importMicronautPlatform = false
+    runtime("netty")
+    testRuntime("none")
+}
+
+configurations.configureEach {
+    resolutionStrategy {
+        preferProjectModules()
+    }
+}
+
+// The TCK runs on the JVM: TestNG and Arquillian have no native test support. The GraalVM
+// workflows run the nativeTest task of every project that has one, so here it and the tasks it
+// needs, which would resolve the JUnit Platform, do nothing.
+tasks.matching {
+    it.name.startsWith("nativeTest") || it.name.contains("NativeTest") || it.name == "generateTestResourcesConfigFile"
+}.configureEach {
+    enabled = false
+}
+
+configurations {
+    tckSources {
+        canBeConsumed = false
+        transitive = false
+    }
+    tck {
+        canBeConsumed = false
+        transitive = false
+    }
+}
+
+dependencies {
+    tckSources(variantOf(libs.microprofile.graphql.tck) { classifier("sources") })
+    tck(libs.microprofile.graphql.tck)
+
+    annotationProcessor(projects.micronautGraphqlProcessor)
+    annotationProcessor(projects.micronautGraphqlMicroprofile)
+    annotationProcessor(mnSerde.micronaut.serde.processor)
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
+
+    implementation(projects.micronautGraphql)
+    implementation(libs.managed.microprofile.graphql.api)
+    implementation(mnSerde.micronaut.serde.jackson)
+    // the TCK's applications use CDI and JSON-B: the CDI annotations are emulated by the harness,
+    // and JSON-B loads the applications' data
+    implementation(libs.jakarta.cdi.api)
+    implementation(libs.jakarta.json.bind.api)
+    runtimeOnly(libs.yasson)
+    runtimeOnly(libs.parsson)
+    runtimeOnly(mnLogging.logback.classic)
+    runtimeOnly(mn.snakeyaml)
+
+    testImplementation(platform(libs.arquillian.bom))
+    testImplementation(libs.arquillian.testng.container)
+    testImplementation(libs.arquillian.container.spi)
+    testImplementation(libs.arquillian.container.test.spi)
+    testImplementation(libs.testng)
+    // dependencies of the TCK, which its jar, rebuilt without the applications, does not bring
+    testRuntimeOnly(libs.commons.io)
+    testRuntimeOnly(libs.jsonassert)
+}
+
+// The harness compiles the TCK's applications as they are, but for a few changes that the
+// TckSourcePatches class below lists and checks: each makes a class into what Micronaut needs where
+// CDI or JSON-B would use reflection, or removes an annotation that Micronaut GraphQL rejects at
+// build time, rather than ignore, so that the rest of the TCK can run. The tests that depend on what
+// a change removes are listed in src/test/resources/tck-known-failures.properties.
+def tckApps = layout.buildDirectory.dir("generated/tck-apps")
+def unpackTckApps = tasks.register("unpackTckApps", Sync) {
+    from(zipTree(configurations.tckSources.singleFile)) {
+        include("org/eclipse/microprofile/graphql/tck/apps/**/*.java")
+    }
+    into(tckApps)
+    inputs.property("patches", TckSourcePatches.fingerprint())
+    def patches = new TckSourcePatches()
+    filesMatching("**/*.java") { details ->
+        String path = details.relativePath.pathString
+        details.filter { String line -> patches.apply(path, line) }
+    }
+    doLast {
+        patches.verify()
+    }
+}
+
+sourceSets.main.java.srcDir(unpackTckApps)
+
+// The TCK reads its test data from its own jar: the jar without its applications, so that the
+// classes compiled by src/main are the ones that run
+def tckJar = tasks.register("tckJar", Jar) {
+    def excluded = ["org/eclipse/microprofile/graphql/tck/apps/**"]
+    // the patterns of a child spec are not inputs of the task
+    inputs.property("excluded", excluded)
+    from(zipTree(configurations.tck.singleFile)) {
+        exclude(excluded)
+    }
+    archiveFileName = "microprofile-graphql-tck-without-apps.jar"
+    destinationDirectory = layout.buildDirectory.dir("tck")
+}
+
+dependencies {
+    testImplementation(files(tckJar))
+}
+
+tasks.named("test", Test) {
+    // SchemaTckTest and ExecutionTckTest run the tests of the TCK, which Gradle finds in them
+    useTestNG {
+        // a failed test can fail the tearDown of the TCK, which must not skip the tests after it
+        configFailurePolicy = "continue"
+        listeners << "io.micronaut.graphql.tck.KnownFailuresListener"
+    }
+    // the TCK writes the schema it downloads, and the details of failed tests, to target/
+    workingDir = layout.buildDirectory.dir("tck-work").get().asFile
+    doFirst {
+        // the TCK does not overwrite the files it writes
+        project.delete(workingDir)
+        new File(workingDir, "target").mkdirs()
+    }
+    systemProperty("tck.knownFailures", file("src/test/resources/tck-known-failures.properties").absolutePath)
+    // the outcome of each test of the TCK, by the id that tck-known-failures.properties uses
+    systemProperty("tck.report", layout.buildDirectory.file("reports/tck-outcomes.txt").get().asFile.absolutePath)
+    inputs.file("src/test/resources/tck-known-failures.properties")
+}
+
+/**
+ * The changes the harness makes to the sources of the TCK's applications. Each must change the
+ * number of lines it expects, so that a new version of the TCK cannot silently change what runs.
+ */
+class TckSourcePatches {
+
+    private static final String APPS = "org/eclipse/microprofile/graphql/tck/apps/"
+
+    // the classes of the model: CDI and JSON-B read them by reflection, Micronaut by introspection
+    private static final List<String> MODEL = [
+            "basic/api/BasicType.java", "basic/api/BasicInput.java", "basic/api/BasicInterface.java",
+            "basic/api/ScalarHolder.java",
+            "superhero/model/Character.java", "superhero/model/SuperHero.java", "superhero/model/Team.java",
+            "superhero/model/Item.java", "superhero/model/Sidekick.java", "superhero/model/Token.java"
+    ].collect { APPS + it }
+
+    private static final List<Map> PATCHES = [
+            // adaptations: what Micronaut needs where CDI and JSON-B use reflection and scanning
+            [name: "introspected", expected: MODEL.size(), files: MODEL,
+             pattern: /^(public (abstract )?(class|interface) .*)/, replacement: '@io.micronaut.core.annotation.Introspected $1'],
+            [name: "application scope as singleton", expected: 3,
+             pattern: /^(@ApplicationScoped\s*)$/, replacement: '@jakarta.inject.Singleton $1'],
+            // Micronaut GraphQL knows the implementations of an interface when the application
+            // compiles from a sealed interface, where MicroProfile GraphQL finds them by scanning
+            [name: "sealed interface Character", expected: 1,
+             pattern: /public interface Character \{/, replacement: 'public sealed interface Character permits SuperHero, Sidekick {'],
+            [name: "sealed interface BasicInterface", expected: 1,
+             pattern: /public interface BasicInterface \{/, replacement: 'public sealed interface BasicInterface permits BasicInput, BasicType {'],
+            [name: "implementations of sealed interfaces", expected: 4,
+             pattern: /public class (\w+) implements (Character|BasicInterface) \{/, replacement: 'public non-sealed class $1 implements $2 {'],
+            // removals: what Micronaut GraphQL rejects at build time, rather than ignore it
+            [name: "date and number formats", expected: 11,
+             pattern: /@(DateFormat|NumberFormat)\([^)]*\)\s*/, replacement: ''],
+            [name: "default values of fields", expected: 3, files: MODEL,
+             pattern: /@DefaultValue\([^)]*\)\s*/, replacement: ''],
+            [name: "default value as a JSON object", expected: 1,
+             pattern: /@DefaultValue\(Item\.CAPE\)\s*/, replacement: ''],
+            // a property of a type that Micronaut GraphQL does not support, left out of the schema
+            [name: "OffsetTime property", expected: 1,
+             pattern: /^(\s*)(private OffsetTime dailyStandupMeeting;)/, replacement: '$1@org.eclipse.microprofile.graphql.Ignore $2'],
+    ]
+
+    private final Map<String, Integer> applied = [:].withDefault { 0 }
+
+    String apply(String path, String line) {
+        String patched = line
+        for (Map patch : PATCHES) {
+            if (patch.files != null && !patch.files.contains(path)) {
+                continue
+            }
+            String result = patched.replaceAll(patch.pattern, patch.replacement)
+            if (result != patched) {
+                applied[patch.name]++
+                patched = result
+            }
+        }
+        return patched
+    }
+
+    /**
+     * @return the patches, as an input of the task that applies them
+     */
+    static String fingerprint() {
+        return PATCHES.collect { it.toString() }.join("\n")
+    }
+
+    void verify() {
+        Map<String, Integer> expected = PATCHES.collectEntries { [it.name, it.expected] }
+        if (applied != expected) {
+            throw new GradleException("The patches of the TCK sources applied ${applied}, expected ${expected}:"
+                    + " update them for this version of the TCK")
+        }
+    }
+}

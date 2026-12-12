@@ -27,7 +27,8 @@ import io.micronaut.http.annotation.Get;
 
 /**
  * Serves the schema of the {@link GraphQL} bean as SDL at the GraphQL path followed by
- * {@code /schema}, when {@value GraphQLSchemaConfiguration#PRINTER_ENABLED_CONFIG} is set.
+ * {@code /schema}, and by {@code /schema.graphql}, where MicroProfile GraphQL serves it, when
+ * {@value GraphQLSchemaConfiguration#PRINTER_ENABLED_CONFIG} is set.
  *
  * @since 6.0.0
  */
@@ -47,7 +48,7 @@ public class GraphQLSchemaController {
     /**
      * @return the schema as SDL
      */
-    @Get(uri = "/schema", produces = MediaType.TEXT_PLAIN + ";charset=utf-8")
+    @Get(uris = {"/schema", "/schema.graphql"}, produces = MediaType.TEXT_PLAIN + ";charset=utf-8")
     public String schema() {
         return new SchemaPrinter()
                 .print(graphQL.get().getGraphQLSchema());
