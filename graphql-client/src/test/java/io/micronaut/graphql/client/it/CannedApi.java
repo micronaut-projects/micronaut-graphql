@@ -43,6 +43,8 @@ public class CannedApi {
             case "null-value" -> json("{\"data\":{\"value\":null}}");
             case "secret" -> json("{\"data\":{\"value\":{\"secret\":\"s3cr3t-payload\"}}}");
             case "empty-event" -> events("event: next\ndata: {}\n\n");
+            case "empty-errors-event" -> events("event: next\ndata: {\"errors\":[]}\n\n");
+            case "data-not-an-object-event" -> events("event: next\ndata: {\"data\":[]}\n\n");
             case "oversized-event" -> events("event: next\ndata: " + "x".repeat(200_000));
             default -> HttpResponse.badRequest();
         };

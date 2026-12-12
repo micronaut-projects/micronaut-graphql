@@ -34,6 +34,11 @@ public final class GraphQLResponses {
      */
     public static final String APPLICATION_GRAPHQL_RESPONSE_JSON = "application/graphql-response+json";
 
+    /**
+     * What a GraphQL response needs, for messages.
+     */
+    public static final String REQUIREMENTS = "it needs data, an object or null, or errors, a non-empty list of errors with messages";
+
     private GraphQLResponses() {
     }
 

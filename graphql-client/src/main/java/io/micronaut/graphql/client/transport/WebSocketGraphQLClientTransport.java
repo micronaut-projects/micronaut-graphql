@@ -178,7 +178,7 @@ public final class WebSocketGraphQLClientTransport {
                     JsonNode payload = message.get("payload");
                     if (!GraphQLResponses.isResponse(payload)) {
                         fail(new IllegalStateException("The GraphQL service sent a next message whose payload is not a GraphQL"
-                            + " response: it has neither data nor errors"), new CloseReason(4400, "Invalid message"));
+                            + " response: " + GraphQLResponses.REQUIREMENTS), new CloseReason(4400, "Invalid message"));
                     } else if (!done.get()) {
                         sink.next(payload);
                     }

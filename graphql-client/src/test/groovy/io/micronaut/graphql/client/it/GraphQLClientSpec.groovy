@@ -257,7 +257,7 @@ class GraphQLClientSpec extends Specification {
         response.extensions().trace == null
     }
 
-    void "a response that has neither data nor errors fails, and a null value of the data does not"() {
+    void "a response that is not a GraphQL response fails, and a null value of the data does not"() {
         given:
         def canned = server.applicationContext.getBean(CannedClient)
 
@@ -276,7 +276,22 @@ class GraphQLClientSpec extends Specification {
 
         then:
         IllegalStateException e2 = thrown()
-        e2.message == "An event of the GraphQL subscription is not a GraphQL response: it has neither data nor errors"
+        e2.message == "An event of the GraphQL subscription is not a GraphQL response: it needs data, an object or null, or errors," +
+            " a non-empty list of errors with messages"
+    }
+
+    @Unroll
+    void "an event over server-sent events whose payload is not a GraphQL response fails the subscription: #kind"() {
+        when:
+        server.applicationContext.getBean(CannedClient.Sse).values(kind).collectList().block(Duration.ofSeconds(10))
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "An event of the GraphQL subscription is not a GraphQL response: it needs data, an object or null, or errors," +
+            " a non-empty list of errors with messages"
+
+        where:
+        kind << ["empty-errors-event", "data-not-an-object-event"]
     }
 
     void "an event over server-sent events longer than the maximum fails the subscription"() {

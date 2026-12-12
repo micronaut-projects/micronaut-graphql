@@ -210,8 +210,8 @@ public final class HttpGraphQLClientTransport {
             throw new UncheckedIOException(e);
         }
         if (!GraphQLResponses.isResponse(response)) {
-            throw new IllegalStateException("An event of the GraphQL subscription is not a GraphQL response: it has neither data nor"
-                + " errors");
+            throw new IllegalStateException("An event of the GraphQL subscription is not a GraphQL response: "
+                + GraphQLResponses.REQUIREMENTS);
         }
         return response;
     }
