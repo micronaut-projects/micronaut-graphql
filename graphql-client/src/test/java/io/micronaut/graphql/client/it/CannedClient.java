@@ -45,4 +45,17 @@ public interface CannedClient {
         @GraphQLOperation("subscription ($kind: String!) { value }")
         Flux<String> values(String kind);
     }
+
+    /**
+     * Its subscriptions run over a WebSocket.
+     */
+    @GraphQLClient(value = "/", path = "/canned", webSocketPath = "/canned-ws", schema = "")
+    interface WebSocket {
+
+        @GraphQLOperation("subscription ($kind: String!) { value }")
+        Flux<String> values(String kind);
+
+        @GraphQLOperation("subscription ($kind: String!) { value }")
+        Flux<GraphQLResponse<String>> responses(String kind);
+    }
 }

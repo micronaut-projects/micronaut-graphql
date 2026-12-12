@@ -294,6 +294,32 @@ class GraphQLClientSpec extends Specification {
         kind << ["empty-errors-event", "data-not-an-object-event"]
     }
 
+    @Unroll
+    void "a message over a WebSocket that is not a GraphQL response fails the subscription: #kind"() {
+        when:
+        server.applicationContext.getBean(CannedClient.WebSocket).values(kind).collectList().block(Duration.ofSeconds(10))
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == message
+
+        where:
+        kind                    | message
+        "empty-error"           | "The GraphQL service sent an error message whose payload is not a GraphQL error list: it needs a non-empty list of errors with messages"
+        "error-without-message" | "The GraphQL service sent an error message whose payload is not a GraphQL error list: it needs a non-empty list of errors with messages"
+        "data-not-an-object"    | "The GraphQL service sent a next message whose payload is not a GraphQL response: it needs data, an object or null, or errors, a non-empty list of errors with messages"
+    }
+
+    void "an error message over a WebSocket ends the subscription with its errors"() {
+        when:
+        List<GraphQLResponse<String>> responses = server.applicationContext.getBean(CannedClient.WebSocket).responses("error")
+            .collectList().block(Duration.ofSeconds(10))
+
+        then:
+        responses.size() == 1
+        responses[0].errors()*.message() == ["Not valid"]
+    }
+
     void "an event over server-sent events longer than the maximum fails the subscription"() {
         when:
         server.applicationContext.getBean(CannedClient.Sse).values("oversized-event").collectList().block(Duration.ofSeconds(10))

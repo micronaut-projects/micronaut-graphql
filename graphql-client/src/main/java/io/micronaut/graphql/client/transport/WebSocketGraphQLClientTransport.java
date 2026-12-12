@@ -186,8 +186,13 @@ public final class WebSocketGraphQLClientTransport {
                 case "error" -> {
                     // the operation was not executed, with the errors of its payload
                     JsonNode payload = message.get("payload");
-                    if (done.compareAndSet(false, true)) {
-                        sink.next(JsonNode.createObjectNode(Map.of("errors", payload == null ? JsonNode.nullNode() : payload)));
+                    JsonNode response = JsonNode.createObjectNode(Map.of("errors", payload == null ? JsonNode.nullNode() : payload));
+                    if (!GraphQLResponses.isErrorResponse(response)) {
+                        fail(new IllegalStateException("The GraphQL service sent an error message whose payload is not a GraphQL"
+                            + " error list: it needs a non-empty list of errors with messages"),
+                            new CloseReason(4400, "Invalid message"));
+                    } else if (done.compareAndSet(false, true)) {
+                        sink.next(response);
                         sink.complete();
                         endpoint.close(CloseReason.NORMAL);
                     }
