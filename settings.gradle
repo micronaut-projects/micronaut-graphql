@@ -32,6 +32,7 @@ include "graphql-processor"
 include "graphql-bom"
 include "graphql-test"
 include "graphql-microprofile"
+include "graphql-client"
 
 include 'docs-examples:hello-world-java'
 include 'docs-examples:hello-world-groovy'
@@ -53,6 +54,10 @@ include 'docs-examples:guide-python'
 include 'docs-examples:code-first-python'
 include 'docs-examples:security-python'
 include 'docs-examples:microprofile-python'
+include 'docs-examples:client-java'
+include 'docs-examples:client-kotlin'
+include 'docs-examples:client-groovy'
+include 'docs-examples:client-python'
 
 [
         "chat",

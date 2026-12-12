@@ -1,0 +1,40 @@
+plugins {
+    id("io.micronaut.build.internal.graphql-module")
+}
+
+description = "A declarative GraphQL client: @GraphQLClient interfaces whose operations are validated against the schema when the application compiles"
+
+dependencies {
+    api(mn.micronaut.aop)
+    api(mn.micronaut.http.client.core)
+    api(mn.micronaut.json.core)
+    implementation(mn.reactor)
+    // the WebSocket client is the Netty HTTP client's, which brings micronaut-websocket
+    compileOnly(mn.micronaut.websocket)
+
+    testAnnotationProcessor(mn.micronaut.inject.java)
+    testAnnotationProcessor(projects.micronautGraphqlProcessor)
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
+    testImplementation(projects.micronautGraphql)
+    testImplementation(mnSerde.micronaut.serde.jackson)
+    testImplementation(mn.micronaut.http.server.netty)
+    testImplementation(mn.micronaut.http.client)
+    testImplementation(mn.micronaut.websocket)
+    testRuntimeOnly(mn.snakeyaml)
+}
+
+tasks.named("compileTestJava") {
+    // the schema of the test server, and the schema and documents of the test clients
+    inputs.dir("src/test/resources/graphql")
+    inputs.dir("src/test/resources/graphql-client")
+    options.compilerArgs += [
+            "-Amicronaut.graphql.schema.dir=${file("src/test/resources/graphql")}".toString(),
+            "-Amicronaut.graphql.client.dir=${file("src/test/resources/graphql-client")}".toString()
+    ]
+}
+
+micronautBuild {
+    resolutionStrategy {
+        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java}"
+    }
+}
