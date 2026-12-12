@@ -19,8 +19,6 @@ import graphql.ParseAndValidate;
 import graphql.language.Document;
 import graphql.language.OperationDefinition;
 import graphql.language.SourceLocation;
-import graphql.parser.InvalidSyntaxException;
-import graphql.parser.Parser;
 import graphql.schema.GraphQLSchema;
 import graphql.validation.ValidationError;
 import io.micronaut.core.annotation.AnnotationValue;
@@ -190,8 +188,8 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         }
         Document parsed;
         try {
-            parsed = Parser.parse(document);
-        } catch (InvalidSyntaxException e) {
+            parsed = ClientDocuments.parse(document);
+        } catch (IllegalArgumentException e) {
             context.fail("The GraphQL document of " + describe(method) + " is not valid: " + e.getMessage(), method);
             return;
         }
