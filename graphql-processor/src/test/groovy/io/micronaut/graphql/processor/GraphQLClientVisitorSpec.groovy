@@ -236,6 +236,13 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
             @GraphQLOperation("query ($show: Boolean!) { book(id: 1) @include(if: $show) { ... on Book { author { name } } author { __typename } } }")
             @GraphQLPath("book")
             @Nullable WithAuthor sharedFragment(boolean show);
+
+            @GraphQLOperation("query ($show: Boolean!) { book(id: 1) { year @include(if: $show) year @skip(if: $show) } }")
+            @GraphQLPath("book")
+            @Nullable Year complementary(boolean show);
+
+            @GraphQLOperation("query ($id: ID!, $title: String) { book(id: $id) { title } search(title: $title) { title } }")
+            GraphQLResponse<java.util.Map<String, Object>> scalars(long id, @Nullable Genre title);
             ''')
 
         then:
@@ -246,6 +253,8 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         prepared(definition, "library").stringValues(PreparedOperation, "path") == ["library"] as String[]
         prepared(definition, "shared").stringValues(PreparedOperation, "path") == ["book"] as String[]
         prepared(definition, "sharedFragment").stringValues(PreparedOperation, "path") == ["book"] as String[]
+        prepared(definition, "complementary").stringValues(PreparedOperation, "path") == ["book"] as String[]
+        prepared(definition, "scalars").stringValues(PreparedOperation, "variables") == ["id", "title"] as String[]
     }
 
     @Unroll
@@ -284,7 +293,7 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         "a parameter of no variable"      | METHODS.replace("Book book(String id)", "Book book(String isbn)")                                               | "The parameter isbn of LibraryClient.book binds the variable \$isbn, which the operation does not declare. Its variables are \$id"
         "an unbound required variable"    | METHODS.replace("Book book(String id)", "Book book()")                                                          | "The variable \$id of the operation of LibraryClient.book is required, but no parameter binds it"
         "a nullable non-null variable"    | METHODS.replace("Book book(String id)", "Book book(@Nullable String id)")                                       | "The variable \$id is non-null in the schema, but the parameter id of LibraryClient.book is declared nullable"
-        "a variable of another type"      | METHODS.replace("ticks(int count)", "ticks(boolean count)")                                                     | "The variable \$count has the type Int in the schema, but the parameter count is boolean"
+        "a variable of another type"      | METHODS.replace("ticks(int count)", "ticks(boolean count)")                                                     | "The variable \$count has the type Int in the schema, but the parameter count of LibraryClient.ticks is boolean, which the client writes as a JSON boolean. An Int takes an integral number within 32 bits"
         "a list variable"                 | METHODS.replace("ticks(int count)", "ticks(java.util.List<Integer> count)")                                     | "The variable \$count is not a list in the schema, but the parameter count of LibraryClient.ticks is a collection"
         "an unselected property"          | METHODS.replace("{ id title pages genre author { name } }", "{ id title genre author { name } }")               | "The property pages of test.Book is not selected: the operation of LibraryClient.book selects no field pages of Book, only id, title, genre, author"
         "a primitive nullable field"      | METHODS + '@GraphQLOperation("{ books { pages } }") java.util.List<Pages> pages();'                             | "The field Book.pages is nullable in the schema, but the property pages of Pages is the primitive type int"
@@ -302,9 +311,13 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         "a map for a list field"          | METHODS + '@GraphQLOperation("{ books { title } }") java.util.Map<String, Object> bookMap();'                  | "The field Query.books is a list in the schema, but the return type of LibraryClient.bookMap is java.util.Map, which is not a collection"
         "a @JsonValue of an object"       | METHODS + '@GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }") @Nullable Title find(WrappedTitle id);' | "The variable \$id has the type ID in the schema, but the @JsonValue value of the parameter id of LibraryClient.find is test.Title, which the client writes as an object"
         "a @JsonValue list"               | METHODS + '@GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }") @Nullable Title find(Ids id);'   | "The variable \$id is not a list in the schema, but the @JsonValue ids of the parameter id of LibraryClient.find is a collection, java.util.List"
+        "an int for a String variable"    | METHODS + '@GraphQLOperation("query ($title: String) { search(title: $title) { title } }") java.util.List<Title> byTitle(int title);' | "The variable \$title has the type String in the schema, but the parameter title of LibraryClient.byTitle is int, which the client writes as an integral JSON number within 32 bits. A String takes a JSON string"
+        "a long for an Int variable"      | METHODS + '@GraphQLOperation("subscription ($count: Int!) { ticks(count: $count) }") org.reactivestreams.Publisher<Integer> longTicks(long count);' | "The variable \$count has the type Int in the schema, but the parameter count of LibraryClient.longTicks is long, which the client writes as an integral JSON number, which may not fit in 32 bits. An Int takes an integral number within 32 bits"
+        "a double for an ID variable"     | METHODS + '@GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }") @Nullable Title find(double id);' | "The variable \$id has the type ID in the schema, but the parameter id of LibraryClient.find is double, which the client writes as a JSON number, which may not be integral. An ID takes a JSON string or an integral number"
         "a nullable @JsonValue, defaulted" | METHODS + '@GraphQLOperation("subscription ($count: Int! = 10) { ticks(count: $count) }") org.reactivestreams.Publisher<Integer> maybeTicks(MaybeCount count);' | "The variable \$count is non-null in the schema, but the @JsonValue value of the parameter count of LibraryClient.maybeTicks is declared nullable"
         "a nullable @JsonValue"           | METHODS.replace("ticks(int count)", "ticks(MaybeCount count)")                                                | "The variable \$count is non-null in the schema, but the @JsonValue value of the parameter count of LibraryClient.ticks is declared nullable"
-        "a @JsonValue of another scalar"  | METHODS.replace("ticks(int count)", "ticks(Label count)")                                                     | "The variable \$count has the type Int in the schema, but the @JsonValue label of the parameter count is java.lang.String"
+        "a @JsonValue of another scalar"  | METHODS.replace("ticks(int count)", "ticks(Label count)")                                                     | "The variable \$count has the type Int in the schema, but the @JsonValue label of the parameter count of LibraryClient.ticks is java.lang.String, which the client writes as a JSON string. An Int takes an integral number within 32 bits"
+        "fields under two variables"      | METHODS + '@GraphQLOperation("query ($a: Boolean!, $b: Boolean!) { book(id: 1) { year @include(if: $a) year @skip(if: $b) } }") @GraphQLPath("book") @Nullable Year year(boolean a, boolean b);' | "The field Book.year may be left out of the response, as it is selected under @skip or @include, or in a fragment on another type, but the property year of Year is the primitive type int"
         "a field only under @include"     | METHODS + '@GraphQLOperation("query ($all: Boolean!) { book(id: 1) { title } book(id: 1) @include(if: $all) { year } }") @GraphQLPath("book") @Nullable Year year(boolean all);' | "The field Book.year may be left out of the response, as it is selected under @skip or @include, or in a fragment on another type, but the property year of Year is the primitive type int"
     }
 

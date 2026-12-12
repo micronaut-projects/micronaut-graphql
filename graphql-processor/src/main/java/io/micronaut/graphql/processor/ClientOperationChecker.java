@@ -16,7 +16,9 @@
 package io.micronaut.graphql.processor;
 
 import graphql.introspection.Introspection;
+import graphql.language.Argument;
 import graphql.language.AstPrinter;
+import graphql.language.BooleanValue;
 import graphql.language.Directive;
 import graphql.language.DirectivesContainer;
 import graphql.language.Document;
@@ -30,7 +32,9 @@ import graphql.language.OperationDefinition;
 import graphql.language.SelectionSet;
 import graphql.language.Type;
 import graphql.language.TypeName;
+import graphql.language.Value;
 import graphql.language.VariableDefinition;
+import graphql.language.VariableReference;
 import graphql.schema.GraphQLCompositeType;
 import graphql.schema.GraphQLEnumType;
 import graphql.schema.GraphQLEnumValueDefinition;
@@ -88,6 +92,7 @@ final class ClientOperationChecker {
     private static final String DESERIALIZABLE = "io.micronaut.serde.annotation.Serdeable$Deserializable";
     private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
     private static final String JSON_IGNORE = "com.fasterxml.jackson.annotation.JsonIgnore";
+    private static final int MAX_VARIABLES = 10;
     private static final String JSON_VALUE = "com.fasterxml.jackson.annotation.JsonValue";
     private static final Set<String> BUILT_IN_SCALARS = Set.of("Int", "Float", "String", "Boolean", "ID");
     private static final String JSON_NODE = "io.micronaut.json.tree.JsonNode";
@@ -267,7 +272,7 @@ final class ClientOperationChecker {
                     + type.getName() + ", which the client writes as an object. Pass a scalar value, or a type with a @JsonValue");
                 return;
             }
-            checkScalar(scalar, type, what, javaWhat);
+            checkScalarInput(scalar, type, what, javaWhat);
         } else if (schemaType instanceof GraphQLEnumType enumType) {
             if (type.isEnum()) {
                 Set<String> values = enumValues(enumType);
@@ -638,7 +643,7 @@ final class ClientOperationChecker {
     }
 
     private Selections rootSelections() {
-        return new Selections(List.of(new Occurrence(operation.getSelectionSet(), Set.of())), 0);
+        return new Selections(List.of(new Occurrence(operation.getSelectionSet(), Set.<Condition>of())), 0);
     }
 
     /**
@@ -648,11 +653,8 @@ final class ClientOperationChecker {
      * <p>Each occurrence of a field carries the conditions on its path from the root of the
      * operation: the {@code @skip} and {@code @include} directives, and the type conditions of
      * fragments that do not cover the type they are on. A field is there whenever its parent is
-     * when, for each occurrence of the parent, the field has an occurrence whose conditions are
-     * among those of that occurrence of the parent: whenever the parent's occurrence is in the
-     * response, so is the field's. A condition thus only counts where it is written: the
-     * conditions of an ancestor, which the parent's occurrences share, apply to the field as
-     * well.</p>
+     * when, for each occurrence of the parent, the conditions of some occurrence of the field
+     * hold whenever those of the parent's occurrence do (see {@link #guaranteed}).</p>
      */
     private Map<String, Selection> collect(GraphQLCompositeType parent, Selections parents) {
         Map<String, Gathered> gathered = new LinkedHashMap<>();
@@ -662,8 +664,8 @@ final class ClientOperationChecker {
         Map<String, Selection> fields = new LinkedHashMap<>();
         for (Map.Entry<String, Gathered> entry : gathered.entrySet()) {
             Gathered field = entry.getValue();
-            boolean guaranteed = parents.occurrences().stream().allMatch(parentOccurrence -> field.occurrences().stream()
-                .anyMatch(occurrence -> parentOccurrence.conditions().containsAll(occurrence.conditions())));
+            boolean guaranteed = parents.occurrences().stream()
+                .allMatch(parentOccurrence -> guaranteed(parentOccurrence.conditions(), field.occurrences()));
             List<Occurrence> withSelections = field.occurrences().stream().filter(o -> o.selectionSet() != null).toList();
             fields.put(entry.getKey(), new Selection(field.name(), field.type(), new Selections(withSelections, parents.depth() + 1),
                 !guaranteed));
@@ -671,10 +673,66 @@ final class ClientOperationChecker {
         return fields;
     }
 
-    private void gather(GraphQLCompositeType parent, SelectionSet selectionSet, Set<String> conditions, int depth,
+    /**
+     * Whether one of the occurrences of a field is in the response whenever the conditions of an
+     * occurrence of its parent hold. The {@code @skip} and {@code @include} directives on a
+     * variable are a value of the variable, which the check tries in turn, up to
+     * {@value #MAX_VARIABLES} variables: beyond them, one occurrence's conditions must be among
+     * the parent's. Any other condition holds only if the parent's occurrence has it.
+     *
+     * @param parent      the conditions of an occurrence of the parent
+     * @param occurrences the occurrences of the field
+     * @return whether the field is in the response whenever the parent's occurrence is
+     */
+    private static boolean guaranteed(Set<Condition> parent, List<Occurrence> occurrences) {
+        Map<String, Boolean> fixed = new HashMap<>();
+        for (Condition condition : parent) {
+            if (condition instanceof Literal literal) {
+                Boolean previous = fixed.putIfAbsent(literal.variable(), literal.value());
+                if (previous != null && previous != literal.value()) {
+                    // the parent's occurrence is never in the response
+                    return true;
+                }
+            }
+        }
+        List<String> free = occurrences.stream()
+            .flatMap(occurrence -> occurrence.conditions().stream())
+            .filter(Literal.class::isInstance)
+            .map(condition -> ((Literal) condition).variable())
+            .filter(variable -> !fixed.containsKey(variable))
+            .distinct()
+            .toList();
+        if (free.size() > MAX_VARIABLES) {
+            return occurrences.stream().anyMatch(occurrence -> parent.containsAll(occurrence.conditions()));
+        }
+        for (int assignment = 0; assignment < 1 << free.size(); assignment++) {
+            Map<String, Boolean> values = new HashMap<>(fixed);
+            for (int i = 0; i < free.size(); i++) {
+                values.put(free.get(i), (assignment >> i & 1) == 1);
+            }
+            if (occurrences.stream().noneMatch(occurrence -> holds(occurrence.conditions(), parent, values))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean holds(Set<Condition> conditions, Set<Condition> parent, Map<String, Boolean> values) {
+        for (Condition condition : conditions) {
+            boolean holds = condition instanceof Literal literal
+                ? values.get(literal.variable()) == literal.value()
+                : parent.contains(condition);
+            if (!holds) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void gather(GraphQLCompositeType parent, SelectionSet selectionSet, Set<Condition> conditions, int depth,
                         Map<String, Gathered> fields, Set<String> visited) {
         for (graphql.language.Selection<?> selection : selectionSet.getSelections()) {
-            Set<String> here = withDirectives(conditions, selection);
+            Set<Condition> here = withDirectives(conditions, selection);
             if (selection instanceof Field field) {
                 GraphQLOutputType type;
                 if (field.getName().equals(Introspection.TypeNameMetaFieldDef.getName())) {
@@ -714,16 +772,29 @@ final class ClientOperationChecker {
 
     /**
      * @return the conditions, with the {@code @skip} and {@code @include} directives of a
-     * selection, which are the same condition wherever they are written with the same argument
+     * selection: one on a variable is a value of the variable, one that always holds adds no
+     * condition, and any other is a condition of its own
      */
-    private static Set<String> withDirectives(Set<String> conditions, graphql.language.Selection<?> selection) {
-        Set<String> here = conditions;
+    private static Set<Condition> withDirectives(Set<Condition> conditions, graphql.language.Selection<?> selection) {
+        Set<Condition> here = conditions;
         if (selection instanceof DirectivesContainer<?> container) {
             for (Directive directive : container.getDirectives()) {
-                if (directive.getName().equals("skip") || directive.getName().equals("include")) {
-                    here = here == conditions ? new HashSet<>(conditions) : here;
-                    here.add(AstPrinter.printAstCompact(directive));
+                boolean include = directive.getName().equals("include");
+                if (!include && !directive.getName().equals("skip")) {
+                    continue;
                 }
+                Argument argument = directive.getArgument("if");
+                Value<?> value = argument == null ? null : argument.getValue();
+                Condition condition;
+                if (value instanceof VariableReference variable) {
+                    condition = new Literal(variable.getName(), include);
+                } else if (value instanceof BooleanValue constant && constant.isValue() == include) {
+                    continue;
+                } else {
+                    condition = new Atom(AstPrinter.printAstCompact(directive));
+                }
+                here = here == conditions ? new HashSet<>(conditions) : here;
+                here.add(condition);
             }
         }
         return here;
@@ -733,13 +804,13 @@ final class ClientOperationChecker {
      * @return the conditions, with the type condition of a fragment that does not cover the type
      * it is on, which is the type of the object at a depth of the response
      */
-    private static Set<String> withTypeCondition(Set<String> conditions, GraphQLCompositeType fragmentType, GraphQLCompositeType parent,
-                                                 int depth) {
+    private static Set<Condition> withTypeCondition(Set<Condition> conditions, GraphQLCompositeType fragmentType,
+                                                    GraphQLCompositeType parent, int depth) {
         if (covers(fragmentType, parent)) {
             return conditions;
         }
-        Set<String> here = new HashSet<>(conditions);
-        here.add("... on " + fragmentType.getName() + " at " + depth);
+        Set<Condition> here = new HashSet<>(conditions);
+        here.add(new Atom("... on " + fragmentType.getName() + " at " + depth));
         return here;
     }
 
@@ -866,6 +937,81 @@ final class ClientOperationChecker {
         }
     }
 
+    /**
+     * Checks that the service coerces the JSON value that the client writes for a type to a
+     * built-in scalar: a String takes strings, an Int integral numbers within 32 bits, a Float
+     * numbers, a Boolean booleans, and an ID strings or integral numbers. A custom scalar takes
+     * any value, and a type whose JSON value is not known is checked as a result would be.
+     */
+    private void checkScalarInput(GraphQLScalarType scalar, ClassElement type, String what, String javaWhat) {
+        JsonKind kind = JsonKind.of(type);
+        if (kind == null || !BUILT_IN_SCALARS.contains(scalar.getName())) {
+            checkScalar(scalar, type, what, javaWhat);
+            return;
+        }
+        boolean takes = switch (scalar.getName()) {
+            case "String" -> kind == JsonKind.STRING;
+            case "Int" -> kind == JsonKind.INT;
+            case "Float" -> kind == JsonKind.INT || kind == JsonKind.INTEGER || kind == JsonKind.NUMBER;
+            case "Boolean" -> kind == JsonKind.BOOLEAN;
+            default -> kind == JsonKind.STRING || kind == JsonKind.INT || kind == JsonKind.INTEGER;
+        };
+        if (!takes) {
+            fail(what + " has the type " + scalar.getName() + " in the schema, but " + javaWhat + " of " + describe() + " is "
+                + type.getName() + ", which the client writes as " + kind.description + ". " + switch (scalar.getName()) {
+                    case "String" -> "A String takes a JSON string";
+                    case "Int" -> "An Int takes an integral number within 32 bits";
+                    case "Float" -> "A Float takes a JSON number";
+                    case "Boolean" -> "A Boolean takes true or false";
+                    default -> "An ID takes a JSON string or an integral number";
+                });
+        }
+    }
+
+    /**
+     * The kind of JSON value that the client writes for a Java type.
+     */
+    private enum JsonKind {
+        STRING("a JSON string"),
+        INT("an integral JSON number within 32 bits"),
+        INTEGER("an integral JSON number, which may not fit in 32 bits"),
+        NUMBER("a JSON number, which may not be integral"),
+        BOOLEAN("a JSON boolean");
+
+        private static final Set<String> STRINGS = Set.of("char", "java.lang.Character", "java.util.UUID");
+        private static final Set<String> INTS = Set.of("int", "short", "byte", "java.lang.Integer", "java.lang.Short",
+            "java.lang.Byte", "java.util.OptionalInt");
+        private static final Set<String> INTEGERS = Set.of("long", "java.lang.Long", "java.math.BigInteger", "java.util.OptionalLong");
+        private static final Set<String> NUMBERS = Set.of("float", "double", "java.lang.Float", "java.lang.Double",
+            "java.math.BigDecimal", "java.lang.Number", "java.util.OptionalDouble");
+        private static final Set<String> BOOLEANS = Set.of("boolean", "java.lang.Boolean");
+
+        private final String description;
+
+        JsonKind(String description) {
+            this.description = description;
+        }
+
+        /**
+         * @return the kind of JSON value of a type, or null when it is not known
+         */
+        static @Nullable JsonKind of(ClassElement type) {
+            String name = type.getName();
+            if (type.isEnum() || STRINGS.contains(name) || type.isAssignable(CharSequence.class)) {
+                return STRING;
+            } else if (INTS.contains(name)) {
+                return INT;
+            } else if (INTEGERS.contains(name)) {
+                return INTEGER;
+            } else if (NUMBERS.contains(name)) {
+                return NUMBER;
+            } else if (BOOLEANS.contains(name)) {
+                return BOOLEAN;
+            }
+            return null;
+        }
+    }
+
     private static Set<String> enumValues(GraphQLEnumType type) {
         Set<String> values = new java.util.LinkedHashSet<>();
         for (GraphQLEnumValueDefinition value : type.getValues()) {
@@ -988,7 +1134,31 @@ final class ClientOperationChecker {
      * @param selectionSet its sub-selection, or null
      * @param conditions   the conditions on its path from the root of the operation
      */
-    private record Occurrence(@Nullable SelectionSet selectionSet, Set<String> conditions) {
+    private record Occurrence(@Nullable SelectionSet selectionSet, Set<Condition> conditions) {
+    }
+
+    /**
+     * A condition under which a selection is in the response.
+     */
+    private sealed interface Condition permits Literal, Atom {
+    }
+
+    /**
+     * The condition that a variable has a value.
+     *
+     * @param variable the name of the variable
+     * @param value    its value
+     */
+    private record Literal(String variable, boolean value) implements Condition {
+    }
+
+    /**
+     * A condition that holds independently of the others: a type condition, or a directive whose
+     * argument is not a variable.
+     *
+     * @param text the condition, written out
+     */
+    private record Atom(String text) implements Condition {
     }
 
     /**
