@@ -87,8 +87,8 @@ Some behaviour of 5.x now needs a property. Set the ones the application or its 
 | Rejected with `415 Unsupported Media Type`
 | `graphql.http.multipart.enabled: true`, see <<multipart, GraphQL Multipart Requests>>
 
-| Every response to a request that is executed has status `200`
-| `400` or `422` when the request fails before it is executed
+| A document that does not parse or validate, or variables that cannot be coerced, are answered with status `200`
+| `400` or `422`
 | `graphql.http.legacy-status-codes: true`, for clients that prefer `application/json`, see <<http-status-codes, Status codes>>
 
 | The message of a data fetcher's exception is sent to the client
