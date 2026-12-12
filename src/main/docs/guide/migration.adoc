@@ -134,7 +134,7 @@ To test GraphQL requests without the HTTP layer, consider the tester of the `mic
 
 === Move data loader registries to an operation scope
 
-A `DataLoaderRegistry` bean is resolved for each operation, over HTTP and graphql-ws alike, and a registry bean that is neither a singleton nor a scoped proxy, such as a `@Prototype`, is destroyed when the operation ends.
+A `DataLoaderRegistry` bean is resolved for each operation, over HTTP and graphql-ws alike, and a registry bean created for the operation alone, such as a `@Prototype`, is destroyed with its dependent beans when the operation ends, or when the events of a subscription end. A singleton, a bean that a scope holds and a scoped proxy are not destroyed.
 
 * Replace `@RequestScope` on a registry bean with `@Prototype`, since graphql-ws operations have no request scope. Give a registry that needs closing, such as a `ScheduledDataLoaderRegistry`, a pre-destroy method, as in <<observability-instrumentations, Instrumentations of your own>>.
 * Once a resolver method is `@Batched` or the application has a api:graphql.DataLoaderRegistrar[] bean, the loaders of the registry bean are added to a registry of each request's own, so the registry bean's own dispatching no longer applies.

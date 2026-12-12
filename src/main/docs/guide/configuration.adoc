@@ -1,4 +1,4 @@
-Micronaut 1.0.3 or above is required, and you must have the `micronaut-graphql` dependency on your classpath:
+Micronaut 5.3.1 or above is required, and you must have the `micronaut-graphql` dependency on your classpath:
 
 dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 
