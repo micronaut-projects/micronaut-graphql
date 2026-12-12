@@ -22,6 +22,7 @@ import graphql.language.OperationTypeDefinition;
 import graphql.language.TypeDefinition;
 import graphql.language.UnionTypeDefinition;
 import graphql.schema.DataFetcher;
+import graphql.schema.GraphQLCodeRegistry;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLScalarType;
 import graphql.schema.idl.RuntimeWiring;
@@ -39,6 +40,7 @@ import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.graphql.DataLoaderRegistrar;
+import io.micronaut.graphql.MicronautBeanPropertyDataFetcher;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
@@ -119,7 +121,11 @@ final class GraphQLApiFactory {
                     ConversionService conversionService,
                     @Nullable GraphQLRolesResolver rolesResolver) {
         TypeDefinitionRegistry registry = typeDefinitions(beanContext.getClassLoader(), resourceResolver, configuration);
-        RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring();
+        // reads the fields that the processor bound to properties from them, unless a configurer
+        // gives the wiring a default data fetcher of its own
+        RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring()
+                .codeRegistry(GraphQLCodeRegistry.newCodeRegistry()
+                        .defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(beanContext.getClassLoader())));
         bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), rolesResolver, wiring);
         registry.scalars().forEach((name, scalar) -> {
             GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);

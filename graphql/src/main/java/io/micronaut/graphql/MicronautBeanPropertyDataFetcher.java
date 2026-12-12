@@ -21,6 +21,7 @@ import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.LightDataFetcher;
 import graphql.schema.PropertyDataFetcher;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
@@ -36,6 +37,7 @@ import java.io.UncheckedIOException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -50,15 +52,18 @@ import java.util.function.Supplier;
  * A GraphQL data fetcher that prefers Micronaut bean introspection before
  * falling back to GraphQL Java's reflective property lookup.
  *
- * <p>A field of a class that the annotation processor bound to a property, in the index it writes,
- * is read from that property, by its Java name: the processor that named the field need not have
- * named the property as the one that wrote the introspection did, for a class compiled in another
- * module. Another field is read from the property that the introspection gives its name.</p>
+ * <p>In the schema built from the schema and the bindings of the annotation processor, see
+ * {@link #factory(ClassLoader)}, a field of a class that the processor bound to a property, in the
+ * index it writes, is read from that property, by its Java name: the processor that named the
+ * field need not have named the property as the one that wrote the introspection did, for a class
+ * compiled in another module. Another field is read from the property that the introspection gives
+ * its name.</p>
  *
  * @param <T> The fetched type
  * @since 1.0
  */
-final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
+@Internal
+public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
 
     /**
      * The index of the property that the annotation processor bound each field of a class to:
@@ -86,8 +91,8 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
      */
     private final Map<String, Map<String, String>> boundProperties;
     /**
-     * The properties that the fields of each class are bound to, by field: those of the nearest
-     * class of the index among the class, its superclasses and its interfaces.
+     * The properties that the fields of each class are bound to, by field: each by the nearest
+     * class of the index that binds it, among the class, its superclasses and its interfaces.
      */
     private final ClassValue<Map<String, BeanProperty<Object, Object>>> bound = new ClassValue<>() {
         @Override
@@ -108,10 +113,15 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
     }
 
     /**
+     * The default data fetcher of the schema built from the schema and the bindings of the
+     * annotation processor, which reads the fields it bound to properties from them. Another
+     * schema, such as one that the application builds itself, need not name its fields as the
+     * processor did, so it is not given it.
+     *
      * @param classLoader the class loader to read the index of the annotation processor from
      * @return the factory of the data fetcher, which reads the fields of the index from their properties
      */
-    static DataFetcherFactory<Object> factory(ClassLoader classLoader) {
+    public static DataFetcherFactory<Object> factory(ClassLoader classLoader) {
         Map<String, Map<String, String>> properties = boundProperties(classLoader);
         if (properties.isEmpty()) {
             return factory();
@@ -160,43 +170,47 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
     }
 
     /**
-     * The properties that the fields of a class are bound to: those of the nearest class of the
-     * index, the class itself, else its superclasses, else its interfaces, read through the
-     * introspection of the class, or else of that class of the index.
+     * The properties that the fields of a class are bound to, each by the nearest class of the
+     * index that binds it: the class itself, else its superclasses, nearest first, else its
+     * interfaces, breadth first. A property is read through the introspection of the class, or
+     * else of that class of the index.
      */
-    @SuppressWarnings("unchecked")
     private Map<String, BeanProperty<Object, Object>> boundFields(Class<?> type) {
-        Class<?> indexed = nearestIndexed(type);
-        if (indexed == null) {
-            return Map.of();
-        }
-        Optional<? extends BeanIntrospection<?>> introspection = BeanIntrospector.SHARED.findIntrospection(type);
-        if (introspection.isEmpty()) {
-            introspection = BeanIntrospector.SHARED.findIntrospection(indexed);
-        }
-        if (introspection.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, BeanProperty<Object, Object>> readable = new HashMap<>();
-        for (BeanProperty<?, Object> property : introspection.get().getBeanProperties()) {
-            if (!property.isWriteOnly()) {
-                readable.put(property.getName(), (BeanProperty<Object, Object>) property);
-            }
-        }
+        Optional<? extends BeanIntrospection<?>> own = BeanIntrospector.SHARED.findIntrospection(type);
         Map<String, BeanProperty<Object, Object>> fields = new HashMap<>();
-        boundProperties.get(indexed.getName()).forEach((field, property) -> {
-            BeanProperty<Object, Object> read = readable.get(property);
-            if (read != null) {
-                fields.put(field, read);
-            }
-        });
+        for (Class<?> indexed : indexedHierarchy(type)) {
+            Map<String, BeanProperty<Object, Object>> readable = readable(own.isPresent() ? own : BeanIntrospector.SHARED.findIntrospection(indexed));
+            boundProperties.get(indexed.getName()).forEach((field, property) -> {
+                BeanProperty<Object, Object> read = readable.get(property);
+                if (read != null) {
+                    fields.putIfAbsent(field, read);
+                }
+            });
+        }
         return Map.copyOf(fields);
     }
 
-    private @Nullable Class<?> nearestIndexed(Class<?> type) {
+    @SuppressWarnings("unchecked")
+    private static Map<String, BeanProperty<Object, Object>> readable(Optional<? extends BeanIntrospection<?>> introspection) {
+        Map<String, BeanProperty<Object, Object>> readable = new HashMap<>();
+        introspection.ifPresent(found -> {
+            for (BeanProperty<?, Object> property : found.getBeanProperties()) {
+                if (!property.isWriteOnly()) {
+                    readable.put(property.getName(), (BeanProperty<Object, Object>) property);
+                }
+            }
+        });
+        return readable;
+    }
+
+    /**
+     * @return the classes of the index among a class, its superclasses and its interfaces, nearest first
+     */
+    private List<Class<?>> indexedHierarchy(Class<?> type) {
+        List<Class<?>> indexed = new ArrayList<>();
         for (Class<?> superclass = type; superclass != null && superclass != Object.class; superclass = superclass.getSuperclass()) {
             if (boundProperties.containsKey(superclass.getName())) {
-                return superclass;
+                indexed.add(superclass);
             }
         }
         Deque<Class<?>> interfaces = new ArrayDeque<>();
@@ -210,11 +224,11 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
                 continue;
             }
             if (boundProperties.containsKey(candidate.getName())) {
-                return candidate;
+                indexed.add(candidate);
             }
             interfaces.addAll(List.of(candidate.getInterfaces()));
         }
-        return null;
+        return indexed;
     }
 
     /**

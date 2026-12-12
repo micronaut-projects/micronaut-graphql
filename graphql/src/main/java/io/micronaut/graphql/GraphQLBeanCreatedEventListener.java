@@ -40,8 +40,7 @@ import java.util.Set;
  * Completes the {@link GraphQL} bean:
  * <ul>
  *     <li>replaces GraphQL Java's reflective default property fetcher with a Micronaut
- *     introspection-aware variant, which reads the fields that the annotation processor bound
- *     to properties from them, while preserving explicit data fetchers and a default data
+ *     introspection-aware variant while preserving explicit data fetchers and a default data
  *     fetcher of the application's own;</li>
  *     <li>adds the {@link OperationTypeInstrumentation} that enforces the operation types a
  *     request may execute, and the configured depth and complexity limits;</li>
@@ -74,7 +73,7 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
                 && graphQL.getPreparsedDocumentProvider() == NoOpPreparsedDocumentProvider.INSTANCE;
         GraphQLSchema schema = usesSingletonPropertyDataFetcher(graphQLSchema.getCodeRegistry())
                 ? graphQLSchema.transform(builder -> builder.codeRegistry(graphQLSchema.getCodeRegistry().transform(codeRegistry ->
-                        codeRegistry.defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(event.getSource().getClassLoader())))))
+                        codeRegistry.defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory()))))
                 : graphQLSchema;
         return graphQL.transform(builder -> {
             builder.instrumentation(instrumentation);
