@@ -1,6 +1,7 @@
 # tag::imports[]
 from typing import Annotated
 
+from java.lang import IllegalArgumentException
 from micronaut.graphql.annotation import Batched, Field, GraphQLApi, Mutation, Query, Source
 
 from .Author import Author
@@ -36,6 +37,8 @@ class LibraryApi:
 
     @Mutation("addBook")
     def add_book(self, input: BookInput) -> Book:  # <3>
+        if input.author_id not in self._authors:
+            raise IllegalArgumentException(f"No author has the id {input.author_id}")
         book = Book(str(len(self._books) + 1), input.title, input.pages, input.author_id)
         self._books[book.id] = book
         return book
@@ -52,9 +55,11 @@ class LibraryApi:
         book = self._books.get(id)
         if book is None:
             raise BookNotFoundException(id)
+        if patch.title.isNull() or patch.pages.isNull():
+            raise IllegalArgumentException("A book's title and pages cannot be null: omit them to keep them")
         updated = Book(id,
-                       patch.title.orElse(book.title),
-                       patch.pages.orElse(book.pages),  # an omitted value keeps the current one
+                       patch.title.orElse(book.title),  # an omitted value keeps the current one
+                       patch.pages.orElse(book.pages),
                        book.author_id)
         self._books[id] = updated
         return updated

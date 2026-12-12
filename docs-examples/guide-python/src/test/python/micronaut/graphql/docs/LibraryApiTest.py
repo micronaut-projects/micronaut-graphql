@@ -24,6 +24,28 @@ class LibraryApiTest:
             .path("addBook.author.name").entity(String).isEqualTo("Ann Leckie"))
 
     @Test
+    def test_a_book_of_an_unknown_author_is_rejected(self) -> None:
+        (self.tester.document("mutation { addBook(input: {title: \"Dune\", pages: 412, authorId: \"herbert\"}) { id } }")
+            .execute()
+            .errors().expect(lambda error: True)
+            .verify())
+
+        (self.tester.document("{ books { author { name } } }")
+            .execute()
+            .path("books[0].author.name").entity(String).isEqualTo("Iain M. Banks"))
+
+    @Test
+    def test_an_explicit_null_is_rejected(self) -> None:
+        (self.tester.document("mutation { updateBook(id: \"1\", patch: {pages: null}) { pages } }")
+            .execute()
+            .errors().expect(lambda error: True)
+            .verify())
+
+        (self.tester.document("{ book(id: \"1\") { pages } }")
+            .execute()
+            .path("book.pages").entity(Integer).isEqualTo(451))
+
+    @Test
     def test_an_omitted_input_field_keeps_the_current_value(self) -> None:
         response = self.tester.document("mutation { updateBook(id: \"2\", patch: {pages: 400}) { title pages } }").execute()
         response.path("updateBook.title").entity(String).isEqualTo("Ancillary Justice")
