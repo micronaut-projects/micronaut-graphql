@@ -13,7 +13,7 @@ It also takes into account the `graphql.path` application property,
 to provide a seamless integration with the configured GraphQL endpoint path.
 
 If further customisations are required, a custom Graph__i__QL
-https://github.com/micronaut-projects/micronaut-graphql/blob/serving-over-http/graphql/src/main/resources/graphiql/index.html[template]
+https://github.com/{githubSlug}/blob/5.2.x/graphql/src/main/resources/graphiql/index.html[template]
 can be provided. Either by providing the custom template at `src/main/resources/graphiql/index.html` or via the `graphiql.template-path`
 application property pointing to a different template location.
 In that case it could also be useful to dynamically replace additional parameters in the template via the `graphql.graphiql.template-parameters`

@@ -9,7 +9,7 @@ graphql:
     enabled: true
 ----
 
-==== Automatic persisted queries
+=== Automatic persisted queries
 
 Clients such as Apollo Client implement https://github.com/apollographql/apollo-link-persisted-queries#protocol[automatic persisted queries]. The client sends the SHA-256 hash of the document in the `persistedQuery` extension, without the document:
 
@@ -22,7 +22,7 @@ If the server does not have it, the response has the error `PersistedQueryNotFou
 
 Without `graphql.persisted-documents.enabled`, a request with only a hash gets the error `PersistedQueryNotSupported`, and the client sends the document.
 
-==== Trusted documents
+=== Trusted documents
 
 A manifest lists the documents the application trusts, which a request names in the `documentId` parameter of a `GET` request, or the `documentId` field of a `POST` body:
 

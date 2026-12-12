@@ -1,6 +1,10 @@
-Every request, whether it arrives over HTTP, over a <<graphql-ws, graphql-ws WebSocket>> or from your own code, is executed by the api:graphql.GraphQLExecutor[] bean. It runs the interceptors, executes the request against the `GraphQL` bean, and applies the timeout and the error rules below.
+Every request, whether it arrives over HTTP, over a <<graphql-ws, graphql-ws WebSocket>> or from your own code, is executed by the api:graphql.GraphQLExecutor[] bean. It runs the interceptors, executes the request against the `GraphQL` bean, and applies the timeout and the error rules below. To execute a request from your own code, inject the executor:
 
-snippet::io.micronaut.graphql.docs.GraphQLExecutorTest[project-base="docs-examples/guide", tags="executor,execute"]
+snippet::io.micronaut.graphql.docs.GraphQLExecutorTest[project-base="docs-examples/guide", tags="executor"]
+
+and pass it a request:
+
+snippet::io.micronaut.graphql.docs.GraphQLExecutorTest[project-base="docs-examples/guide", tags="execute"]
 
 [[interceptors]]
 === Interceptors

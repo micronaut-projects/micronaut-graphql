@@ -20,7 +20,7 @@ snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples
 
 The client sends a query or a mutation as a JSON `POST` that accepts `application/graphql-response+json`, as the GraphQL over HTTP specification defines, with Micronaut's HTTP client, so the configuration of the service id, its service discovery and the HTTP client filters of the application apply.
 
-==== The schema
+=== The schema
 
 The processor validates the documents against a copy of the schema of the service in `src/main/resources/graphql-client/schema.graphqls`, or the `.graphqls` files of a directory. `@GraphQLClient(schema = ...)` names another file or directory, relative to `src/main/resources/graphql-client`. An empty `schema` skips the validation against a schema, for a service whose schema you do not have. Without a schema, the processor still:
 
@@ -42,7 +42,7 @@ tasks.named("compileJava") {
 
 The task is `compileGroovy` for Groovy sources, and `kaptKotlin` for Kotlin sources processed by kapt.
 
-==== Documents
+=== Documents
 
 A document can be in a file, `src/main/resources/graphql-client/bookById.graphql` or `bookById.gql` here:
 
@@ -64,7 +64,7 @@ snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/cli
 
 A `null` argument is sent as `null`, unless the variable has a default value: the variable is then left out, and the service uses its default. An `Optional` parameter binds its value.
 
-==== Results
+=== Results
 
 A method returns the data of the operation converted to its return type: a type annotated with `@Serdeable`, a list, a scalar or an enum. By default the value is that of the operation's single root field, `books` or `book` here, and the whole data when the operation selects several root fields. api:graphql.client.annotation.GraphQLPath[] picks another value, by the response keys leading to it:
 
@@ -74,6 +74,8 @@ A mutation is called the same way, with an input object as a `@Serdeable` type:
 
 snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="mutation"]
 
+The input object it sends:
+
 snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/client", tags="clazz"]
 
 A method can return the value synchronously, as a `CompletableFuture` or another `CompletionStage`, as a `Publisher`, a `Mono` or a `Flux`, or, in Kotlin, from a `suspend` function:
@@ -82,7 +84,7 @@ snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/cli
 
 A `void` method ignores the data, but not the errors.
 
-==== Errors
+=== Errors
 
 A response with errors fails a method that returns the data, with a api:graphql.client.GraphQLClientException[] that carries the errors and any data. A method that returns a api:graphql.client.GraphQLResponse[] receives the errors with the data, for an operation whose data is useful even when some of its fields failed:
 
@@ -98,11 +100,13 @@ snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples
 
 A response with an error status whose body is not a GraphQL response, such as a `404` of a path that is not a GraphQL endpoint, fails the method with an `HttpClientResponseException`.
 
-==== Subscriptions
+=== Subscriptions
 
 A subscription returns a `Publisher`, or a `Flux`, of the values of its events:
 
 snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="subscription"]
+
+Subscribing to it receives the events as they come:
 
 snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples/client", tags="subscription"]
 
@@ -114,7 +118,7 @@ A WebSocket gives the events of a subscription as the service sends them, so the
 
 include::{includedir}configurationProperties/io.micronaut.graphql.client.GraphQLClientConfiguration.adoc[]
 
-==== Build-time validation
+=== Build-time validation
 
 The processor compiles the documents of each method when the application compiles. Each of these fails the build with an error on the method:
 

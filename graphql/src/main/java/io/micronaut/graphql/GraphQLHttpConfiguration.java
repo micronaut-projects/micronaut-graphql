@@ -60,12 +60,12 @@ public class GraphQLHttpConfiguration {
     }
 
     /**
-     * Sets whether {@code POST} requests may send the document as an {@code application/graphql}
-     * body, or in the {@code query} query parameter with an {@code application/graphql} content
-     * type. The GraphQL over HTTP specification defines only {@code application/json}, and warns
-     * that other request types can be insecure. Default {@code false}.
+     * Sets whether POST requests may send the document as an application/graphql
+     * body, or in the query parameter named query with an application/graphql content
+     * type. The GraphQL over HTTP specification defines only application/json, and warns
+     * that other request types can be insecure. Default false.
      *
-     * @param legacyContentTypes whether {@code application/graphql} requests are accepted
+     * @param legacyContentTypes whether application/graphql requests are accepted
      * @since 6.0.0
      */
     public void setLegacyContentTypes(boolean legacyContentTypes) {
@@ -82,10 +82,10 @@ public class GraphQLHttpConfiguration {
 
     /**
      * Sets the status of a response that has both data and errors. The GraphQL over HTTP draft
-     * recommends {@code 294}, but clients that predate it may treat an unknown status as an error.
-     * Default {@value #DEFAULT_PARTIAL_SUCCESS_STATUS}.
+     * recommends 294, but clients that predate it may treat an unknown status as an error.
+     * Default 200.
      *
-     * @param partialSuccessStatus a 2xx status that allows a body, so not {@code 204} or {@code 205}
+     * @param partialSuccessStatus a 2xx status that allows a body, so not 204 or 205
      * @since 6.0.0
      */
     public void setPartialSuccessStatus(int partialSuccessStatus) {
@@ -108,11 +108,11 @@ public class GraphQLHttpConfiguration {
     }
 
     /**
-     * Sets whether a response to a client that only accepts {@code application/json} has status
-     * {@code 200} even when the request failed, as before 6.0, for clients that read errors only
-     * from a {@code 200} response. Default {@code false}.
+     * Sets whether a response to a client that only accepts application/json has status
+     * 200 even when the request failed, as before 6.0, for clients that read errors only
+     * from a 200 response. Default false.
      *
-     * @param legacyStatusCodes whether {@code application/json} responses always have status {@code 200}
+     * @param legacyStatusCodes whether application/json responses always have status 200
      * @since 6.0.0
      */
     public void setLegacyStatusCodes(boolean legacyStatusCodes) {
@@ -209,7 +209,7 @@ public class GraphQLHttpConfiguration {
         }
 
         /**
-         * Sets whether a request may ask for a stream of server-sent events. Default {@value #DEFAULT_ENABLED}.
+         * Sets whether a request may ask for a stream of server-sent events. Default true.
          *
          * @param enabled whether server-sent events are enabled
          */
@@ -272,7 +272,7 @@ public class GraphQLHttpConfiguration {
         }
 
         /**
-         * Sets whether batched requests are accepted. Default {@value #DEFAULT_ENABLED}.
+         * Sets whether batched requests are accepted. Default true.
          *
          * @param enabled whether batched requests are accepted
          */
@@ -290,7 +290,7 @@ public class GraphQLHttpConfiguration {
         }
 
         /**
-         * Sets the maximum number of operations in a batch. Default {@value #DEFAULT_MAX_SIZE}.
+         * Sets the maximum number of operations in a batch. Default 10.
          *
          * @param maxSize the maximum number of operations
          */
@@ -346,7 +346,7 @@ public class GraphQLHttpConfiguration {
         }
 
         /**
-         * Sets whether multipart requests are accepted. Default {@value #DEFAULT_ENABLED}.
+         * Sets whether multipart requests are accepted. Default true.
          *
          * @param enabled whether multipart requests are accepted
          */
@@ -365,11 +365,11 @@ public class GraphQLHttpConfiguration {
 
         /**
          * Sets whether a multipart request must carry one of the preflight headers, with a
-         * non-empty value. {@code multipart/form-data} is a content type that a browser sends
+         * non-empty value. multipart/form-data is a content type that a browser sends
          * cross-origin without a CORS preflight, so without this check a page on another origin
          * can submit a mutation with the user's cookies. A browser sends a custom header only
          * after a preflight that the server's CORS configuration allowed.
-         * Default {@value #DEFAULT_REQUIRE_PREFLIGHT_HEADER}.
+         * Default true.
          *
          * @param requirePreflightHeader whether a preflight header is required
          */
@@ -388,14 +388,14 @@ public class GraphQLHttpConfiguration {
 
         /**
          * Sets the headers, any one of which satisfies the preflight requirement. Default
-         * {@code GraphQL-Require-Preflight}, {@code Apollo-Require-Preflight} and
-         * {@code X-Apollo-Operation-Name}.
+         * GraphQL-Require-Preflight, Apollo-Require-Preflight and
+         * X-Apollo-Operation-Name.
          *
-         * <p>Only these three headers are accepted, so this setting can narrow the list but not
+         * Only these three headers are accepted, so this setting can narrow the list but not
          * extend it. Whether a browser, extension or proxy adds some other header to a
          * cross-origin request without a CORS preflight cannot be known in general, and such a
          * header would let a cross-origin form post through. Names are matched without regard to
-         * case or surrounding whitespace and stored in their canonical form.</p>
+         * case or surrounding whitespace and stored in their canonical form.
          *
          * @param preflightHeaders the preflight header names
          * @throws ConfigurationException if the list is empty or names a header other than the
