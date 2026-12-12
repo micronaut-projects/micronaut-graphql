@@ -1,0 +1,33 @@
+plugins {
+    id("micronaut-graphql.docs-examples-conventions")
+    id "groovy"
+}
+
+// The examples of the guide's page on code-first schemas, in Groovy. The module has no SDL files, so the processor
+// generates the schema from the @GraphQLApi beans. The Groovy compiler runs the processor's visitors from the compile
+// classpath.
+micronaut {
+    version.set(libs.versions.micronaut.platform.get())
+    coreVersion.set(libs.versions.micronaut.asProvider().get())
+}
+
+dependencies {
+    testCompileOnly(projects.micronautGraphqlProcessor)
+    testCompileOnly(mnSerde.micronaut.serde.processor)
+
+    implementation(mn.groovy)
+    implementation(mnSerde.micronaut.serde.jackson)
+
+    testImplementation(projects.micronautGraphqlTest)
+    testImplementation(mnData.micronaut.data.model)
+    testImplementation(mnTest.micronaut.test.spock)
+    testRuntimeOnly(mnTest.junit.platform.suite)
+}
+
+tasks.named("compileTestGroovy") {
+    groovyOptions.parameters = true
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+}

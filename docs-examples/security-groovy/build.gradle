@@ -1,0 +1,36 @@
+plugins {
+    id("micronaut-graphql.docs-examples-conventions")
+    id "groovy"
+}
+
+// The examples of the guide's page on security, in Groovy. The Groovy compiler runs the processor's visitors, and the
+// annotation mappers of Micronaut Security, from the compile classpath.
+micronaut {
+    version.set(libs.versions.micronaut.platform.get())
+    coreVersion.set(libs.versions.micronaut.asProvider().get())
+}
+
+dependencies {
+    testCompileOnly(projects.micronautGraphqlProcessor)
+    testCompileOnly(mnSerde.micronaut.serde.processor)
+    testCompileOnly(mnSecurity.micronaut.security.annotations)
+
+    implementation(mn.groovy)
+    implementation(mnSerde.micronaut.serde.jackson)
+
+    testImplementation(projects.micronautGraphqlTest)
+    testImplementation(mnSecurity.micronaut.security)
+    testImplementation(mn.jakarta.annotation.api)
+    testImplementation(mn.micronaut.http.client)
+    testImplementation(mnTest.micronaut.test.spock)
+    testRuntimeOnly(mnTest.junit.platform.suite)
+    testRuntimeOnly(mn.snakeyaml)
+}
+
+tasks.named("compileTestGroovy") {
+    groovyOptions.parameters = true
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+}
