@@ -216,11 +216,20 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
             @GraphQLOperation("query ($a: Boolean!, $b: Boolean!) { book(id: 1) @include(if: $a) { year } book(id: 1) @include(if: $b) { title year } }")
             @GraphQLPath("book")
             @Nullable Year either(boolean a, boolean b);
+
+            @GraphQLOperation("query ($first: Int) { search(first: $first) { title } }")
+            java.util.List<Title> firstBooks(MaybeCount first);
+
+            @GraphQLOperation("query ($a: Boolean!, $b: Boolean!) { book(id: 1) @include(if: $a) { author { name } author { __typename } } book(id: 1) @include(if: $b) { author { name } } }")
+            @GraphQLPath("book")
+            @Nullable WithAuthor grouped(boolean a, boolean b);
             ''')
 
         then:
         prepared(definition, "countTicks").stringValues(PreparedOperation, "variables") == ["count"] as String[]
         prepared(definition, "either").stringValues(PreparedOperation, "path") == ["book"] as String[]
+        prepared(definition, "firstBooks").stringValues(PreparedOperation, "variables") == ["first"] as String[]
+        prepared(definition, "grouped").stringValues(PreparedOperation, "path") == ["book"] as String[]
     }
 
     @Unroll
@@ -276,6 +285,8 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         "a bean for a scalar variable"    | METHODS + '@GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }") @Nullable Title find(Title id);'  | "The variable \$id has the type ID in the schema, but the parameter id of LibraryClient.find is test.Title, which the client writes as an object"
         "a map for a list field"          | METHODS + '@GraphQLOperation("{ books { title } }") java.util.Map<String, Object> bookMap();'                  | "The field Query.books is a list in the schema, but the return type of LibraryClient.bookMap is java.util.Map, which is not a collection"
         "a @JsonValue of an object"       | METHODS + '@GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }") @Nullable Title find(WrappedTitle id);' | "The variable \$id has the type ID in the schema, but the @JsonValue value of the parameter id of LibraryClient.find is test.Title, which the client writes as an object"
+        "a @JsonValue list"               | METHODS + '@GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }") @Nullable Title find(Ids id);'   | "The variable \$id is not a list in the schema, but the @JsonValue ids of the parameter id of LibraryClient.find is a collection, java.util.List"
+        "a nullable @JsonValue"           | METHODS.replace("ticks(int count)", "ticks(MaybeCount count)")                                                | "The variable \$count is non-null in the schema, but the @JsonValue value of the parameter count of LibraryClient.ticks is declared nullable"
         "a @JsonValue of another scalar"  | METHODS.replace("ticks(int count)", "ticks(Label count)")                                                     | "The variable \$count has the type Int in the schema, but the @JsonValue label of the parameter count is java.lang.String"
         "a field only under @include"     | METHODS + '@GraphQLOperation("query ($all: Boolean!) { book(id: 1) { title } book(id: 1) @include(if: $all) { year } }") @GraphQLPath("book") @Nullable Year year(boolean all);' | "The field Book.year may be left out of the response, as it is selected under @skip or @include, or in a fragment on another type, but the property year of Year is the primitive type int"
     }
@@ -346,6 +357,24 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
                 @com.fasterxml.jackson.annotation.JsonValue
                 public String label() { return label; }
             }
+
+            @Serdeable
+            record Ids(java.util.List<String> ids) {
+                @com.fasterxml.jackson.annotation.JsonValue
+                public java.util.List<String> ids() { return ids; }
+            }
+
+            @Serdeable
+            record MaybeCount(@Nullable Integer value) {
+                @com.fasterxml.jackson.annotation.JsonValue
+                public @Nullable Integer value() { return value; }
+            }
+
+            @Serdeable
+            record RequiredName(@org.jspecify.annotations.NonNull String name) {}
+
+            @Serdeable
+            record WithAuthor(RequiredName author) {}
 
             @Serdeable
             record WrappedTitle(Title value) {
