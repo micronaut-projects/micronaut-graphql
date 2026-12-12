@@ -93,6 +93,17 @@ final class SchemaValidator {
      * For each schema enum, the Java constant each of its values is bound to, with what binds it.
      */
     private final Map<String, Map<String, EnumBinding>> enumConstants = new HashMap<>();
+    /**
+     * The Java property that each field of an object type that no resolver method resolves is
+     * read from, by the coordinate of the field: the runtime reads the property by this name
+     * rather than by the GraphQL name its introspection gives it, which the annotation processors
+     * of the module that compiled its class decided.
+     */
+    private final Map<String, String> fieldProperties = new LinkedHashMap<>();
+    /**
+     * The fields read from properties of different names in the classes of their type.
+     */
+    private final Set<String> ambiguousFields = new HashSet<>();
     private TypeDefinitionRegistry registry;
     private Map<String, String> rootTypes;
     private Set<String> resolvedFields;
@@ -153,6 +164,28 @@ final class SchemaValidator {
      */
     Set<String> enumValues() {
         return enumValues;
+    }
+
+    /**
+     * @return the Java property that each field of an object type that no resolver method
+     * resolves is read from, as {@code Type.field=property} lines, but for a field read from
+     * properties of different names in the classes of its type
+     */
+    Set<String> fieldProperties() {
+        Set<String> lines = new LinkedHashSet<>();
+        fieldProperties.forEach((coordinate, property) -> {
+            if (!ambiguousFields.contains(coordinate)) {
+                lines.add(coordinate + "=" + property);
+            }
+        });
+        return lines;
+    }
+
+    private void readFrom(String coordinate, String property) {
+        String previous = fieldProperties.putIfAbsent(coordinate, property);
+        if (previous != null && !previous.equals(property)) {
+            ambiguousFields.add(coordinate);
+        }
     }
 
     private @Nullable TypeDefinitionRegistry parse() {
@@ -368,6 +401,7 @@ final class SchemaValidator {
             PropertyElement property = properties.get(field.getName());
             if (property != null) {
                 checkValue(field, property.getGenericType(), property, coordinate);
+                readFrom(coordinate, property.getName());
                 continue;
             }
             if (components == null) {
@@ -376,6 +410,8 @@ final class SchemaValidator {
             MethodElement accessor = components.get(field.getName());
             if (accessor != null) {
                 checkValue(field, accessor.getGenericReturnType(), accessor, coordinate);
+                // the component, which the introspection of the record names as its accessor
+                readFrom(coordinate, accessor.getName());
                 continue;
             }
             context.fail("No resolver method or property resolves the field " + coordinate + ": " + type.getName()

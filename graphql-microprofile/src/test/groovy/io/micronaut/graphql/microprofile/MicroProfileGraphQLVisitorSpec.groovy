@@ -292,24 +292,14 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
-    void "a field named by @Name is read from a model compiled apart, without the mappers"() {
+    void "the fields of a model compiled without the mappers read the properties the schema bound them to"() {
         given: "no schema files, so the schema is generated"
         System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when: "the model is compiled by a dependency without Micronaut GraphQL for MicroProfile"
-        Path model = compileWithoutMappers("test.model.Paint", '''
-            package test.model;
+        Path model = compileWithoutMappers("test.model.Paint", PAINT)
 
-            import org.eclipse.microprofile.graphql.Name;
-
-            @io.micronaut.core.annotation.Introspected
-            public class Paint {
-                @Name("shade")
-                public String getColor() { return "Brown"; }
-            }
-            ''')
-
-        and: "the resolvers are compiled with it"
+        and: "the resolvers are compiled with it, with the mappers"
         Path resolvers = withClassPath(model) {
             compile("test.Api", '''
                 package test;
@@ -325,23 +315,89 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
                 ''')
         }
 
-        then: "the schema names the field by @Name, where the introspection of the model names it color"
-        Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls")).contains("type Paint {\n  shade: String\n}")
-
-        when:
-        URLClassLoader loader = new URLClassLoader([model.toUri().toURL(), resolvers.toUri().toURL()] as URL[], getClass().classLoader)
-        ApplicationContext context = ApplicationContext.builder().classLoader(loader).start()
-        def introspection = BeanIntrospection.getIntrospection(loader.loadClass("test.model.Paint"))
-        ExecutionResult result = context.getBean(GraphQL).execute("{ paint { shade } }")
-
-        then:
+        then: "the schema names the fields by @Name and @JsonbProperty, which the introspection of the model does not"
+        Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls"))
+            .contains("type Paint {\n  shade: String\n  right: String\n  left: String\n  hue: String\n}")
+        def introspection = BeanIntrospection.getIntrospection(new URLClassLoader([model.toUri().toURL()] as URL[], getClass().classLoader).loadClass("test.model.Paint"))
         !introspection.getRequiredProperty("color", String).hasAnnotation(GraphQLName)
-        result.errors.empty
-        result.data == [paint: [shade: "Brown"]]
+
+        expect:
+        query(model, resolvers, "{ paint { shade left right hue } }") == [paint: [shade: "Brown", left: "right value", right: "left value", hue: "Sepia"]]
 
         cleanup:
-        context?.close()
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    void "the fields of a model compiled with the mappers read the properties that resolvers compiled without them bound them to"() {
+        given: "no schema files, so the schema is generated"
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+
+        when: "the model is compiled with Micronaut GraphQL for MicroProfile"
+        Path model = compile("test.model.Paint", PAINT)
+
+        and: "the resolvers are compiled by a module without it"
+        Path resolvers = withClassPath(model) {
+            compileWithoutMappers("test.Api", '''
+                package test;
+
+                import io.micronaut.graphql.annotation.GraphQLApi;
+                import io.micronaut.graphql.annotation.Query;
+                import test.model.Paint;
+
+                @GraphQLApi
+                public class Api {
+                    @Query
+                    public Paint paint() { return new Paint(); }
+                }
+                ''')
+        }
+
+        then: "the schema names the fields by the properties, which the introspection of the model does not"
+        Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls"))
+            .contains("type Paint {\n  color: String\n  left: String\n  right: String\n  tint: String\n}")
+
+        expect:
+        query(model, resolvers, "{ paint { color left right tint } }") == [paint: [color: "Brown", left: "left value", right: "right value", tint: "Sepia"]]
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    /**
+     * Its fields are named apart from its properties: two of them by the name of the other.
+     */
+    private static final String PAINT = '''
+        package test.model;
+
+        import jakarta.json.bind.annotation.JsonbProperty;
+        import org.eclipse.microprofile.graphql.Name;
+
+        @io.micronaut.core.annotation.Introspected
+        public class Paint {
+            @Name("shade")
+            public String getColor() { return "Brown"; }
+            @Name("right")
+            public String getLeft() { return "left value"; }
+            @Name("left")
+            public String getRight() { return "right value"; }
+            @JsonbProperty("hue")
+            public String getTint() { return "Sepia"; }
+        }
+        '''
+
+    /**
+     * Runs a query against the classes of a model and of the resolvers compiled apart.
+     */
+    private Map<String, Object> query(Path model, Path resolvers, String query) {
+        URLClassLoader loader = new URLClassLoader([model.toUri().toURL(), resolvers.toUri().toURL()] as URL[], getClass().classLoader)
+        ApplicationContext context = ApplicationContext.builder().classLoader(loader).start()
+        try {
+            ExecutionResult result = context.getBean(GraphQL).execute(query)
+            assert result.errors.empty
+            return result.data
+        } finally {
+            context.close()
+        }
     }
 
     void "a nested class with @Type is named without its enclosing class as an input type"() {

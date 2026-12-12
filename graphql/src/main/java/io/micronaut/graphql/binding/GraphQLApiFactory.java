@@ -18,6 +18,7 @@ package io.micronaut.graphql.binding;
 import graphql.GraphQL;
 import graphql.language.EnumTypeDefinition;
 import graphql.language.InterfaceTypeDefinition;
+import graphql.language.ObjectTypeDefinition;
 import graphql.language.OperationTypeDefinition;
 import graphql.language.TypeDefinition;
 import graphql.language.UnionTypeDefinition;
@@ -39,6 +40,7 @@ import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.graphql.DataLoaderRegistrar;
+import io.micronaut.graphql.MicronautBeanPropertyDataFetcher;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
@@ -67,6 +69,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -98,6 +102,12 @@ final class GraphQLApiFactory {
      */
     static final String ENUM_VALUES_INDEX = "META-INF/micronaut/graphql/enum-values";
 
+    /**
+     * The index of the Java property that each field of an object type that no resolver method
+     * resolves is read from, written by the annotation processor: {@code Type.field=property} lines.
+     */
+    static final String FIELD_PROPERTIES_INDEX = "META-INF/micronaut/graphql/field-properties";
+
     private static final String DEFAULT_SCHEMA = "graphql/schema.graphqls";
     private static final String CLASSPATH = "classpath:";
 
@@ -120,6 +130,8 @@ final class GraphQLApiFactory {
                     @Nullable GraphQLRolesResolver rolesResolver) {
         TypeDefinitionRegistry registry = typeDefinitions(beanContext.getClassLoader(), resourceResolver, configuration);
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring();
+        // before the resolvers, whose data fetchers replace these for the fields they resolve
+        wireFieldProperties(beanContext.getClassLoader(), registry, wiring);
         bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), rolesResolver, wiring);
         registry.scalars().forEach((name, scalar) -> {
             GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
@@ -371,6 +383,42 @@ final class GraphQLApiFactory {
             boolean renamed = values.entrySet().stream().anyMatch(entry -> !entry.getKey().equals(entry.getValue()));
             if (renamed && registry.getTypeOrNull(enumName) instanceof EnumTypeDefinition) {
                 wiring.type(TypeRuntimeWiring.newTypeWiring(enumName).enumValues(name -> values.getOrDefault(name, name)));
+            }
+        });
+    }
+
+    /**
+     * Gives each field that the annotation processor bound to a property a data fetcher that
+     * reads that property by its Java name, rather than by the GraphQL name its introspection
+     * gives it, which the processors of the module that compiled its class decided. A field that
+     * modules compiled separately bound to properties of different names, and a field of a type
+     * that is not an object type of the schema, keep the default data fetcher.
+     */
+    static void wireFieldProperties(ClassLoader classLoader, TypeDefinitionRegistry registry, RuntimeWiring.Builder wiring) {
+        Map<String, Map<String, String>> properties = new LinkedHashMap<>();
+        Set<String> ambiguous = new HashSet<>();
+        for (String line : indexLines(classLoader, FIELD_PROPERTIES_INDEX)) {
+            int dot = line.indexOf('.');
+            int equals = line.indexOf('=');
+            if (dot > 0 && equals > dot) {
+                String typeName = line.substring(0, dot);
+                String field = line.substring(dot + 1, equals);
+                String property = line.substring(equals + 1);
+                String previous = properties.computeIfAbsent(typeName, name -> new LinkedHashMap<>()).putIfAbsent(field, property);
+                if (previous != null && !previous.equals(property)) {
+                    ambiguous.add(typeName + "." + field);
+                }
+            }
+        }
+        properties.forEach((typeName, fields) -> {
+            if (registry.getTypeOrNull(typeName) instanceof ObjectTypeDefinition) {
+                TypeRuntimeWiring.Builder type = TypeRuntimeWiring.newTypeWiring(typeName);
+                fields.forEach((field, property) -> {
+                    if (!ambiguous.contains(typeName + "." + field)) {
+                        type.dataFetcher(field, MicronautBeanPropertyDataFetcher.reading(property));
+                    }
+                });
+                wiring.type(type);
             }
         });
     }

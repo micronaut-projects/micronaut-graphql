@@ -21,6 +21,7 @@ import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.LightDataFetcher;
 import graphql.schema.PropertyDataFetcher;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
@@ -29,9 +30,7 @@ import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -39,17 +38,20 @@ import java.util.function.Supplier;
  * A GraphQL data fetcher that prefers Micronaut bean introspection before
  * falling back to GraphQL Java's reflective property lookup.
  *
+ * <p>The default data fetcher finds the property of a field by the GraphQL name that the
+ * introspection gives it. The fetcher of a field that the annotation processor bound to a
+ * property, see {@link #reading(String)}, reads that property by its Java name: the processor
+ * that named the field need not have named the property as the one that wrote the introspection
+ * did, for a class compiled in another module.</p>
+ *
  * @param <T> The fetched type
  * @since 1.0
  */
-final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
+@Internal
+public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
 
-    private static final MicronautBeanPropertyDataFetcher<Object> INSTANCE = new MicronautBeanPropertyDataFetcher<>();
+    private static final MicronautBeanPropertyDataFetcher<Object> INSTANCE = new MicronautBeanPropertyDataFetcher<>(null);
     private static final DataFetcherFactory<Object> FACTORY = environment -> INSTANCE;
-    /**
-     * The {@code @Name} of MicroProfile GraphQL, by name: this module does not depend on its API.
-     */
-    private static final String MICROPROFILE_NAME = "org.eclipse.microprofile.graphql.Name";
     /**
      * The introspected properties of each class by the names of their GraphQL fields: empty for a
      * class without an introspection.
@@ -63,11 +65,49 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         }
     };
 
-    private MicronautBeanPropertyDataFetcher() {
+    /**
+     * The readable properties of each class by their Java names: empty for a class without an
+     * introspection.
+     */
+    private static final ClassValue<Map<String, BeanProperty<Object, Object>>> PROPERTIES = new ClassValue<>() {
+        @Override
+        @SuppressWarnings("unchecked")
+        protected Map<String, BeanProperty<Object, Object>> computeValue(Class<?> type) {
+            Map<String, BeanProperty<Object, Object>> properties = new HashMap<>();
+            BeanIntrospector.SHARED.findIntrospection(type).ifPresent(introspection -> {
+                for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
+                    if (!property.isWriteOnly()) {
+                        properties.put(property.getName(), (BeanProperty<Object, Object>) property);
+                    }
+                }
+            });
+            return Map.copyOf(properties);
+        }
+    };
+
+    /**
+     * The Java name of the property this fetcher reads, or null to find it by the name of the field.
+     */
+    private final @Nullable String property;
+
+    private MicronautBeanPropertyDataFetcher(@Nullable String property) {
+        this.property = property;
     }
 
     static DataFetcherFactory<Object> factory() {
         return FACTORY;
+    }
+
+    /**
+     * A data fetcher that reads a field from the property of the given Java name, which the
+     * annotation processor bound the field to. A source that has no such property, such as a map,
+     * is read as the default data fetcher reads it.
+     *
+     * @param property the Java name of the property
+     * @return the data fetcher
+     */
+    public static LightDataFetcher<Object> reading(String property) {
+        return new MicronautBeanPropertyDataFetcher<>(property);
     }
 
     @Override
@@ -92,6 +132,12 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         if (source instanceof Map<?, ?> map) {
             return map.containsKey(propertyName) ? PropertyLookup.resolved(map.get(propertyName)) : PropertyLookup.unresolved();
         }
+        if (this.property != null) {
+            BeanProperty<Object, Object> bound = PROPERTIES.get(source.getClass()).get(this.property);
+            if (bound != null) {
+                return PropertyLookup.resolved(bound.get(source));
+            }
+        }
         BeanProperty<Object, Object> property = FIELDS.get(source.getClass()).get(propertyName);
         return property == null ? PropertyLookup.unresolved() : PropertyLookup.resolved(property.get(source));
     }
@@ -103,12 +149,6 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
      * data class; or else by the property's name, which an empty {@code @GraphQLName} keeps too.
      * Write-only properties, and those that {@code @GraphQLIgnore} leaves out of the object type,
      * are not fields.
-     *
-     * <p>A property is also found by the {@code @Name} of MicroProfile GraphQL and by its Java
-     * name, unless another property has that name: whether the schema names a field by
-     * {@code @Name} depends on whether the mappers of Micronaut GraphQL for MicroProfile were with
-     * the processor that generated it, which need not be the one that wrote the introspection of a
-     * class compiled apart, in a dependency.</p>
      */
     @SuppressWarnings("unchecked")
     private static Map<String, BeanProperty<Object, Object>> fields(BeanIntrospection<?> introspection) {
@@ -119,24 +159,16 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             }
         }
         Map<String, BeanProperty<Object, Object>> fields = new HashMap<>();
-        List<BeanProperty<Object, Object>> readable = new ArrayList<>();
         for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
             if (property.isWriteOnly() || property.hasAnnotation(GraphQLIgnore.class)
                     && property.booleanValue(GraphQLIgnore.class, "output").orElse(true)) {
                 continue;
             }
-            readable.add((BeanProperty<Object, Object>) property);
             AnnotationMetadata named = property.hasAnnotation(GraphQLName.class)
                     ? property.getAnnotationMetadata()
                     : arguments.getOrDefault(property.getName(), AnnotationMetadata.EMPTY_METADATA);
             String name = named.stringValue(GraphQLName.class).filter(value -> !value.isEmpty()).orElse(property.getName());
             fields.putIfAbsent(name, (BeanProperty<Object, Object>) property);
-        }
-        // the other names of a property, after the names of all of them, which they never replace
-        for (BeanProperty<Object, Object> property : readable) {
-            property.stringValue(MICROPROFILE_NAME).filter(value -> !value.isEmpty())
-                    .ifPresent(name -> fields.putIfAbsent(name, property));
-            fields.putIfAbsent(property.getName(), property);
         }
         return Map.copyOf(fields);
     }

@@ -149,7 +149,7 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         dataFetcher.get(fieldDefinition("alias"), book, { null }) == null
     }
 
-    void "a property named by the @Name of MicroProfile GraphQL, compiled without its mappers, is found by that name and by its own"() {
+    void "a property named by the @Name of MicroProfile GraphQL, compiled without its mappers, is found by the GraphQL name of its introspection"() {
         given:
         def dataFetcher = dataFetcher()
 
@@ -158,16 +158,28 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         property.stringValue("org.eclipse.microprofile.graphql.Name").get() == "shade"
         !property.hasAnnotation(GraphQLName)
 
-        and: "a schema generated with the mappers names the field by @Name, one generated without them by the property"
-        dataFetcher.get(fieldDefinition("shade"), new Paint(), { null }) == "Brown"
+        and: "the default data fetcher does not guess other names"
         dataFetcher.get(fieldDefinition("color"), new Paint(), { null }) == "Brown"
-
-        and: "by its name, the introspection reads the property, not reflection"
-        dataFetcher.get(fieldDefinition("color"), new FieldPaint("Brown"), { null }) == "Brown"
-        dataFetcher.get(fieldDefinition("shade"), new FieldPaint("Brown"), { null }) == "Brown"
+        dataFetcher.get(fieldDefinition("shade"), new Paint(), { null }) == null
     }
 
-    void "the @Name or the Java name of a property never takes the GraphQL name of another property"() {
+    void "a data fetcher bound to a property reads it by its Java name, whatever the name of the field"() {
+        expect: "fields named by the names of each other's properties"
+        MicronautBeanPropertyDataFetcher.reading("left").get(fieldDefinition("right"), new SwappedPaint(), { null }) == "left value"
+        MicronautBeanPropertyDataFetcher.reading("right").get(fieldDefinition("left"), new SwappedPaint(), { null }) == "right value"
+
+        and: "a field named by @Name, which the introspection does not know"
+        MicronautBeanPropertyDataFetcher.reading("color").get(fieldDefinition("shade"), new Paint(), { null }) == "Brown"
+
+        and: "the introspection reads the property, not reflection"
+        MicronautBeanPropertyDataFetcher.reading("color").get(fieldDefinition("shade"), new FieldPaint("Brown"), { null }) == "Brown"
+
+        and: "a source without the property is read as the default data fetcher reads it"
+        MicronautBeanPropertyDataFetcher.reading("color").get(fieldDefinition("shade"), [shade: "Map"], { null }) == "Map"
+        MicronautBeanPropertyDataFetcher.reading("color").get(fieldDefinition("name"), new Book("Micronaut GraphQL"), { null }) == "Micronaut GraphQL"
+    }
+
+    void "a property never takes the GraphQL name of another property"() {
         given:
         def dataFetcher = dataFetcher()
         def paint = new ShadingPaint()
@@ -331,6 +343,17 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         @Name("shade")
         String getColor() {
             return "Brown"
+        }
+    }
+
+    @Introspected
+    static class SwappedPaint {
+        String getLeft() {
+            return "left value"
+        }
+
+        String getRight() {
+            return "right value"
         }
     }
 

@@ -117,6 +117,44 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition.getExecutableMethods().size() == 4
     }
 
+    void "the property each field is read from is indexed, but for a field a resolver resolves or the classes of its type read from properties of different names"() {
+        given:
+        schema('''
+            type Query { paint: Paint otherPaint: Paint }
+            type Paint { shade: String tone: String name: String }
+            ''')
+
+        when:
+        String index = buildAndReadResourceAsString("META-INF/micronaut/graphql/field-properties", '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Paint(@GraphQLName("shade") String color, @GraphQLName("tone") String tint, String name) {}
+
+            @Introspected
+            @GraphQLName("Paint")
+            record OtherPaint(String shade, @GraphQLName("tone") String tint, String name) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Paint paint() { return null; }
+
+                @Query
+                OtherPaint otherPaint() { return null; }
+
+                @Field
+                String name(@Source Paint paint) { return ""; }
+            }
+            ''')
+
+        then:
+        index.readLines() == ["Paint.tone=tint"]
+    }
+
     void "#description fails the build"() {
         given:
         schema(sdl)

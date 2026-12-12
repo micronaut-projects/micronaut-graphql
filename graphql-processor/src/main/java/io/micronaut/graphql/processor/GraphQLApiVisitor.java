@@ -98,6 +98,12 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     static final String ENUM_VALUES_INDEX = "micronaut/graphql/enum-values";
 
     /**
+     * The index of the Java property that each field of an object type that no resolver method
+     * resolves is read from, relative to {@code META-INF}: {@code Type.field=property} lines.
+     */
+    static final String FIELD_PROPERTIES_INDEX = "micronaut/graphql/field-properties";
+
+    /**
      * The access annotation of Micronaut Security, whose rules are checked for each field.
      */
     static final String SECURED = "io.micronaut.security.annotation.Secured";
@@ -170,6 +176,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         SchemaValidator validator = new SchemaValidator(context, schema, bindings, fallback);
         validator.validate();
         writeIndex(context, ENUM_VALUES_INDEX, validator.enumValues(), originating);
+        writeIndex(context, FIELD_PROPERTIES_INDEX, validator.fieldProperties(), originating);
     }
 
     private @Nullable SchemaFiles generate(VisitorContext context, SchemaFiles schema, Element fallback, Element... originating) {
