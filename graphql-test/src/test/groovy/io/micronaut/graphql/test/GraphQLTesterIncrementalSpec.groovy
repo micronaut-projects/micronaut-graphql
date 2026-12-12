@@ -71,7 +71,10 @@ class GraphQLTesterIncrementalSpec extends Specification {
 
         then:
         responses*.toMap() == [[data: [hello: "world"], hasNext: true]]
-        new PollingConditions(timeout: 5).eventually {
+        // the server learns that an HTTP client went away only once the client closes the
+        // connection, which the HTTP client does some seconds after the body is closed; the
+        // deferred field would end on its own only after 30 seconds
+        new PollingConditions(timeout: transport == "in process" ? 5 : 20).eventually {
             assert state.registries.size() == 1
             assert state.registries[0].closed
             assert state.inputs.size() == 1
@@ -137,7 +140,7 @@ class GraphQLTesterIncrementalSpec extends Specification {
                             .dataFetcher("hello", { "world" } as DataFetcher)
                             .dataFetcher("slow", { env ->
                                 CompletableFuture.supplyAsync {
-                                    state.release.await(10, TimeUnit.SECONDS)
+                                    state.release.await(30, TimeUnit.SECONDS)
                                     "late"
                                 }
                             } as DataFetcher))
