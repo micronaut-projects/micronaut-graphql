@@ -30,12 +30,7 @@ tasks.named("compileTestGroovy") {
     inputs.dir("src/main/resources/graphql")
     inputs.dir("src/main/resources/graphql-client")
     groovyOptions.parameters = true
-    // The processor finds its directories from the project directory, which the Groovy compiler only gives on the first
-    // compilation of a clean build (see guide-groovy), so the directories are set here.
-    groovyOptions.forkOptions.jvmArgs += [
-            "-Dmicronaut.graphql.schema.dir=${file("src/main/resources/graphql")}".toString(),
-            "-Dmicronaut.graphql.client.dir=${file("src/main/resources/graphql-client")}".toString()
-    ]
+    // the schema and client directories are set for the processor by the docs-examples conventions
 }
 
 tasks.withType(Test).configureEach {
