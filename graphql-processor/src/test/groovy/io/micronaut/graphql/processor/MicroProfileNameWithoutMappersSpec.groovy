@@ -30,7 +30,7 @@ import java.nio.file.Path
  */
 class MicroProfileNameWithoutMappersSpec extends AbstractTypeElementSpec {
 
-    void "without the mappers, a MicroProfile @Name does not name a field, as the runtime does not read it"() {
+    void "without the mappers, a MicroProfile @Name names no field, beside a @GraphQLName or not, as the runtime does not read it"() {
         given: "no schema files, so the schema is generated"
         System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
@@ -39,6 +39,7 @@ class MicroProfileNameWithoutMappersSpec extends AbstractTypeElementSpec {
             package test;
 
             import io.micronaut.graphql.annotation.GraphQLApi;
+            import io.micronaut.graphql.annotation.GraphQLName;
             import io.micronaut.graphql.annotation.Query;
             import org.eclipse.microprofile.graphql.Name;
 
@@ -52,23 +53,28 @@ class MicroProfileNameWithoutMappersSpec extends AbstractTypeElementSpec {
             class Paint {
                 @Name("shade")
                 public String getColor() { return "Brown"; }
+
+                @GraphQLName("hue")
+                @Name("tint")
+                public String getTone() { return "Dark"; }
             }
             ''')
 
         then:
         String sdl = Files.readString(classes.resolve("META-INF/graphql/schema.graphqls"))
-        sdl.contains("type Paint {\n  color: String\n}")
+        sdl.contains("type Paint {\n  color: String\n  hue: String\n}")
         !sdl.contains("shade")
+        !sdl.contains("tint")
 
         when: "the field is queried by the name the schema gives it"
         ApplicationContext context = ApplicationContext.builder()
             .classLoader(new URLClassLoader([classes.toUri().toURL()] as URL[], getClass().classLoader))
             .start()
-        ExecutionResult result = context.getBean(GraphQL).execute("{ paint { color } }")
+        ExecutionResult result = context.getBean(GraphQL).execute("{ paint { color hue } }")
 
         then:
         result.errors.empty
-        result.data == [paint: [color: "Brown"]]
+        result.data == [paint: [color: "Brown", hue: "Dark"]]
 
         cleanup:
         context?.close()
