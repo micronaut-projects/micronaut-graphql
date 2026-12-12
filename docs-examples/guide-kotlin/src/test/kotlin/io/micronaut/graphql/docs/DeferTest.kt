@@ -22,6 +22,7 @@ import io.micronaut.http.HttpRequest
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.http.client.exceptions.HttpClientResponseException
+import io.micronaut.json.JsonMapper
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import jakarta.inject.Inject
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -39,6 +40,9 @@ class DeferTest {
     @Inject
     @field:Client("/")
     lateinit var client: HttpClient
+
+    @Inject
+    lateinit var jsonMapper: JsonMapper
 
     @Test
     fun deferredAuthor() {
@@ -64,10 +68,26 @@ class DeferTest {
             .header(HttpHeaders.ACCEPT, "multipart/mixed;deferSpec=20220824, application/json"), ByteArray::class.java)
         val body = String(response.body()!!, Charsets.UTF_8)
         assertEquals("multipart/mixed; boundary=\"-\"; deferSpec=20220824", response.header(HttpHeaders.CONTENT_TYPE))
-        assertTrue(body.startsWith("\r\n---\r\nContent-Type: application/json; charset=utf-8\r\n\r\n" +
-            "{\"data\":{\"book\":{\"title\":\"Excession\"}},\"hasNext\":true}\r\n---\r\n"), body)
-        assertTrue(body.endsWith("{\"hasNext\":false,\"incremental\":[{\"path\":[\"book\"],\"label\":\"author\",\"data\":{\"author\":{\"name\":\"Iain M. Banks\"}}}]}\r\n-----\r\n"), body)
+        // the framing: a delimiter line before each part, and the close delimiter line after the last
+        assertTrue(body.startsWith(DELIMITER), body)
+        assertTrue(body.endsWith(CLOSE_DELIMITER), body)
+        val parts = body.substring(DELIMITER.length, body.length - CLOSE_DELIMITER.length).split(DELIMITER)
+        assertEquals(2, parts.size, body)
+        parts.forEach { assertTrue(it.startsWith(PART_HEADERS), it) }
+        // the JSON of each part, as objects
+        assertEquals(mapOf(
+            "data" to mapOf("book" to mapOf("title" to "Excession")),
+            "hasNext" to true), json(parts[0]))
+        assertEquals(mapOf(
+            "incremental" to listOf(mapOf(
+                "path" to listOf("book"),
+                "label" to "author",
+                "data" to mapOf("author" to mapOf("name" to "Iain M. Banks")))),
+            "hasNext" to false), json(parts[1]))
     }
+
+    private fun json(part: String): Map<*, *> =
+        jsonMapper.readValue(part.substring(PART_HEADERS.length), Map::class.java)!!
 
     @Test
     fun refusedWithoutMultipart() {
@@ -80,5 +100,8 @@ class DeferTest {
 
     companion object {
         const val QUERY = """{ book(id: "1") { title ... @defer(label: "author") { author { name } } } }"""
+        const val DELIMITER = "\r\n---\r\n"
+        const val CLOSE_DELIMITER = "\r\n-----\r\n"
+        const val PART_HEADERS = "Content-Type: application/json; charset=utf-8\r\n\r\n"
     }
 }

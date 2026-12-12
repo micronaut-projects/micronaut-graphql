@@ -1,3 +1,4 @@
+import json
 from typing import Annotated
 
 from jakarta.inject import Inject
@@ -12,6 +13,9 @@ from micronaut.test.extensions.junit5.annotation import MicronautTest
 from org.junit.jupiter.api import Assertions, Test
 
 QUERY = '{ book(id: "1") { title ... @defer(label: "author") { author { name } } } }'
+DELIMITER = "\r\n---\r\n"
+CLOSE_DELIMITER = "\r\n-----\r\n"
+PART_HEADERS = "Content-Type: application/json; charset=utf-8\r\n\r\n"
 
 
 @MicronautTest
@@ -44,10 +48,18 @@ class DeferTest:
             .header(HttpHeaders.ACCEPT, "multipart/mixed;deferSpec=20220824, application/json"), String)
         body = str(response.body())
         assert response.header(HttpHeaders.CONTENT_TYPE) == 'multipart/mixed; boundary="-"; deferSpec=20220824'
-        assert body.startswith("\r\n---\r\nContent-Type: application/json; charset=utf-8\r\n\r\n"
-                               '{"data":{"book":{"title":"Excession"}},"hasNext":true}\r\n---\r\n'), body
-        assert body.endswith('{"hasNext":false,"incremental":[{"path":["book"],"label":"author",'
-                             '"data":{"author":{"name":"Iain M. Banks"}}}]}\r\n-----\r\n'), body
+        # the framing: a delimiter line before each part, and the close delimiter line after the last
+        assert body.startswith(DELIMITER), body
+        assert body.endswith(CLOSE_DELIMITER), body
+        parts = body[len(DELIMITER):-len(CLOSE_DELIMITER)].split(DELIMITER)
+        assert len(parts) == 2, body
+        assert all(part.startswith(PART_HEADERS) for part in parts), body
+        # the JSON of each part, as objects
+        assert [json.loads(part[len(PART_HEADERS):]) for part in parts] == [
+            {"data": {"book": {"title": "Excession"}}, "hasNext": True},
+            {"incremental": [{"path": ["book"], "label": "author", "data": {"author": {"name": "Iain M. Banks"}}}],
+             "hasNext": False},
+        ], body
 
     @Test
     def test_an_http_client_that_does_not_accept_multipart_mixed_is_refused(self) -> None:

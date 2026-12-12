@@ -23,10 +23,13 @@ import io.micronaut.http.HttpResponse;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.json.JsonMapper;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -44,9 +47,16 @@ class DeferTest {
     @Inject
     GraphQLTester tester;
 
+    static final String DELIMITER = "\r\n---\r\n";
+    static final String CLOSE_DELIMITER = "\r\n-----\r\n";
+    static final String PART_HEADERS = "Content-Type: application/json; charset=utf-8\r\n\r\n";
+
     @Inject
     @Client("/")
     HttpClient client;
+
+    @Inject
+    JsonMapper jsonMapper;
 
     @Test
     void deferredAuthor() {
@@ -72,9 +82,32 @@ class DeferTest {
             .header(HttpHeaders.ACCEPT, "multipart/mixed;deferSpec=20220824, application/json"), byte[].class);
         String body = new String(response.body(), StandardCharsets.UTF_8);
         assertEquals("multipart/mixed; boundary=\"-\"; deferSpec=20220824", response.header(HttpHeaders.CONTENT_TYPE));
-        assertTrue(body.startsWith("\r\n---\r\nContent-Type: application/json; charset=utf-8\r\n\r\n"
-            + "{\"data\":{\"book\":{\"title\":\"Excession\"}},\"hasNext\":true}\r\n---\r\n"), body);
-        assertTrue(body.endsWith("{\"hasNext\":false,\"incremental\":[{\"path\":[\"book\"],\"label\":\"author\",\"data\":{\"author\":{\"name\":\"Iain M. Banks\"}}}]}\r\n-----\r\n"), body);
+        // the framing: a delimiter line before each part, and the close delimiter line after the last
+        assertTrue(body.startsWith(DELIMITER), body);
+        assertTrue(body.endsWith(CLOSE_DELIMITER), body);
+        String[] parts = body.substring(DELIMITER.length(), body.length() - CLOSE_DELIMITER.length()).split(DELIMITER);
+        assertEquals(2, parts.length, body);
+        for (String part : parts) {
+            assertTrue(part.startsWith(PART_HEADERS), part);
+        }
+        // the JSON of each part, as objects
+        assertEquals(Map.of(
+            "data", Map.of("book", Map.of("title", "Excession")),
+            "hasNext", true), json(parts[0]));
+        assertEquals(Map.of(
+            "incremental", List.of(Map.of(
+                "path", List.of("book"),
+                "label", "author",
+                "data", Map.of("author", Map.of("name", "Iain M. Banks")))),
+            "hasNext", false), json(parts[1]));
+    }
+
+    private Map<?, ?> json(String part) {
+        try {
+            return jsonMapper.readValue(part.substring(PART_HEADERS.length()), Map.class);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     @Test

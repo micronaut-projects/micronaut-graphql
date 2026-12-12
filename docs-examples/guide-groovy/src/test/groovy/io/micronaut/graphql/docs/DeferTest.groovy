@@ -23,6 +23,7 @@ import io.micronaut.http.HttpResponse
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.http.client.exceptions.HttpClientResponseException
+import io.micronaut.json.JsonMapper
 import io.micronaut.test.extensions.spock.annotation.MicronautTest
 import jakarta.inject.Inject
 import spock.lang.Specification
@@ -38,9 +39,16 @@ class DeferTest extends Specification {
     @Inject
     GraphQLTester tester
 
+    static final String DELIMITER = "\r\n---\r\n"
+    static final String CLOSE_DELIMITER = "\r\n-----\r\n"
+    static final String PART_HEADERS = "Content-Type: application/json; charset=utf-8\r\n\r\n"
+
     @Inject
     @Client("/")
     HttpClient client
+
+    @Inject
+    JsonMapper jsonMapper
 
     void "a deferred fragment is delivered after the initial result"() {
         when:
@@ -65,9 +73,19 @@ class DeferTest extends Specification {
 
         then:
         response.header(HttpHeaders.CONTENT_TYPE) == 'multipart/mixed; boundary="-"; deferSpec=20220824'
-        body.startsWith("\r\n---\r\nContent-Type: application/json; charset=utf-8\r\n\r\n" +
-            '{"data":{"book":{"title":"Excession"}},"hasNext":true}\r\n---\r\n')
-        body.endsWith('{"hasNext":false,"incremental":[{"path":["book"],"label":"author","data":{"author":{"name":"Iain M. Banks"}}}]}\r\n-----\r\n')
+
+        and: "the framing: a delimiter line before each part, and the close delimiter line after the last"
+        body.startsWith(DELIMITER)
+        body.endsWith(CLOSE_DELIMITER)
+        List<String> parts = body.substring(DELIMITER.length(), body.length() - CLOSE_DELIMITER.length()).split(DELIMITER) as List<String>
+        parts.size() == 2
+        parts.every { it.startsWith(PART_HEADERS) }
+
+        and: "the JSON of each part, as objects"
+        parts.collect { jsonMapper.readValue(it.substring(PART_HEADERS.length()), Map) } == [
+            [data: [book: [title: "Excession"]], hasNext: true],
+            [incremental: [[path: ["book"], label: "author", data: [author: [name: "Iain M. Banks"]]]], hasNext: false],
+        ]
     }
 
     void "an HTTP client that does not accept multipart/mixed is refused"() {
