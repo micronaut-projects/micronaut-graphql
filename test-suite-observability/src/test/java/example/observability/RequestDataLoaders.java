@@ -20,11 +20,13 @@ import io.micronaut.runtime.http.scope.RequestScope;
 import io.micronaut.scheduling.TaskExecutors;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Named;
+import org.dataloader.DataLoaderFactory;
 import org.dataloader.instrumentation.ChainedDataLoaderInstrumentation;
 import org.dataloader.instrumentation.DataLoaderInstrumentation;
 import org.dataloader.registries.ScheduledDataLoaderRegistry;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 
@@ -52,7 +54,8 @@ public class RequestDataLoaders {
             registry = ScheduledDataLoaderRegistry.newScheduledRegistry()
                 .scheduledExecutorService(scheduler)
                 .instrumentation(new ChainedDataLoaderInstrumentation(instrumentations))
-                // register the data loaders and the dispatch predicate
+                .register("authors", DataLoaderFactory.newDataLoader((List<String> ids) ->
+                    CompletableFuture.completedFuture(ids.stream().map(BookApi::author).toList())))
                 .build();
         }
         return registry;

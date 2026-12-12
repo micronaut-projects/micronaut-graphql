@@ -15,10 +15,12 @@
  */
 package example.observability;
 
+import io.micronaut.context.BeanContext;
 import io.micronaut.context.annotation.Property;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
+import io.micronaut.graphql.DataLoaderRegistrar;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.annotation.Client;
@@ -35,8 +37,8 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -53,12 +55,21 @@ class RequestDataLoadersTest {
     @Inject
     Registries registries;
 
+    @Inject
+    BeanContext beanContext;
+
     @Test
     void eachRequestHasARegistryOfItsOwnThatIsClosedWhenTheRequestEnds() throws Exception {
+        // without a registrar, such as that of batched resolvers, GraphQL uses the registry bean as it is
+        assertTrue(beanContext.getBeansOfType(DataLoaderRegistrar.class).isEmpty());
         registries.created.clear();
         for (int i = 0; i < 2; i++) {
-            Map<?, ?> response = client.toBlocking().retrieve(HttpRequest.POST("/graphql", Map.of("query", "{ books { title author { name } } }")), Map.class);
-            assertFalse(((Map<?, ?>) response.get("data")).isEmpty());
+            Map<?, ?> response = client.toBlocking().retrieve(HttpRequest.POST("/graphql", Map.of("query", "{ books { title writer { name } } }")), Map.class);
+            // only the scheduled registry has the authors data loader, and no resolver is batched
+            assertEquals(Map.of("books", List.of(
+                Map.of("title", "The Dispossessed", "writer", Map.of("name", "Ursula")),
+                Map.of("title", "Excession", "writer", Map.of("name", "Iain")))), response.get("data"));
+            assertNull(response.get("errors"));
         }
 
         List<ScheduledDataLoaderRegistry> created = List.copyOf(registries.created);
