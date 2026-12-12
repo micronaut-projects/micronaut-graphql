@@ -16,6 +16,7 @@ configuration:
   multipart: GraphQL Multipart Requests
   data-loaders: Using DataLoaders
   graphql-ws: Configuring GraphQL over websockets
+  client: Declarative GraphQL Client
   graphiql: Configuring GraphiQL
   jackson: Notes on using Jackson serialization
 testing: Testing

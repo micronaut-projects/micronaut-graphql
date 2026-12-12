@@ -1,0 +1,117 @@
+The `micronaut-graphql-client` module calls a GraphQL service through an interface annotated with api:graphql.client.annotation.GraphQLClient[]. Each method carries a GraphQL document. Micronaut implements the interface when the application compiles. The annotation processor checks each document against the schema of the service, binds the method's parameters to the document's variables, and checks the method's return type against the fields the document selects. A mismatch fails the build. At runtime the client sends the precompiled document and reads the response with Micronaut Serialization, without parsing or reflection, so it also works in a native image.
+
+Add the client, and the annotation processor that compiles its documents:
+
+dependency:micronaut-graphql-client[groupId="io.micronaut.graphql"]
+
+dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql", scope="annotationProcessor"]
+
+Then declare the operations on an interface:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="clazz"]
+<1> The URL of the service, or its service id, which `micronaut.http.services` configures, as for a declarative HTTP client. `path` is the path of the GraphQL endpoint, `/graphql` by default.
+<2> api:graphql.client.annotation.GraphQLOperation[] gives the document of the operation. A query, a mutation or a subscription: the document says which.
+<3> A parameter binds the variable of the same name.
+
+Inject the interface and call its methods:
+
+snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples/client", tags="clazz"]
+<1> `@GraphQLClient` interfaces are singleton beans.
+
+The client sends a query or a mutation as a JSON `POST` that accepts `application/graphql-response+json`, as the GraphQL over HTTP specification defines, with Micronaut's HTTP client, so the configuration of the service id, its service discovery and the HTTP client filters of the application apply.
+
+==== The schema
+
+The processor validates the documents against a copy of the schema of the service in `src/main/resources/graphql-client/schema.graphqls`, or the `.graphqls` files of a directory. `@GraphQLClient(schema = ...)` names another file or directory, relative to `src/main/resources/graphql-client`. An empty `schema` skips the validation against a schema, for a service whose schema you do not have. The processor then still binds the variables, and checks the return type against the selected fields.
+
+The `micronaut.graphql.client.dir` annotation processor option sets another directory than `src/main/resources/graphql-client`.
+
+==== Documents
+
+A document can be in a file, `src/main/resources/graphql-client/bookById.graphql` or `bookById.gql` here:
+
+[source,graphql]
+.src/main/resources/graphql-client/bookById.graphql
+----
+query BookById($id: ID!) {
+    book(id: $id) {
+        id
+        title
+        pages
+    }
+}
+----
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="document"]
+<1> The name of the document file, without its extension. A file can define fragments, and several operations: `operationName` then selects the one to run.
+<2> api:graphql.client.annotation.GraphQLVariable[] binds a parameter to a variable of another name.
+
+A `null` argument is sent as `null`, unless the variable has a default value: the variable is then left out, and the service uses its default. An `Optional` parameter binds its value.
+
+==== Results
+
+A method returns the data of the operation converted to its return type: a type annotated with `@Serdeable`, a list, a scalar or an enum. By default the value is that of the operation's single root field, `books` or `book` here, and the whole data when the operation selects several root fields. api:graphql.client.annotation.GraphQLPath[] picks another value, by the response keys leading to it:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="path"]
+
+A mutation is called the same way, with an input object as a `@Serdeable` type:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="mutation"]
+
+snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/client", tags="clazz"]
+
+A method can return the value synchronously, as a `CompletableFuture` or another `CompletionStage`, as a `Publisher`, a `Mono` or a `Flux`, or, in Kotlin, from a `suspend` function:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="async"]
+
+A `void` method ignores the data, but not the errors.
+
+==== Errors
+
+A response with errors fails a method that returns the data, with a api:graphql.client.GraphQLClientException[] that carries the errors and any data. A method that returns a api:graphql.client.GraphQLResponse[] receives the errors with the data, for an operation whose data is useful even when some of its fields failed:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="response"]
+<1> Throws a `GraphQLClientException` when the response has errors.
+<2> Gives the data at the path, with the errors and the extensions of the response.
+
+snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples/client", tags="exception"]
+<1> The errors of the response, with their messages, paths, locations and extensions.
+
+snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples/client", tags="errors"]
+<1> The `closed` field failed, and the `books` were read.
+
+A response with an error status whose body is not a GraphQL response, such as a `404` of a path that is not a GraphQL endpoint, fails the method with an `HttpClientResponseException`.
+
+==== Subscriptions
+
+A subscription returns a `Publisher`, or a `Flux`, of the values of its events:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="subscription"]
+
+snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples/client", tags="subscription"]
+
+By default the client subscribes over a WebSocket, with the `graphql-transport-ws` protocol, at the `webSocketPath` of the `@GraphQLClient`, `/graphql-ws` by default. It needs Micronaut's WebSocket client, `io.micronaut:micronaut-websocket`, and a service that accepts GraphQL over WebSockets: a Micronaut GraphQL service enables them with `graphql.graphql-ws.enabled`, as described in <<graphql-ws, Configuring GraphQL over websockets>>. Each subscription opens its own connection, which the client closes when the subscription completes or is cancelled. A bean of type api:graphql.client.GraphQLWsConnectionParams[] gives the payload of the `connection_init` message, such as a token that the service checks.
+
+`@GraphQLClient(subscriptionTransport = SSE)` subscribes instead with a `POST` whose response is a stream of server-sent events, as the GraphQL over HTTP specification defines, which a Micronaut GraphQL service accepts by default.
+
+include::{includedir}configurationProperties/io.micronaut.graphql.client.GraphQLClientConfiguration.adoc[]
+
+==== Build-time validation
+
+The processor compiles the documents of each method when the application compiles. Each of these fails the build with an error on the method:
+
+* A document that does not parse, or that does not validate against the schema, such as one that selects a field the schema does not have.
+* A document file that does not exist, a document with several operations and no `operationName`, or an `operationName` that the document does not define.
+* A parameter that binds no variable of the operation, a required variable that no parameter binds, or a nullable parameter of a non-null variable.
+* A parameter whose type does not fit the type of its variable: a scalar of another type, a collection for a variable that is not a list, an enum with constants the schema does not have, or an input object with a property the input type does not have, or without one of its required fields.
+* A return type whose properties are not all selected. The client reads the properties of the type, and all of them must be in the response: a property that the document does not select is an error. A field that the document selects and the type does not have is ignored.
+* A return type that does not fit the selected field: a scalar of another type, a collection for a field that is not a list, an enum without a constant for each value of the schema's enum, a primitive or non-null property for a nullable field, or a type that is not `@Serdeable`.
+* A `@GraphQLPath` that leads to a field the document does not select, or that goes through a list.
+* A subscription method that does not return a `Publisher`.
+
+For example, with the property `pages` of the `Book` returned and a document that selects only `id` and `title`:
+
+[source]
+----
+The property pages of io.micronaut.graphql.docs.Book is not selected: the operation of LibraryClient.books selects no field pages of Book, only id, title. Select it, or remove the property
+----
