@@ -32,6 +32,7 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.env.Environment
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.graphql.annotation.GraphQLName
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.QueryValue
 import io.micronaut.http.client.annotation.Client
@@ -116,6 +117,16 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         dataFetcher.get(fieldDefinition("name"), new TitleOnlyBook("Micronaut GraphQL"), { null }) == null
     }
 
+    void "a field named by the GraphQL name of a constructor argument reads the property of the same name"() {
+        given:
+        def dataFetcher = dataFetcher()
+        def book = new ConstructorNamedBook("Micronaut GraphQL", "Graeme")
+
+        expect:
+        dataFetcher.get(fieldDefinition("name"), book, { null }) == "Micronaut GraphQL"
+        dataFetcher.get(fieldDefinition("author"), book, { null }) == "Graeme"
+    }
+
     private static GraphQLFieldDefinition fieldDefinition(String name) {
         GraphQLFieldDefinition.newFieldDefinition()
                 .name(name)
@@ -192,6 +203,28 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
 
         String getName() {
             return name
+        }
+    }
+
+    /**
+     * Shaped as kapt compiles a Kotlin data class: the annotation is on the constructor argument only.
+     */
+    @Introspected
+    static class ConstructorNamedBook {
+        private final String title
+        private final String author
+
+        ConstructorNamedBook(@GraphQLName("name") String title, String author) {
+            this.title = title
+            this.author = author
+        }
+
+        String getTitle() {
+            return title
+        }
+
+        String getAuthor() {
+            return author
         }
     }
 

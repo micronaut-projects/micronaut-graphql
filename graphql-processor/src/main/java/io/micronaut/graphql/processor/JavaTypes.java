@@ -205,7 +205,8 @@ final class JavaTypes {
      * @return whether the property is left out of the input type of the class
      */
     static boolean isIgnored(ClassElement type, String name) {
-        for (PropertyElement property : beanProperties(type)) {
+        // @GraphQLIgnore cannot target a constructor parameter, so the properties themselves have it
+        for (PropertyElement property : type.getBeanProperties()) {
             if (property.getName().equals(name)) {
                 return isIgnoredInput(property);
             }
