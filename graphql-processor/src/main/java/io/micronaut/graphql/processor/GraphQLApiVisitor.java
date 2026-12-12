@@ -105,6 +105,13 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     static final String FIELD_PROPERTIES_INDEX = "micronaut/graphql/field-properties";
 
     /**
+     * The index of the constructor parameter or writable property that each field of an input
+     * object type sets, for each class it builds, relative to {@code META-INF}:
+     * {@code class#field=property} lines.
+     */
+    static final String INPUT_PROPERTIES_INDEX = "micronaut/graphql/input-properties";
+
+    /**
      * The access annotation of Micronaut Security, whose rules are checked for each field.
      */
     static final String SECURED = "io.micronaut.security.annotation.Secured";
@@ -178,6 +185,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         validator.validate();
         writeIndex(context, ENUM_VALUES_INDEX, validator.enumValues(), originating);
         writeIndex(context, FIELD_PROPERTIES_INDEX, validator.fieldProperties(), originating);
+        writeIndex(context, INPUT_PROPERTIES_INDEX, validator.inputProperties(), originating);
     }
 
     private @Nullable SchemaFiles generate(VisitorContext context, SchemaFiles schema, Element fallback, Element... originating) {

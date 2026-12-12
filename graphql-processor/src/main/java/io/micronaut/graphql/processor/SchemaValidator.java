@@ -106,6 +106,17 @@ final class SchemaValidator {
      * The fields of a class read from properties of different names.
      */
     private final Set<String> ambiguousFields = new HashSet<>();
+    /**
+     * The constructor parameter or writable property that each field of an input object type
+     * sets, by the class it builds and the name of the field, as {@code class#field}: the runtime
+     * sets it from the field of this name rather than of the GraphQL name its introspection
+     * gives it, which the annotation processors of the module that compiled the class decided.
+     */
+    private final Map<String, String> inputProperties = new LinkedHashMap<>();
+    /**
+     * The input fields of a class that set constructor parameters or properties of different names.
+     */
+    private final Set<String> ambiguousInputs = new HashSet<>();
     private TypeDefinitionRegistry registry;
     private Map<String, String> rootTypes;
     private Set<String> resolvedFields;
@@ -181,6 +192,28 @@ final class SchemaValidator {
             }
         });
         return lines;
+    }
+
+    /**
+     * @return the constructor parameter or writable property that each field of an input object
+     * type sets, for each class it builds, as {@code class#field=property} lines
+     */
+    Set<String> inputProperties() {
+        Set<String> lines = new LinkedHashSet<>();
+        inputProperties.forEach((key, property) -> {
+            if (!ambiguousInputs.contains(key)) {
+                lines.add(key + "=" + property);
+            }
+        });
+        return lines;
+    }
+
+    private void setFrom(ClassElement type, String field, String property) {
+        String key = type.getName() + "#" + field;
+        String previous = inputProperties.putIfAbsent(key, property);
+        if (previous != null && !previous.equals(property)) {
+            ambiguousInputs.add(key);
+        }
     }
 
     private void readFrom(ClassElement type, String field, String property) {
@@ -557,9 +590,11 @@ final class SchemaValidator {
         Map<String, InputValueDefinition> fields = inputFields(typeName);
         Map<String, Element> targets = new LinkedHashMap<>();
         Map<String, ClassElement> targetTypes = new HashMap<>();
+        Set<String> parameters = new HashSet<>();
         MethodElement constructor = type.getPrimaryConstructor().orElse(null);
         if (constructor != null) {
             for (ParameterElement parameter : constructor.getParameters()) {
+                parameters.add(parameter.getName());
                 if (JavaTypes.isIgnored(type, parameter.getName())) {
                     // not an input field: the runtime passes null, or InputValue.omitted()
                     // InputValue.omitted() is not null
@@ -594,6 +629,10 @@ final class SchemaValidator {
                 context.fail("The input type " + typeName + " has the field " + field.getName() + ", but " + type.getName()
                         + " has no constructor parameter or writable property named " + field.getName(), type);
                 continue;
+            }
+            if (target instanceof ParameterElement || !parameters.contains(target.getName())) {
+                // the runtime sets a property only if no constructor parameter has its name
+                setFrom(type, field.getName(), target.getName());
             }
             ClassElement targetType = targetTypes.get(field.getName());
             checkInput(field.getType(), targetType, target,

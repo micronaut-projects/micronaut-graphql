@@ -155,6 +155,50 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         index.readLines() == ["test.Paint#shade=color", "test.Paint#tone=tint", "test.OtherPaint#shade=shade", "test.OtherPaint#tone=tint"]
     }
 
+    void "the constructor parameter or property each input field sets is indexed for each class it builds"() {
+        given:
+        schema('''
+            type Query { version: String }
+            type Mutation { mix(paint: PaintInput!, mixed: MixedInput!): String }
+            input PaintInput { shade: String finish: String }
+            input MixedInput { shade: String gloss: String }
+            ''')
+
+        when:
+        String index = buildAndReadResourceAsString("META-INF/micronaut/graphql/input-properties", '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            @GraphQLName("PaintInput")
+            record Paint(@GraphQLName("shade") String color, String finish) {}
+
+            @Introspected
+            @GraphQLName("MixedInput")
+            class Mixed {
+                private String color;
+                Mixed(@GraphQLName("shade") String color) { this.color = color; }
+                public String getColor() { return color; }
+                @GraphQLName("gloss")
+                public void setColor(String color) { this.color = color; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+
+                @Mutation
+                String mix(Paint paint, Mixed mixed) { return ""; }
+            }
+            ''')
+
+        then: "not the property that the runtime never sets, as a constructor parameter has its name"
+        index.readLines() == ["test.Paint#shade=color", "test.Paint#finish=finish", "test.Mixed#shade=color"]
+    }
+
     void "#description fails the build"() {
         given:
         schema(sdl)

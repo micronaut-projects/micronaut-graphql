@@ -102,6 +102,12 @@ final class GraphQLApiFactory {
      */
     static final String ENUM_VALUES_INDEX = "META-INF/micronaut/graphql/enum-values";
 
+    /**
+     * The index of the constructor parameter or writable property that each field of an input
+     * object type sets, written by the annotation processor: {@code class#field=property} lines.
+     */
+    static final String INPUT_PROPERTIES_INDEX = "META-INF/micronaut/graphql/input-properties";
+
     private static final String DEFAULT_SCHEMA = "graphql/schema.graphqls";
     private static final String CLASSPATH = "classpath:";
 
@@ -128,7 +134,10 @@ final class GraphQLApiFactory {
         DataFetcherFactory<Object> defaultDataFetcher = MicronautBeanPropertyDataFetcher.factory(beanContext.getClassLoader());
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring()
                 .codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(defaultDataFetcher));
-        bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), rolesResolver, wiring);
+        // sets the constructor parameters and properties that the processor bound input fields to
+        InputConverter converter = new InputConverter(conversionService,
+                InputConverter.boundProperties(indexLines(beanContext.getClassLoader(), INPUT_PROPERTIES_INDEX)));
+        bindResolvers(beanContext, configuration, converter, rootTypes(registry), rolesResolver, wiring);
         registry.scalars().forEach((name, scalar) -> {
             GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
             if (builtIn != null) {

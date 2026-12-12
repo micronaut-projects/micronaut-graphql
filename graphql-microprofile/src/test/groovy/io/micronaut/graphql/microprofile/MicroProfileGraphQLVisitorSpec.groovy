@@ -363,6 +363,88 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
+    void "the input fields of a model compiled without the mappers set the properties and constructor parameters the schema bound them to"() {
+        given: "no schema files, so the schema is generated"
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+
+        when: "the model is compiled by a dependency without Micronaut GraphQL for MicroProfile"
+        Path model = compileWithoutMappers("test.model.Inputs", INPUTS)
+
+        and: "the resolvers are compiled with it, with the mappers"
+        Path resolvers = withClassPath(model) {
+            compile("test.Api", '''
+                package test;
+
+                import org.eclipse.microprofile.graphql.*;
+                import test.model.Inputs;
+
+                @GraphQLApi
+                public class Api {
+                    @Query
+                    public String version() { return ""; }
+                    @Mutation
+                    public String mix(@Name("paint") Inputs.Paint paint) { return paint.getColor(); }
+                    @Mutation
+                    public String blend(@Name("tint") Inputs.Tint tint) { return tint.color() + "/" + tint.shade(); }
+                }
+                ''')
+        }
+
+        then: "the schema names the input fields by @JsonbProperty and @Name, which the introspection of the model does not"
+        String sdl = Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls"))
+        sdl.contains("input PaintInput {\n  shade: String\n}")
+        sdl.contains("input TintInput {\n  shade: String\n  color: String\n}")
+
+        expect: "the resolvers receive the values sent for those fields"
+        query(model, resolvers, 'mutation { mix(paint: {shade: "Brown"}) blend(tint: {shade: "Brown", color: "Sepia"}) }') ==
+                [mix: "Brown", blend: "Brown/Sepia"]
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    void "the input fields of a model compiled with the mappers set the properties and constructor parameters that resolvers compiled without them bound them to"() {
+        given: "no schema files, so the schema is generated"
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+
+        when: "the model is compiled with Micronaut GraphQL for MicroProfile"
+        Path model = compile("test.model.Inputs", INPUTS)
+
+        and: "the resolvers are compiled by a module without it"
+        Path resolvers = withClassPath(model) {
+            compileWithoutMappers("test.Api", '''
+                package test;
+
+                import io.micronaut.graphql.annotation.GraphQLApi;
+                import io.micronaut.graphql.annotation.Mutation;
+                import io.micronaut.graphql.annotation.Query;
+                import test.model.Inputs;
+
+                @GraphQLApi
+                public class Api {
+                    @Query
+                    public String version() { return ""; }
+                    @Mutation
+                    public String mix(Inputs.Paint paint) { return paint.getColor(); }
+                    @Mutation
+                    public String blend(Inputs.Tint tint) { return tint.color() + "/" + tint.shade(); }
+                }
+                ''')
+        }
+
+        then: "the schema names the input fields by the properties and parameters, which the introspection of the model does not"
+        String sdl = Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls"))
+        sdl.contains("input PaintInput {\n  color: String\n}")
+        sdl.contains("input TintInput {\n  color: String\n  shade: String\n}")
+
+        expect: "the resolvers receive the values sent for those fields"
+        query(model, resolvers, 'mutation { mix(paint: {color: "Brown"}) blend(tint: {color: "Brown", shade: "Sepia"}) }') ==
+                [mix: "Brown", blend: "Brown/Sepia"]
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
     void "the fields of the subtypes of a sealed type from a model compiled without the mappers read the properties the schema bound them to"() {
         given: "no schema files, so the schema is generated"
         System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
@@ -732,6 +814,31 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
             public String getRight() { return "right value"; }
             @JsonbProperty("hue")
             public String getTint() { return "Sepia"; }
+        }
+        '''
+
+    /**
+     * Input types whose fields are named apart from their properties and constructor
+     * parameters: those of the record by the name of the other.
+     */
+    private static final String INPUTS = '''
+        package test.model;
+
+        import jakarta.json.bind.annotation.JsonbProperty;
+        import org.eclipse.microprofile.graphql.Name;
+
+        public class Inputs {
+            @io.micronaut.core.annotation.Introspected
+            public static class Paint {
+                private String color;
+                @JsonbProperty("shade")
+                public String getColor() { return color; }
+                public void setColor(String color) { this.color = color; }
+            }
+
+            @io.micronaut.core.annotation.Introspected
+            public record Tint(@Name("shade") String color, @Name("color") String shade) {
+            }
         }
         '''
 
