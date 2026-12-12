@@ -196,12 +196,17 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
     void "a subclass reads each field from the property that the nearest class of the index binding that field binds it to"() {
         given: "the index binds shade in Paint, and only finish in DetailedPaint"
         def dataFetcher = boundDataFetcher([
-                (Paint.name)        : [shade: "color"],
-                (DetailedPaint.name): [finish: "finish"]])
+                (Paint.name)          : [shade: "color"],
+                (DetailedPaint.name)  : [finish: "finish"],
+                (RestrictedPaint.name): [finish: "finish"]])
 
         expect:
         dataFetcher.get(fieldDefinition("shade"), new DetailedPaint(), { null }) == "Brown"
         dataFetcher.get(fieldDefinition("finish"), new DetailedPaint(), { null }) == "Matte"
+
+        and: "through the introspection of the class of the index, for a property that the subclass's leaves out"
+        dataFetcher.get(fieldDefinition("shade"), new RestrictedPaint(), { null }) == "Brown"
+        dataFetcher.get(fieldDefinition("finish"), new RestrictedPaint(), { null }) == "Matte"
     }
 
     void "a property never takes the GraphQL name of another property"() {
@@ -395,6 +400,13 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
 
     @Introspected
     static class DetailedPaint extends Paint {
+        String getFinish() {
+            return "Matte"
+        }
+    }
+
+    @Introspected(includes = "finish")
+    static class RestrictedPaint extends Paint {
         String getFinish() {
             return "Matte"
         }

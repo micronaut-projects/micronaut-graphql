@@ -507,7 +507,8 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
-    void "a subclass of a model compiled without the mappers reads each field from the property the schema bound it to in its class or a superclass"() {
+    @spock.lang.Unroll
+    void "a subclass of a model compiled without the mappers reads each field from the property the schema bound it to in its class or a superclass, with #introspected"() {
         given: "a schema whose type Paint and DetailedPaint the classes of a model compiled without the mappers are bound to"
         Path schemaDir = Files.createTempDirectory("schema")
         Files.writeString(schemaDir.resolve("schema.graphqls"), '''
@@ -538,12 +539,12 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
                     public String getColor() { return "Brown"; }
                 }
 
-                @Introspected
+                INTROSPECTED
                 public static class DetailedPaint extends Paint {
                     public String getFinish() { return "Matte"; }
                 }
             }
-            ''')
+            '''.replace("INTROSPECTED", introspected))
         Path resolvers = withClassPath(model) {
             compile("test.Api", '''
                 package test;
@@ -571,6 +572,9 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
         cleanup:
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+
+        where: "an introspection of the subclass with the properties of Paint, and one without"
+        introspected << ['@Introspected', '@Introspected(includes = "finish")']
     }
 
     void "a GraphQL bean of the application reads the properties its own schema names, whatever the processor bound fields to"() {

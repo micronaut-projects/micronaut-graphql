@@ -172,16 +172,22 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
     /**
      * The properties that the fields of a class are bound to, each by the nearest class of the
      * index that binds it: the class itself, else its superclasses, nearest first, else its
-     * interfaces, breadth first. A property is read through the introspection of the class, or
-     * else of that class of the index.
+     * interfaces, breadth first. A property is read through the introspection of the class, or,
+     * if that has no such property, through the introspection of that class of the index.
      */
     private Map<String, BeanProperty<Object, Object>> boundFields(Class<?> type) {
-        Optional<? extends BeanIntrospection<?>> own = BeanIntrospector.SHARED.findIntrospection(type);
+        Map<String, BeanProperty<Object, Object>> own = readable(BeanIntrospector.SHARED.findIntrospection(type));
         Map<String, BeanProperty<Object, Object>> fields = new HashMap<>();
         for (Class<?> indexed : indexedHierarchy(type)) {
-            Map<String, BeanProperty<Object, Object>> readable = readable(own.isPresent() ? own : BeanIntrospector.SHARED.findIntrospection(indexed));
+            // the introspection of the class of the index, for a property that the class's own
+            // introspection lacks, such as one that its includes leave out
+            Map<String, BeanProperty<Object, Object>> inherited = indexed == type ? Map.of()
+                    : readable(BeanIntrospector.SHARED.findIntrospection(indexed));
             boundProperties.get(indexed.getName()).forEach((field, property) -> {
-                BeanProperty<Object, Object> read = readable.get(property);
+                BeanProperty<Object, Object> read = own.get(property);
+                if (read == null) {
+                    read = inherited.get(property);
+                }
                 if (read != null) {
                     fields.putIfAbsent(field, read);
                 }
