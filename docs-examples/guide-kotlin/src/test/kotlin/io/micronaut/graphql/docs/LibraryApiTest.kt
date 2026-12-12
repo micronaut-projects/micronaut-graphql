@@ -38,6 +38,30 @@ class LibraryApiTest {
     }
 
     @Test
+    fun aBookOfAnUnknownAuthorIsRejected() {
+        tester.document("mutation { addBook(input: {title: \"Dune\", pages: 412, authorId: \"herbert\"}) { id } }")
+            .execute()
+            .errors().expect { true }
+            .verify()
+
+        tester.document("{ books { author { name } } }")
+            .execute()
+            .path("books[0].author.name").entity(String::class.java).isEqualTo("Iain M. Banks")
+    }
+
+    @Test
+    fun anExplicitNullIsRejected() {
+        tester.document("mutation { updateBook(id: \"1\", patch: {pages: null}) { pages } }")
+            .execute()
+            .errors().expect { true }
+            .verify()
+
+        tester.document("{ book(id: \"1\") { pages } }")
+            .execute()
+            .path("book.pages").entity(Int::class.java).isEqualTo(451)
+    }
+
+    @Test
     fun anOmittedInputFieldKeepsTheCurrentValue() {
         val response = tester.document("mutation { updateBook(id: \"2\", patch: {pages: 400}) { title pages } }")
             .execute()

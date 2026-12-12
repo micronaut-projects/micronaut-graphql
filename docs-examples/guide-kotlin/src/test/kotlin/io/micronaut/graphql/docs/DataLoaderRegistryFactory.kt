@@ -16,6 +16,7 @@
 package io.micronaut.graphql.docs
 
 // tag::imports[]
+import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Requires
@@ -34,10 +35,11 @@ class DataLoaderRegistryFactory {
 
     // tag::registry[]
     @Prototype // <1>
+    @Bean(preDestroy = "close") // <2>
     fun registry(instrumentations: List<DataLoaderInstrumentation>,
                  @Named(TaskExecutors.SCHEDULED) scheduler: ExecutorService): ScheduledDataLoaderRegistry =
         ScheduledDataLoaderRegistry.newScheduledRegistry()
-            .scheduledExecutorService(scheduler as ScheduledExecutorService) // <2>
+            .scheduledExecutorService(scheduler as ScheduledExecutorService) // <3>
             .instrumentation(ChainedDataLoaderInstrumentation(instrumentations))
             // register the data loaders and the dispatch predicate
             .build()
