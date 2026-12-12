@@ -21,6 +21,7 @@ import graphql.incremental.IncrementalExecutionResult;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.graphql.IncrementalResults;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -56,10 +57,10 @@ final class ExecutorGraphQLTransport implements GraphQLTransport {
 
     private static Flux<Map<String, Object>> results(ExecutionResult result) {
         if (result instanceof IncrementalExecutionResult incremental) {
-            // the initial result, then the payload of each deferred fragment
-            return Flux.concat(
-                Mono.fromSupplier(incremental::toSpecification),
-                Flux.from(incremental.getIncrementalItemPublisher()).map(DelayedIncrementalPartialResult::toSpecification));
+            // the initial result, then the payload of each deferred fragment; taking only the
+            // initial result cancels the payloads, the execution, and releases the registry
+            return IncrementalResults.stream(incremental, IncrementalExecutionResult::toSpecification,
+                DelayedIncrementalPartialResult::toSpecification);
         }
         return result.getData() instanceof Publisher<?> events
             // each event of a subscription is an execution result

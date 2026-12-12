@@ -28,6 +28,7 @@ import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperat
 import graphql.language.Argument;
 import graphql.language.BooleanValue;
 import graphql.language.Directive;
+import graphql.language.DirectivesContainer;
 import graphql.language.Field;
 import graphql.language.FragmentDefinition;
 import graphql.language.FragmentSpread;
@@ -74,6 +75,8 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     static final String INCREMENTAL_NOT_ACCEPTED_KEY = OperationTypeInstrumentation.class.getName() + ".incrementalNotAccepted";
 
     private static final String DEFER = "defer";
+    private static final String SKIP = "skip";
+    private static final String INCLUDE = "include";
     private static final String IF = "if";
 
     private static final OperationTypeInstrumentation INSTANCE = new OperationTypeInstrumentation();
@@ -124,7 +127,8 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
 
     /**
      * @return whether a selection set, or a fragment it spreads, defers a fragment: it has a
-     * {@code @defer} directive whose {@code if} argument is not {@code false}
+     * {@code @defer} directive whose {@code if} argument is not {@code false}, on a selection that
+     * {@code @skip} and {@code @include} do not exclude
      */
     private static boolean defers(@Nullable SelectionSet selectionSet,
                                   Map<String, FragmentDefinition> fragments,
@@ -134,6 +138,10 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
             return false;
         }
         for (Selection<?> selection : selectionSet.getSelections()) {
+            if (selection instanceof DirectivesContainer<?> container && !included(container.getDirectives(), variables)) {
+                // neither executed nor deferred
+                continue;
+            }
             if (selection instanceof Field field) {
                 if (defers(field.getSelectionSet(), fragments, variables, visited)) {
                     return true;
@@ -158,21 +166,45 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     private static boolean deferred(List<Directive> directives, Map<String, Object> variables) {
         for (Directive directive : directives) {
             if (DEFER.equals(directive.getName())) {
-                Argument condition = directive.getArgument(IF);
-                if (condition == null) {
-                    return true;
-                }
-                Value<?> value = condition.getValue();
-                if (value instanceof BooleanValue literal) {
-                    return literal.isValue();
-                }
-                if (value instanceof VariableReference variable) {
-                    // the argument defaults to true, as does a variable that is not given
-                    return !Boolean.FALSE.equals(variables.get(variable.getName()));
-                }
-                return true;
+                // the argument defaults to true
+                return condition(directive, variables, true);
             }
         }
         return false;
+    }
+
+    /**
+     * @return whether a selection is executed: neither {@code @skip(if: true)} nor
+     * {@code @include(if: false)} excludes it
+     */
+    private static boolean included(List<Directive> directives, Map<String, Object> variables) {
+        for (Directive directive : directives) {
+            if (SKIP.equals(directive.getName()) && condition(directive, variables, false)) {
+                return false;
+            }
+            if (INCLUDE.equals(directive.getName()) && !condition(directive, variables, true)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @return the value of the {@code if} argument of a directive, a literal or a coerced
+     * variable, or the given default when it has none
+     */
+    private static boolean condition(Directive directive, Map<String, Object> variables, boolean defaultValue) {
+        Argument condition = directive.getArgument(IF);
+        if (condition == null) {
+            return defaultValue;
+        }
+        Value<?> value = condition.getValue();
+        if (value instanceof BooleanValue literal) {
+            return literal.isValue();
+        }
+        if (value instanceof VariableReference variable && variables.get(variable.getName()) instanceof Boolean given) {
+            return given;
+        }
+        return defaultValue;
     }
 }

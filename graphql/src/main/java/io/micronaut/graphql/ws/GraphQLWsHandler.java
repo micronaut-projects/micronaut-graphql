@@ -20,6 +20,7 @@ import graphql.incremental.IncrementalExecutionResult;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.graphql.IncrementalResults;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.util.StringUtils;
@@ -376,10 +377,8 @@ public class GraphQLWsHandler {
      */
     private static Flux<Message> messages(String id, ExecutionResult executionResult) {
         if (executionResult instanceof IncrementalExecutionResult incremental) {
-            return Flux.concat(
-                Mono.fromSupplier(() -> toMessage(id, incremental)),
-                Flux.from(incremental.getIncrementalItemPublisher())
-                    .map(payload -> new NextMessage(id, payload.toSpecification())));
+            return IncrementalResults.stream(incremental, initial -> toMessage(id, initial),
+                payload -> new NextMessage(id, payload.toSpecification()));
         }
         return results(executionResult).map(result -> toMessage(id, result));
     }

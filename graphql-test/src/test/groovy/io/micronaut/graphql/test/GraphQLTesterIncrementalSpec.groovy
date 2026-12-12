@@ -1,0 +1,148 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.test
+
+import graphql.ExecutionInput
+import graphql.GraphQL
+import graphql.execution.instrumentation.Instrumentation
+import graphql.execution.instrumentation.InstrumentationState
+import graphql.execution.instrumentation.parameters.InstrumentationCreateStateParameters
+import graphql.schema.DataFetcher
+import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.SchemaGenerator
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeRuntimeWiring
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Prototype
+import io.micronaut.context.annotation.Requires
+import io.micronaut.http.client.HttpClient
+import io.micronaut.json.JsonMapper
+import io.micronaut.runtime.server.EmbeddedServer
+import jakarta.inject.Singleton
+import org.dataloader.DataLoaderRegistry
+import spock.lang.AutoCleanup
+import spock.lang.Specification
+import spock.lang.Unroll
+import spock.util.concurrent.PollingConditions
+
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class GraphQLTesterIncrementalSpec extends Specification {
+
+    @AutoCleanup
+    EmbeddedServer server = ApplicationContext.run(EmbeddedServer, [
+            "spec.name"                            : "GraphQLTesterIncrementalSpec",
+            "graphql.execution.incremental.enabled": true,
+    ])
+
+    @AutoCleanup
+    HttpClient client = server.applicationContext.createBean(HttpClient, server.URL)
+
+    State state = server.applicationContext.getBean(State)
+
+    @Unroll
+    void "taking only the initial result cancels the deferred fragments and releases the registry #transport"() {
+        given:
+        JsonMapper jsonMapper = server.applicationContext.getBean(JsonMapper)
+        GraphQLTester tester = transport == "in process"
+                ? server.applicationContext.getBean(GraphQLTester)
+                : GraphQLTester.create(new HttpGraphQLTransport(client, "/graphql", jsonMapper), jsonMapper)
+
+        when:
+        List<GraphQLTester.Response> responses = tester.document('{ hello ... @defer { slow } }').executeIncremental().take(1)
+
+        then:
+        responses*.toMap() == [[data: [hello: "world"], hasNext: true]]
+        new PollingConditions(timeout: 5).eventually {
+            assert state.registries.size() == 1
+            assert state.registries[0].closed
+            assert state.inputs.size() == 1
+            assert state.inputs[0].cancelled
+        }
+
+        cleanup:
+        state.release.countDown()
+
+        where:
+        transport << ["in process", "over HTTP"]
+    }
+
+    static class ClosingRegistry extends DataLoaderRegistry {
+        volatile boolean closed
+
+        void close() {
+            closed = true
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLTesterIncrementalSpec")
+    static class State {
+        final List<ClosingRegistry> registries = new CopyOnWriteArrayList<>()
+        final List<ExecutionInput> inputs = new CopyOnWriteArrayList<>()
+        final CountDownLatch release = new CountDownLatch(1)
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLTesterIncrementalSpec")
+    static class InputRecorder implements Instrumentation {
+        private final State state
+
+        InputRecorder(State state) {
+            this.state = state
+        }
+
+        @Override
+        InstrumentationState createState(InstrumentationCreateStateParameters parameters) {
+            state.inputs.add(parameters.executionInput)
+            null
+        }
+    }
+
+    @Factory
+    @Requires(property = "spec.name", value = "GraphQLTesterIncrementalSpec")
+    static class SchemaFactory {
+
+        @Prototype
+        @Bean(preDestroy = "close")
+        ClosingRegistry registry(State state) {
+            def registry = new ClosingRegistry()
+            state.registries.add(registry)
+            registry
+        }
+
+        @Bean
+        @Singleton
+        GraphQL graphQL(State state) {
+            def wiring = RuntimeWiring.newRuntimeWiring()
+                    .type(TypeRuntimeWiring.newTypeWiring("Query")
+                            .dataFetcher("hello", { "world" } as DataFetcher)
+                            .dataFetcher("slow", { env ->
+                                CompletableFuture.supplyAsync {
+                                    state.release.await(10, TimeUnit.SECONDS)
+                                    "late"
+                                }
+                            } as DataFetcher))
+                    .build()
+            GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse("type Query { hello: String slow: String }"), wiring)).build()
+        }
+    }
+}

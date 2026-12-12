@@ -23,6 +23,10 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
+import io.micronaut.http.MediaType
+import io.micronaut.http.MutableHttpResponse
+import io.micronaut.http.client.multipart.MultipartBody
+import org.reactivestreams.Publisher
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.StreamingHttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
@@ -347,6 +351,147 @@ class IncrementalDeliverySpec extends Specification {
         accept << [DEFER_ACCEPT, "application/json"]
     }
 
+    void "a @defer that @skip or @include excludes does not refuse a JSON request: #document"() {
+        given:
+        start()
+
+        when:
+        HttpResponse<byte[]> response = post([query: document, variables: variables], "application/json")
+
+        then:
+        response.status.code == 200
+        json(response) == [data: data]
+        state.slowCalls.get() == 0
+
+        where:
+        document                                                                                     | variables | data
+        '{ hello book(id: "1") @skip(if: true) { title ... @defer { slow } } }'                      | [:]       | [hello: "world"]
+        '{ hello book(id: "1") @include(if: false) { title ... @defer { slow } } }'                  | [:]       | [hello: "world"]
+        'query($s: Boolean!) { hello book(id: "1") @skip(if: $s) { ... @defer { slow } } }'          | [s: true] | [hello: "world"]
+        'query($i: Boolean!) { hello book(id: "1") @include(if: $i) { ...Later } } fragment Later on Book { ... @defer { slow } }' | [i: false] | [hello: "world"]
+        '{ hello book(id: "1") { ... @defer @skip(if: true) { slow } } }'                            | [:]       | [hello: "world", book: [:]]
+    }
+
+    void "a @defer that @skip or @include keeps is still refused for a JSON request"() {
+        given:
+        start()
+
+        when:
+        post([query: 'query($s: Boolean!) { book(id: "1") @skip(if: $s) { ... @defer { slow } } }', variables: [s: false]], "application/json")
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status.code == 406
+    }
+
+    void "a reader of whole lines gets the initial part while the deferred field is still fetched"() {
+        given:
+        start()
+        state.release = new CountDownLatch(1)
+        StreamingHttpClient streaming = embeddedServer.applicationContext.createBean(StreamingHttpClient, embeddedServer.URL)
+        StringBuffer received = new StringBuffer()
+
+        when:
+        def subscription = Flux.from(streaming.dataStream(HttpRequest.POST("/graphql", [query: DEFERRED])
+                .header(HttpHeaders.ACCEPT, DEFER_ACCEPT)))
+                .subscribe { buffer -> received.append(buffer.toString(StandardCharsets.UTF_8)) }
+
+        then: "the delimiter line after the initial part is complete, so a line-based MIME reader returns the part"
+        eventually { linesReadParts(received.toString()).size() == 1 }
+        linesReadParts(received.toString()) == [[data: [book: [title: "Title 1"]], hasNext: true]]
+        state.slowCalls.get() == 1
+
+        when:
+        state.release.countDown()
+
+        then: "the last part is closed by the close delimiter line"
+        eventually { received.toString().endsWith("\r\n-----\r\n") }
+        linesReadParts(received.toString()).size() == 2
+
+        cleanup:
+        subscription?.dispose()
+        streaming?.close()
+        state?.release?.countDown()
+    }
+
+    void "a batch is refused with 406 before any of its operations runs when only multipart/mixed is accepted"() {
+        given:
+        start(true, ["graphql.http.batching.enabled": true])
+
+        when:
+        httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", [[query: "mutation { touch }"], [query: "{ hello }"]])
+                .header(HttpHeaders.ACCEPT, "multipart/mixed"), byte[])
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status.code == 406
+        state.touches.get() == 0
+
+        expect: "a batch whose client accepts JSON runs"
+        embeddedServer.applicationContext.getBean(JsonMapper).readValue(post([[query: "mutation { touch }"]], DEFER_ACCEPT).body(), Object) ==
+                [[data: [touch: true]]]
+        state.touches.get() == 1
+    }
+
+    void "a multipart upload request whose client accepts only multipart/mixed gets its deferred payloads"() {
+        given:
+        start(true, ["graphql.http.multipart.enabled": true])
+
+        when:
+        HttpResponse<byte[]> response = httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", MultipartBody.builder()
+                .addPart("operations", embeddedServer.applicationContext.getBean(JsonMapper).writeValueAsString([query: DEFERRED]))
+                .addPart("map", "{}")
+                .build())
+                .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
+                .header(HttpHeaders.ACCEPT, "multipart/mixed"), byte[])
+
+        then:
+        response.status.code == 200
+        response.header(HttpHeaders.CONTENT_TYPE).startsWith("multipart/mixed")
+        parts(new String(response.body(), StandardCharsets.UTF_8)) == [
+                [data: [book: [title: "Title 1"]], hasNext: true],
+                [hasNext: false, incremental: [[path: ["book"], label: "later", data: [slow: "slow 1", author: [name: "Author a1"]]]]],
+        ]
+    }
+
+    void "an initial result with field errors has the configured partial success status"() {
+        given:
+        start(true, ["graphql.http.partial-success-status": 294])
+
+        when:
+        HttpResponse<byte[]> response = post([query: '{ book(id: "1") { title failing ... @defer { slow } } }'], DEFER_ACCEPT)
+
+        then:
+        response.code() == 294
+        response.header(HttpHeaders.CONTENT_TYPE).startsWith("multipart/mixed")
+        List<Map> parts = parts(new String(response.body(), StandardCharsets.UTF_8))
+        parts[0].data == [book: [title: "Title 1", failing: null]]
+        parts[0].errors*.message == ["Internal server error"]
+        parts[1].incremental[0].data == [slow: "slow 1"]
+    }
+
+    void "the get route declares a body type that covers the multipart stream it may answer with"() {
+        given:
+        start()
+        GraphQLController controller = embeddedServer.applicationContext.getBean(GraphQLController)
+
+        expect:
+        GraphQLController.getMethod("get", String, String, String, String, String, HttpRequest).genericReturnType.typeName ==
+                "java.util.concurrent.CompletionStage<io.micronaut.http.MutableHttpResponse<?>>"
+        GraphQLController.getMethod("postMultipart", io.micronaut.http.server.multipart.MultipartBody, HttpRequest).genericReturnType.typeName ==
+                "java.util.concurrent.CompletionStage<io.micronaut.http.MutableHttpResponse<?>>"
+
+        when:
+        MutableHttpResponse<?> response = controller.get(DEFERRED, null, null, null, null,
+                HttpRequest.GET("/graphql").header(HttpHeaders.ACCEPT, DEFER_ACCEPT)).toCompletableFuture().join()
+
+        then:
+        response.body() instanceof Publisher
+        new String(Flux.from((Publisher<byte[]>) response.body()).reduce(new ByteArrayOutputStream()) { out, bytes -> out.write(bytes); out }
+                .block().toByteArray(), StandardCharsets.UTF_8).endsWith("\r\n-----\r\n")
+    }
+
     void "an interceptor sees the initial result, and may change it without losing the incremental payloads"() {
         given:
         start(true, ["spec.incremental-interceptor": "true"])
@@ -387,12 +532,40 @@ class IncrementalDeliverySpec extends Specification {
         state = embeddedServer.applicationContext.getBean(IncrementalDeliveryFactory.IncrementalState)
     }
 
-    private HttpResponse<byte[]> post(Map body, String accept) {
+    private HttpResponse<byte[]> post(Object body, String accept) {
         httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", body).header(HttpHeaders.ACCEPT, accept), byte[])
     }
 
     private Map json(HttpResponse<byte[]> response) {
         embeddedServer.applicationContext.getBean(JsonMapper).readValue(response.body(), Map)
+    }
+
+    /**
+     * Reads the parts of a multipart/mixed stream with the boundary "-" as a line-based MIME
+     * reader does: a line counts only once its CRLF has arrived, and a part only once the
+     * delimiter line after it is complete.
+     */
+    private List<Map> linesReadParts(String received) {
+        JsonMapper mapper = embeddedServer.applicationContext.getBean(JsonMapper)
+        List<String> lines = received.split("\r\n", -1) as List<String>
+        lines = lines.subList(0, lines.size() - 1) // the last element is not terminated by a CRLF
+        List<Map> parts = []
+        List<String> body = null
+        boolean headers = false
+        for (String line : lines) {
+            if (line == "---" || line == "-----") {
+                if (body != null) {
+                    parts << mapper.readValue(body.join("\r\n"), Map)
+                }
+                body = []
+                headers = true
+            } else if (body != null && headers) {
+                headers = !line.isEmpty()
+            } else if (body != null) {
+                body << line
+            }
+        }
+        parts
     }
 
     /**

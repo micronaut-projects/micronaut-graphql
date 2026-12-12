@@ -57,6 +57,7 @@ class IncrementalDeliveryFactory {
 
     static final String SDL = """
         type Query { hello: String book(id: ID!): Book books: [Book!]! }
+        type Mutation { touch: Boolean }
         type Book { id: ID! title: String! slow: String failing: String author: Author }
         type Author { name: String! }
     """
@@ -82,6 +83,8 @@ class IncrementalDeliveryFactory {
                         .dataFetcher("hello", { "world" } as DataFetcher)
                         .dataFetcher("book", { env -> books.find { it.id == env.getArgument("id") } } as DataFetcher)
                         .dataFetcher("books", { books } as DataFetcher))
+                .type(TypeRuntimeWiring.newTypeWiring("Mutation")
+                        .dataFetcher("touch", { state.touches.incrementAndGet(); true } as DataFetcher))
                 .type(TypeRuntimeWiring.newTypeWiring("Book")
                         .dataFetcher("slow", { env ->
                             state.slowCalls.incrementAndGet()
@@ -139,6 +142,7 @@ class IncrementalDeliveryFactory {
         final List<List<String>> batches = new CopyOnWriteArrayList<>()
         final List<ExecutionInput> inputs = new CopyOnWriteArrayList<>()
         final java.util.concurrent.atomic.AtomicInteger slowCalls = new java.util.concurrent.atomic.AtomicInteger()
+        final java.util.concurrent.atomic.AtomicInteger touches = new java.util.concurrent.atomic.AtomicInteger()
         /**
          * What the slow field waits for: nothing, unless a spec holds it.
          */
