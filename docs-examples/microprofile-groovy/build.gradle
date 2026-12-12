@@ -1,0 +1,33 @@
+plugins {
+    id("micronaut-graphql.docs-examples-conventions")
+    id "groovy"
+}
+
+// The examples of the guide's page on MicroProfile GraphQL, in Groovy. The Groovy compiler runs the processor's
+// visitors, and the mappers of the MicroProfile annotations, from the compile classpath.
+micronaut {
+    version.set(libs.versions.micronaut.platform.get())
+    coreVersion.set(libs.versions.micronaut.asProvider().get())
+}
+
+dependencies {
+    testCompileOnly(projects.micronautGraphqlProcessor)
+    testCompileOnly(projects.micronautGraphqlMicroprofile)
+    testCompileOnly(mnSerde.micronaut.serde.processor)
+
+    implementation(mn.groovy)
+    implementation(mnSerde.micronaut.serde.jackson)
+
+    testImplementation(projects.micronautGraphqlTest)
+    testImplementation(libs.managed.microprofile.graphql.api)
+    testImplementation(mnTest.micronaut.test.spock)
+    testRuntimeOnly(mnTest.junit.platform.suite)
+}
+
+tasks.named("compileTestGroovy") {
+    groovyOptions.parameters = true
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+}
