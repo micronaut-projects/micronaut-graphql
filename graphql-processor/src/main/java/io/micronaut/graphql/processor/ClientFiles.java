@@ -1,0 +1,166 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor;
+
+import graphql.GraphQLError;
+import graphql.schema.GraphQLSchema;
+import graphql.schema.idl.RuntimeWiring;
+import graphql.schema.idl.SchemaGenerator;
+import graphql.schema.idl.SchemaParser;
+import graphql.schema.idl.TypeDefinitionRegistry;
+import graphql.schema.idl.errors.SchemaProblem;
+import graphql.schema.validation.InvalidSchemaException;
+import io.micronaut.inject.visitor.VisitorContext;
+import org.jspecify.annotations.Nullable;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+/**
+ * The files of the GraphQL clients of a module: the schemas of the services, and the documents
+ * that the methods of the clients name, in the directory of the GraphQL client files.
+ *
+ * @since 6.0.0
+ */
+final class ClientFiles {
+
+    private static final String DEFAULT_DIR = "src/main/resources/graphql-client";
+    private static final List<String> SCHEMA_EXTENSIONS = List.of(".graphqls", ".gqls");
+    private static final List<String> DOCUMENT_EXTENSIONS = List.of(".graphql", ".gql");
+
+    private final VisitorContext context;
+    private final Map<Path, Schema> schemas = new HashMap<>();
+
+    ClientFiles(VisitorContext context) {
+        this.context = context;
+    }
+
+    /**
+     * @return the directory of the GraphQL client files, or null if the compiler gives no project
+     * directory and no option names one
+     */
+    @Nullable Path directory() {
+        String option = context.getOptions().get(GraphQLClientVisitor.CLIENT_DIR_OPTION);
+        if (option == null) {
+            option = System.getProperty(GraphQLClientVisitor.CLIENT_DIR_OPTION);
+        }
+        if (option != null && Paths.get(option).isAbsolute()) {
+            return Paths.get(option);
+        }
+        Path projectDir = context.getProjectDir().orElse(null);
+        if (option == null) {
+            return projectDir == null ? null : projectDir.resolve(DEFAULT_DIR);
+        }
+        Path dir = Paths.get(option);
+        return projectDir == null ? dir.toAbsolutePath() : projectDir.resolve(dir);
+    }
+
+    /**
+     * @param directory the directory of the GraphQL client files
+     * @param name      the name of a document, without its extension
+     * @return the document file, or null if there is none
+     */
+    static @Nullable Path document(Path directory, String name) {
+        for (String extension : DOCUMENT_EXTENSIONS) {
+            Path file = directory.resolve(name + extension);
+            if (Files.isRegularFile(file)) {
+                return file;
+            }
+        }
+        return null;
+    }
+
+    static String read(Path file) {
+        try {
+            return Files.readString(file, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to read " + file, e);
+        }
+    }
+
+    /**
+     * Reads, once, a schema file, or the schema files of a directory.
+     *
+     * @param path the file or directory
+     * @return the schema, or the problem that it has
+     */
+    Schema schema(Path path) {
+        return schemas.computeIfAbsent(path.toAbsolutePath().normalize(), ClientFiles::load);
+    }
+
+    private static Schema load(Path path) {
+        List<Path> files = new ArrayList<>();
+        if (Files.isDirectory(path)) {
+            try (Stream<Path> paths = Files.walk(path)) {
+                paths.filter(Files::isRegularFile)
+                    .filter(file -> SCHEMA_EXTENSIONS.stream().anyMatch(extension -> file.getFileName().toString().endsWith(extension)))
+                    .sorted()
+                    .forEach(files::add);
+            } catch (IOException e) {
+                return new Schema(null, "Unable to read the schema files of " + path + ": " + e.getMessage());
+            }
+            if (files.isEmpty()) {
+                return new Schema(null, "The directory " + path + " has no GraphQL schema files");
+            }
+        } else if (Files.isRegularFile(path)) {
+            files.add(path);
+        } else {
+            return new Schema(null, null);
+        }
+        TypeDefinitionRegistry registry = new TypeDefinitionRegistry();
+        SchemaParser parser = new SchemaParser();
+        for (Path file : files) {
+            try {
+                registry.merge(parser.parse(read(file)));
+            } catch (SchemaProblem e) {
+                return new Schema(null, "The GraphQL schema file " + file + " is invalid: " + messages(e.getErrors()));
+            }
+        }
+        try {
+            return new Schema(new SchemaGenerator().makeExecutableSchema(registry, RuntimeWiring.MOCKED_WIRING), null);
+        } catch (SchemaProblem e) {
+            return new Schema(null, "The GraphQL schema " + path + " is invalid: " + messages(e.getErrors()));
+        } catch (InvalidSchemaException e) {
+            return new Schema(null, "The GraphQL schema " + path + " is invalid: " + e.getMessage());
+        }
+    }
+
+    private static String messages(List<GraphQLError> errors) {
+        List<String> messages = new ArrayList<>(errors.size());
+        for (GraphQLError error : errors) {
+            messages.add(error.getMessage());
+        }
+        return String.join("; ", messages);
+    }
+
+    /**
+     * A schema, or why there is none.
+     *
+     * @param schema  the schema, or null
+     * @param problem what is wrong with the schema files, or null if there are none
+     */
+    record Schema(@Nullable GraphQLSchema schema, @Nullable String problem) {
+    }
+}

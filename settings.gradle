@@ -32,6 +32,7 @@ include "graphql-processor"
 include "graphql-bom"
 include "graphql-test"
 include "graphql-microprofile"
+include "graphql-client"
 
 include 'docs-examples:hello-world-java'
 include 'docs-examples:hello-world-groovy'

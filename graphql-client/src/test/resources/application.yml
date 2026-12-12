@@ -1,0 +1,3 @@
+graphql:
+  graphql-ws:
+    enabled: true

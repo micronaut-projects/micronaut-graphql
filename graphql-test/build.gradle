@@ -7,7 +7,7 @@ description = "Testing support for Micronaut GraphQL: a tester that runs GraphQL
 dependencies {
     api(projects.micronautGraphql)
     api(mn.micronaut.json.core)
-    compileOnly(mn.micronaut.http.client.core)
+    api(projects.micronautGraphqlClient)
 
     testAnnotationProcessor(mn.micronaut.inject.java)
     testAnnotationProcessor(projects.micronautGraphqlProcessor)

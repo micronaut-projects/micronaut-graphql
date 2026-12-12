@@ -1,0 +1,266 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor
+
+import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.graphql.client.interceptor.PreparedOperation
+import io.micronaut.inject.BeanDefinition
+import io.micronaut.inject.ExecutableMethod
+import spock.lang.TempDir
+import spock.lang.Unroll
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
+
+    static final String SCHEMA = '''
+        type Query {
+            books: [Book!]!
+            book(id: ID!): Book
+            search(title: String, genre: Genre = FICTION, first: Int): [Book!]!
+        }
+        type Mutation {
+            addBook(input: BookInput!): Book!
+        }
+        type Subscription {
+            ticks(count: Int!): Int!
+        }
+        type Book {
+            id: ID!
+            title: String!
+            pages: Int
+            genre: Genre!
+            author: Author!
+        }
+        type Author { name: String! }
+        enum Genre { FICTION HISTORY }
+        input BookInput { title: String! pages: Int genre: Genre! }
+        '''
+
+    static final String TYPES = '''
+        package test;
+
+        import io.micronaut.serde.annotation.Serdeable;
+        import org.jspecify.annotations.Nullable;
+
+        enum Genre { FICTION, HISTORY }
+
+        @Serdeable
+        record Author(String name) {}
+
+        @Serdeable
+        record Book(String id, String title, @Nullable Integer pages, Genre genre, Author author) {}
+
+        @Serdeable
+        record Title(String title) {}
+
+        @Serdeable
+        record BookInput(String title, @Nullable Integer pages, Genre genre) {}
+        '''
+
+    static final String METHODS = '''
+        @GraphQLOperation("{ books { title } }")
+        java.util.List<Title> books();
+
+        @GraphQLOperation("query ($id: ID!) { book(id: $id) { id title pages genre author { name } } }")
+        @Nullable Book book(String id);
+
+        @GraphQLOperation("mutation ($input: BookInput!) { addBook(input: $input) { title } }")
+        Title addBook(BookInput input);
+
+        @GraphQLOperation("subscription ($count: Int!) { ticks(count: $count) }")
+        org.reactivestreams.Publisher<Integer> ticks(int count);
+        '''
+
+    @TempDir
+    Path clientDir
+
+    void setup() {
+        System.setProperty(GraphQLClientVisitor.CLIENT_DIR_OPTION, clientDir.toString())
+        Files.writeString(clientDir.resolve("schema.graphqls"), SCHEMA)
+    }
+
+    void cleanup() {
+        System.clearProperty(GraphQLClientVisitor.CLIENT_DIR_OPTION)
+    }
+
+    void "the operation of each method is compiled into the client"() {
+        when:
+        BeanDefinition<?> definition = build(METHODS + '''
+            @GraphQLOperation("query ($id: ID!) { book(id: $id) { author { name } } }")
+            @GraphQLPath("book.author")
+            @Nullable Author author(@GraphQLVariable("id") String bookId, boolean ignored);
+
+            @GraphQLOperation("query ($title: String, $genre: Genre = FICTION) { search(title: $title, genre: $genre) { title } }")
+            reactor.core.publisher.Flux<Title> search(@Nullable String title, @Nullable Genre genre);
+
+            @GraphQLOperation("{ books { title } book(id: 1) { title } }")
+            GraphQLResponse<java.util.Map<String, Object>> both();
+            '''.replace("boolean ignored", "@GraphQLVariable(\"id\") String bookId2").replace(", @GraphQLVariable(\"id\") String bookId2", ""))
+
+        then:
+        prepared(definition, "books").stringValue(PreparedOperation, "document").get() == "{ books { title } }"
+        prepared(definition, "books").stringValue(PreparedOperation, "type").get() == "query"
+        prepared(definition, "books").stringValues(PreparedOperation, "path") == ["books"] as String[]
+        !prepared(definition, "books").booleanValue(PreparedOperation, "elements").orElse(false)
+        prepared(definition, "book").stringValues(PreparedOperation, "variables") == ["id"] as String[]
+        prepared(definition, "addBook").stringValue(PreparedOperation, "type").get() == "mutation"
+        prepared(definition, "ticks").stringValue(PreparedOperation, "type").get() == "subscription"
+        prepared(definition, "author").stringValues(PreparedOperation, "path") == ["book", "author"] as String[]
+        prepared(definition, "author").stringValues(PreparedOperation, "variables") == ["id"] as String[]
+        prepared(definition, "search").booleanValue(PreparedOperation, "elements").get()
+        prepared(definition, "search").stringValues(PreparedOperation, "defaulted") == ["genre"] as String[]
+        prepared(definition, "both").stringValues(PreparedOperation, "path").length == 0
+    }
+
+    void "a document file with several operations runs the named one"() {
+        given:
+        Files.writeString(clientDir.resolve("library.graphql"), '''
+            query BookById($id: ID!) { book(id: $id) { ...BookFields } }
+            query Titles { books { title } }
+            fragment BookFields on Book { id title pages genre author { name } }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @GraphQLOperation(documentName = "library", operationName = "BookById")
+            @Nullable Book book(String id);
+            ''')
+
+        then:
+        prepared(definition, "book").stringValue(PreparedOperation, "operationName").get() == "BookById"
+        prepared(definition, "book").stringValue(PreparedOperation, "document").get().contains("fragment BookFields")
+    }
+
+    void "a client without a schema checks the variables"() {
+        when:
+        BeanDefinition<?> definition = build('''
+            @GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }")
+            Title book(String id);
+            ''', 'schema = ""')
+
+        then:
+        prepared(definition, "book").stringValues(PreparedOperation, "path") == ["book"] as String[]
+
+        when:
+        build('''
+            @GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }")
+            Title book(String isbn);
+            ''', 'schema = ""')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The parameter isbn of LibraryClient.book binds the variable \$isbn, which the operation does not declare")
+    }
+
+    @Unroll
+    void "#description fails the build"() {
+        when:
+        build(methods)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                       | methods                                                                                                         | message
+        "a syntax error"                  | '@GraphQLOperation("{ books { title }") java.util.List<Title> books();'                                         | "The GraphQL document of LibraryClient.books is not valid"
+        "a field missing from the schema" | '@GraphQLOperation("{ books { titel } }") java.util.List<Title> books();'                                       | "is not valid against the schema of the service: Field 'titel' in type 'Book' is undefined"
+        "several operations"              | '@GraphQLOperation("query A { books { title } } query B { books { title } }") java.util.List<Title> books();'   | "has several operations, A, B. Name the one to run"
+        "an unknown operation"            | '@GraphQLOperation(value = "query A { books { title } }", operationName = "C") java.util.List<Title> books();' | "has no operation C. Its operations are A"
+        "no operation"                    | 'java.util.List<Title> books();'                                                                                | "runs a GraphQL operation, which @GraphQLOperation gives"
+        "a parameter of no variable"      | METHODS.replace("Book book(String id)", "Book book(String isbn)")                                               | "The parameter isbn of LibraryClient.book binds the variable \$isbn, which the operation does not declare. Its variables are \$id"
+        "an unbound required variable"    | METHODS.replace("Book book(String id)", "Book book()")                                                          | "The variable \$id of the operation of LibraryClient.book is required, but no parameter binds it"
+        "a nullable non-null variable"    | METHODS.replace("Book book(String id)", "Book book(@Nullable String id)")                                       | "The variable \$id is non-null in the schema, but the parameter id of LibraryClient.book is declared nullable"
+        "a variable of another type"      | METHODS.replace("ticks(int count)", "ticks(boolean count)")                                                     | "The variable \$count has the type Int in the schema, but the parameter count is boolean"
+        "a list variable"                 | METHODS.replace("ticks(int count)", "ticks(java.util.List<Integer> count)")                                     | "The variable \$count is not a list in the schema, but the parameter count of LibraryClient.ticks is a collection"
+        "an unselected property"          | METHODS.replace("{ id title pages genre author { name } }", "{ id title genre author { name } }")               | "The property pages of test.Book is not selected: the operation of LibraryClient.book selects no field pages of Book, only id, title, genre, author"
+        "a primitive nullable field"      | METHODS + '@GraphQLOperation("{ books { pages } }") java.util.List<Pages> pages();'                             | "The field Book.pages is nullable in the schema, but the property pages of Pages is the primitive type int"
+        "a list mismatch"                 | METHODS.replace("java.util.List<Title> books()", "Title books()")                                               | "The field Query.books is a list in the schema, but the return type of LibraryClient.books is test.Title, which is not a collection"
+        "an enum without a value"         | METHODS + '@GraphQLOperation("{ books { genre } }") java.util.List<Fiction> genres();'                          | "The field Book.genre is the enum Genre, whose value HISTORY test.Only has no constant for"
+        "a scalar mismatch"               | METHODS + '@GraphQLOperation("{ books { pages } }") java.util.List<Flag> flags();'                              | "The field Book.pages has the type Int in the schema, but the property pages of Flag is java.lang.Boolean"
+        "a type that is not serdeable"    | METHODS + '@GraphQLOperation("{ books { title } }") java.util.List<Plain> plain();'                             | "whose values the client reads into test.Plain with Micronaut Serialization, but it is not annotated with @Serdeable"
+        "an input property not a field"   | METHODS.replace("Title addBook(BookInput input)", "Title addBook(ExtraInput input)")                            | "The property isbn of test.ExtraInput has no field in the input type BookInput, which the service rejects"
+        "an input without a field"        | METHODS.replace("Title addBook(BookInput input)", "Title addBook(ShortInput input)")                            | "The input type BookInput has the required field genre, which test.ShortInput has no property for"
+        "a path to no field"              | METHODS + '@GraphQLOperation("{ book(id: 1) { title } }") @GraphQLPath("book.author") Author author();'         | "The operation of LibraryClient.author selects no field author in book for the path of the value it returns. It selects title"
+        "a path through a list"           | METHODS + '@GraphQLOperation("{ books { title } }") @GraphQLPath("books.title") String title();'                | "goes through the list books"
+        "a subscription not a publisher"  | METHODS.replace("org.reactivestreams.Publisher<Integer> ticks", "Integer ticks")                                | "The operation of LibraryClient.ticks is a subscription, so the method returns a Publisher"
+        "a missing document file"         | '@GraphQLOperation(documentName = "missing") java.util.List<Title> books();'                                    | "The GraphQL document missing does not exist: there is no missing.graphql or missing.gql in"
+    }
+
+    void "a missing schema fails the build"() {
+        when:
+        build(METHODS, 'schema = "other.graphqls"')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The GraphQL client LibraryClient is validated against the schema of its service")
+        e.message.contains("other.graphqls, which does not exist")
+    }
+
+    void "a client without a URL fails the build"() {
+        when:
+        buildBeanDefinition('test.LibraryClient$Intercepted', TYPES + '''
+            @io.micronaut.graphql.client.annotation.GraphQLClient
+            interface LibraryClient {
+                @io.micronaut.graphql.client.annotation.GraphQLOperation("{ books { title } }")
+                java.util.List<Title> books();
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("A @GraphQLClient needs the URL of the service, or its service id")
+    }
+
+    private static ExecutableMethod<?, ?> prepared(BeanDefinition<?> definition, String name) {
+        ExecutableMethod<?, ?> method = definition.executableMethods.find { it.methodName == name }
+        assert method != null && method.hasAnnotation(PreparedOperation)
+        return method
+    }
+
+    private BeanDefinition<?> build(String methods, String members = "") {
+        buildBeanDefinition('test.LibraryClient$Intercepted', TYPES + '''
+            @Serdeable
+            record Pages(int pages) {}
+
+            enum Only { FICTION }
+
+            @Serdeable
+            record Fiction(Only genre) {}
+
+            @Serdeable
+            record Flag(Boolean pages) {}
+
+            record Plain(String title) {}
+
+            @Serdeable
+            record ExtraInput(String title, Integer pages, Genre genre, String isbn) {}
+
+            @Serdeable
+            record ShortInput(String title) {}
+
+            @io.micronaut.graphql.client.annotation.GraphQLClient(value = "https://example.com"''' + (members ? ", " + members : "") + ''')
+            interface LibraryClient {
+            ''' + methods.replace('@GraphQLOperation', '@io.micronaut.graphql.client.annotation.GraphQLOperation')
+                .replace('@GraphQLPath', '@io.micronaut.graphql.client.annotation.GraphQLPath')
+                .replace('@GraphQLVariable', '@io.micronaut.graphql.client.annotation.GraphQLVariable')
+                .replace('GraphQLResponse<', 'io.micronaut.graphql.client.GraphQLResponse<') + '''
+            }
+            ''')
+    }
+}
