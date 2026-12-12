@@ -1,6 +1,7 @@
 introduction: Introduction
 releaseHistory: Release History
 breaks: Breaking Changes
+migration: Upgrading from 5.x
 quickStart: Quick Start
 setup: Setup
 annotated-resolvers: Annotated Resolvers

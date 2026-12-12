@@ -1,0 +1,153 @@
+This section takes an application from Micronaut GraphQL 5.x to 6.0. Work through the steps in order: the first three make the application compile again, and the others concern how it behaves at runtime. If you upgrade from a release before 5.2.0, the <<breaks-5-2-0, 5.2.0 changes>> apply as well.
+
+=== Update the dependencies
+
+. Micronaut GraphQL 6.0 is built against Micronaut Core 5.3.1. Use Micronaut 5.3.1 or later; if you import a Micronaut Platform BOM, check that it brings Micronaut Core 5.3.1 or later.
+. The coordinates of the module are unchanged:
++
+dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
+. 6.0 adds optional modules, each needed only for its own features:
+** `micronaut-graphql-processor`, an annotation processor, for <<annotated-resolvers, annotated resolvers>> and <<code-first, code-first schemas>>;
+** `micronaut-graphql-test`, for the tester described in <<testing, Testing>>;
+** `micronaut-graphql-microprofile`, an annotation processor, for <<microprofile, MicroProfile GraphQL annotations>>, which needs `micronaut-graphql-processor` on the annotation processor path beside it to generate the schema and bind the resolvers.
+
+The repository's examples that used https://github.com/graphql-java-kickstart/graphql-java-tools[GraphQL Java Tools] (`todo-java-tools`) and https://github.com/leangen/graphql-spqr[GraphQL SPQR] (`todo-spqr`) have been removed. A `GraphQL` bean built with either library still works, as described in <<graphql-bean, Configuring the GraphQL Bean>>, but the module now resolves an SDL schema with <<annotated-resolvers, annotated resolvers>>, which replace the resolvers of GraphQL Java Tools, and derives a schema from Java types with <<code-first, code-first schemas>>, which replace SPQR. The data loaders of the `todo-java-tools` example are covered by <<data-loaders, Using DataLoaders>>.
+
+=== Change the package
+
+The module's classes have moved from the `io.micronaut.configuration.graphql` package to `io.micronaut.graphql`, and its subpackages with them: `io.micronaut.configuration.graphql.ws` is now `io.micronaut.graphql.ws`. The classes keep their simple names, except those removed, see <<migration-execution, Replace custom invocations and result handlers>>.
+
+. Replace `io.micronaut.configuration.graphql` with `io.micronaut.graphql` in imports, in `@Replaces` and `@Requires` annotations that name the module's classes, and in reflection or native image configuration.
+. Change logger names in `logback.xml` or in `logger.levels` configuration, such as `io.micronaut.configuration.graphql.ws` to `io.micronaut.graphql.ws`.
+
+[[migration-execution]]
+=== Replace custom invocations and result handlers
+
+Every request, over HTTP, server-sent events or graphql-ws, is now executed by the api:graphql.GraphQLExecutor[] bean, which runs api:graphql.GraphQLInterceptor[] beans before it executes the request. `GraphQLInvocation`, `DefaultGraphQLInvocation`, `GraphQLInvocationData`, `GraphQLExecutionResultHandler` and `DefaultGraphQLExecutionResultHandler` have been removed.
+
+|===
+| In 5.x | In 6.0
+
+| A `GraphQLInvocation` bean that changes the `ExecutionInput`, such as to put values in the `GraphQLContext`
+| A `GraphQLInterceptor` that calls `request.configureExecutionInput(...)`, see <<interceptors, Interceptors>>
+
+| A `GraphQLInvocation` bean that refuses or answers some requests itself
+| A `GraphQLInterceptor` that throws an `HttpStatusException`, or returns a result without calling `chain.proceed`
+
+| A `GraphQLExecutionResultHandler` bean that changes the result
+| A `GraphQLInterceptor` that changes the result `chain.proceed` returns, or a api:graphql.GraphQLExceptionResolver[] for the errors of exceptions, see <<errors, Errors>>
+
+| Calling `GraphQLInvocation.invoke` from your own code
+| Calling `GraphQLExecutor.execute` with a `GraphQLRequest`, see <<execution, Interceptors, Errors and Limits>>
+
+| A `GraphQLExecutionInputCustomizer` bean
+| Still runs, after the interceptors. Prefer an interceptor
+|===
+
+Code that creates or extends the module's endpoints changes too:
+
+* The `GraphQLController` constructor takes a `GraphQLExecutor`, a `GraphQLJsonSerializer` and a `GraphQLHttpConfiguration`.
+* Its handler methods return a `CompletionStage` of the response instead of a `Publisher`. `get` returns a `CompletionStage<MutableHttpResponse<byte[]>>` and takes `query`, `operationName`, `variables`, `extensions` and `documentId`, the identifier of a <<persisted-documents, persisted document>>, before the `HttpRequest`; a caller without them passes `null`. `post` returns a `CompletionStage<MutableHttpResponse<?>>`, since its body is either `byte[]` or, for a client that asks for `text/event-stream`, a stream of server-sent events, and takes `query`, `operationName`, `variables` and `extensions` query parameters and the `HttpRequest`, from which it reads the body. `postMultipart` returns a `CompletionStage<MutableHttpResponse<byte[]>>`. A subclass that overrides them must use the new signatures.
+* The `GraphQLWsHandler` constructor takes a `GraphQLExecutor` instead of a `GraphQLInvocation`.
+
+A `GraphQLJsonSerializer` of your own keeps working: the new methods that read and write `byte[]` have default implementations that go through its `String` methods.
+
+[[migration-configuration]]
+=== Review the configuration
+
+No configuration property has been renamed or removed. The properties of 5.x keep their names and defaults:
+
+|===
+| 5.x property | 6.0 property
+
+| `graphql.enabled`, `graphql.path`
+| Unchanged
+
+| `graphql.graphiql.*`
+| Unchanged
+
+| `graphql.graphql-ws.enabled`, `graphql.graphql-ws.path`, `graphql.graphql-ws.connection-init-wait-timeout`
+| Unchanged. `keep-alive`, `max-operations` and `idle-timeout` are new, see <<graphql-ws, graphql-ws>>
+|===
+
+Some behaviour of 5.x now needs a property. Set the ones the application or its clients rely on, then read the steps below for what each changes:
+
+|===
+| 5.x behaviour | 6.0 default | Property that restores it
+
+| `application/graphql` requests, and `POST` requests with the document in the `query` query parameter, are executed
+| Rejected with `415 Unsupported Media Type`
+| `graphql.http.legacy-content-types: true`, which accepts the `application/graphql` content type, see <<http-legacy-requests, Requests outside the specification>>. A `POST` request with the document in the `query` parameter must then send `Content-Type: application/graphql`; without a content type it is still rejected with `415`. Otherwise move the document into a JSON request body.
+
+| Batched requests are executed
+| Rejected with `400 Bad Request`
+| `graphql.http.batching.enabled: true`, see <<http-batching, Batched requests>>
+
+| Multipart requests are executed
+| Rejected with `415 Unsupported Media Type`
+| `graphql.http.multipart.enabled: true`, see <<multipart, GraphQL Multipart Requests>>
+
+| A document that does not parse or validate, or variables that cannot be coerced, are answered with status `200`
+| `400` or `422`
+| `graphql.http.legacy-status-codes: true`, for clients that prefer `application/json`, see <<http-status-codes, Status codes>>
+
+| The message of a data fetcher's exception is sent to the client
+| Replaced with `Internal server error`
+| `graphql.execution.errors.show-messages-for`, see <<errors, Errors>>
+
+| Documents are parsed and validated for every request
+| Cached
+| `graphql.execution.document-cache.enabled: false`, see <<document-cache, Document cache>>
+
+| No meters or spans are recorded
+| Recorded when the application has a `MeterRegistry` or `OpenTelemetry` bean
+| `graphql.metrics.enabled: false`, `graphql.tracing.enabled: false`, see <<observability, Metrics and Tracing>>
+|===
+
+=== Report errors deliberately
+
+The message of an exception thrown by a data fetcher is no longer sent to the client, since it can leak internal details. It is reported as `Internal server error`, classified `INTERNAL_ERROR`, and logged. This applies to every transport. For each exception whose message clients should see, do one of the following, as described in <<errors, Errors>>:
+
+* make the exception implement `graphql.GraphQLError`;
+* declare a api:graphql.GraphQLExceptionResolver[] bean that turns it into an error;
+* list its type in `graphql.execution.errors.show-messages-for`.
+
+A data fetcher that returns a `DataFetcherResult` with errors of its own is unaffected.
+
+=== Update HTTP clients and tests
+
+The endpoint follows the GraphQL over HTTP specification. See <<http-requests, HTTP Requests>>.
+
+* The default response media type is `application/graphql-response+json`. A client that prefers `application/json` in its `Accept` header still gets it on a success. A client that accepts neither is rejected with `406 Not Acceptable`, unless it sends a JSON `POST` request that asks for <<http-sse, server-sent events>>, which is answered with an event stream. A Micronaut HTTP client outside an application with a `GraphQL` bean must register the new media type as JSON, or send `Accept: application/json`, see <<http-media-types, Response media types>>.
+* A request that fails before it is executed has a 4xx status instead of `200`: `400` when the document does not parse, and `422` when it fails validation, its variables cannot be coerced, or a parameter is missing or of the wrong type. A request without a `query` is rejected with `422` instead of being executed as an empty document. Every request error has a GraphQL-shaped body, `{"errors":[...]}`, instead of the default Micronaut error body. `graphql.http.legacy-status-codes` restores `200` for a document that does not parse or validate, or variables that cannot be coerced, when the client prefers `application/json`. It does not change the status of a request rejected before execution: a missing or malformed parameter, such as a JSON body of `{}`, is still rejected with `422`, and an unsupported content type with `415`. Tests that expect `200` for those requests must change.
+* A `POST` request must have the `application/json` content type, unless `graphql.http.legacy-content-types` accepts `application/graphql`. A `GET` request executes queries only: a mutation or a subscription is rejected with `405 Method Not Allowed`.
+* Batched and multipart requests are off by default. A multipart request must also carry a preflight header, see <<multipart, GraphQL Multipart Requests>>.
+* A `POST` request for a subscription is rejected with `422`, unless it asks for a stream of <<http-sse, server-sent events>>. Use server-sent events or <<graphql-ws, graphql-ws>> for subscriptions.
+
+To test GraphQL requests without the HTTP layer, consider the tester of the `micronaut-graphql-test` module, see <<testing, Testing>>.
+
+=== Check graphql-ws clients
+
+* graphql-ws operations go through the same executor, interceptors and error rules as HTTP requests.
+* To authenticate a connection from its `connection_init` message, declare a api:graphql.ws.GraphQLWsConnectionInterceptor[] bean, see <<graphql-ws-init, Initialising a connection>>.
+* Keep-alive pings and the idle timeout are off by default; set `graphql.graphql-ws.keep-alive` and `graphql.graphql-ws.idle-timeout` to turn them on.
+
+=== Move data loader registries to an operation scope
+
+A `DataLoaderRegistry` bean is resolved for each operation, over HTTP and graphql-ws alike, and a registry bean created for the operation alone, such as a `@Prototype`, is destroyed with the prototype dependencies created for it when the operation ends, or when the events of a subscription end. A singleton, a bean that a scope holds and a scoped proxy are not destroyed.
+
+* Replace `@RequestScope` on a registry bean with `@Prototype`, since graphql-ws operations have no request scope. Give a registry that needs closing, such as a `ScheduledDataLoaderRegistry`, a pre-destroy method, as in <<observability-instrumentations, Instrumentations of your own>>.
+* Once a resolver method is `@Batched` or the application has a api:graphql.DataLoaderRegistrar[] bean, the loaders of the registry bean are added to a registry of each request's own, so the registry bean's own dispatching no longer applies.
+
+See <<data-loaders, Using DataLoaders>>.
+
+=== Check what is added to the GraphQL bean
+
+The module now adds to the `GraphQL` bean, whether you build it or the module does:
+
+* a cache of parsed and validated documents, unless the bean has a `PreparsedDocumentProvider` of its own, see <<document-cache, Document cache>>;
+* an instrumentation that refuses the operation types a request does not allow, such as a mutation sent with `GET`. An instrumentation the bean already has is kept and runs after it;
+* every `graphql.execution.instrumentation.Instrumentation` bean, and the `max-depth` and `max-complexity` limits of `graphql.execution.limits`, see <<limits, Timeouts and limits>>. An instrumentation bean that the `GraphQL` bean was already built with runs once, but a different instance of the same class runs twice: build the `GraphQL` bean with the injected bean, or stop declaring the instrumentation as a bean;
+* metrics and tracing, when the application has a `MeterRegistry` or an `OpenTelemetry` bean, see <<observability, Metrics and Tracing>>.
+
+Every `org.dataloader.instrumentation.DataLoaderInstrumentation` bean instruments the data loaders of each request, unless a registry bean is used as it is.

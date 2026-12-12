@@ -56,9 +56,7 @@ include 'docs-examples:microprofile-python'
 
 [
         "chat",
-        "jwt-security",
-        "todo-java-tools",
-        "todo-spqr"
+        "jwt-security"
 ].each { name ->
     include name
     def project = findProject(":${name}")

@@ -1,26 +1,15 @@
-A Micronaut application can expose https://github.com/graphql-java/java-dataloader[java-dataloader] instances to GraphQL
-by defining a request-scoped `org.dataloader.DataLoaderRegistry` bean.
+A https://github.com/graphql-java/java-dataloader[java-dataloader] `DataLoader` batches the lookups of a field and caches their values for one request, so that resolving the field for many objects does not run a lookup per object. There are three ways to give the requests of an application data loaders.
 
-The `todo-java-tools` example in this repository shows the full flow when using
-https://github.com/graphql-java-kickstart/graphql-java-tools[GraphQL Java Tools]:
+=== Batched resolver methods
 
-* `example.graphql.DataLoaderRegistryFactory` creates a new `DataLoaderRegistry` for each request and registers the
-  `author` loader.
-* `example.graphql.AuthorDataLoader` implements `MappedBatchLoader<String, Author>` and batches the author lookups by
-  delegating to `AuthorRepository#findAllById`.
-* `example.graphql.ToDoResolver` gets the loader from `graphql.schema.DataFetchingEnvironment` and calls
-  `load(todo.getAuthorId())` when the `author` field is resolved.
+With <<annotated-resolvers, annotated resolvers>> or a <<code-first, code-first schema>>, annotate a `@Field` method with `@Batched`. The module creates a data loader for the field and calls the method once for each level of the response, with all the objects of that level. See <<batched-fields, Batched fields>>.
 
-This pattern matters for two reasons:
+=== Data loaders of your own
 
-* The registry should be `@RequestScope` so every GraphQL request gets a fresh loader cache.
-* GraphQL does not invoke https://github.com/graphql-java/java-dataloader[java-dataloader] ``DataLoader``s automatically.
-  A resolver or `DataFetcher` must obtain the loader from the `DataFetchingEnvironment` and call `load(...)` for the
-  field that should be batched.
+A api:graphql.DataLoaderRegistrar[] bean registers data loaders in a registry of each request's own, so a loader and the values it caches are never shared between requests. A resolver method gets a loader by declaring a `DataLoader<K, V>` parameter named after it, and a `DataFetcher` gets it with `DataFetchingEnvironment.getDataLoader(name)`.
 
-You can explore the example here:
+GraphQL Java does not call a `DataLoader` by itself: the resolver or data fetcher of the field to batch calls `load(...)` and returns the `CompletableFuture` it gives.
 
-* https://github.com/{githubSlug}/tree/5.2.x/examples/todo-java-tools[`examples/todo-java-tools`]
-* https://github.com/{githubSlug}/blob/5.2.x/examples/todo-java-tools/src/main/java/example/graphql/DataLoaderRegistryFactory.java[`DataLoaderRegistryFactory`]
-* https://github.com/{githubSlug}/blob/5.2.x/examples/todo-java-tools/src/main/java/example/graphql/AuthorDataLoader.java[`AuthorDataLoader`]
-* https://github.com/{githubSlug}/blob/5.2.x/examples/todo-java-tools/src/main/java/example/graphql/ToDoResolver.java[`ToDoResolver`]
+=== A registry bean
+
+A bean of type `org.dataloader.DataLoaderRegistry` is used for each operation, over HTTP and graphql-ws alike. A registry bean created for each operation alone, such as a `@Prototype`, gives each operation its own loaders and cache, and is destroyed, with the prototype dependencies created for it, when the operation ends, or when the events of a subscription end. A singleton, a registry that a scope holds and a scoped proxy are shared by the operations that use them, and are not destroyed when an operation ends. Don't make it `@RequestScope`: graphql-ws operations have no request scope. When no resolver method is `@Batched` and there is no `DataLoaderRegistrar` bean, the registry bean is used as it is, so a `ScheduledDataLoaderRegistry` keeps how it dispatches; otherwise its loaders are added to the request's own registry. See <<observability-instrumentations, Instrumentations of your own>> for an example.
