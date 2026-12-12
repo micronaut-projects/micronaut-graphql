@@ -1,0 +1,26 @@
+# The same schema as the one the code-first module generates, so that the two styles are compared
+# on the same API.
+type Query {
+    ping: String!
+    books(first: Int): [Book!]!
+    book(id: ID!): Book
+    authors(first: Int): [Author!]!
+    failing: String
+}
+
+type Book {
+    id: ID!
+    title: String!
+    pages: Int!
+    summary(maxLength: Int): String!
+    author: Author!
+}
+
+type Author {
+    id: ID!
+    name: String!
+    # resolved by a @Batched method: one backend call for all the authors of a response level
+    books: [Book!]!
+    # resolved by a per-author method: one backend call for each author
+    booksNaive: [Book!]!
+}

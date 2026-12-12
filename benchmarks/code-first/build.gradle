@@ -1,0 +1,28 @@
+plugins {
+    id 'io.micronaut.build.internal.graphql-base'
+    id 'io.micronaut.library'
+}
+
+// The same API as benchmarks/schema-first, code first: the module has no SDL file, so the annotation
+// processor generates META-INF/graphql/schema.graphqls from the resolver methods and their types.
+description = "Micronaut GraphQL benchmarks: the code-first API"
+
+micronaut {
+    importMicronautPlatform = false
+}
+
+configurations.configureEach {
+    resolutionStrategy {
+        preferProjectModules()
+    }
+}
+
+dependencies {
+    annotationProcessor(projects.micronautGraphqlProcessor)
+    api(projects.micronautGraphql)
+    compileOnly(libs.jmh.core)
+}
+
+tasks.named("compileJava") {
+    options.compilerArgs += '-parameters'
+}

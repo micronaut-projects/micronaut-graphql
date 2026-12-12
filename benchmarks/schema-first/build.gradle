@@ -1,0 +1,31 @@
+plugins {
+    id 'io.micronaut.build.internal.graphql-base'
+    id 'io.micronaut.library'
+}
+
+// The API the benchmarks measure, schema first: the SDL is in src/main/resources/graphql, which the
+// annotation processor validates the resolver methods against. The same module holds the same API
+// wired by hand, with DataFetchers, for the resolver benchmark.
+description = "Micronaut GraphQL benchmarks: the schema-first API"
+
+micronaut {
+    importMicronautPlatform = false
+}
+
+configurations.configureEach {
+    resolutionStrategy {
+        preferProjectModules()
+    }
+}
+
+dependencies {
+    annotationProcessor(projects.micronautGraphqlProcessor)
+    api(projects.micronautGraphql)
+    // Blackhole.consumeCPU, the simulated cost of a backend call
+    compileOnly(libs.jmh.core)
+}
+
+tasks.named("compileJava") {
+    inputs.dir("src/main/resources/graphql")
+    options.compilerArgs += '-parameters'
+}
