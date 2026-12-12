@@ -27,6 +27,8 @@ import graphql.language.OperationDefinition;
 import graphql.parser.ParserOptions;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
+import io.micronaut.context.BeanRegistration;
+import io.micronaut.inject.BeanIdentifier;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import io.micronaut.inject.BeanDefinition;
@@ -59,6 +61,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -72,6 +75,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public class DefaultGraphQLExecutor implements GraphQLExecutor {
 
     private static final Logger LOG = LoggerFactory.getLogger(DefaultGraphQLExecutor.class);
+    private static final Runnable NOTHING = () -> { };
+    private static final String SCOPED_PROXY = "io.micronaut.runtime.context.scope.ScopedProxy";
 
     private final BeanContext beanContext;
     private final List<GraphQLInterceptor> interceptors;
@@ -85,6 +90,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private volatile @Nullable GraphQL graphQL;
     private volatile @Nullable Boolean refreshable;
     private volatile @Nullable List<DataLoaderInstrumentation> dataLoaderInstrumentations;
+    private volatile @Nullable BeanDefinition<DataLoaderRegistry> dataLoaderRegistryDefinition;
 
     /**
      * Default constructor.
@@ -234,10 +240,63 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 return CompletableFuture.completedFuture(unsupported);
             }
         }
+        DataLoaderRegistry beanRegistry;
+        try {
+            beanRegistry = dataLoaderRegistry == null ? null : dataLoaderRegistry.get();
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+        Runnable release = release(beanRegistry);
+        CompletionStage<ExecutionResult> stage = executeRequest(request, beanRegistry, release);
+        // a subscription releases the registry when its events end
+        stage.whenComplete((result, error) -> {
+            if (error != null || !isSubscription(result)) {
+                release.run();
+            }
+        });
+        return stage;
+    }
+
+    private static boolean isSubscription(@Nullable ExecutionResult result) {
+        return result != null && result.isDataPresent() && result.getData() instanceof Publisher<?>;
+    }
+
+    /**
+     * @return what destroys the registry bean that was created for an operation, such as a
+     * {@code @Prototype}, when the operation ends, so that its pre-destroy method, such as
+     * {@code close}, runs: nothing for a singleton or a scoped proxy, which outlive the operation
+     */
+    private Runnable release(@Nullable DataLoaderRegistry registry) {
+        if (registry == null || dataLoaderRegistry == null) {
+            return NOTHING;
+        }
+        BeanDefinition<DataLoaderRegistry> definition = dataLoaderRegistryDefinition;
+        if (definition == null) {
+            definition = dataLoaderRegistry.getDefinition();
+            dataLoaderRegistryDefinition = definition;
+        }
+        if (definition.isSingleton() || definition.hasStereotype(SCOPED_PROXY)) {
+            return NOTHING;
+        }
+        BeanDefinition<DataLoaderRegistry> created = definition;
+        AtomicBoolean released = new AtomicBoolean();
+        return () -> {
+            if (released.compareAndSet(false, true)) {
+                try {
+                    beanContext.destroyBean(BeanRegistration.of(beanContext, BeanIdentifier.of(created.getName()), created, registry));
+                } catch (RuntimeException e) {
+                    LOG.warn("The data loader registry of an operation could not be destroyed", e);
+                }
+            }
+        };
+    }
+
+    private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request, @Nullable DataLoaderRegistry beanRegistry,
+                                                            Runnable release) {
         ExecutionInput executionInput;
         boolean mayIntrospect;
         try {
-            executionInput = executionInput(request);
+            executionInput = executionInput(request, beanRegistry);
             // decided once, here, for the input before and after a customizer changes it
             mayIntrospect = mayIntrospect(request, executionInput.getGraphQLContext());
             enforceLimits(executionInput, request, mayIntrospect);
@@ -246,7 +305,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         }
         if (executionInputCustomizer.getClass() == DefaultGraphQLExecutionInputCustomizer.class) {
             // the built-in customizer returns the input unchanged
-            return execute(executionInput, request, mayIntrospect);
+            return execute(executionInput, request, mayIntrospect, release);
         }
         @SuppressWarnings("unchecked")
         MutableHttpResponse<String> httpResponse = (MutableHttpResponse<String>) request.getHttpResponse();
@@ -276,7 +335,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     input.cancel();
                     return;
                 }
-                execute(input, request, mayIntrospect).whenComplete((executionResult, e) -> complete(result, executionResult, e));
+                execute(input, request, mayIntrospect, release).whenComplete((executionResult, e) -> complete(result, executionResult, e));
             }
         });
         // cancelling the result cancels the stage in progress: the customizer, or the execution
@@ -300,7 +359,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         }
     }
 
-    private ExecutionInput executionInput(GraphQLRequest request) {
+    private ExecutionInput executionInput(GraphQLRequest request, @Nullable DataLoaderRegistry beanRegistry) {
         ExecutionInput.Builder builder = ExecutionInput.newExecutionInput()
                 .query(request.getDocument())
                 .operationName(request.getOperationName())
@@ -309,7 +368,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         if (request.getLocale() != null) {
             builder.locale(request.getLocale());
         }
-        DataLoaderRegistry registry = dataLoaderRegistry(request);
+        DataLoaderRegistry registry = dataLoaderRegistry(request, beanRegistry);
         if (registry != null) {
             builder.dataLoaderRegistry(registry);
         }
@@ -330,8 +389,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * the registrars added to a registry of their own, so that a registry bean that is not
      * request scoped is never changed.
      */
-    private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request) {
-        DataLoaderRegistry registry = dataLoaderRegistry == null ? null : dataLoaderRegistry.get();
+    private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request, @Nullable DataLoaderRegistry registry) {
         if (dataLoaderRegistrars.isEmpty() && registry != null) {
             // used as it is, so that a registry such as a ScheduledDataLoaderRegistry keeps how
             // it dispatches; its own instrumentation is set when it is built
@@ -403,7 +461,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         return roles != null && roles.stream().anyMatch(introspection.getRoles()::contains);
     }
 
-    private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request, boolean mayIntrospect) {
+    private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request, boolean mayIntrospect,
+                                                       Runnable release) {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         Duration timeout = configuration.getTimeout();
         if (timeout != null) {
@@ -434,7 +493,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 return;
             }
             try {
-                result.complete(e != null ? failed(unwrap(e)) : mapErrors(executionResult));
+                ExecutionResult mapped = e != null ? failed(unwrap(e)) : mapErrors(executionResult);
+                if (isSubscription(mapped)) {
+                    Flux<?> events = Flux.from((Publisher<?>) mapped.getData()).doFinally(signal -> release.run());
+                    mapped = mapped.transform(builder -> builder.data(events));
+                }
+                result.complete(mapped);
             } catch (RuntimeException failure) {
                 result.completeExceptionally(failure);
             }

@@ -38,6 +38,30 @@ class LibraryApiTest {
     }
 
     @Test
+    void aBookOfAnUnknownAuthorIsRejected() {
+        tester.document("mutation { addBook(input: {title: \"Dune\", pages: 412, authorId: \"herbert\"}) { id } }")
+            .execute()
+            .errors().expect(error -> true)
+            .verify();
+
+        tester.document("{ books { author { name } } }")
+            .execute()
+            .path("books[0].author.name").entity(String.class).isEqualTo("Iain M. Banks");
+    }
+
+    @Test
+    void anExplicitNullIsRejected() {
+        tester.document("mutation { updateBook(id: \"1\", patch: {pages: null}) { pages } }")
+            .execute()
+            .errors().expect(error -> true)
+            .verify();
+
+        tester.document("{ book(id: \"1\") { pages } }")
+            .execute()
+            .path("book.pages").entity(Integer.class).isEqualTo(451);
+    }
+
+    @Test
     void anOmittedInputFieldKeepsTheCurrentValue() {
         GraphQLTester.Response response = tester.document("mutation { updateBook(id: \"2\", patch: {pages: 400}) { title pages } }")
             .execute();

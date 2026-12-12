@@ -91,4 +91,73 @@ class GroovyGraphQLApiVisitorSpec extends AbstractBeanDefinitionSpec {
         def e = thrown(Throwable)
         e.message.contains("The field Query.books is a list in the schema, but test.Book is not a collection")
     }
+
+    void "a precompiled generic record, such as a connection, is checked through its accessors"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { bookPage(first: Int): BookConnection! }
+            type BookConnection { edges: [BookEdge!]! pageInfo: PageInfo! }
+            type BookEdge { node: Book! cursor: String! }
+            type PageInfo { hasNextPage: Boolean! hasPreviousPage: Boolean! startCursor: String endCursor: String }
+            type Book { title: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.pagination.Connection
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                Connection<Book> bookPage(Integer first) { null }
+            }
+            ''')
+
+        then:
+        definition != null
+    }
+
+    void "a field that a precompiled generic record does not have still fails the compilation"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { bookPage(first: Int): BookConnection! }
+            type BookConnection { edges: [BookEdge!]! pageInfo: PageInfo! totalCount: Int! }
+            type BookEdge { node: Book! cursor: String! }
+            type PageInfo { hasNextPage: Boolean! hasPreviousPage: Boolean! startCursor: String endCursor: String }
+            type Book { title: String! }
+            ''')
+
+        when:
+        buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.pagination.Connection
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                Connection<Book> bookPage(Integer first) { null }
+            }
+            ''')
+
+        then:
+        def e = thrown(Throwable)
+        e.message.contains("No resolver method or property resolves the field BookConnection.totalCount")
+    }
 }
