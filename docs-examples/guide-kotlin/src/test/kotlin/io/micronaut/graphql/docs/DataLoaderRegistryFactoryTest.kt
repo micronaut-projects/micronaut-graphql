@@ -16,13 +16,19 @@
 package io.micronaut.graphql.docs
 
 import io.micronaut.context.annotation.Property
+import io.micronaut.context.annotation.Requires
+import io.micronaut.context.event.BeanCreatedEvent
+import io.micronaut.context.event.BeanCreatedEventListener
+import io.micronaut.context.event.BeanPreDestroyEvent
+import io.micronaut.context.event.BeanPreDestroyEventListener
 import io.micronaut.graphql.test.GraphQLTester
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import jakarta.inject.Inject
-import jakarta.inject.Provider
+import jakarta.inject.Singleton
 import org.dataloader.registries.ScheduledDataLoaderRegistry
-import org.junit.jupiter.api.Assertions.assertNotSame
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 @MicronautTest
 @Property(name = "spec.name", value = "DataLoaderRegistryFactoryTest")
@@ -32,14 +38,39 @@ class DataLoaderRegistryFactoryTest {
     lateinit var tester: GraphQLTester
 
     @Inject
-    lateinit var registries: Provider<ScheduledDataLoaderRegistry>
+    lateinit var registries: Registries
 
     @Test
-    fun eachOperationHasARegistryOfItsOwn() {
-        assertNotSame(registries.get(), registries.get())
+    fun eachOperationHasARegistryOfItsOwnClosedWhenItEnds() {
+        val created = registries.created.get()
+        val closed = registries.closed.get()
 
-        tester.document("{ books { title author { name } } }")
-            .execute()
-            .path("books[0].author.name").entity(String::class.java).isEqualTo("Iain M. Banks")
+        repeat(2) {
+            tester.document("{ books { title author { name } } }")
+                .execute()
+                .path("books[0].author.name").entity(String::class.java).isEqualTo("Iain M. Banks")
+        }
+
+        assertEquals(created + 2, registries.created.get())
+        assertEquals(closed + 2, registries.closed.get())
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "DataLoaderRegistryFactoryTest")
+    class Registries : BeanCreatedEventListener<ScheduledDataLoaderRegistry>,
+        BeanPreDestroyEventListener<ScheduledDataLoaderRegistry> {
+
+        val created = AtomicInteger()
+        val closed = AtomicInteger()
+
+        override fun onCreated(event: BeanCreatedEvent<ScheduledDataLoaderRegistry>): ScheduledDataLoaderRegistry {
+            created.incrementAndGet()
+            return event.bean
+        }
+
+        override fun onPreDestroy(event: BeanPreDestroyEvent<ScheduledDataLoaderRegistry>): ScheduledDataLoaderRegistry {
+            closed.incrementAndGet()
+            return event.bean
+        }
     }
 }

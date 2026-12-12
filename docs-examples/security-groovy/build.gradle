@@ -22,6 +22,7 @@ dependencies {
     testImplementation(mnSecurity.micronaut.security)
     testImplementation(mn.jakarta.annotation.api)
     testImplementation(mn.micronaut.http.client)
+    testImplementation(mn.micronaut.websocket)
     testImplementation(mnTest.micronaut.test.spock)
     testRuntimeOnly(mnTest.junit.platform.suite)
     testRuntimeOnly(mn.snakeyaml)

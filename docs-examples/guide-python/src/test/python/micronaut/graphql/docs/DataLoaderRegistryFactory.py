@@ -3,7 +3,7 @@ from typing import Annotated
 
 from jakarta.inject import Named
 from java.util.concurrent import ExecutorService
-from micronaut.context.annotation import Factory, Prototype, Requires
+from micronaut.context.annotation import Bean, Factory, Prototype, Requires
 from micronaut.scheduling import TaskExecutors
 from org.dataloader.instrumentation import ChainedDataLoaderInstrumentation, DataLoaderInstrumentation
 from org.dataloader.registries import ScheduledDataLoaderRegistry
@@ -16,11 +16,12 @@ class DataLoaderRegistryFactory:
 
     # tag::registry[]
     @Prototype  # <1>
+    @Bean(preDestroy="close")  # <2>
     def registry(self, instrumentations: list[DataLoaderInstrumentation],
                  scheduler: Annotated[ExecutorService, Named(TaskExecutors.SCHEDULED)]
                  ) -> ScheduledDataLoaderRegistry:
         return (ScheduledDataLoaderRegistry.newScheduledRegistry()
-                .scheduledExecutorService(scheduler)  # <2>
+                .scheduledExecutorService(scheduler)  # <3>
                 .instrumentation(ChainedDataLoaderInstrumentation(instrumentations))
                 # register the data loaders and the dispatch predicate
                 .build())
