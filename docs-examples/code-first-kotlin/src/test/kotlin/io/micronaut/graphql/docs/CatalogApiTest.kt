@@ -34,6 +34,7 @@ class CatalogApiTest {
         assertTrue(sdl.contains("book(id: ID!): Book"), sdl)
         assertTrue(sdl.contains("bookPage(first: Int, after: String): BookConnection!"), sdl)
         assertTrue(sdl.contains("\"A published book\"\ntype Book {"), sdl)
+        assertTrue(sdl.contains("type Book {\n  id: ID!\n"), sdl)
     }
 
     @Test

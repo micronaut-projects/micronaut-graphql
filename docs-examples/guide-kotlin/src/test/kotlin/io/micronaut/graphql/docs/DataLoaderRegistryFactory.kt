@@ -16,15 +16,15 @@
 package io.micronaut.graphql.docs
 
 // tag::imports[]
-import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Requires
-import io.micronaut.runtime.http.scope.RequestScope
 import io.micronaut.scheduling.TaskExecutors
 import jakarta.inject.Named
 import org.dataloader.instrumentation.ChainedDataLoaderInstrumentation
 import org.dataloader.instrumentation.DataLoaderInstrumentation
 import org.dataloader.registries.ScheduledDataLoaderRegistry
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.ScheduledExecutorService
 // end::imports[]
 
@@ -33,12 +33,11 @@ import java.util.concurrent.ScheduledExecutorService
 class DataLoaderRegistryFactory {
 
     // tag::registry[]
-    @RequestScope // <1>
-    @Bean(preDestroy = "close") // <2>
+    @Prototype // <1>
     fun registry(instrumentations: List<DataLoaderInstrumentation>,
-                 @Named(TaskExecutors.SCHEDULED) scheduler: ScheduledExecutorService): ScheduledDataLoaderRegistry =
+                 @Named(TaskExecutors.SCHEDULED) scheduler: ExecutorService): ScheduledDataLoaderRegistry =
         ScheduledDataLoaderRegistry.newScheduledRegistry()
-            .scheduledExecutorService(scheduler) // <3>
+            .scheduledExecutorService(scheduler as ScheduledExecutorService) // <2>
             .instrumentation(ChainedDataLoaderInstrumentation(instrumentations))
             // register the data loaders and the dispatch predicate
             .build()

@@ -25,6 +25,6 @@ import java.time.LocalDate
 // tag::clazz[]
 @Serdeable
 @GraphQLDescription("A published book")
-data class Book(@field:GraphQLId val id: String, val title: String, val genre: Genre?,
+data class Book(@GraphQLId val id: String, val title: String, val genre: Genre?,
                 val published: LocalDate?, val sold: Long)
 // end::clazz[]
