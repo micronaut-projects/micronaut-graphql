@@ -25,6 +25,7 @@ import io.micronaut.websocket.CloseReason;
 import io.micronaut.websocket.WebSocketClient;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
+import reactor.core.Exceptions;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
 import reactor.core.publisher.Mono;
@@ -47,6 +48,10 @@ import java.util.function.Supplier;
  * {@code complete}. Cancelling the subscription sends {@code complete} and closes the
  * connection. The {@code ping} messages of the service are answered with {@code pong}.
  *
+ * <p>A WebSocket gives the messages of the service as it sends them, so the events that the
+ * subscriber has not requested yet are buffered, up to a maximum, past which the subscription
+ * fails.</p>
+ *
  * @since 6.0.0
  */
 @Internal
@@ -65,21 +70,24 @@ public final class WebSocketGraphQLClientTransport {
     private final JsonMapper jsonMapper;
     private final Duration ackTimeout;
     private final Supplier<Publisher<Map<String, Object>>> connectionParams;
+    private final int maxBufferedEvents;
 
     /**
-     * @param client           the WebSocket client
-     * @param path             the path of the WebSocket endpoint, such as {@code /graphql-ws}
-     * @param jsonMapper       writes and reads the messages
-     * @param ackTimeout       how long to wait for {@code connection_ack}
-     * @param connectionParams gives the payload of {@code connection_init} for each connection
+     * @param client            the WebSocket client
+     * @param path              the path of the WebSocket endpoint, such as {@code /graphql-ws}
+     * @param jsonMapper        writes and reads the messages
+     * @param ackTimeout        how long to wait for {@code connection_ack}
+     * @param connectionParams  gives the payload of {@code connection_init} for each connection
+     * @param maxBufferedEvents the most events buffered for the subscriber
      */
     public WebSocketGraphQLClientTransport(WebSocketClient client, String path, JsonMapper jsonMapper, Duration ackTimeout,
-                                           Supplier<Publisher<Map<String, Object>>> connectionParams) {
+                                           Supplier<Publisher<Map<String, Object>>> connectionParams, int maxBufferedEvents) {
         this.client = client;
         this.path = path;
         this.jsonMapper = jsonMapper;
         this.ackTimeout = ackTimeout;
         this.connectionParams = connectionParams;
+        this.maxBufferedEvents = maxBufferedEvents;
     }
 
     /**
@@ -103,7 +111,7 @@ public final class WebSocketGraphQLClientTransport {
     }
 
     private Flux<JsonNode> subscribe(GraphQLWsClientEndpoint endpoint, Map<String, Object> params, GraphQLClientRequest request) {
-        return Flux.create(sink -> {
+        return Flux.<JsonNode>create(sink -> {
             Connection connection = new Connection(endpoint, sink, request);
             endpoint.listen(connection);
             sink.onDispose(connection::dispose);
@@ -114,7 +122,12 @@ public final class WebSocketGraphQLClientTransport {
             }
             connection.send(init);
             connection.scheduleAckTimeout();
-        });
+        })
+            // bound the buffered events: an overflow cancels the subscription, which closes the connection
+            .onBackpressureBuffer(maxBufferedEvents)
+            .onErrorMap(Exceptions::isOverflow, e -> new IllegalStateException("The subscriber of the GraphQL subscription fell more"
+                + " than " + maxBufferedEvents + " events behind the service, the maximum that"
+                + " micronaut.graphql.client.max-buffered-events sets", e));
     }
 
     /**
@@ -173,7 +186,10 @@ public final class WebSocketGraphQLClientTransport {
                 }
                 case "next" -> {
                     JsonNode payload = message.get("payload");
-                    if (payload != null && !done.get()) {
+                    if (!GraphQLResponses.isResponse(payload)) {
+                        fail(new IllegalStateException("The GraphQL service sent a next message whose payload is not a GraphQL"
+                            + " response: it has neither data nor errors"), new CloseReason(4400, "Invalid message"));
+                    } else if (!done.get()) {
                         sink.next(payload);
                     }
                 }

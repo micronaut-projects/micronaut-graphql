@@ -23,6 +23,7 @@ import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 
+import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -34,9 +35,15 @@ import java.util.concurrent.ConcurrentHashMap;
 @GraphQLApi
 public class LibraryApi {
 
+    private final SubscriptionRecorder recorder;
+
     private final Map<String, StoredBook> books = new ConcurrentHashMap<>(Map.of(
         "1", new StoredBook("1", "Excession", 451, Genre.FICTION, new Author("Iain M. Banks")),
         "2", new StoredBook("2", "SPQR", 608, Genre.HISTORY, new Author("Mary Beard"))));
+
+    LibraryApi(SubscriptionRecorder recorder) {
+        this.recorder = recorder;
+    }
 
     @Query
     public List<StoredBook> books() {
@@ -71,7 +78,15 @@ public class LibraryApi {
 
     @Subscription
     public Publisher<Integer> ticks(int count) {
-        return Flux.range(1, count);
+        return Flux.interval(Duration.ofMillis(20))
+            .map(tick -> tick.intValue() + 1)
+            .take(count)
+            .doFinally(recorder::record);
+    }
+
+    @Subscription
+    public Publisher<Integer> burst(int count) {
+        return Flux.range(1, count).doFinally(recorder::record);
     }
 
     @Subscription

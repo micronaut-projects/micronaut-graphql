@@ -39,7 +39,19 @@ public class GraphQLClientConfiguration {
      */
     public static final Duration DEFAULT_CONNECTION_ACK_TIMEOUT = Duration.ofSeconds(10);
 
+    /**
+     * The default maximum of bytes of a server-sent event: 16 MiB.
+     */
+    public static final int DEFAULT_MAX_EVENT_SIZE = 16 * 1024 * 1024;
+
+    /**
+     * The default maximum of events that a subscription over a WebSocket buffers for its subscriber.
+     */
+    public static final int DEFAULT_MAX_BUFFERED_EVENTS = 1024;
+
     private Duration connectionAckTimeout = DEFAULT_CONNECTION_ACK_TIMEOUT;
+    private int maxEventSize = DEFAULT_MAX_EVENT_SIZE;
+    private int maxBufferedEvents = DEFAULT_MAX_BUFFERED_EVENTS;
 
     /**
      * @return how long a subscription over a WebSocket waits for the service to acknowledge the
@@ -57,5 +69,40 @@ public class GraphQLClientConfiguration {
      */
     public void setConnectionAckTimeout(Duration connectionAckTimeout) {
         this.connectionAckTimeout = connectionAckTimeout;
+    }
+
+    /**
+     * @return the most bytes of a server-sent event of a subscription
+     */
+    public int getMaxEventSize() {
+        return maxEventSize;
+    }
+
+    /**
+     * The most bytes of a server-sent event of a subscription over server-sent events, its lines
+     * included: a longer event fails the subscription. Default 16 MiB.
+     *
+     * @param maxEventSize the most bytes of an event
+     */
+    public void setMaxEventSize(int maxEventSize) {
+        this.maxEventSize = maxEventSize;
+    }
+
+    /**
+     * @return the most events that a subscription over a WebSocket buffers
+     */
+    public int getMaxBufferedEvents() {
+        return maxBufferedEvents;
+    }
+
+    /**
+     * The most events that a subscription over a WebSocket buffers for a subscriber that has not
+     * requested them, as a WebSocket gives the events of a subscription as the service sends them:
+     * one more fails the subscription. Default 1024.
+     *
+     * @param maxBufferedEvents the most events buffered
+     */
+    public void setMaxBufferedEvents(int maxBufferedEvents) {
+        this.maxBufferedEvents = maxBufferedEvents;
     }
 }

@@ -73,4 +73,32 @@ class ServerSentEventParserSpec extends Specification {
         expect:
         parser.feed("event: next\ndata: {\"a\":1}\n".getBytes(StandardCharsets.UTF_8)).isEmpty()
     }
+
+    @Unroll
+    void "the bytes of an event are bounded: #description"() {
+        given:
+        def parser = new ServerSentEventParser(64)
+
+        when:
+        chunks.each { parser.feed(it.getBytes(StandardCharsets.UTF_8)) }
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "A server-sent event of the GraphQL subscription is longer than 64 bytes, the maximum that" +
+            " micronaut.graphql.client.max-event-size sets"
+
+        where:
+        description                | chunks
+        "a line without an end"    | ["event: next\ndata: ", "x" * 40, "x" * 40]
+        "a comment without an end" | [": " + "x" * 100]
+        "lines of data"            | ["event: next\n"] + (1..10).collect { "data: 0123456789\n" }
+    }
+
+    void "the bytes of the events of a stream are bounded one event at a time"() {
+        given:
+        def parser = new ServerSentEventParser(64)
+
+        expect:
+        (1..100).collectMany { parser.feed("event: next\ndata: 0123456789\n\n".getBytes(StandardCharsets.UTF_8)) }.size() == 100
+    }
 }

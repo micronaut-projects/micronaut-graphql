@@ -26,7 +26,15 @@ import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
 
+import org.reactivestreams.Subscription
+import reactor.core.publisher.BaseSubscriber
+import reactor.core.publisher.SignalType
+import spock.util.concurrent.PollingConditions
+
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 class GraphQLClientSpec extends Specification {
 
@@ -142,8 +150,57 @@ class GraphQLClientSpec extends Specification {
     }
 
     void "a subscription over a WebSocket is cancelled"() {
+        given:
+        def recorder = server.applicationContext.getBean(SubscriptionRecorder)
+        recorder.signals.clear()
+
         expect:
         client.ticks(1000).take(2).collectList().block(Duration.ofSeconds(10)) == [1, 2]
+        new PollingConditions(timeout: 10).eventually {
+            assert recorder.signals == [SignalType.CANCEL]
+        }
+    }
+
+    void "a subscriber that falls behind a subscription over a WebSocket fails it, past the events it buffers"() {
+        given:
+        def values = new CopyOnWriteArrayList<Integer>()
+        def failure = new CompletableFuture<Throwable>()
+        def subscriber = new BaseSubscriber<Integer>() {
+            @Override
+            protected void hookOnSubscribe(Subscription subscription) {
+                request(1)
+            }
+
+            @Override
+            protected void hookOnNext(Integer value) {
+                values << value
+            }
+
+            @Override
+            protected void hookOnError(Throwable throwable) {
+                failure.complete(throwable)
+            }
+
+            @Override
+            protected void hookOnComplete() {
+                failure.complete(null)
+            }
+        }
+
+        when:
+        server.applicationContext.getBean(SchemalessClient).burst(1000).subscribe(subscriber)
+        new PollingConditions(timeout: 10).eventually {
+            assert values == [1]
+        }
+        Thread.sleep(500)
+        subscriber.request(Long.MAX_VALUE)
+        Throwable error = failure.get(10, TimeUnit.SECONDS)
+
+        then:
+        error instanceof IllegalStateException
+        error.message == "The subscriber of the GraphQL subscription fell more than 32 events behind the service, the maximum that" +
+            " micronaut.graphql.client.max-buffered-events sets"
+        values.size() < 1000
     }
 
     void "the error of a subscription over a WebSocket fails it"() {
@@ -170,5 +227,68 @@ class GraphQLClientSpec extends Specification {
         then:
         GraphQLClientException e = thrown()
         values == [1]
+    }
+
+    void "without a schema, a publisher gives the elements of a list, or a single value"() {
+        given:
+        def schemaless = server.applicationContext.getBean(SchemalessClient)
+
+        expect:
+        schemaless.title("1").collectList().block(Duration.ofSeconds(10)) == ["Excession"]
+        schemaless.books().take(2).collectList().block(Duration.ofSeconds(10)) == [new BookTitle("1", "Excession"), new BookTitle("2", "SPQR")]
+        schemaless.title("42").collectList().block(Duration.ofSeconds(10)) == []
+    }
+
+    void "the extensions of a response keep their null values"() {
+        when:
+        GraphQLResponse<String> response = server.applicationContext.getBean(CannedClient).response("extensions")
+
+        then:
+        response.data() == "v"
+        response.extensions().containsKey("trace")
+        response.extensions().trace == null
+    }
+
+    void "a response that has neither data nor errors fails, and a null value of the data does not"() {
+        given:
+        def canned = server.applicationContext.getBean(CannedClient)
+
+        expect:
+        canned.value("null-value") == null
+
+        when:
+        canned.value("empty")
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.message == "The response is not a GraphQL response: 200 OK"
+
+        when:
+        server.applicationContext.getBean(CannedClient.Sse).values("empty-event").collectList().block(Duration.ofSeconds(10))
+
+        then:
+        IllegalStateException e2 = thrown()
+        e2.message == "An event of the GraphQL subscription is not a GraphQL response: it has neither data nor errors"
+    }
+
+    void "an event over server-sent events longer than the maximum fails the subscription"() {
+        when:
+        server.applicationContext.getBean(CannedClient.Sse).values("oversized-event").collectList().block(Duration.ofSeconds(10))
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "A server-sent event of the GraphQL subscription is longer than 65536 bytes, the maximum that" +
+            " micronaut.graphql.client.max-event-size sets"
+    }
+
+    void "a value that the return type cannot hold fails with the operation, the path and the type, but not the value"() {
+        when:
+        server.applicationContext.getBean(CannedClient).number("secret")
+
+        then:
+        UncheckedIOException e = thrown()
+        e.message == "The value at value of the response of the GraphQL operation of CannedClient.number cannot be converted to" +
+            " java.lang.Integer"
+        !e.message.contains("s3cr3t-payload")
     }
 }

@@ -38,6 +38,20 @@ public final class GraphQLResponses {
     }
 
     /**
+     * A GraphQL response is an object with data, which may be null, or a list of errors.
+     *
+     * @param response the body of a response
+     * @return whether it is a GraphQL response
+     */
+    public static boolean isResponse(@Nullable JsonNode response) {
+        if (response == null || !response.isObject()) {
+            return false;
+        }
+        JsonNode errors = response.get("errors");
+        return response.get("data") != null || errors != null && errors.isArray();
+    }
+
+    /**
      * The body of a response with an error status is taken for a GraphQL response only if it is
      * the response to a request with errors: a non-empty list of errors, each with a message, and
      * data, if any, that is an object or null.

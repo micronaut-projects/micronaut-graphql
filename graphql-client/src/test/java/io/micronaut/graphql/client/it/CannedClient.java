@@ -1,0 +1,48 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.client.it;
+
+import io.micronaut.graphql.client.GraphQLResponse;
+import io.micronaut.graphql.client.annotation.GraphQLClient;
+import io.micronaut.graphql.client.annotation.GraphQLOperation;
+import org.jspecify.annotations.Nullable;
+import reactor.core.publisher.Flux;
+
+/**
+ * A client of canned responses, without a schema.
+ */
+@GraphQLClient(value = "/", path = "/canned", schema = "")
+public interface CannedClient {
+
+    @GraphQLOperation("query ($kind: String!) { value }")
+    GraphQLResponse<String> response(String kind);
+
+    @GraphQLOperation("query ($kind: String!) { value }")
+    @Nullable String value(String kind);
+
+    @GraphQLOperation("query ($kind: String!) { value }")
+    @Nullable Integer number(String kind);
+
+    /**
+     * Its subscriptions run over server-sent events.
+     */
+    @GraphQLClient(value = "/", path = "/canned", schema = "", subscriptionTransport = GraphQLClient.SubscriptionTransport.SSE)
+    interface Sse {
+
+        @GraphQLOperation("subscription ($kind: String!) { value }")
+        Flux<String> values(String kind);
+    }
+}

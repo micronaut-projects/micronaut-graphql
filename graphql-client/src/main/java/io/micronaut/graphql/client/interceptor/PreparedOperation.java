@@ -70,7 +70,8 @@ public @interface PreparedOperation {
 
     /**
      * @return whether the method returns a publisher of the elements of the list that the
-     * operation selects
+     * operation selects. Without a schema the processor cannot tell whether the value is a list,
+     * so a value that is not one is given as a single element.
      */
     boolean elements() default false;
 }

@@ -16,6 +16,7 @@
 package io.micronaut.graphql.client.interceptor;
 
 import io.micronaut.context.BeanProvider;
+import io.micronaut.graphql.client.GraphQLClientConfiguration;
 import io.micronaut.graphql.client.GraphQLWsConnectionParams;
 import io.micronaut.graphql.client.transport.GraphQLClientRequest;
 import io.micronaut.graphql.client.transport.WebSocketGraphQLClientTransport;
@@ -26,8 +27,6 @@ import io.micronaut.websocket.WebSocketClient;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Mono;
-
-import java.time.Duration;
 
 /**
  * The WebSocket transport, in a class of its own, which is only loaded when the WebSocket client
@@ -40,13 +39,15 @@ final class WebSockets {
     private WebSockets() {
     }
 
-    static @Nullable Object transport(HttpClient client, String clientId, String path, JsonMapper jsonMapper, Duration ackTimeout,
+    static @Nullable Object transport(HttpClient client, String clientId, String path, JsonMapper jsonMapper,
+                                      GraphQLClientConfiguration configuration,
                                       BeanProvider<GraphQLWsConnectionParams> connectionParams) {
         if (!(client instanceof WebSocketClient webSocketClient)) {
             return null;
         }
-        return new WebSocketGraphQLClientTransport(webSocketClient, path, jsonMapper, ackTimeout,
-            () -> connectionParams.isPresent() ? connectionParams.get().connectionParams(clientId) : Mono.empty());
+        return new WebSocketGraphQLClientTransport(webSocketClient, path, jsonMapper, configuration.getConnectionAckTimeout(),
+            () -> connectionParams.isPresent() ? connectionParams.get().connectionParams(clientId) : Mono.empty(),
+            configuration.getMaxBufferedEvents());
     }
 
     static Publisher<JsonNode> subscribe(Object transport, GraphQLClientRequest request) {

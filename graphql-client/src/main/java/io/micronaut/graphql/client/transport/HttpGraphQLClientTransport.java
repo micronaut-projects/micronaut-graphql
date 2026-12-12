@@ -18,6 +18,7 @@ package io.micronaut.graphql.client.transport;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.buffer.ByteArrayBufferFactory;
 import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.client.GraphQLClientConfiguration;
 import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
@@ -50,7 +51,8 @@ import java.util.function.Consumer;
  *
  * <p>The body of a response with an error status is read when it is a GraphQL response with
  * errors, as a server answers a request that it did not execute. Any other response fails with
- * an {@link HttpClientResponseException}.</p>
+ * an {@link HttpClientResponseException}, as does a successful response whose body is not a
+ * GraphQL response, an object with data or errors.</p>
  *
  * @since 6.0.0
  */
@@ -64,6 +66,7 @@ public final class HttpGraphQLClientTransport {
     private final HttpClient client;
     private final String path;
     private final JsonMapper jsonMapper;
+    private final int maxEventSize;
 
     /**
      * @param client     the client
@@ -71,9 +74,20 @@ public final class HttpGraphQLClientTransport {
      * @param jsonMapper writes the requests and reads the events of subscriptions
      */
     public HttpGraphQLClientTransport(HttpClient client, String path, JsonMapper jsonMapper) {
+        this(client, path, jsonMapper, GraphQLClientConfiguration.DEFAULT_MAX_EVENT_SIZE);
+    }
+
+    /**
+     * @param client       the client
+     * @param path         the path of the GraphQL endpoint, such as {@code /graphql}
+     * @param jsonMapper   writes the requests and reads the events of subscriptions
+     * @param maxEventSize the most bytes of a server-sent event of a subscription
+     */
+    public HttpGraphQLClientTransport(HttpClient client, String path, JsonMapper jsonMapper, int maxEventSize) {
         this.client = client;
         this.path = path;
         this.jsonMapper = jsonMapper;
+        this.maxEventSize = maxEventSize;
     }
 
     /**
@@ -99,7 +113,15 @@ public final class HttpGraphQLClientTransport {
                 .contentType(MediaType.APPLICATION_JSON_TYPE)
                 .accept(GRAPHQL_RESPONSE, MediaType.APPLICATION_JSON_TYPE);
             customize.accept(httpRequest);
-            return Mono.from(client.retrieve(httpRequest, RESPONSE, RESPONSE))
+            return Mono.from(client.exchange(httpRequest, RESPONSE, RESPONSE))
+                .<JsonNode>handle((response, sink) -> {
+                    JsonNode body = response.getBody().orElse(null);
+                    if (GraphQLResponses.isResponse(body)) {
+                        sink.next(body);
+                    } else {
+                        sink.error(GraphQLResponses.notGraphQL(response, null));
+                    }
+                })
                 .onErrorResume(HttpClientResponseException.class, e -> e.getResponse().getBody(RESPONSE)
                     .filter(GraphQLResponses::isErrorResponse)
                     .map(Mono::just)
@@ -153,7 +175,7 @@ public final class HttpGraphQLClientTransport {
         ByteBody body = bodyResponse.byteBody();
         boolean stream = response.getContentType().map(MediaType.TEXT_EVENT_STREAM_TYPE::matches).orElse(false);
         if (stream && response.getStatus().getCode() < 300) {
-            ServerSentEventParser parser = new ServerSentEventParser();
+            ServerSentEventParser parser = new ServerSentEventParser(maxEventSize);
             return Flux.from(body.toByteArrayPublisher())
                 .concatMapIterable(parser::feed)
                 .takeWhile(event -> !"complete".equals(event.name()))
@@ -181,11 +203,17 @@ public final class HttpGraphQLClientTransport {
     }
 
     private JsonNode read(String json) {
+        JsonNode response;
         try {
-            return jsonMapper.readValue(json, RESPONSE);
+            response = jsonMapper.readValue(json, RESPONSE);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+        if (!GraphQLResponses.isResponse(response)) {
+            throw new IllegalStateException("An event of the GraphQL subscription is not a GraphQL response: it has neither data nor"
+                + " errors");
+        }
+        return response;
     }
 
     private @Nullable JsonNode readOrNull(byte[] json) {

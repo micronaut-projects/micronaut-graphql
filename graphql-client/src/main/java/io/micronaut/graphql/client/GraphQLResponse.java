@@ -17,6 +17,8 @@ package io.micronaut.graphql.client;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -42,7 +44,8 @@ public record GraphQLResponse<T>(@Nullable T data, List<GraphQLResponseError> er
      */
     public GraphQLResponse {
         errors = List.copyOf(errors);
-        extensions = Map.copyOf(extensions);
+        // the values of extensions may be null
+        extensions = Collections.unmodifiableMap(new LinkedHashMap<>(extensions));
     }
 
     /**

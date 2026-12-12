@@ -12,6 +12,7 @@ type Mutation {
 type Subscription {
     ticks(count: Int!): Int!
     failing: Int!
+    burst(count: Int!): Int!
 }
 
 type Book {

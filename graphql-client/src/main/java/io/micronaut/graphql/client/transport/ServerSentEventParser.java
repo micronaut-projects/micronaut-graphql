@@ -25,19 +25,38 @@ import java.util.List;
  * <a href="https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation">specification</a>
  * interprets them, without the fields that GraphQL does not use: a line ends with a carriage
  * return, a line feed or both, wherever the chunks split, and an event is dispatched at the blank
- * line that ends it, so that an event the stream ends in the middle of is discarded.
+ * line that ends it, so that an event the stream ends in the middle of is discarded. The bytes of an
+ * event, those of its lines of data and of the line being read, are bounded, so that a stream that
+ * never ends a line or an event fails.
  */
 final class ServerSentEventParser {
 
     private final ByteArrayOutputStream line = new ByteArrayOutputStream();
+    private final int maxEventSize;
+    private int dataSize;
     private boolean afterCarriageReturn;
     private boolean firstLine = true;
     private String name = "";
     private StringBuilder data = new StringBuilder();
 
     /**
+     * A parser of events of at most {@link io.micronaut.graphql.client.GraphQLClientConfiguration#DEFAULT_MAX_EVENT_SIZE} bytes.
+     */
+    ServerSentEventParser() {
+        this(io.micronaut.graphql.client.GraphQLClientConfiguration.DEFAULT_MAX_EVENT_SIZE);
+    }
+
+    /**
+     * @param maxEventSize the most bytes of an event
+     */
+    ServerSentEventParser(int maxEventSize) {
+        this.maxEventSize = maxEventSize;
+    }
+
+    /**
      * @param chunk the next bytes of the stream
      * @return the events that the chunk completes
+     * @throws IllegalStateException if an event is longer than the maximum
      */
     List<ServerSentEvent> feed(byte[] chunk) {
         List<ServerSentEvent> events = new ArrayList<>(1);
@@ -52,9 +71,17 @@ final class ServerSentEventParser {
             if (b == '\r' || b == '\n') {
                 afterCarriageReturn = b == '\r';
                 // a line is decoded whole, as a line break is never part of a multi-byte character
+                int size = line.size();
                 line(line.toString(StandardCharsets.UTF_8), events);
+                if (!data.isEmpty()) {
+                    dataSize += size;
+                }
                 line.reset();
             } else {
+                if (dataSize + line.size() >= maxEventSize) {
+                    throw new IllegalStateException("A server-sent event of the GraphQL subscription is longer than " + maxEventSize
+                        + " bytes, the maximum that micronaut.graphql.client.max-event-size sets");
+                }
                 line.write(b);
             }
         }
@@ -96,6 +123,7 @@ final class ServerSentEventParser {
         }
         name = "";
         data = new StringBuilder();
+        dataSize = 0;
     }
 
     /**

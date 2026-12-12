@@ -165,7 +165,8 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     private Transports transports(Endpoint endpoint) {
         HttpClient client = clientRegistry.getClient(HttpVersionSelection.forClientAnnotation(AnnotationMetadata.EMPTY_METADATA),
             endpoint.id(), null);
-        return new Transports(endpoint, client, new HttpGraphQLClientTransport(client, endpoint.path(), jsonMapper));
+        return new Transports(endpoint, client, new HttpGraphQLClientTransport(client, endpoint.path(), jsonMapper,
+            configuration.getMaxEventSize()));
     }
 
     private static Map<String, @Nullable Object> variables(Operation operation, @Nullable Object[] arguments) {
@@ -199,7 +200,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         JsonNode data = response.get("data");
         if (type.getType() == GraphQLResponse.class) {
             Argument<?> dataType = type.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
-            Object value = read(select(data, operation.path()), dataType);
+            Object value = read(operation, select(data, operation.path()), dataType);
             return List.of(new GraphQLResponse<>(value, errors, extensions(response.get("extensions"))));
         }
         if (!errors.isEmpty()) {
@@ -209,19 +210,18 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             return List.of();
         }
         JsonNode value = select(data, operation.path());
-        if (operation.elements()) {
+        // without a schema the processor cannot tell a list from a single value, which is then given as one
+        if (operation.elements() && value != null && value.isArray()) {
             List<Object> elements = new ArrayList<>();
-            if (value != null && value.isArray()) {
-                for (JsonNode element : value.values()) {
-                    Object converted = read(element, type);
-                    if (converted != null) {
-                        elements.add(converted);
-                    }
+            for (JsonNode element : value.values()) {
+                Object converted = read(operation, element, type);
+                if (converted != null) {
+                    elements.add(converted);
                 }
             }
             return elements;
         }
-        Object converted = read(value, type);
+        Object converted = read(operation, value, type);
         return converted == null ? List.of() : List.of(converted);
     }
 
@@ -236,9 +236,9 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         return value;
     }
 
-    private @Nullable Object read(@Nullable JsonNode value, Argument<?> type) {
+    private @Nullable Object read(Operation operation, @Nullable JsonNode value, Argument<?> type) {
         if (type.getType() == Optional.class) {
-            return Optional.ofNullable(read(value, type.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT)));
+            return Optional.ofNullable(read(operation, value, type.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT)));
         }
         if (value == null || value.isNull()) {
             return null;
@@ -249,7 +249,10 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         try {
             return jsonMapper.readValueFromTree(value, type);
         } catch (IOException e) {
-            throw new UncheckedIOException("Unable to convert the value " + value + " to " + type.getTypeString(true), e);
+            // the value is the service's data, which is left out of the message
+            throw new UncheckedIOException("The value at " + (operation.path().length == 0 ? "data" : String.join(".", operation.path()))
+                + " of the response of the GraphQL operation of " + operation.name() + " cannot be converted to "
+                + type.getTypeString(false), e);
         }
     }
 
@@ -373,8 +376,8 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
                     return Flux.error(new ConfigurationException("Subscriptions over a WebSocket need the WebSocket client of the"
                         + " Netty HTTP client, micronaut-http-client. Add it, or set @GraphQLClient(subscriptionTransport = SSE)"));
                 }
-                transport = WebSockets.transport(client, endpoint.id(), endpoint.webSocketPath(), jsonMapper,
-                    configuration.getConnectionAckTimeout(), connectionParams);
+                transport = WebSockets.transport(client, endpoint.id(), endpoint.webSocketPath(), jsonMapper, configuration,
+                    connectionParams);
                 if (transport == null) {
                     return Flux.error(new ConfigurationException("The HTTP client of " + endpoint.id() + " cannot open WebSocket"
                         + " connections. Use the Netty HTTP client, micronaut-http-client, or set"
