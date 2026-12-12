@@ -6,8 +6,8 @@
 
 This project includes integration between [Micronaut](http://micronaut.io) and [GraphQL Java](https://www.graphql-java.com/).
 
-The Micronaut GraphQL integration can be used together with other GraphQL integration libraries like
-[GraphQL Java Tools](https://github.com/graphql-java-kickstart/graphql-java-tools) and [GraphQL SPQR](https://github.com/leangen/graphql-spqr).
+Resolve the fields of a schema with the methods of annotated beans, bound to the schema when the application compiles,
+or derive the schema from those methods, code first. A `GraphQL` bean of your own, built with GraphQL Java, works too.
 
 ## Documentation
 

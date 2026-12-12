@@ -1,9 +1,6 @@
 With <<annotated-resolvers, annotated resolvers>>, the module builds the `graphql.GraphQL` bean for you. To build it yourself, declare a bean of your own, which takes precedence.
 
-The `graphql.GraphQL` bean can be defined by solely using the https://github.com/graphql-java/graphql-java[GraphQL Java] implementation,
-or in combination with other integration libraries like https://github.com/graphql-java-kickstart/graphql-java-tools[GraphQL Java Tools]
-or https://github.com/leangen/graphql-spqr[GraphQL SPQR]. As mentioned before the first one is added as transitive dependency, other
-integration libraries must be added to the classpath manually.
+The `graphql.GraphQL` bean can be built with the https://github.com/graphql-java/graphql-java[GraphQL Java] library alone, which the module adds as a transitive dependency, or with any other library that builds a `GraphQL` instance, added to the classpath yourself. To resolve the fields of a schema without writing data fetchers and runtime wiring, see <<annotated-resolvers, Annotated Resolvers>> and <<code-first, Code-first Schemas>> instead.
 
 Below is a typical example of a Micronaut https://docs.micronaut.io/latest/api/io/micronaut/context/annotation/Factory.html[Factory] class
 configuring a `graphql.GraphQL` https://docs.micronaut.io/latest/api/io/micronaut/context/annotation/Bean.html[Bean] using the
@@ -16,8 +13,4 @@ snippet::io.micronaut.graphql.docs.GraphQLFactory[tags="imports,clazz", project-
 
 If a schema field relies on GraphQL Java's default property resolution instead of an explicit `DataFetcher`, Micronaut GraphQL uses Micronaut bean introspection before falling back to GraphQL Java's default property fetcher. For native image applications, annotate returned domain types with `@Introspected` so nested properties can be resolved without additional reflection metadata. If you have configured a custom GraphQL Java default data fetcher, Micronaut GraphQL preserves that custom configuration.
 
-There are various https://github.com/micronaut-projects/micronaut-graphql/tree/master/examples[examples] using different technologies
-provided in the repository.
-
-For an example that combines GraphQL Java Tools with a request-scoped `DataLoaderRegistry`, see the <<data-loaders, Using DataLoaders>>
-section and the `todo-java-tools` example in this repository.
+To batch the lookups of a field with data loaders, see <<data-loaders, Using DataLoaders>>.
