@@ -34,6 +34,8 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Requires
 import jakarta.inject.Singleton
+import org.dataloader.BatchLoader
+import org.dataloader.DataLoaderFactory
 import org.dataloader.DataLoaderRegistry
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
@@ -43,6 +45,7 @@ import spock.lang.Specification
 import java.lang.annotation.Documented
 import java.lang.annotation.Retention
 import java.lang.annotation.RetentionPolicy
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -98,17 +101,21 @@ class DataLoaderRegistryLifecycleSpec extends Specification {
         given:
         start("none")
         def registry = new ClosingRegistry()
+        // a data loader that only the caller's registry has
+        registry.register("greeting", DataLoaderFactory.newDataLoader(
+                { List<String> keys -> CompletableFuture.completedFuture(keys.collect { "hello " + it }) } as BatchLoader<String, String>))
         def executor = new DefaultGraphQLExecutor(context, [], [], context.getBean(GraphQLExecutionInputCustomizer),
                 { -> registry } as BeanProvider<DataLoaderRegistry>, [], context.getBean(GraphQLExecutionConfiguration))
 
         when:
-        ExecutionResult first = executor.execute(GraphQLRequest.builder("{ hello }").build()).toCompletableFuture().join()
-        ExecutionResult second = executor.execute(GraphQLRequest.builder("{ hello }").build()).toCompletableFuture().join()
+        ExecutionResult first = executor.execute(GraphQLRequest.builder("{ greeting }").build()).toCompletableFuture().join()
+        ExecutionResult second = executor.execute(GraphQLRequest.builder("{ greeting }").build()).toCompletableFuture().join()
 
         then:
         first.errors.isEmpty()
         second.errors.isEmpty()
-        first.data == [hello: "world"]
+        first.data == [greeting: "hello world"]
+        second.data == [greeting: "hello world"]
         !registry.closed
     }
 
@@ -255,9 +262,11 @@ class DataLoaderRegistryLifecycleSpec extends Specification {
         @Bean
         @Singleton
         GraphQL graphQL() {
-            def registry = new SchemaParser().parse("type Query { hello: String } type Subscription { ticks: Int }")
+            def registry = new SchemaParser().parse("type Query { hello: String greeting: String } type Subscription { ticks: Int }")
             def wiring = RuntimeWiring.newRuntimeWiring()
-                    .type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("hello", { "world" } as DataFetcher))
+                    .type(TypeRuntimeWiring.newTypeWiring("Query")
+                            .dataFetcher("hello", { "world" } as DataFetcher)
+                            .dataFetcher("greeting", { env -> env.getDataLoader("greeting").load("world") } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Subscription").dataFetcher("ticks", { Flux.range(1, 3) } as DataFetcher))
                     .build()
             GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()

@@ -42,6 +42,7 @@ import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
+import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
@@ -395,9 +396,12 @@ final class SchemaValidator {
     /**
      * The accessors of the components of a record that its bean properties lack, by their GraphQL
      * names: under Groovy, a precompiled generic record, such as {@code Connection<T>}, has no
-     * bean properties, though the introspection that reads it at runtime has them. A component is
-     * named and ignored as its property would be. A component that has a bean property is left to
-     * the property, so that a component renamed or ignored there is not found by its Java name.
+     * bean properties, though the introspection that reads it at runtime has them. The components
+     * are the record's instance fields, which a record has for its components only, rather than
+     * the parameters of its primary constructor, which may be a {@code @Creator} factory. A
+     * component is named and ignored as its property would be. A component that has a bean
+     * property is left to the property, so that a component renamed or ignored there is not
+     * found by its Java name.
      */
     private static Map<String, MethodElement> recordComponents(ClassElement type) {
         if (!type.isRecord()) {
@@ -406,20 +410,18 @@ final class SchemaValidator {
         Set<String> resolved = new HashSet<>();
         JavaTypes.beanProperties(type).forEach(property -> resolved.add(property.getName()));
         Map<String, MethodElement> components = new HashMap<>();
-        type.getPrimaryConstructor().ifPresent(constructor -> {
-            for (ParameterElement component : constructor.getParameters()) {
-                String javaName = component.getName();
-                if (resolved.contains(javaName)) {
-                    continue;
-                }
-                type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAccessible().named(javaName)).stream()
-                        .filter(method -> method.getParameters().length == 0)
-                        .findFirst()
-                        .filter(accessor -> !JavaTypes.isIgnoredOutput(accessor) && !JavaTypes.isIgnoredOutput(component))
-                        .ifPresent(accessor -> components.putIfAbsent(
-                                JavaTypes.graphQLName(accessor, JavaTypes.graphQLName(component, javaName)), accessor));
+        for (FieldElement component : type.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyInstance().onlyDeclared())) {
+            String javaName = component.getName();
+            if (resolved.contains(javaName)) {
+                continue;
             }
-        });
+            type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAccessible().named(javaName)).stream()
+                    .filter(method -> method.getParameters().length == 0)
+                    .findFirst()
+                    .filter(accessor -> !JavaTypes.isIgnoredOutput(accessor) && !JavaTypes.isIgnoredOutput(component))
+                    .ifPresent(accessor -> components.putIfAbsent(
+                            JavaTypes.graphQLName(accessor, JavaTypes.graphQLName(component, javaName)), accessor));
+        }
         return components;
     }
 
