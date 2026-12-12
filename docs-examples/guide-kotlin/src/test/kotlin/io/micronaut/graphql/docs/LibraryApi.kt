@@ -45,6 +45,7 @@ class LibraryApi {
 
     @Mutation
     fun addBook(input: BookInput): Book { // <3>
+        require(input.authorId in authors) { "No author has the id ${input.authorId}" }
         val book = Book((books.size + 1).toString(), input.title, input.pages, input.authorId)
         books[book.id] = book
         return book
@@ -60,9 +61,12 @@ class LibraryApi {
     @Mutation
     fun updateBook(id: String, patch: BookPatch): Book {
         val book = books[id] ?: throw BookNotFoundException(id)
+        if (patch.title.isNull || patch.pages.isNull) {
+            throw IllegalArgumentException("A book's title and pages cannot be null: omit them to keep them")
+        }
         val updated = Book(id,
-            patch.title.orElse(book.title) ?: book.title,
-            patch.pages.orElse(book.pages) ?: book.pages, // an omitted value keeps the current one
+            patch.title.orElse(book.title)!!, // an omitted value keeps the current one
+            patch.pages.orElse(book.pages)!!,
             book.authorId)
         books[id] = updated
         return updated

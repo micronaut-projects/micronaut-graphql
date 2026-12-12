@@ -1,0 +1,9 @@
+# The fields of the guide's page on testing, which the guide's schema leaves out.
+
+extend type Query {
+    partial: String
+}
+
+type Subscription {
+    ticks: Int!
+}

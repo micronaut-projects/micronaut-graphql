@@ -58,6 +58,9 @@ public class LibraryApi {
 
     @Mutation
     public Book addBook(BookInput input) { // <3>
+        if (!authors.containsKey(input.authorId())) {
+            throw new IllegalArgumentException("No author has the id " + input.authorId());
+        }
         Book book = new Book(String.valueOf(books.size() + 1), input.title(), input.pages(), input.authorId());
         books.put(book.id(), book);
         return book;
@@ -77,9 +80,12 @@ public class LibraryApi {
         if (book == null) {
             throw new BookNotFoundException(id);
         }
+        if (patch.title().isNull() || patch.pages().isNull()) {
+            throw new IllegalArgumentException("A book's title and pages cannot be null: omit them to keep them");
+        }
         Book updated = new Book(id,
-                patch.title().orElse(book.title()),
-                patch.pages().orElse(book.pages()), // an omitted value keeps the current one
+                patch.title().orElse(book.title()), // an omitted value keeps the current one
+                patch.pages().orElse(book.pages()),
                 book.authorId());
         books.put(id, updated);
         return updated;

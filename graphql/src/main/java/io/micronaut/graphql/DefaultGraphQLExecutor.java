@@ -27,6 +27,7 @@ import graphql.language.OperationDefinition;
 import graphql.parser.ParserOptions;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
+import io.micronaut.context.BeanRegistration;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import io.micronaut.inject.BeanDefinition;
@@ -59,6 +60,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -72,6 +74,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public class DefaultGraphQLExecutor implements GraphQLExecutor {
 
     private static final Logger LOG = LoggerFactory.getLogger(DefaultGraphQLExecutor.class);
+    private static final Runnable NOTHING = () -> { };
+    private static final Object CALLER_PROVIDER = new Object();
 
     private final BeanContext beanContext;
     private final List<GraphQLInterceptor> interceptors;
@@ -85,6 +89,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private volatile @Nullable GraphQL graphQL;
     private volatile @Nullable Boolean refreshable;
     private volatile @Nullable List<DataLoaderInstrumentation> dataLoaderInstrumentations;
+    /**
+     * The bean definition of the registry provider, or {@link #CALLER_PROVIDER} for a provider that has none.
+     */
+    private volatile @Nullable Object dataLoaderRegistryDefinition;
 
     /**
      * Default constructor.
@@ -234,10 +242,77 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 return CompletableFuture.completedFuture(unsupported);
             }
         }
+        OperationRegistry operationRegistry;
+        try {
+            operationRegistry = operationRegistry();
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+        DataLoaderRegistry beanRegistry = operationRegistry.registry();
+        Runnable release = operationRegistry.release();
+        CompletionStage<ExecutionResult> stage = executeRequest(request, beanRegistry, release);
+        // a subscription releases the registry when its events end
+        stage.whenComplete((result, error) -> {
+            if (error != null || !isSubscription(result)) {
+                release.run();
+            }
+        });
+        return stage;
+    }
+
+    private static boolean isSubscription(@Nullable ExecutionResult result) {
+        return result != null && result.isDataPresent() && result.getData() instanceof Publisher<?>;
+    }
+
+    /**
+     * The registry bean of an operation, and what releases it when the operation ends: the
+     * registration of a bean that was created for the operation and has a lifecycle of its own,
+     * such as a {@code @Prototype}, is destroyed, with the beans it depends on, so that their
+     * pre-destroy methods, such as {@code close}, run. A singleton, a bean that a scope holds, a
+     * scoped proxy, and a registry from a provider of the caller's own, which has no bean
+     * definition, outlive the operation and are not released.
+     */
+    private OperationRegistry operationRegistry() {
+        BeanProvider<DataLoaderRegistry> provider = dataLoaderRegistry;
+        if (provider == null) {
+            return OperationRegistry.NONE;
+        }
+        Object definition = dataLoaderRegistryDefinition;
+        if (definition == null) {
+            try {
+                definition = provider.getDefinition();
+            } catch (UnsupportedOperationException e) {
+                // a provider of the caller's own, such as a lambda
+                definition = CALLER_PROVIDER;
+            }
+            dataLoaderRegistryDefinition = definition;
+        }
+        if (!(definition instanceof BeanDefinition<?> beanDefinition) || beanDefinition.isSingleton()) {
+            return new OperationRegistry(provider.get(), NOTHING);
+        }
+        @SuppressWarnings("unchecked")
+        BeanRegistration<DataLoaderRegistry> registration = beanContext.getBeanRegistration((BeanDefinition<DataLoaderRegistry>) beanDefinition);
+        if (!registration.hasOwnLifecycle()) {
+            return new OperationRegistry(registration.bean(), NOTHING);
+        }
+        AtomicBoolean released = new AtomicBoolean();
+        return new OperationRegistry(registration.bean(), () -> {
+            if (released.compareAndSet(false, true)) {
+                try {
+                    beanContext.destroyBean(registration);
+                } catch (RuntimeException e) {
+                    LOG.warn("The data loader registry of an operation could not be destroyed", e);
+                }
+            }
+        });
+    }
+
+    private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request, @Nullable DataLoaderRegistry beanRegistry,
+                                                            Runnable release) {
         ExecutionInput executionInput;
         boolean mayIntrospect;
         try {
-            executionInput = executionInput(request);
+            executionInput = executionInput(request, beanRegistry);
             // decided once, here, for the input before and after a customizer changes it
             mayIntrospect = mayIntrospect(request, executionInput.getGraphQLContext());
             enforceLimits(executionInput, request, mayIntrospect);
@@ -246,7 +321,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         }
         if (executionInputCustomizer.getClass() == DefaultGraphQLExecutionInputCustomizer.class) {
             // the built-in customizer returns the input unchanged
-            return execute(executionInput, request, mayIntrospect);
+            return execute(executionInput, request, mayIntrospect, release);
         }
         @SuppressWarnings("unchecked")
         MutableHttpResponse<String> httpResponse = (MutableHttpResponse<String>) request.getHttpResponse();
@@ -276,7 +351,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     input.cancel();
                     return;
                 }
-                execute(input, request, mayIntrospect).whenComplete((executionResult, e) -> complete(result, executionResult, e));
+                execute(input, request, mayIntrospect, release).whenComplete((executionResult, e) -> complete(result, executionResult, e));
             }
         });
         // cancelling the result cancels the stage in progress: the customizer, or the execution
@@ -300,7 +375,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         }
     }
 
-    private ExecutionInput executionInput(GraphQLRequest request) {
+    private ExecutionInput executionInput(GraphQLRequest request, @Nullable DataLoaderRegistry beanRegistry) {
         ExecutionInput.Builder builder = ExecutionInput.newExecutionInput()
                 .query(request.getDocument())
                 .operationName(request.getOperationName())
@@ -309,7 +384,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         if (request.getLocale() != null) {
             builder.locale(request.getLocale());
         }
-        DataLoaderRegistry registry = dataLoaderRegistry(request);
+        DataLoaderRegistry registry = dataLoaderRegistry(request, beanRegistry);
         if (registry != null) {
             builder.dataLoaderRegistry(registry);
         }
@@ -330,8 +405,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * the registrars added to a registry of their own, so that a registry bean that is not
      * request scoped is never changed.
      */
-    private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request) {
-        DataLoaderRegistry registry = dataLoaderRegistry == null ? null : dataLoaderRegistry.get();
+    private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request, @Nullable DataLoaderRegistry registry) {
         if (dataLoaderRegistrars.isEmpty() && registry != null) {
             // used as it is, so that a registry such as a ScheduledDataLoaderRegistry keeps how
             // it dispatches; its own instrumentation is set when it is built
@@ -403,7 +477,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         return roles != null && roles.stream().anyMatch(introspection.getRoles()::contains);
     }
 
-    private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request, boolean mayIntrospect) {
+    private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request, boolean mayIntrospect,
+                                                       Runnable release) {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         Duration timeout = configuration.getTimeout();
         if (timeout != null) {
@@ -434,7 +509,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 return;
             }
             try {
-                result.complete(e != null ? failed(unwrap(e)) : mapErrors(executionResult));
+                ExecutionResult mapped = e != null ? failed(unwrap(e)) : mapErrors(executionResult);
+                if (isSubscription(mapped)) {
+                    Flux<?> events = Flux.from((Publisher<?>) mapped.getData()).doFinally(signal -> release.run());
+                    mapped = mapped.transform(builder -> builder.data(events));
+                }
+                result.complete(mapped);
             } catch (RuntimeException failure) {
                 result.completeExceptionally(failure);
             }
@@ -569,5 +649,13 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         List<T> sorted = new ArrayList<>(beans);
         OrderUtil.sort(sorted);
         return List.copyOf(sorted);
+    }
+
+    /**
+     * @param registry the registry bean of an operation, if any
+     * @param release  what releases it when the operation ends
+     */
+    private record OperationRegistry(@Nullable DataLoaderRegistry registry, Runnable release) {
+        static final OperationRegistry NONE = new OperationRegistry(null, NOTHING);
     }
 }

@@ -16,11 +16,13 @@
 package io.micronaut.graphql.docs
 
 import io.micronaut.graphql.test.GraphQLTester
+import io.micronaut.context.annotation.Property
 import io.micronaut.test.extensions.spock.annotation.MicronautTest
 import jakarta.inject.Inject
 import spock.lang.Specification
 
 @MicronautTest
+@Property(name = "graphql.execution.errors.show-messages-for", value = "java.lang.IllegalArgumentException") // the tests see why a mutation is rejected
 class LibraryApiTest extends Specification {
 
     @Inject
@@ -35,6 +37,30 @@ class LibraryApiTest extends Specification {
         tester.document('mutation { addBook(input: {title: "Provenance", pages: 447, authorId: "leckie"}) { id author { name } } }')
             .execute()
             .path("addBook.author.name").entity(String).isEqualTo("Ann Leckie")
+    }
+
+    void "a book of an unknown author is rejected"() {
+        expect:
+        tester.document('mutation { addBook(input: {title: "Dune", pages: 412, authorId: "herbert"}) { id } }')
+            .execute()
+            .errors().expect { it.message().contains("No author has the id herbert") }
+            .verify()
+
+        tester.document("{ books { author { name } } }")
+            .execute()
+            .path("books[0].author.name").entity(String).isEqualTo("Iain M. Banks")
+    }
+
+    void "an explicit null is rejected"() {
+        expect:
+        tester.document('mutation { updateBook(id: "1", patch: {pages: null}) { pages } }')
+            .execute()
+            .errors().expect { it.message().contains("cannot be null") }
+            .verify()
+
+        tester.document('{ book(id: "1") { pages } }')
+            .execute()
+            .path("book.pages").entity(Integer).isEqualTo(451)
     }
 
     void "an omitted input field keeps the current value"() {

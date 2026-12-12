@@ -1,16 +1,11 @@
 type Query {
     books(first: Int): [Book!]!
     book(id: ID!): Book
-    partial: String
 }
 
 type Mutation {
     addBook(input: BookInput!): Book!
     updateBook(id: ID!, patch: BookPatch!): Book!
-}
-
-type Subscription {
-    ticks: Int!
 }
 
 type Book {
