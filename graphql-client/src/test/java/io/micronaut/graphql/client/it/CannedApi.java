@@ -35,6 +35,11 @@ public class CannedApi {
         return switch (String.valueOf(kind)) {
             case "extensions" -> json("{\"data\":{\"value\":\"v\"},\"extensions\":{\"trace\":null}}");
             case "empty" -> json("{}");
+            case "empty-errors" -> json("{\"errors\":[]}");
+            case "errors-not-a-list" -> json("{\"errors\":{\"message\":\"m\"}}");
+            case "error-without-message" -> json("{\"errors\":[{\"path\":[\"value\"]}]}");
+            case "data-not-an-object" -> json("{\"data\":1}");
+            case "partial" -> json("{\"data\":{\"value\":\"v\"},\"errors\":[{\"message\":\"m\",\"path\":[\"value\"]}]}");
             case "null-value" -> json("{\"data\":{\"value\":null}}");
             case "secret" -> json("{\"data\":{\"value\":{\"secret\":\"s3cr3t-payload\"}}}");
             case "empty-event" -> events("event: next\ndata: {}\n\n");

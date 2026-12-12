@@ -79,13 +79,14 @@ public class GraphQLClientConfiguration {
     }
 
     /**
-     * The most bytes of a server-sent event of a subscription over server-sent events, its lines
-     * included: a longer event fails the subscription. Default 16 MiB.
+     * The most bytes of a server-sent event of a subscription over server-sent events: those of
+     * all its lines, comments included, without their line breaks. A longer event fails the
+     * subscription. Default 16 MiB.
      *
-     * @param maxEventSize the most bytes of an event
+     * @param maxEventSize the most bytes of an event, at least 1
      */
     public void setMaxEventSize(int maxEventSize) {
-        this.maxEventSize = maxEventSize;
+        this.maxEventSize = positive("max-event-size", maxEventSize);
     }
 
     /**
@@ -100,9 +101,16 @@ public class GraphQLClientConfiguration {
      * requested them, as a WebSocket gives the events of a subscription as the service sends them:
      * one more fails the subscription. Default 1024.
      *
-     * @param maxBufferedEvents the most events buffered
+     * @param maxBufferedEvents the most events buffered, at least 1
      */
     public void setMaxBufferedEvents(int maxBufferedEvents) {
-        this.maxBufferedEvents = maxBufferedEvents;
+        this.maxBufferedEvents = positive("max-buffered-events", maxBufferedEvents);
+    }
+
+    private static int positive(String property, int value) {
+        if (value < 1) {
+            throw new IllegalArgumentException(PREFIX + "." + property + " must be positive: " + value);
+        }
+        return value;
     }
 }

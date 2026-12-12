@@ -101,4 +101,29 @@ class ServerSentEventParserSpec extends Specification {
         expect:
         (1..100).collectMany { parser.feed("event: next\ndata: 0123456789\n\n".getBytes(StandardCharsets.UTF_8)) }.size() == 100
     }
+
+    @Unroll
+    void "every line of an event counts toward its bytes, whatever their order: #description"() {
+        given:
+        def parser = new ServerSentEventParser(64)
+
+        when:
+        def events = parser.feed(stream.getBytes(StandardCharsets.UTF_8))
+
+        then:
+        events*.name() == ["next"]
+
+        when:
+        new ServerSentEventParser(64).feed(stream.replace("x" * 41, "x" * 42).getBytes(StandardCharsets.UTF_8))
+
+        then:
+        IllegalStateException e = thrown()
+        e.message.startsWith("A server-sent event of the GraphQL subscription is longer than 64 bytes")
+
+        where: "the lines of each event are 64 bytes long, without their line breaks"
+        description        | stream
+        "the name first"   | "event: next\n: note\ndata: " + "x" * 41 + "\n\n"
+        "the data first"   | "data: " + "x" * 41 + "\n: note\nevent: next\n\n"
+        "the comment last" | "data: " + "x" * 41 + "\nevent: next\n: note\n\n"
+    }
 }

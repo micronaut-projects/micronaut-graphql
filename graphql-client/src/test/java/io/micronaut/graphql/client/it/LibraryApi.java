@@ -86,7 +86,8 @@ public class LibraryApi {
 
     @Subscription
     public Publisher<Integer> burst(int count) {
-        return Flux.range(1, count).doFinally(recorder::record);
+        // the subscription stays open, so that a subscriber that closes the connection cancels it
+        return Flux.range(1, count).concatWith(Flux.never()).doFinally(recorder::record);
     }
 
     @Subscription

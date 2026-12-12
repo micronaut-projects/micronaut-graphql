@@ -35,6 +35,7 @@ import io.micronaut.graphql.client.GraphQLWsConnectionParams;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.transport.GraphQLClientRequest;
 import io.micronaut.graphql.client.transport.HttpGraphQLClientTransport;
+import io.micronaut.graphql.client.transport.SubscriptionBuffer;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
@@ -120,6 +121,10 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             return switch (interceptedMethod.resultType()) {
                 case PUBLISHER -> {
                     Flux<Object> values = values(operation, responses, interceptedMethod.returnTypeValue());
+                    if (operation.subscription() && operation.transports().givesEventsAsSent()) {
+                        // bound the buffered events where the subscriber's demand arrives, past any prefetch
+                        values = SubscriptionBuffer.bound(values, configuration.getMaxBufferedEvents());
+                    }
                     yield interceptedMethod.handleResult(Publishers.isSingle(context.getReturnType().getType()) ? values.next() : values);
                 }
                 case COMPLETION_STAGE -> interceptedMethod.handleResult(
@@ -360,6 +365,14 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             this.endpoint = endpoint;
             this.client = client;
             this.http = http;
+        }
+
+        /**
+         * @return whether subscriptions are given their events as the service sends them, rather
+         * than as the subscriber requests them
+         */
+        boolean givesEventsAsSent() {
+            return endpoint.subscriptionTransport() == GraphQLClient.SubscriptionTransport.WEBSOCKET;
         }
 
         Mono<JsonNode> execute(GraphQLClientRequest request) {

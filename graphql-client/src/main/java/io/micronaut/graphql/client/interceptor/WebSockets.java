@@ -46,8 +46,7 @@ final class WebSockets {
             return null;
         }
         return new WebSocketGraphQLClientTransport(webSocketClient, path, jsonMapper, configuration.getConnectionAckTimeout(),
-            () -> connectionParams.isPresent() ? connectionParams.get().connectionParams(clientId) : Mono.empty(),
-            configuration.getMaxBufferedEvents());
+            () -> connectionParams.isPresent() ? connectionParams.get().connectionParams(clientId) : Mono.empty());
     }
 
     static Publisher<JsonNode> subscribe(Object transport, GraphQLClientRequest request) {

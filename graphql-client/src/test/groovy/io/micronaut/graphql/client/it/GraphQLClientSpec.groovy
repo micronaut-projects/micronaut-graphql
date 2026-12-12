@@ -25,6 +25,7 @@ import reactor.core.publisher.Mono
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
+import spock.lang.Unroll
 
 import org.reactivestreams.Subscription
 import reactor.core.publisher.BaseSubscriber
@@ -187,20 +188,27 @@ class GraphQLClientSpec extends Specification {
             }
         }
 
-        when:
+        def recorder = server.applicationContext.getBean(SubscriptionRecorder)
+        recorder.signals.clear()
+
+        when: "the subscriber requests one event, and the service sends more than it buffers"
         server.applicationContext.getBean(SchemalessClient).burst(1000).subscribe(subscriber)
+
+        then: "the overflow closes the connection, which cancels the service's subscription"
         new PollingConditions(timeout: 10).eventually {
-            assert values == [1]
+            assert recorder.signals == [SignalType.CANCEL]
         }
-        Thread.sleep(500)
+        values == [1]
+
+        when: "the subscriber requests the rest"
         subscriber.request(Long.MAX_VALUE)
         Throwable error = failure.get(10, TimeUnit.SECONDS)
 
-        then:
+        then: "it gets the events that were buffered, and then the failure"
+        values == (1..33).toList()
         error instanceof IllegalStateException
         error.message == "The subscriber of the GraphQL subscription fell more than 32 events behind the service, the maximum that" +
             " micronaut.graphql.client.max-buffered-events sets"
-        values.size() < 1000
     }
 
     void "the error of a subscription over a WebSocket fails it"() {
@@ -290,5 +298,57 @@ class GraphQLClientSpec extends Specification {
         e.message == "The value at value of the response of the GraphQL operation of CannedClient.number cannot be converted to" +
             " java.lang.Integer"
         !e.message.contains("s3cr3t-payload")
+    }
+
+    @Unroll
+    void "a response whose envelope is not that of a GraphQL response fails: #kind"() {
+        when:
+        server.applicationContext.getBean(CannedClient).value(kind)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.message == "The response is not a GraphQL response: 200 OK"
+
+        where:
+        kind << ["empty-errors", "errors-not-a-list", "error-without-message", "data-not-an-object", "empty"]
+    }
+
+    void "a response with partial data and errors is a GraphQL response"() {
+        when:
+        GraphQLResponse<String> response = server.applicationContext.getBean(CannedClient).response("partial")
+
+        then:
+        response.data() == "v"
+        response.errors()*.message() == ["m"]
+    }
+
+    @Unroll
+    void "an invalid #property fails the client before it connects"() {
+        given:
+        EmbeddedServer invalid = ApplicationContext.run(EmbeddedServer, [("micronaut.graphql.client." + property): value])
+
+        when:
+        invalid.applicationContext.getBean(LibraryClient).ticks(1).blockLast(Duration.ofSeconds(10))
+
+        then:
+        Exception e = thrown()
+        causes(e).any { it instanceof IllegalArgumentException && it.message == "micronaut.graphql.client." + property + " must be positive: " + value }
+        invalid.applicationContext.getBean(ConnectionRecorder).payloads.isEmpty()
+
+        cleanup:
+        invalid?.close()
+
+        where:
+        property              | value
+        "max-buffered-events" | 0
+        "max-event-size"      | -1
+    }
+
+    private static List<Throwable> causes(Throwable e) {
+        List<Throwable> causes = []
+        for (Throwable t = e; t != null && !causes.contains(t); t = t.cause) {
+            causes << t
+        }
+        return causes
     }
 }
