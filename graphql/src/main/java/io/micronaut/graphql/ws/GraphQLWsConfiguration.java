@@ -169,9 +169,9 @@ public class GraphQLWsConfiguration implements Toggleable {
     }
 
     /**
-     * Sets the maximum number of operations a connection may run at once. A {@code subscribe}
-     * message beyond it is answered with an {@code error} message. Zero or less sets no limit.
-     * Default {@value #DEFAULT_MAX_OPERATIONS}.
+     * Sets the maximum number of operations a connection may run at once. A subscribe
+     * message beyond it is answered with an error message. Zero or less sets no limit.
+     * Default 100.
      *
      * @param maxOperations the maximum number of operations
      * @since 6.0.0

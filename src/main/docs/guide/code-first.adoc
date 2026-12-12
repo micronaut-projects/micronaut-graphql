@@ -2,7 +2,11 @@ When a module has no SDL files, the annotation processor derives the schema from
 
 snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-first", tags="clazz"]
 
+The types its methods return and take become the schema's object and input types:
+
 snippet::io.micronaut.graphql.docs.Book[project-base="docs-examples/code-first", tags="clazz"]
+
+The input type of the `addBook` mutation:
 
 snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/code-first", tags="clazz"]
 
@@ -13,8 +17,7 @@ The processor writes the schema to `META-INF/graphql/schema.graphqls`, which the
 ----
 type Query {
   "Lists the books, of one genre if given"
-  books(
-  genre: Genre): [Book!]!
+  books(genre: Genre): [Book!]!
   book(id: ID!): Book
   bookPage(first: Int, after: String): BookConnection!
 }
@@ -42,7 +45,7 @@ input BookInput {
 
 The file is a build output that you can diff in review, publish to a schema registry, or check for breaking changes in CI. It is built as a GraphQL Java syntax tree and printed by GraphQL Java, so every name, description and default value is written as valid SDL. The generated schema is checked by the same <<annotated-resolvers, build-time validation>> as a written one.
 
-==== Mapping Java types
+=== Mapping Java types
 
 [cols="1,1"]
 |===
@@ -119,7 +122,7 @@ Each of these fails the build, reported on the element that reaches the type:
 * two Java types that map to the same GraphQL name;
 * a module with no `@Query` method, since a schema needs a query type.
 
-==== Names, descriptions and deprecation
+=== Names, descriptions and deprecation
 
 * `@GraphQLName` renames a type, a field, an argument or an enum value. Renamed enum values are converted to and from their Java constants at runtime, in schema-first modules too. On a class, `input` names its input type, which is otherwise its name with `Input` appended.
 * `@GraphQLIgnore` leaves a property out of the schema: out of both the object type and the input type of its class, unless `@GraphQLIgnore(input = false)` keeps it in the input type or `@GraphQLIgnore(output = false)` keeps it in the object type. On a record component of an input type, it also leaves the constructor parameter unset, which fails the build unless the parameter is nullable, or an `InputValue`, which gets `InputValue.omitted()`. The same holds in schema-first modules, where an input field of the SDL cannot bind to an ignored property either.
@@ -128,7 +131,7 @@ Each of these fails the build, reported on the element that reaches the type:
 * `@Argument(defaultValue = ...)` gives an argument a default value, as one constant GraphQL value, such as `10`, `"fiction"`, `FICTION` or `[1, 2]`, which GraphQL Java gives the resolver when a request leaves the argument out. The build fails if the value is not one GraphQL value, or does not suit the argument's type. Defaults apply only to the fields a module generates: in a schema-first module, or for a field that the schema of a dependency declares, the SDL gives the defaults, and the build fails if a resolver method sets one.
 * A method with both `@Query`, or `@Mutation`, and `@Field` is bound twice: as a field of its `@Source` type, and as a root field that takes the source as an argument of its input type.
 
-==== Pagination
+=== Pagination
 
 A resolver that returns `Connection<T>` gets connection types for `T`. `Connection.of(...)` builds a connection from a list of items and a function that gives each item's cursor, and `DataConnections` builds one from a Micronaut Data page, which needs `micronaut-data-model` on the classpath:
 
@@ -136,7 +139,7 @@ snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-f
 
 `DataConnections.pageable` turns the `first` and `after` arguments into a `Pageable` that starts right after the `after` cursor, at any offset: a client can resume after any edge, and change `first` between pages. `DataConnections.of` gives each item an offset cursor. `DataConnections.of(CursoredPage, Function)` builds a connection from a cursored page instead, encoding its cursors with the function.
 
-==== Libraries
+=== Libraries
 
 A library can generate its schema too. Give its schema a path of its own with the `micronaut.graphql.schema.generated` annotation processor option, relative to `META-INF`, so that it does not hide the application's `META-INF/graphql/schema.graphqls`. An application that compiles against the library extends the library's root types and types, references its types by name, and fails the build if it would write a schema at the same path as the library's. A resolver of a field that the library's SDL already declares is bound to that declaration, which is not declared again. When the library's schema definition names no root type for an operation the application adds, such as a mutation, the generated schema adds it with `extend schema`. An application that only resolves fields the library declares generates no schema.
 

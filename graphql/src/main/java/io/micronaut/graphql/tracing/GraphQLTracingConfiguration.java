@@ -58,7 +58,7 @@ public class GraphQLTracingConfiguration {
 
     /**
      * Sets whether spans of operations and data fetchers are recorded, when the application has
-     * an {@code OpenTelemetry} bean. Default {@value #DEFAULT_ENABLED}.
+     * an OpenTelemetry bean. Default true.
      *
      * @param enabled whether spans are recorded
      */
@@ -75,7 +75,7 @@ public class GraphQLTracingConfiguration {
 
     /**
      * Sets whether each data fetcher that is not a trivial property fetcher gets a span, as a
-     * child of the span of its operation. Default {@value #DEFAULT_DATA_FETCHERS}.
+     * child of the span of its operation. Default true.
      *
      * @param dataFetchers whether data fetchers get spans
      */
