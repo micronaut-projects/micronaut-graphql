@@ -207,6 +207,22 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         prepared(definition, "tenTicks").stringValues(PreparedOperation, "defaulted") == ["count"] as String[]
     }
 
+    void "review: @JsonValue wrappers of scalars, and fields that every conditional occurrence selects, compile"() {
+        when:
+        BeanDefinition<?> definition = build(METHODS + '''
+            @GraphQLOperation("subscription ($count: Int!) { ticks(count: $count) }")
+            org.reactivestreams.Publisher<Integer> countTicks(Count count);
+
+            @GraphQLOperation("query ($a: Boolean!, $b: Boolean!) { book(id: 1) @include(if: $a) { year } book(id: 1) @include(if: $b) { title year } }")
+            @GraphQLPath("book")
+            @Nullable Year either(boolean a, boolean b);
+            ''')
+
+        then:
+        prepared(definition, "countTicks").stringValues(PreparedOperation, "variables") == ["count"] as String[]
+        prepared(definition, "either").stringValues(PreparedOperation, "path") == ["book"] as String[]
+    }
+
     @Unroll
     void "review: a fragment that spreads itself fails the build of a client without a schema, #description"() {
         when:
@@ -221,6 +237,7 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         description      | fragment | methods
         "at the root"    | "Q"      | '@GraphQLOperation("query { ...Q } fragment Q on Query { book(id: 1) { title } ...Q }") Title book();'
         "along the path" | "A"      | '@GraphQLOperation("query { book(id: 1) { ...A } } fragment A on Book { title ...A }") @GraphQLPath("book.title") String title();'
+        "in a returned field" | "A" | '@GraphQLOperation("query { book(id: 1) { ...A } } fragment A on Book { title ...B } fragment B on Book { id ...A }") Title book();'
     }
 
     @Unroll
@@ -258,6 +275,8 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         "a missing document file"         | '@GraphQLOperation(documentName = "missing") java.util.List<Title> books();'                                    | "The GraphQL document missing does not exist: there is no missing.graphql or missing.gql in"
         "a bean for a scalar variable"    | METHODS + '@GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }") @Nullable Title find(Title id);'  | "The variable \$id has the type ID in the schema, but the parameter id of LibraryClient.find is test.Title, which the client writes as an object"
         "a map for a list field"          | METHODS + '@GraphQLOperation("{ books { title } }") java.util.Map<String, Object> bookMap();'                  | "The field Query.books is a list in the schema, but the return type of LibraryClient.bookMap is java.util.Map, which is not a collection"
+        "a @JsonValue of an object"       | METHODS + '@GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }") @Nullable Title find(WrappedTitle id);' | "The variable \$id has the type ID in the schema, but the @JsonValue value of the parameter id of LibraryClient.find is test.Title, which the client writes as an object"
+        "a @JsonValue of another scalar"  | METHODS.replace("ticks(int count)", "ticks(Label count)")                                                     | "The variable \$count has the type Int in the schema, but the @JsonValue label of the parameter count is java.lang.String"
         "a field only under @include"     | METHODS + '@GraphQLOperation("query ($all: Boolean!) { book(id: 1) { title } book(id: 1) @include(if: $all) { year } }") @GraphQLPath("book") @Nullable Year year(boolean all);' | "The field Book.year may be left out of the response, as it is selected under @skip or @include, or in a fragment on another type, but the property year of Year is the primitive type int"
     }
 
@@ -315,6 +334,24 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
             @Serdeable
             record Year(int year) {}
+
+            @Serdeable
+            record Count(int value) {
+                @com.fasterxml.jackson.annotation.JsonValue
+                public int value() { return value; }
+            }
+
+            @Serdeable
+            record Label(String label) {
+                @com.fasterxml.jackson.annotation.JsonValue
+                public String label() { return label; }
+            }
+
+            @Serdeable
+            record WrappedTitle(Title value) {
+                @com.fasterxml.jackson.annotation.JsonValue
+                public Title value() { return value; }
+            }
 
             @Serdeable
             record TypeRef(@Nullable String name) {}

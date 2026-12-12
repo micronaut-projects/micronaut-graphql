@@ -119,6 +119,10 @@ final class ClientOperationChecker {
      * @return what the client needs at runtime, or null if the method does not match its operation
      */
     @Nullable Result check() {
+        if (schema == null) {
+            // validation, which a document is only given with a schema, rejects fragment cycles
+            checkFragmentCycles(operation.getSelectionSet(), new LinkedHashSet<>(), new HashSet<>());
+        }
         Variables variables = checkVariables();
         String[] path = checkResult();
         if (failed || variables == null || path == null) {
@@ -245,12 +249,22 @@ final class ClientOperationChecker {
             return;
         }
         if (schemaType instanceof GraphQLScalarType scalar) {
-            if (BUILT_IN_SCALARS.contains(scalar.getName()) && isBean(type) && !writesValue(type)) {
-                fail(what + " has the type " + scalar.getName() + " in the schema, but " + javaWhat + " of " + describe() + " is "
-                    + type.getName() + ", which the client writes as an object. Pass a scalar value, or a type with a @JsonValue");
+            // a type with a @JsonValue member is written as the value of that member
+            ClassElement written = type;
+            String writtenWhat = javaWhat;
+            Set<String> seen = new HashSet<>();
+            Element member;
+            while (isBean(written) && seen.add(written.getName()) && (member = jsonValue(written)) != null) {
+                writtenWhat = "the @JsonValue " + member.getName() + " of " + writtenWhat;
+                written = member instanceof MethodElement method ? method.getGenericReturnType()
+                    : ((io.micronaut.inject.ast.FieldElement) member).getGenericType();
+            }
+            if (BUILT_IN_SCALARS.contains(scalar.getName()) && isBean(written)) {
+                fail(what + " has the type " + scalar.getName() + " in the schema, but " + writtenWhat + " of " + describe() + " is "
+                    + written.getName() + ", which the client writes as an object. Pass a scalar value, or a type with a @JsonValue");
                 return;
             }
-            checkScalar(scalar, type, what, javaWhat);
+            checkScalar(scalar, written, what, writtenWhat);
         } else if (schemaType instanceof GraphQLEnumType enumType) {
             if (type.isEnum()) {
                 Set<String> values = enumValues(enumType);
@@ -625,14 +639,52 @@ final class ClientOperationChecker {
      * sub-selections merged.
      */
     private Map<String, Selection> collect(GraphQLCompositeType parent, List<Branch> branches) {
-        Map<String, Selection> fields = new LinkedHashMap<>();
-        // the fields of an occurrence that is left out may be missing when another occurrence is
-        // in the response; those of a single occurrence are there whenever their parent is
-        boolean merged = branches.size() > 1;
-        for (Branch branch : branches) {
-            collect(parent, branch.selectionSet(), merged && branch.conditional(), fields, new HashSet<>());
+        if (branches.size() == 1) {
+            // the fields of a single occurrence are there whenever their parent is
+            Map<String, Selection> fields = new LinkedHashMap<>();
+            collect(parent, branches.get(0).selectionSet(), false, fields, new HashSet<>());
+            return fields;
         }
-        return fields;
+        // the parent is in the response when one of its occurrences is. A field is there whenever the
+        // parent is when an occurrence that is always there selects it, or, when every occurrence may
+        // be left out, when each of them selects it
+        List<Map<String, Selection>> occurrences = new ArrayList<>();
+        Set<String> keys = new LinkedHashSet<>();
+        boolean alwaysThere = false;
+        for (Branch branch : branches) {
+            Map<String, Selection> fields = new LinkedHashMap<>();
+            collect(parent, branch.selectionSet(), false, fields, new HashSet<>());
+            occurrences.add(fields);
+            keys.addAll(fields.keySet());
+            alwaysThere |= !branch.conditional();
+        }
+        Map<String, Selection> merged = new LinkedHashMap<>();
+        for (String key : keys) {
+            Selection first = null;
+            List<Branch> subSelections = new ArrayList<>();
+            boolean guaranteed = false;
+            boolean inEach = true;
+            for (int i = 0; i < branches.size(); i++) {
+                Selection selection = occurrences.get(i).get(key);
+                if (selection == null) {
+                    inEach = false;
+                    continue;
+                }
+                first = first == null ? selection : first;
+                boolean conditional = branches.get(i).conditional();
+                for (Branch sub : selection.selections()) {
+                    subSelections.add(new Branch(sub.selectionSet(), sub.conditional() || conditional));
+                }
+                if (selection.conditional()) {
+                    inEach = false;
+                } else if (!conditional) {
+                    guaranteed = true;
+                }
+            }
+            guaranteed |= !alwaysThere && inEach;
+            merged.put(key, new Selection(first.name(), first.type(), subSelections, !guaranteed));
+        }
+        return merged;
     }
 
     private void collect(GraphQLCompositeType parent, SelectionSet selectionSet, boolean conditional, Map<String, Selection> fields,
@@ -769,6 +821,24 @@ final class ClientOperationChecker {
     }
 
     /**
+     * Walks every selection of the operation, through the fragments it spreads, each once.
+     */
+    private void checkFragmentCycles(SelectionSet selectionSet, Set<String> active, Set<String> done) {
+        for (graphql.language.Selection<?> selection : selectionSet.getSelections()) {
+            if (selection instanceof Field field && field.getSelectionSet() != null) {
+                checkFragmentCycles(field.getSelectionSet(), active, done);
+            } else if (selection instanceof InlineFragment fragment) {
+                checkFragmentCycles(fragment.getSelectionSet(), active, done);
+            } else if (selection instanceof FragmentSpread spread && fragments.containsKey(spread.getName())
+                && !done.contains(spread.getName()) && enter(spread, active)) {
+                checkFragmentCycles(fragments.get(spread.getName()).getSelectionSet(), active, done);
+                active.remove(spread.getName());
+                done.add(spread.getName());
+            }
+        }
+    }
+
+    /**
      * Without a schema the document is not validated, so a fragment may spread itself.
      *
      * @return whether the fragment is not already being walked, which fails the build otherwise
@@ -823,11 +893,23 @@ final class ClientOperationChecker {
     }
 
     /**
-     * @return whether a type is written as the value of its {@code @JsonValue} member rather than as an object
+     * @return the enabled {@code @JsonValue} method or field of a type, whose value it is written
+     * as rather than as an object, or null
      */
-    private static boolean writesValue(ClassElement type) {
-        return !type.getEnclosedElements(ElementQuery.ALL_METHODS.annotated(a -> a.hasAnnotation(JSON_VALUE))).isEmpty()
-            || !type.getEnclosedElements(ElementQuery.ALL_FIELDS.annotated(a -> a.hasAnnotation(JSON_VALUE))).isEmpty();
+    private static @Nullable Element jsonValue(ClassElement type) {
+        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance()
+            .annotated(a -> a.hasAnnotation(JSON_VALUE)))) {
+            if (method.booleanValue(JSON_VALUE).orElse(true) && method.getParameters().length == 0) {
+                return method;
+            }
+        }
+        for (io.micronaut.inject.ast.FieldElement field : type.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyInstance()
+            .annotated(a -> a.hasAnnotation(JSON_VALUE)))) {
+            if (field.booleanValue(JSON_VALUE).orElse(true)) {
+                return field;
+            }
+        }
+        return null;
     }
 
     private static boolean isUntyped(ClassElement type) {
