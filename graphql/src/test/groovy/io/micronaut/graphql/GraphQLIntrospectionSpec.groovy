@@ -121,12 +121,13 @@ class GraphQLIntrospectionSpec extends Specification {
         given:
         start(["graphql.execution.introspection.roles": ["ADMIN"], "spec.roles": true, "spec.fresh-input": true])
         HeaderRolesResolver.CALLS.set(0)
+        FreshInputCustomizer.CALLS.set(0)
 
         when:
         ExecutionResult result = execute(SCHEMA_QUERY, roles)
 
         then:
-        FreshInputCustomizer.CALLS.get() > 0
+        FreshInputCustomizer.CALLS.get() == 1
         HeaderRolesResolver.CALLS.get() == 1
         if (allowed) {
             assert result.data == [__schema: [queryType: [name: "Query"]]]

@@ -265,7 +265,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             return null;
         }
         if (mixesAccessAnnotations(method.getDeclaredMetadata()) || mixesAccessAnnotations(method.getOwningType().getDeclaredMetadata())) {
-            // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are not rules of their own
+            // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are not rules of their own.
+            // A @Secured with other values, even only some of the roles, is declared of its own
             context.fail("The resolver method, or its bean, has both @RolesAllowed and @Secured with rules of its own,"
                     + " which cannot be combined. Use one of them", method);
             return null;
@@ -361,7 +362,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             return false;
         }
         Set<String> rules = new LinkedHashSet<>(Arrays.asList(metadata.stringValues(SECURED)));
-        Arrays.asList(metadata.stringValues(ROLES_ALLOWED)).forEach(rules::remove);
-        return !rules.isEmpty();
+        Set<String> roles = new LinkedHashSet<>(Arrays.asList(metadata.stringValues(ROLES_ALLOWED)));
+        return !rules.equals(roles);
     }
 }

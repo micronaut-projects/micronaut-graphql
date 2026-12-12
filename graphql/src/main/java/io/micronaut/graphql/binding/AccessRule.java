@@ -87,9 +87,9 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
         if (has(metadata, SECURED, declared)) {
             Set<String> rules = new LinkedHashSet<>(Arrays.asList(source.stringValues(SECURED)));
             // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are
-            // role names, not rules, so a role named denyAll() does not deny everyone
-            rules.removeAll(roles);
-            if (rolesAllowed && !rules.isEmpty()) {
+            // role names, not rules, so a role named denyAll() does not deny everyone. A @Secured
+            // with any other values, even only some of the roles, is declared of its own
+            if (rolesAllowed && !rules.equals(roles)) {
                 // the two cannot be combined without one of them being read differently than its
                 // own framework reads it, so neither is chosen
                 throw new ConfigurationException(MIXED_ANNOTATIONS + ": @RolesAllowed" + roles + ", @Secured" + rules);

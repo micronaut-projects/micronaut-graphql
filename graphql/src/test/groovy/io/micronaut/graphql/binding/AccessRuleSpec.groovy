@@ -46,7 +46,7 @@ class AccessRuleSpec extends Specification {
         rule.decide(["ADMIN"]) == AccessRule.Decision.FORBIDDEN
 
         where:
-        secured << [["USER", "denyAll()"], ["USER"]]
+        secured << [["USER", "denyAll()"], ["denyAll()", "USER"]]
     }
 
     void "@RolesAllowed with a @Secured rule of its own is rejected: #secured"() {
@@ -58,7 +58,8 @@ class AccessRuleSpec extends Specification {
         e.message.startsWith(AccessRule.MIXED_ANNOTATIONS)
 
         where:
-        secured << [["USER", "ADMIN"], ["isAnonymous()"]]
+        // a @Secured with only some of the roles is declared of its own, and would narrow them
+        secured << [["USER", "ADMIN"], ["isAnonymous()"], ["USER"], ["denyAll()"], ["USER", "denyAll()", "ADMIN"]]
     }
 
     private static MutableAnnotationMetadata metadata(List<String> secured) {
