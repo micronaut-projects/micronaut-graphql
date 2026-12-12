@@ -574,6 +574,35 @@ enum Genre {
                 + " to the GraphQL type Box, which the class test.Box<java.util.List<java.util.List<java.util.List<java.util.List<test.Book>>>>> already maps to")
     }
 
+    void "two uses of a generic class with an array and a plain type argument fail the build"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Box<T>(T value) {}
+
+            @Introspected
+            record Book(String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Box<Book> book() { return null; }
+
+                @Query
+                Box<Book[]> books() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("maps the class test.Box<test.Book[]> to the GraphQL type Box, which the class test.Box<test.Book> already maps to")
+    }
+
     void "a generic class with a recursive bound maps to one GraphQL type"() {
         when:
         String sdl = generate('''

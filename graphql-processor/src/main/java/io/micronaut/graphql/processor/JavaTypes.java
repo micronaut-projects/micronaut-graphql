@@ -145,7 +145,7 @@ final class JavaTypes {
 
     /**
      * @param type a class
-     * @return its name with its type arguments, such as {@code test.Box<test.Book>}, which tells
+     * @return its name with its type arguments and array dimensions, such as {@code test.Box<test.Book[]>}, which tells
      * the GraphQL types of two uses of a generic class apart
      */
     static String describe(ClassElement type) {
@@ -164,11 +164,13 @@ final class JavaTypes {
             return variable;
         }
         try {
+            // the name of an array class omits its dimensions, which give it a different GraphQL type
+            String dimensions = "[]".repeat(type.getArrayDimensions());
             Map<String, ClassElement> arguments = type.getTypeArguments();
             if (arguments.isEmpty()) {
-                return type.getName();
+                return type.getName() + dimensions;
             }
-            StringJoiner joiner = new StringJoiner(", ", type.getName() + "<", ">");
+            StringJoiner joiner = new StringJoiner(", ", type.getName() + "<", ">" + dimensions);
             arguments.values().forEach(argument -> joiner.add(describe(argument, variables)));
             return joiner.toString();
         } finally {
