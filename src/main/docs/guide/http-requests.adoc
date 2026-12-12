@@ -35,7 +35,7 @@ A response with data has status `200`, including one that also has field errors.
 | A `GET` request for a mutation or subscription
 | `405 Method Not Allowed`, with `Allow: POST`
 
-| A `POST` request for a subscription, which needs <<graphql-ws, a WebSocket>>
+| A `POST` request for a subscription that does not ask for <<http-sse, server-sent events>>. A subscription runs over server-sent events or a <<graphql-ws, WebSocket>>
 | `422 Unprocessable Entity`
 
 | The operation ran longer than `graphql.execution.timeout`

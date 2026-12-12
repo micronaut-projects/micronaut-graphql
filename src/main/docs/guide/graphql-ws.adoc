@@ -41,7 +41,7 @@ The connection reads no further message until it is acknowledged. A `subscribe` 
 
 Each connection keeps its own operations: operation ids only need to be unique within a connection, several operations can run at once on one connection, a `complete` message from the client cancels its operation at once, and closing the connection cancels all of its operations. Field errors that occur while data is produced are sent in a `next` message together with the data. An `error` message is only sent when an operation fails before it produces data, for example when the document does not validate.
 
-There is an example present https://github.com/micronaut-projects/micronaut-graphql/tree/master/examples/chat[chat], that features a very basic chat application.
+There is an example present https://github.com/{githubSlug}/tree/5.2.x/examples/chat[chat], that features a very basic chat application.
 For real applications the subscriptions are usually based on some pub/sub solution.
 An example using subscriptions with kafka can be found here, https://github.com/openweb-nl/kafka-graphql-examples/tree/ge-micronaut/graphql-endpoint[graphql-endpoint using micronaut].
 
