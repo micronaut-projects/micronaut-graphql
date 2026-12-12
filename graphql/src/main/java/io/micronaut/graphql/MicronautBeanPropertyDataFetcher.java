@@ -29,7 +29,9 @@ import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -44,6 +46,10 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
 
     private static final MicronautBeanPropertyDataFetcher<Object> INSTANCE = new MicronautBeanPropertyDataFetcher<>();
     private static final DataFetcherFactory<Object> FACTORY = environment -> INSTANCE;
+    /**
+     * The {@code @Name} of MicroProfile GraphQL, by name: this module does not depend on its API.
+     */
+    private static final String MICROPROFILE_NAME = "org.eclipse.microprofile.graphql.Name";
     /**
      * The introspected properties of each class by the names of their GraphQL fields: empty for a
      * class without an introspection.
@@ -97,6 +103,12 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
      * data class; or else by the property's name, which an empty {@code @GraphQLName} keeps too.
      * Write-only properties, and those that {@code @GraphQLIgnore} leaves out of the object type,
      * are not fields.
+     *
+     * <p>A property is also found by the {@code @Name} of MicroProfile GraphQL and by its Java
+     * name, unless another property has that name: whether the schema names a field by
+     * {@code @Name} depends on whether the mappers of Micronaut GraphQL for MicroProfile were with
+     * the processor that generated it, which need not be the one that wrote the introspection of a
+     * class compiled apart, in a dependency.</p>
      */
     @SuppressWarnings("unchecked")
     private static Map<String, BeanProperty<Object, Object>> fields(BeanIntrospection<?> introspection) {
@@ -107,16 +119,24 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             }
         }
         Map<String, BeanProperty<Object, Object>> fields = new HashMap<>();
+        List<BeanProperty<Object, Object>> readable = new ArrayList<>();
         for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
             if (property.isWriteOnly() || property.hasAnnotation(GraphQLIgnore.class)
                     && property.booleanValue(GraphQLIgnore.class, "output").orElse(true)) {
                 continue;
             }
+            readable.add((BeanProperty<Object, Object>) property);
             AnnotationMetadata named = property.hasAnnotation(GraphQLName.class)
                     ? property.getAnnotationMetadata()
                     : arguments.getOrDefault(property.getName(), AnnotationMetadata.EMPTY_METADATA);
             String name = named.stringValue(GraphQLName.class).filter(value -> !value.isEmpty()).orElse(property.getName());
             fields.putIfAbsent(name, (BeanProperty<Object, Object>) property);
+        }
+        // the other names of a property, after the names of all of them, which they never replace
+        for (BeanProperty<Object, Object> property : readable) {
+            property.stringValue(MICROPROFILE_NAME).filter(value -> !value.isEmpty())
+                    .ifPresent(name -> fields.putIfAbsent(name, property));
+            fields.putIfAbsent(property.getName(), property);
         }
         return Map.copyOf(fields);
     }

@@ -32,6 +32,7 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.env.Environment
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.graphql.annotation.GraphQLIgnore
 import io.micronaut.graphql.annotation.GraphQLName
 import io.micronaut.http.annotation.Get
@@ -39,6 +40,7 @@ import io.micronaut.http.annotation.QueryValue
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Singleton
+import org.eclipse.microprofile.graphql.Name
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
@@ -145,6 +147,36 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         expect:
         dataFetcher.get(fieldDefinition("title"), book, { null }) == "Micronaut GraphQL"
         dataFetcher.get(fieldDefinition("alias"), book, { null }) == null
+    }
+
+    void "a property named by the @Name of MicroProfile GraphQL, compiled without its mappers, is found by that name and by its own"() {
+        given:
+        def dataFetcher = dataFetcher()
+
+        expect: "the introspection keeps @Name, which no mapper made a GraphQL name"
+        def property = BeanIntrospection.getIntrospection(Paint).getRequiredProperty("color", String)
+        property.stringValue("org.eclipse.microprofile.graphql.Name").get() == "shade"
+        !property.hasAnnotation(GraphQLName)
+
+        and: "a schema generated with the mappers names the field by @Name, one generated without them by the property"
+        dataFetcher.get(fieldDefinition("shade"), new Paint(), { null }) == "Brown"
+        dataFetcher.get(fieldDefinition("color"), new Paint(), { null }) == "Brown"
+
+        and: "by its name, the introspection reads the property, not reflection"
+        dataFetcher.get(fieldDefinition("color"), new FieldPaint("Brown"), { null }) == "Brown"
+        dataFetcher.get(fieldDefinition("shade"), new FieldPaint("Brown"), { null }) == "Brown"
+    }
+
+    void "the @Name or the Java name of a property never takes the GraphQL name of another property"() {
+        given:
+        def dataFetcher = dataFetcher()
+        def paint = new ShadingPaint()
+
+        expect:
+        dataFetcher.get(fieldDefinition("shade"), paint, { null }) == "shade"
+        dataFetcher.get(fieldDefinition("color"), paint, { null }) == "color"
+        dataFetcher.get(fieldDefinition("tint"), paint, { null }) == "hue"
+        dataFetcher.get(fieldDefinition("hue"), paint, { null }) == "tone"
     }
 
     private static GraphQLFieldDefinition fieldDefinition(String name) {
@@ -288,6 +320,59 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
          */
         String getTitle() {
             return "read by reflection"
+        }
+    }
+
+    /**
+     * Compiled without the mappers of Micronaut GraphQL for MicroProfile, as a dependency may be.
+     */
+    @Introspected
+    static class Paint {
+        @Name("shade")
+        String getColor() {
+            return "Brown"
+        }
+    }
+
+    @Introspected(accessKind = Introspected.AccessKind.FIELD)
+    static class FieldPaint {
+        @Name("shade")
+        public final String color
+
+        FieldPaint(String color) {
+            this.color = color
+        }
+
+        /**
+         * What the reflective fallback would read, so that the test sees the introspection read the field.
+         */
+        String getColor() {
+            return "read by reflection"
+        }
+    }
+
+    /**
+     * Properties whose @Name and Java names are the GraphQL names of others.
+     */
+    @Introspected
+    static class ShadingPaint {
+        String getShade() {
+            return "shade"
+        }
+
+        @Name("shade")
+        String getColor() {
+            return "color"
+        }
+
+        @GraphQLName("tint")
+        String getHue() {
+            return "hue"
+        }
+
+        @GraphQLName("hue")
+        String getTone() {
+            return "tone"
         }
     }
 

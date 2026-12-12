@@ -223,6 +223,9 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         then:
         introspection.getRequiredProperty("costumeColor", String).stringValue(GraphQLName).get() == "nameField"
 
+        and: "the introspection keeps @Name beside the GraphQL name mapped from it"
+        introspection.getRequiredProperty("costumeColor", String).stringValue("org.eclipse.microprofile.graphql.Name").get() == "nameField"
+
         cleanup:
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
 
@@ -283,6 +286,58 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         then:
         result.errors.empty
         result.data == [hero: [nameColor: "Brown"]]
+
+        cleanup:
+        context?.close()
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    void "a field named by @Name is read from a model compiled apart, without the mappers"() {
+        given: "no schema files, so the schema is generated"
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+
+        when: "the model is compiled by a dependency without Micronaut GraphQL for MicroProfile"
+        Path model = compileWithoutMappers("test.model.Paint", '''
+            package test.model;
+
+            import org.eclipse.microprofile.graphql.Name;
+
+            @io.micronaut.core.annotation.Introspected
+            public class Paint {
+                @Name("shade")
+                public String getColor() { return "Brown"; }
+            }
+            ''')
+
+        and: "the resolvers are compiled with it"
+        Path resolvers = withClassPath(model) {
+            compile("test.Api", '''
+                package test;
+
+                import org.eclipse.microprofile.graphql.*;
+                import test.model.Paint;
+
+                @GraphQLApi
+                public class Api {
+                    @Query
+                    public Paint paint() { return new Paint(); }
+                }
+                ''')
+        }
+
+        then: "the schema names the field by @Name, where the introspection of the model names it color"
+        Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls")).contains("type Paint {\n  shade: String\n}")
+
+        when:
+        URLClassLoader loader = new URLClassLoader([model.toUri().toURL(), resolvers.toUri().toURL()] as URL[], getClass().classLoader)
+        ApplicationContext context = ApplicationContext.builder().classLoader(loader).start()
+        def introspection = BeanIntrospection.getIntrospection(loader.loadClass("test.model.Paint"))
+        ExecutionResult result = context.getBean(GraphQL).execute("{ paint { shade } }")
+
+        then:
+        !introspection.getRequiredProperty("color", String).hasAnnotation(GraphQLName)
+        result.errors.empty
+        result.data == [paint: [shade: "Brown"]]
 
         cleanup:
         context?.close()
@@ -385,22 +440,58 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
     private Path compile(String className, String source) {
         Path output = Files.createTempDirectory("classes")
         newJavaParser().withCloseable { parser ->
-            for (JavaFileObject file : parser.generate(className, source)) {
-                // the path of the file, after the location it was written to
-                String path = file.toUri().path.replaceFirst('^/[A-Z_]+/', '')
-                InputStream content
-                try {
-                    content = file.openInputStream()
-                } catch (FileNotFoundException ignored) {
-                    // a file that was opened for writing but not written
-                    continue
-                }
-                Path target = output.resolve(path)
-                Files.createDirectories(target.parent)
-                content.withCloseable { Files.copy(it, target) }
-            }
+            write(parser.generate(className, source), output)
         }
         return output
+    }
+
+    /**
+     * Compiles a class as {@link #compile} does, but as a module that does not have Micronaut
+     * GraphQL for MicroProfile on its annotation processor path: with the processors loaded apart,
+     * from the classpath of the tests without the classes of this module, so that none of its
+     * mappers and visitors is loaded.
+     */
+    private static Path compileWithoutMappers(String className, String source) {
+        Path output = Files.createTempDirectory("classes")
+        String classPath = System.getProperty("java.class.path")
+        List<String> entries = classPath.split(File.pathSeparator).findAll { String entry ->
+            !entry.contains("graphql-microprofile" + File.separator + "build") && !new File(entry).name.startsWith("micronaut-graphql-microprofile")
+        }
+        URLClassLoader processors = new URLClassLoader(entries.collect { new File(it).toURI().toURL() } as URL[], ClassLoader.platformClassLoader)
+        Thread thread = Thread.currentThread()
+        ClassLoader contextClassLoader = thread.contextClassLoader
+        System.setProperty("java.class.path", entries.join(File.pathSeparator))
+        thread.contextClassLoader = processors
+        try {
+            def parser = processors.loadClass("io.micronaut.annotation.processing.test.JavaParser").getDeclaredConstructor().newInstance()
+            try {
+                write(parser.generate(className, source), output)
+            } finally {
+                parser.close()
+            }
+        } finally {
+            thread.contextClassLoader = contextClassLoader
+            System.setProperty("java.class.path", classPath)
+            processors.close()
+        }
+        return output
+    }
+
+    private static void write(Iterable<? extends JavaFileObject> files, Path output) {
+        for (JavaFileObject file : files) {
+            // the path of the file, after the location it was written to
+            String path = file.toUri().path.replaceFirst('^/[A-Z_]+/', '')
+            InputStream content
+            try {
+                content = file.openInputStream()
+            } catch (FileNotFoundException ignored) {
+                // a file that was opened for writing but not written
+                continue
+            }
+            Path target = output.resolve(path)
+            Files.createDirectories(target.parent)
+            content.withCloseable { Files.copy(it, target) }
+        }
     }
 
     /**
