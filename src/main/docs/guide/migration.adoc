@@ -9,7 +9,7 @@ dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 . 6.0 adds optional modules, each needed only for its own features:
 ** `micronaut-graphql-processor`, an annotation processor, for <<annotated-resolvers, annotated resolvers>> and <<code-first, code-first schemas>>;
 ** `micronaut-graphql-test`, for the tester described in <<testing, Testing>>;
-** `micronaut-graphql-microprofile`, an annotation processor, for <<microprofile, MicroProfile GraphQL annotations>>.
+** `micronaut-graphql-microprofile`, an annotation processor, for <<microprofile, MicroProfile GraphQL annotations>>, which needs `micronaut-graphql-processor` on the annotation processor path beside it to generate the schema and bind the resolvers.
 
 The repository's examples that used https://github.com/graphql-java-kickstart/graphql-java-tools[GraphQL Java Tools] (`todo-java-tools`) and https://github.com/leangen/graphql-spqr[GraphQL SPQR] (`todo-spqr`) have been removed. A `GraphQL` bean built with either library still works, as described in <<graphql-bean, Configuring the GraphQL Bean>>, but the module now resolves an SDL schema with <<annotated-resolvers, annotated resolvers>>, which replace the resolvers of GraphQL Java Tools, and derives a schema from Java types with <<code-first, code-first schemas>>, which replace SPQR. The data loaders of the `todo-java-tools` example are covered by <<data-loaders, Using DataLoaders>>.
 
@@ -77,7 +77,7 @@ Some behaviour of 5.x now needs a property. Set the ones the application or its 
 
 | `application/graphql` requests, and `POST` requests with the document in the `query` query parameter, are executed
 | Rejected with `415 Unsupported Media Type`
-| `graphql.http.legacy-content-types: true`, see <<http-legacy-requests, Requests outside the specification>>
+| `graphql.http.legacy-content-types: true`, which accepts the `application/graphql` content type, see <<http-legacy-requests, Requests outside the specification>>. A `POST` request with the document in the `query` parameter must then send `Content-Type: application/graphql`; without a content type it is still rejected with `415`. Otherwise move the document into a JSON request body.
 
 | Batched requests are executed
 | Rejected with `400 Bad Request`
@@ -118,8 +118,8 @@ A data fetcher that returns a `DataFetcherResult` with errors of its own is unaf
 
 The endpoint follows the GraphQL over HTTP specification. See <<http-requests, HTTP Requests>>.
 
-* The default response media type is `application/graphql-response+json`. A client that prefers `application/json` in its `Accept` header still gets it on a success. A client that accepts neither is rejected with `406 Not Acceptable`. A Micronaut HTTP client outside an application with a `GraphQL` bean must register the new media type as JSON, or send `Accept: application/json`, see <<http-media-types, Response media types>>.
-* A request that fails before it is executed has a 4xx status instead of `200`: `400` when the document does not parse, and `422` when it fails validation, its variables cannot be coerced, or a parameter is missing or of the wrong type. A request without a `query` is rejected with `422` instead of being executed as an empty document. Every request error has a GraphQL-shaped body, `{"errors":[...]}`, instead of the default Micronaut error body. Tests that expect `200` or `application/json` for such requests must change, or set `graphql.http.legacy-status-codes`.
+* The default response media type is `application/graphql-response+json`. A client that prefers `application/json` in its `Accept` header still gets it on a success. A client that accepts neither is rejected with `406 Not Acceptable`, unless it sends a JSON `POST` request that asks for <<http-sse, server-sent events>>, which is answered with an event stream. A Micronaut HTTP client outside an application with a `GraphQL` bean must register the new media type as JSON, or send `Accept: application/json`, see <<http-media-types, Response media types>>.
+* A request that fails before it is executed has a 4xx status instead of `200`: `400` when the document does not parse, and `422` when it fails validation, its variables cannot be coerced, or a parameter is missing or of the wrong type. A request without a `query` is rejected with `422` instead of being executed as an empty document. Every request error has a GraphQL-shaped body, `{"errors":[...]}`, instead of the default Micronaut error body. `graphql.http.legacy-status-codes` restores `200` for a document that does not parse or validate, or variables that cannot be coerced, when the client prefers `application/json`. It does not change the status of a request rejected before execution: a missing or malformed parameter, such as a JSON body of `{}`, is still rejected with `422`, and an unsupported content type with `415`. Tests that expect `200` for those requests must change.
 * A `POST` request must have the `application/json` content type, unless `graphql.http.legacy-content-types` accepts `application/graphql`. A `GET` request executes queries only: a mutation or a subscription is rejected with `405 Method Not Allowed`.
 * Batched and multipart requests are off by default. A multipart request must also carry a preflight header, see <<multipart, GraphQL Multipart Requests>>.
 * A `POST` request for a subscription is rejected with `422`, unless it asks for a stream of <<http-sse, server-sent events>>. Use server-sent events or <<graphql-ws, graphql-ws>> for subscriptions.
