@@ -93,7 +93,8 @@ class TimeoutSweeperSpec extends Specification {
                     Operation operation = new Operation()
                     operation.register(sweeper, Duration.ofMillis(100))
                     if (i % 10 != 0) {
-                        operation.complete(ExecutionResult.newExecutionResult().data(i).build())
+                        // loses to the sweeper if this thread pauses past the timeout
+                        operation.won = operation.complete(ExecutionResult.newExecutionResult().data(i).build())
                     }
                     operations[t].add(operation)
                 }
@@ -103,10 +104,11 @@ class TimeoutSweeperSpec extends Specification {
         registering*.join()
         List<Operation> all = operations.flatten() as List<Operation>
 
-        then: "every operation completes, and those that timed out are cancelled after"
+        then: "every operation completes, and every one whose own completion did not win is timed out and cancelled after"
+        all.count { it.won } <= threads * perThread * 9 / 10
         new PollingConditions(timeout: 10, delay: 0.1).eventually {
             assert all.every { it.result.done }
-            assert all.findAll { it.input.cancelled }.size() == threads * perThread / 10
+            assert all.every { op -> op.input.cancelled == !op.won }
         }
         all.every { op -> op.input.cancelled == (op.result.get().errors.size() == 1) }
         all.every { !it.entry.holdsResult() }
@@ -361,6 +363,10 @@ class TimeoutSweeperSpec extends Specification {
         final CompletableFuture<ExecutionResult> result = new CompletableFuture<>()
         final ExecutionInput input = ExecutionInput.newExecutionInput().query("{ hello }").build()
         TimeoutSweeper.Entry entry
+        /**
+         * Whether the operation's own completion won over the sweeper.
+         */
+        volatile boolean won
 
         void register(TimeoutSweeper sweeper, Duration timeout) {
             TimeoutSweeper.Entry registered = sweeper.register(result, input, timeout)
