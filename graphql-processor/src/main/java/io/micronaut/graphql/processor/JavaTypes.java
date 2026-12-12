@@ -21,9 +21,11 @@ import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -40,6 +42,7 @@ final class JavaTypes {
     static final String INPUT_VALUE = "io.micronaut.graphql.binding.InputValue";
     static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
+    private static final String GRAPHQL_ANNOTATIONS = "io.micronaut.graphql.annotation.";
 
     /**
      * Types that give one value later.
@@ -163,12 +166,46 @@ final class JavaTypes {
     }
 
     /**
+     * The bean properties of a class, each with the GraphQL annotations of the primary constructor's
+     * parameter of the same name. Kotlin puts an annotation that a parameter may have, such as
+     * {@code @GraphQLId} on a {@code val} of a data class, on the constructor parameter only, where
+     * the annotations of the property would otherwise miss it.
+     *
+     * @param type a class
+     * @return its bean properties
+     */
+    static List<PropertyElement> beanProperties(ClassElement type) {
+        List<PropertyElement> properties = type.getBeanProperties();
+        Map<String, ParameterElement> parameters = new HashMap<>();
+        type.getPrimaryConstructor().ifPresent(constructor -> {
+            for (ParameterElement parameter : constructor.getParameters()) {
+                parameters.put(parameter.getName(), parameter);
+            }
+        });
+        if (parameters.isEmpty()) {
+            return properties;
+        }
+        for (PropertyElement property : properties) {
+            ParameterElement parameter = parameters.get(property.getName());
+            if (parameter == null) {
+                continue;
+            }
+            for (String annotation : parameter.getAnnotationNames()) {
+                if (annotation.startsWith(GRAPHQL_ANNOTATIONS) && !property.hasAnnotation(annotation)) {
+                    parameter.findAnnotation(annotation).ifPresent(property::annotate);
+                }
+            }
+        }
+        return properties;
+    }
+
+    /**
      * @param type a class
      * @param name the name of one of its properties or record components
      * @return whether the property is left out of the input type of the class
      */
     static boolean isIgnored(ClassElement type, String name) {
-        for (PropertyElement property : type.getBeanProperties()) {
+        for (PropertyElement property : beanProperties(type)) {
             if (property.getName().equals(name)) {
                 return isIgnoredInput(property);
             }
