@@ -35,6 +35,7 @@ import io.micronaut.core.order.OrderUtil;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.context.ServerRequestContext;
+import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.dataloader.DataLoaderRegistry;
@@ -59,7 +60,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -93,6 +93,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * The bean definition of the registry provider, or {@link #CALLER_PROVIDER} for a provider that has none.
      */
     private volatile @Nullable Object dataLoaderRegistryDefinition;
+    private final Object timeoutLock = new Object();
+    private volatile @Nullable TimeoutSweeper timeoutSweeper;
+    private volatile boolean closed;
 
     /**
      * Default constructor.
@@ -229,7 +232,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         return null;
     }
 
-    private static ExecutionResult notExecuted(GraphQLErrorType errorType, String message) {
+    static ExecutionResult notExecuted(GraphQLErrorType errorType, String message) {
         return ExecutionResult.newExecutionResult()
                 .addError(GraphqlErrorBuilder.newError().message(message).errorType(errorType).build())
                 .build();
@@ -480,19 +483,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request, boolean mayIntrospect,
                                                        Runnable release) {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
-        Duration timeout = configuration.getTimeout();
-        if (timeout != null) {
-            // the deadline starts before execution, which runs synchronous data fetchers on this thread
-            ExecutionResult timedOut = notExecuted(GraphQLErrorType.TIMEOUT, "The operation did not complete within " + timeout);
-            result.completeOnTimeout(timedOut, timeout.toMillis(), TimeUnit.MILLISECONDS);
-            result.thenAccept(executionResult -> {
-                if (executionResult == timedOut) {
-                    executionInput.cancel();
-                }
-            });
-        }
-        // cancelling the result, for example because the client went away, cancels the execution
+        // the deadline starts before execution, which runs synchronous data fetchers on this thread
+        TimeoutSweeper.Entry deadline = deadline(result, executionInput);
         result.whenComplete((r, e) -> {
+            if (deadline != null) {
+                // the sweeper no longer holds the result
+                deadline.done();
+            }
+            // cancelling the result, for example because the client went away, cancels the execution
             if (e instanceof CancellationException) {
                 executionInput.cancel();
             }
@@ -620,6 +618,57 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             }
         }
         return false;
+    }
+
+    /**
+     * Applies {@code graphql.execution.timeout} to an operation: when it passes, the sweeper
+     * completes the result with an error classified {@link GraphQLErrorType#TIMEOUT} and cancels
+     * the execution.
+     *
+     * @return the operation's entry in the sweeper, or {@code null} without a timeout
+     */
+    private TimeoutSweeper.@Nullable Entry deadline(CompletableFuture<ExecutionResult> result, ExecutionInput executionInput) {
+        Duration timeout = configuration.getTimeout();
+        if (timeout == null) {
+            return null;
+        }
+        TimeoutSweeper sweeper = timeoutSweeper();
+        return sweeper == null ? null : sweeper.register(result, executionInput, timeout);
+    }
+
+    /**
+     * @return the sweeper that times out operations, created on first use, or {@code null} once
+     * the executor is closed
+     */
+    @Nullable TimeoutSweeper timeoutSweeper() {
+        TimeoutSweeper sweeper = timeoutSweeper;
+        if (sweeper == null) {
+            synchronized (timeoutLock) {
+                sweeper = timeoutSweeper;
+                if (sweeper == null && !closed) {
+                    sweeper = new TimeoutSweeper();
+                    timeoutSweeper = sweeper;
+                }
+            }
+        }
+        return sweeper;
+    }
+
+    /**
+     * Stops the sweeper that times out operations, with the application context. Operations
+     * still running are no longer timed out.
+     */
+    @PreDestroy
+    void closeTimeoutSweeper() {
+        TimeoutSweeper sweeper;
+        synchronized (timeoutLock) {
+            closed = true;
+            sweeper = timeoutSweeper;
+            timeoutSweeper = null;
+        }
+        if (sweeper != null) {
+            sweeper.close();
+        }
     }
 
     private GraphQL graphQL() {

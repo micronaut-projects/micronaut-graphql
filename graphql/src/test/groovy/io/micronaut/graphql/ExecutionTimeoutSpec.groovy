@@ -1,0 +1,259 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql
+
+import graphql.ExecutionInput
+import graphql.ExecutionResult
+import graphql.GraphQL
+import graphql.schema.DataFetcher
+import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.SchemaGenerator
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeRuntimeWiring
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Prototype
+import io.micronaut.context.annotation.Requires
+import io.micronaut.http.HttpRequest
+import io.micronaut.http.MutableHttpResponse
+import jakarta.inject.Singleton
+import org.dataloader.DataLoaderRegistry
+import org.reactivestreams.Publisher
+import reactor.core.publisher.Mono
+import spock.lang.AutoCleanup
+import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
+
+import java.lang.ref.WeakReference
+import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Checks how {@code graphql.execution.timeout} times out operations through the
+ * {@link TimeoutSweeper} of the executor.
+ */
+class ExecutionTimeoutSpec extends Specification {
+
+    static final AtomicReference<ExecutionInput> LAST_INPUT = new AtomicReference<>()
+    static final List<ClosingRegistry> REGISTRIES = new CopyOnWriteArrayList<>()
+    static final AtomicReference<CompletableFuture<String>> CONTROLLED = new AtomicReference<>()
+
+    @AutoCleanup
+    ApplicationContext context
+
+    def setup() {
+        LAST_INPUT.set(null)
+        CONTROLLED.set(null)
+        REGISTRIES.clear()
+    }
+
+    void "a slow operation times out within the timeout and one tick, is cancelled and releases its registry"() {
+        given:
+        start("200ms", [("spec.customizer"): "capture", ("spec.registry"): "prototype"])
+        long tick = TimeUnit.NANOSECONDS.toMillis(TimeoutSweeper.tick(Duration.ofMillis(200).toNanos()))
+
+        when:
+        long started = System.nanoTime()
+        ExecutionResult result = execute("{ pending }")
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+
+        then:
+        tick == 20
+        result.errors[0].errorType == GraphQLErrorType.TIMEOUT
+        result.errors[0].message == "The operation did not complete within PT0.2S"
+        elapsed >= 200
+        // the margin is for a busy build machine
+        elapsed < 200 + tick + 500
+
+        and: "the execution is cancelled and its registry released"
+        LAST_INPUT.get().cancelled
+        REGISTRIES.size() == 1
+        REGISTRIES[0].closed
+    }
+
+    void "a fast operation is not timed out, and its entry lets go of its result while a slower one is in flight"() {
+        given:
+        start("30s")
+        // in flight for the whole feature, before the fast one in the sweeper's list
+        CompletableFuture<ExecutionResult> pending = executor().execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+
+        when:
+        List<WeakReference<Object>> fast = executeFast()
+
+        then:
+        new PollingConditions(timeout: 10, delay: 0.1).eventually {
+            System.gc()
+            assert fast.every { it.get() == null }
+        }
+        !pending.done
+    }
+
+    void "an operation that completes lets go of its result in its entry at once, before the sweeper drops the entry"() {
+        given:
+        start("30s")
+        CompletableFuture<String> fetched = new CompletableFuture<>()
+        CONTROLLED.set(fetched)
+        CompletableFuture<ExecutionResult> stage = executor().execute(GraphQLRequest.builder("{ controlled }").build()).toCompletableFuture()
+        TimeoutSweeper.Entry entry = executor().timeoutSweeper().@tail.get()
+
+        expect:
+        !stage.done
+        entry.holdsResult()
+
+        when: "the operation completes on this thread"
+        fetched.complete("done")
+
+        then:
+        stage.done
+        stage.get().data == [controlled: "done"]
+        !entry.holdsResult()
+    }
+
+    void "the sweeper stops when no operation has run for a while, and starts again"() {
+        given:
+        start("200ms")
+
+        when:
+        execute("{ hello }")
+        TimeoutSweeper sweeper = executor().timeoutSweeper()
+
+        then: "the sweeper stops after it has been idle for a while, and its thread ends"
+        new PollingConditions(timeout: 10, delay: 0.1).eventually {
+            assert !sweeper.running
+            assert !sweeper.hasThread()
+        }
+
+        when:
+        ExecutionResult result = execute("{ pending }")
+
+        then: "the next operation starts it again"
+        result.errors[0].errorType == GraphQLErrorType.TIMEOUT
+        executor().timeoutSweeper().is(sweeper)
+        new PollingConditions(timeout: 10, delay: 0.1).eventually {
+            assert !sweeper.running
+        }
+    }
+
+    void "closing the context stops the sweeper"() {
+        given:
+        start("30s")
+        DefaultGraphQLExecutor executor = executor()
+        // keeps the sweeper ticking
+        CompletableFuture<ExecutionResult> pending = executor.execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        TimeoutSweeper sweeper = executor.timeoutSweeper()
+
+        expect:
+        sweeper.running
+        sweeper.hasThread()
+        !pending.done
+
+        when:
+        context.close()
+
+        then:
+        new PollingConditions(timeout: 10, delay: 0.1).eventually {
+            assert sweeper.terminated
+        }
+        !sweeper.running
+        executor.timeoutSweeper() == null
+    }
+
+    void "without a timeout the executor has no sweeper"() {
+        given:
+        context = ApplicationContext.run(["spec.name": ExecutionTimeoutSpec.simpleName])
+
+        when:
+        execute("{ hello }")
+
+        then:
+        executor().@timeoutSweeper == null
+    }
+
+    /**
+     * Runs a fast operation in a method of its own, so that no local variable holds its result.
+     *
+     * @return weak references to its result and to the stage that completed with it
+     */
+    private List<WeakReference<Object>> executeFast() {
+        CompletableFuture<ExecutionResult> stage = executor().execute(GraphQLRequest.builder("{ hello }").build()).toCompletableFuture()
+        ExecutionResult result = stage.get(5, TimeUnit.SECONDS)
+        assert result.errors.empty
+        assert result.data == [hello: "world"]
+        return [new WeakReference<Object>(stage), new WeakReference<Object>(result)]
+    }
+
+    private void start(String timeout, Map<String, Object> properties = [:]) {
+        context = ApplicationContext.run(["spec.name": ExecutionTimeoutSpec.simpleName, "graphql.execution.timeout": timeout] + properties)
+    }
+
+    private DefaultGraphQLExecutor executor() {
+        return context.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+    }
+
+    private ExecutionResult execute(String document) {
+        return executor().execute(GraphQLRequest.builder(document).build()).toCompletableFuture().get(5, TimeUnit.SECONDS)
+    }
+
+    static class ClosingRegistry extends DataLoaderRegistry {
+        volatile boolean closed
+
+        void close() {
+            closed = true
+        }
+    }
+
+    @Factory
+    @Requires(property = "spec.name", value = "ExecutionTimeoutSpec")
+    static class TimeoutFactory {
+
+        @Bean
+        @Singleton
+        GraphQL graphQL() {
+            def registry = new SchemaParser().parse("type Query { hello: String, pending: String, controlled: String }")
+            def wiring = RuntimeWiring.newRuntimeWiring()
+                    .type(TypeRuntimeWiring.newTypeWiring("Query")
+                            .dataFetcher("hello", { "world" } as DataFetcher)
+                            .dataFetcher("pending", { new CompletableFuture<String>() } as DataFetcher)
+                            .dataFetcher("controlled", { CONTROLLED.get() } as DataFetcher))
+                    .build()
+            return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+        }
+
+        @Prototype
+        @Bean(preDestroy = "close")
+        @Requires(property = "spec.registry", value = "prototype")
+        ClosingRegistry registry() {
+            def registry = new ClosingRegistry()
+            REGISTRIES.add(registry)
+            return registry
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.customizer", value = "capture")
+    static class CapturingCustomizer implements GraphQLExecutionInputCustomizer {
+        @Override
+        Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
+                                            MutableHttpResponse<String> httpResponse) {
+            LAST_INPUT.set(executionInput)
+            return Mono.just(executionInput)
+        }
+    }
+}
