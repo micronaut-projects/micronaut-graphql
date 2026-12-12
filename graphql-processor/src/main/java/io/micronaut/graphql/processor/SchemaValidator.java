@@ -474,7 +474,7 @@ final class SchemaValidator {
                 }
             }
         }
-        for (PropertyElement property : type.getBeanProperties()) {
+        for (PropertyElement property : JavaTypes.beanProperties(type)) {
             String name = JavaTypes.graphQLName(property, property.getName());
             // the runtime never sets an ignored property, so an input field cannot bind to it
             if (!property.isReadOnly() && !targets.containsKey(name) && !JavaTypes.isIgnoredInput(property)) {
@@ -602,7 +602,7 @@ final class SchemaValidator {
 
     private static Map<String, PropertyElement> properties(ClassElement type) {
         Map<String, PropertyElement> properties = new HashMap<>();
-        for (PropertyElement property : type.getBeanProperties()) {
+        for (PropertyElement property : JavaTypes.beanProperties(type)) {
             if (!JavaTypes.isIgnoredOutput(property) && !property.isWriteOnly()) {
                 properties.put(JavaTypes.graphQLName(property, property.getName()), property);
             }

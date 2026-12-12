@@ -505,7 +505,7 @@ final class SchemaGenerator {
     private List<FieldDefinition> outputFields(String typeName, ClassElement type, boolean withResolvers) {
         Map<String, ResolverBinding> resolved = withResolvers ? fieldBindings.getOrDefault(typeName, Map.of()) : Map.of();
         List<FieldDefinition> fields = new ArrayList<>();
-        for (PropertyElement property : type.getBeanProperties()) {
+        for (PropertyElement property : JavaTypes.beanProperties(type)) {
             if (JavaTypes.isIgnoredOutput(property) || property.isWriteOnly()) {
                 continue;
             }
@@ -699,7 +699,7 @@ final class SchemaGenerator {
                 }
             }
         }
-        for (PropertyElement property : type.getBeanProperties()) {
+        for (PropertyElement property : JavaTypes.beanProperties(type)) {
             String fieldName = JavaTypes.graphQLName(property, property.getName());
             if (property.isReadOnly() || JavaTypes.isIgnoredInput(property) || fields.containsKey(fieldName)) {
                 continue;
@@ -768,7 +768,7 @@ final class SchemaGenerator {
         if (description != null) {
             return description;
         }
-        for (PropertyElement property : type.getBeanProperties()) {
+        for (PropertyElement property : JavaTypes.beanProperties(type)) {
             if (property.getName().equals(name)) {
                 return description(property);
             }
