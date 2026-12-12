@@ -48,7 +48,7 @@ public class GraphQLMetricsConfiguration {
 
     /**
      * Sets whether the meters of operations, data fetchers and data loaders are recorded, when
-     * the application has a {@code MeterRegistry} bean. Default {@value #DEFAULT_ENABLED}.
+     * the application has a MeterRegistry bean. Default true.
      *
      * @param enabled whether meters are recorded
      */

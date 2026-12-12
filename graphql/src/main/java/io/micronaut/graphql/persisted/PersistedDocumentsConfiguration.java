@@ -53,7 +53,7 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     private AutomaticConfiguration automatic = new AutomaticConfiguration();
 
     /**
-     * @return whether persisted documents are turned on. Default {@code false}
+     * @return whether persisted documents are turned on. Default false
      */
     @Override
     public boolean isEnabled() {
@@ -69,8 +69,8 @@ public class PersistedDocumentsConfiguration implements Toggleable {
 
     /**
      * @return the manifests of the documents the application trusts, such as
-     * {@code classpath:graphql/persisted-documents.json}, or {@code null} to read
-     * {@value #DEFAULT_MANIFEST} if it exists
+     * classpath:graphql/persisted-documents.json, or null to read
+     * classpath:META-INF/graphql/persisted-documents.json if it exists
      */
     public @Nullable List<String> getManifests() {
         return manifests;
@@ -86,7 +86,7 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     /**
      * @return whether a request may only execute a document of the manifests: one it names by its
      * identifier, or one it sends whose SHA-256 hash is the identifier of a manifest document.
-     * Default {@code false}
+     * Default false
      */
     public boolean isTrustedOnly() {
         return trustedOnly;
@@ -101,7 +101,7 @@ public class PersistedDocumentsConfiguration implements Toggleable {
 
     /**
      * @return whether the documents of the manifests are validated against the schema when the
-     * application starts, which fails to start if one is not valid. Default {@code true}
+     * application starts, which fails to start if one is not valid. Default true
      */
     public boolean isValidate() {
         return validate;
@@ -144,8 +144,8 @@ public class PersistedDocumentsConfiguration implements Toggleable {
         private int maxSize = DEFAULT_MAX_SIZE;
 
         /**
-         * @return whether clients may register documents. Default {@code true}, and always
-         * {@code false} when only trusted documents may be executed
+         * @return whether clients may register documents. Default true, and always
+         * false when only trusted documents may be executed
          */
         @Override
         public boolean isEnabled() {
@@ -161,7 +161,7 @@ public class PersistedDocumentsConfiguration implements Toggleable {
 
         /**
          * @return how many registered documents are kept: the least recently used is dropped
-         * first. Default {@value #DEFAULT_MAX_SIZE}
+         * first. Default 1000
          */
         public int getMaxSize() {
             return maxSize;

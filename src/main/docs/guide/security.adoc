@@ -1,6 +1,6 @@
 The GraphQL endpoint is one route, so route-level security decides who may send a request at all. Access to each field is decided by the resolver methods that resolve it, and access to the schema by the introspection settings.
 
-==== Securing resolver methods
+=== Securing resolver methods
 
 Annotate a resolver method, or its `@GraphQLApi` bean, with `@Secured` of Micronaut Security, or with `@RolesAllowed`, `@PermitAll` or `@DenyAll` of `jakarta.annotation.security`, or with an annotation of your own that is annotated with one of them. An annotation on a method takes precedence over one on its bean.
 
@@ -32,9 +32,9 @@ snippet::io.micronaut.graphql.docs.TokenRolesResolver[project-base="docs-example
 
 The application fails to start if a resolver method has an access annotation and no `GraphQLRolesResolver` bean exists, unless the annotation permits everyone, such as `@PermitAll`.
 
-==== Introspection
+=== Introspection
 
-By default, anyone may introspect the schema with the `__schema` and `__type` fields. Turn introspection off, or give it to users with one of a list of roles:
+By default, anyone may introspect the schema with the `+__schema+` and `+__type+` fields. Turn introspection off, or give it to users with one of a list of roles:
 
 [configuration]
 ----
@@ -46,6 +46,6 @@ graphql:
         - ADMIN
 ----
 
-A request that may not introspect the schema gets an error with the classification `IntrospectionDisabled` for those fields. `__typename` stays available. GraphiQL needs introspection to read the schema. Roles need a `GraphQLRolesResolver` bean, see above: without one, the application fails at startup.
+A request that may not introspect the schema gets an error with the classification `IntrospectionDisabled` for those fields. `+__typename+` stays available. GraphiQL needs introspection to read the schema. Roles need a `GraphQLRolesResolver` bean, see above: without one, the application fails at startup.
 
 NOTE: These settings do not cover the endpoint that prints the schema, which is off by default and turned on with `graphql.schema.printer.enabled`.
