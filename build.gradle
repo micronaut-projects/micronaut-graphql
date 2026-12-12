@@ -12,10 +12,17 @@ configurations.configureEach {
     }
 }
 
-project(":test-suite-graal") {
-    if (System.getenv("SONAR_TOKEN") != null) {
-        sonar {
-            skipProject = true
+def benchmarkProjects = [":benchmarks", ":benchmarks-schema-first", ":benchmarks-code-first"]
+
+// The benchmarks have no tests and are not part of check: ./gradlew :benchmarks:jmh -PjmhSmoke checks that they run
+gradle.startParameter.excludedTaskNames.addAll(benchmarkProjects.collect { "${it}:check" as String })
+
+([":test-suite-graal"] + benchmarkProjects).each { path ->
+    project(path) {
+        if (System.getenv("SONAR_TOKEN") != null) {
+            sonar {
+                skipProject = true
+            }
         }
     }
 }

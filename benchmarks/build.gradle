@@ -1,0 +1,128 @@
+import java.util.zip.ZipFile
+
+plugins {
+    id 'io.micronaut.build.internal.graphql-base'
+    id 'io.micronaut.library'
+    id 'me.champeau.jmh' version '0.7.4'
+}
+
+// JMH benchmarks of Micronaut GraphQL. Not published, and not part of check: run them with
+//   ./gradlew :benchmarks:jmh                 (the settings of each benchmark's annotations)
+//   ./gradlew :benchmarks:jmh -PjmhSmoke      (1 fork, 1 short warm-up and measurement: proves they run)
+// See README.md for the other properties.
+description = "Micronaut GraphQL benchmarks"
+
+micronaut {
+    importMicronautPlatform = false
+}
+
+configurations.configureEach {
+    resolutionStrategy {
+        preferProjectModules()
+    }
+}
+
+dependencies {
+    // the APIs are in modules of their own: whether a module is schema first or code first
+    // depends on whether it has SDL files, so each style needs its own compilation
+    implementation(projects.benchmarksSchemaFirst)
+    implementation(projects.benchmarksCodeFirst)
+    implementation(mn.micronaut.http.server.netty)
+    implementation(mn.micronaut.http.client)
+    implementation(mnSerde.micronaut.serde.jackson)
+    runtimeOnly(mnLogging.logback.classic)
+
+    jmh(libs.jmh.core)
+    jmhAnnotationProcessor(libs.jmh.generator.annprocess)
+    // so that a bean added to the benchmark sources is processed too
+    jmhAnnotationProcessor(mn.micronaut.inject.java)
+}
+
+def stringProperty = { String name ->
+    def value = providers.gradleProperty(name).orNull
+    value == null || value.isBlank() ? null : value.trim()
+}
+def listProperty = { String name ->
+    def value = stringProperty(name)
+    value == null ? null : value.split(',').collect { it.trim() }.findAll { !it.isEmpty() }
+}
+def smoke = providers.gradleProperty("jmhSmoke").isPresent()
+
+jmh {
+    jmhVersion = libs.versions.jmh.get()
+    duplicateClassesStrategy = DuplicatesStrategy.EXCLUDE
+    // an exception in a benchmark, or in a @Setup check, fails the build
+    failOnError = true
+    resultFormat = stringProperty("jmh.resultFormat") ?: 'JSON'
+    if (smoke) {
+        // proves that every benchmark runs and passes its checks; the numbers mean nothing
+        fork = 1
+        warmupIterations = 1
+        iterations = 1
+        warmup = '500ms'
+        timeOnIteration = '500ms'
+    }
+    listProperty("jmh.includes")?.with { includes = it }
+    listProperty("jmh.excludes")?.with { excludes = it }
+    listProperty("jmh.profilers")?.with { profilers = it }
+    listProperty("jmh.jvmArgsAppend")?.with { jvmArgsAppend = it }
+    stringProperty("jmh.fork")?.with { fork = it as int }
+    stringProperty("jmh.warmupIterations")?.with { warmupIterations = it as int }
+    stringProperty("jmh.iterations")?.with { iterations = it as int }
+    stringProperty("jmh.warmup")?.with { warmup = it }
+    stringProperty("jmh.timeOnIteration")?.with { timeOnIteration = it }
+    stringProperty("jmh.threads")?.with { threads = it as int }
+    stringProperty("jmh.benchmarkMode")?.with { benchmarkMode = [it] }
+}
+
+// The benchmark jar is a fat jar, which would keep only the first META-INF/services file of each
+// name, so that a service loader would miss the others. The service files of the classpath are
+// merged into one file per service.
+def mergedServices = layout.buildDirectory.dir("jmh-merged-services")
+def mergeJmhServices = tasks.register("mergeJmhServices") {
+    def classpath = configurations.named("jmhRuntimeClasspath")
+    def classDirs = files(sourceSets.jmh.output, sourceSets.main.output)
+    inputs.files(classpath, classDirs)
+    outputs.dir(mergedServices)
+    doLast {
+        Map<String, Set<String>> services = new TreeMap<>()
+        def add = { String name, String text ->
+            def lines = services.computeIfAbsent(name) { new LinkedHashSet<String>() }
+            text.readLines().collect { it.trim() }.findAll { it && !it.startsWith('#') }.each { lines.add(it) }
+        }
+        (classDirs.files + classpath.get().files).each { File root ->
+            if (root.isDirectory()) {
+                new File(root, "META-INF/services").listFiles()?.findAll { it.isFile() }?.each { add(it.name, it.text) }
+            } else if (root.isFile() && root.name.endsWith(".jar")) {
+                new ZipFile(root).withCloseable { zip ->
+                    zip.entries().each { entry ->
+                        String name = entry.name
+                        if (!entry.directory && name.startsWith("META-INF/services/") && name.indexOf('/', "META-INF/services/".length()) < 0) {
+                            add(name.substring("META-INF/services/".length()), zip.getInputStream(entry).text)
+                        }
+                    }
+                }
+            }
+        }
+        File dir = mergedServices.get().dir("META-INF/services").asFile
+        project.delete(dir)
+        dir.mkdirs()
+        services.each { name, lines -> new File(dir, name).text = lines.join("\n") + "\n" }
+    }
+}
+
+tasks.named("jmhJar", Jar) {
+    zip64 = true
+    manifest.attributes("Multi-Release": "true")
+    dependsOn(mergeJmhServices)
+    def mergedDir = mergedServices.get().asFile.toPath()
+    // the merged files replace every copy of the classpath's service files
+    eachFile { details ->
+        if (details.path.startsWith("META-INF/services/") && !details.file.toPath().startsWith(mergedDir)) {
+            details.exclude()
+        }
+    }
+    from(mergedServices)
+    // the signatures of signed jars do not match the fat jar
+    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
+}

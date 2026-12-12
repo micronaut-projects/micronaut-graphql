@@ -13,6 +13,8 @@ enableFeaturePreview 'TYPESAFE_PROJECT_ACCESSORS'
 
 micronautBuild {
     useStandardizedProjectNames = true
+    // the benchmarks are not published, so they keep their own names
+    nonStandardProjectNamePrefixes.add("benchmarks")
     importMicronautCatalog()
     importMicronautCatalog("micronaut-kotlin")
     importMicronautCatalog("micronaut-security")
@@ -75,3 +77,11 @@ include 'test-suite-codefirst'
 include 'test-suite-security'
 include 'test-suite-observability'
 include 'test-suite-microprofile'
+
+// JMH benchmarks: not published, not part of check. The schema-first and code-first APIs they
+// measure are separate modules, since the annotation processor decides the style per module.
+include 'benchmarks'
+include 'benchmarks-schema-first'
+include 'benchmarks-code-first'
+project(':benchmarks-schema-first').projectDir = new File(settingsDir, 'benchmarks/schema-first')
+project(':benchmarks-code-first').projectDir = new File(settingsDir, 'benchmarks/code-first')
