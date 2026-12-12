@@ -1,1 +1,2 @@
 io.micronaut.graphql.microprofile.MicroProfileGraphQLVisitor
+io.micronaut.graphql.microprofile.NamePrecedenceVisitor

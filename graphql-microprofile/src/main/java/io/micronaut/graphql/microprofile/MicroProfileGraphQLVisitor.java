@@ -54,8 +54,8 @@ import java.util.Set;
  *     parameter is a list of sources, as well as a root field if it is a {@code @Query} or a
  *     {@code @Mutation};</li>
  *     <li>names the object type and the input type of a model class apart: by {@code @Type} and
- *     {@code @Input}, else by {@code @Name}, else by the class name, with {@code Input}
- *     appended for the input type;</li>
+ *     {@code @Input}, else by {@code @Name}, else by the class name, without the names of the
+ *     classes that enclose a nested class, with {@code Input} appended for the input type;</li>
  *     <li>leaves a property with {@code @Ignore}, or the {@code @JsonbTransient} of JSON-B, out
  *     of the object type if the annotation is on its getter, out of the input type if it is on
  *     its setter, and out of both if it is on its field;</li>
@@ -105,7 +105,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
             // the name of the object type is mapped from @Type or @Name, for the runtime to read too
             String named = element.stringValue(NAME).filter(s -> !s.isEmpty()).orElse(null);
             String input = element.stringValue(INPUT).filter(s -> !s.isEmpty())
-                .orElse(named != null ? named : element.getSimpleName() + "Input");
+                .orElse(named != null ? named : simpleName(element) + "Input");
             element.annotate(GraphQLName.class, builder -> builder.member("input", input));
         }
         for (PropertyElement property : element.getBeanProperties()) {
@@ -117,6 +117,22 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         for (Element member : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
             model(member, context);
         }
+    }
+
+    /**
+     * @param type a class
+     * @return its simple name as {@link Class#getSimpleName()} gives it at runtime: without the
+     * names of the classes that enclose a nested class
+     */
+    private static String simpleName(ClassElement type) {
+        String name = type.getSimpleName();
+        if (type.isInner()) {
+            int nested = name.lastIndexOf('$');
+            if (nested >= 0) {
+                return name.substring(nested + 1);
+            }
+        }
+        return name;
     }
 
     /**
@@ -176,6 +192,8 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         if (unsupported(method, context)) {
             return;
         }
+        // as NamePrecedenceVisitor did in the isolating processor, if that saw the class
+        NamePrecedenceVisitor.preferName(method);
         if (method.hasAnnotation(DEFAULT_VALUE)) {
             context.fail("@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only", method);
             return;
@@ -263,7 +281,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
     }
 
     private static String name(MethodElement method) {
-        // as @Name or @JsonbProperty of JSON-B maps it
+        // as @Name, or else @JsonbProperty of JSON-B, maps it
         Optional<String> named = method.stringValue(GraphQLName.class).filter(s -> !s.isEmpty());
         if (named.isPresent()) {
             return named.get();

@@ -126,7 +126,11 @@ public class KnownFailuresListener implements IInvokedMethodListener {
         StringBuilder text = new StringBuilder();
         lines.forEach((id, outcome) -> text.append(id).append(' ').append(outcome).append('\n'));
         try {
-            Files.writeString(Path.of(report), text);
+            Path path = Path.of(report);
+            if (path.getParent() != null) {
+                Files.createDirectories(path.getParent());
+            }
+            Files.writeString(path, text);
         } catch (IOException e) {
             LOG.warning("Unable to write the outcomes of the TCK to " + report + ": " + e.getMessage());
         }

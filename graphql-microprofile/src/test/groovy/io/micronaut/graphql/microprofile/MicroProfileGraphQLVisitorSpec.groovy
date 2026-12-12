@@ -171,6 +171,100 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
+    @spock.lang.Unroll
+    void "@Name takes precedence over @JsonbProperty when #order"() {
+        given: "no schema files, so the schema is generated"
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+        String source = '''
+            package test;
+
+            import jakarta.json.bind.annotation.JsonbProperty;
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Hero {
+                ANNOTATIONS("Field")
+                private String costumeColor;
+                public String getCostumeColor() { return costumeColor; }
+                public void setCostumeColor(String costumeColor) { this.costumeColor = costumeColor; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Mutation
+                public Hero save(Hero hero) { return hero; }
+
+                @Query
+                ANNOTATIONS("Query")
+                public int power(ANNOTATIONS("Argument") int level) { return level; }
+            }
+            '''.replace('ANNOTATIONS("Field")', annotations("Field"))
+            .replace('ANNOTATIONS("Query")', annotations("Query"))
+            .replace('ANNOTATIONS("Argument")', annotations("Argument"))
+
+        when:
+        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", source)
+
+        then:
+        sdl.contains("nameQuery(nameArgument: Int!): Int!")
+        sdl.contains("type Hero {\n  nameField: String\n}")
+        sdl.contains("input HeroInput {\n  nameField: String\n}")
+        !sdl.contains("jsonb")
+
+        when: "the runtime reads the name of the property"
+        BeanIntrospection<?> introspection = buildBeanIntrospection("test.Hero", source)
+
+        then:
+        introspection.getRequiredProperty("costumeColor", String).stringValue(GraphQLName).get() == "nameField"
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+
+        where:
+        order                        | annotations
+        "@Name is declared first"    | { String it -> "@Name(\"name$it\") @JsonbProperty(\"jsonb$it\")" }
+        "@JsonbProperty is declared first" | { String it -> "@JsonbProperty(\"jsonb$it\") @Name(\"name$it\")" }
+    }
+
+    void "a nested class with @Type is named without its enclosing class as an input type"() {
+        given: "no schema files, so the schema is generated"
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+
+        when:
+        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            class Outer {
+                @io.micronaut.core.annotation.Introspected
+                @Type("Mantle")
+                public static class Cape {
+                    private String color;
+                    public String getColor() { return color; }
+                    public void setColor(String color) { this.color = color; }
+                }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Mutation
+                public Outer.Cape wear(Outer.Cape cape) { return cape; }
+
+                @Query
+                public String version() { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.contains("wear(cape: CapeInput): Mantle")
+        sdl.contains("input CapeInput {\n  color: String\n}")
+        !sdl.contains('$')
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
     void "#description fails the build"() {
         when:
         build(resolvers)

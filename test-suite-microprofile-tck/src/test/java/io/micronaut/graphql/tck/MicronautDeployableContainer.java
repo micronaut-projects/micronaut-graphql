@@ -31,7 +31,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * An Arquillian container that runs a deployment of the TCK on an embedded Micronaut server.
@@ -45,6 +47,9 @@ import java.util.Properties;
 public class MicronautDeployableContainer implements DeployableContainer<MicronautContainerConfiguration> {
 
     private static final String CONFIG_FILE = "META-INF/microprofile-config.properties";
+
+    // the contexts of the deployments, by archive, for the fixtures of the tests
+    private static final Map<String, ApplicationContext> DEPLOYED = new ConcurrentHashMap<>();
 
     private final Map<String, EmbeddedServer> servers = new HashMap<>();
     private MicronautContainerConfiguration configuration = new MicronautContainerConfiguration();
@@ -81,6 +86,7 @@ public class MicronautDeployableContainer implements DeployableContainer<Microna
             throw new DeploymentException("Unable to start " + archive.getName(), e);
         }
         servers.put(archive.getName(), server);
+        DEPLOYED.put(archive.getName(), context);
         HTTPContext http = new HTTPContext(server.getHost(), server.getPort());
         // the TCK resolves its paths against the root of the server
         http.add(new Servlet("graphql", ""));
@@ -90,9 +96,18 @@ public class MicronautDeployableContainer implements DeployableContainer<Microna
     @Override
     public void undeploy(Archive<?> archive) {
         EmbeddedServer server = servers.remove(archive.getName());
+        DEPLOYED.remove(archive.getName());
         if (server != null) {
             server.getApplicationContext().close();
         }
+    }
+
+    /**
+     * @param archiveName the name of the archive of a deployment
+     * @return the context of the deployment, while it is deployed
+     */
+    static Optional<ApplicationContext> deployed(String archiveName) {
+        return Optional.ofNullable(DEPLOYED.get(archiveName));
     }
 
     private static Properties configProperties(Archive<?> archive) throws DeploymentException {

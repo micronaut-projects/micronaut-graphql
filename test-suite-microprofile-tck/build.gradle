@@ -117,6 +117,8 @@ tasks.named("test", Test) {
         // a failed test can fail the tearDown of the TCK, which must not skip the tests after it
         configFailurePolicy = "continue"
         listeners << "io.micronaut.graphql.tck.KnownFailuresListener"
+        // restores the hero that the cleanup of a test of the TCK fails to re-create
+        listeners << "io.micronaut.graphql.tck.HeroDatabaseFixture"
     }
     // the TCK writes the schema it downloads, and the details of failed tests, to target/
     workingDir = layout.buildDirectory.dir("tck-work").get().asFile
@@ -126,8 +128,14 @@ tasks.named("test", Test) {
         new File(workingDir, "target").mkdirs()
     }
     systemProperty("tck.knownFailures", file("src/test/resources/tck-known-failures.properties").absolutePath)
-    // the outcome of each test of the TCK, by the id that tck-known-failures.properties uses
-    systemProperty("tck.report", layout.buildDirectory.file("reports/tck-outcomes.txt").get().asFile.absolutePath)
+    // the outcome of each test of the TCK, by the id that tck-known-failures.properties uses: an
+    // output of the task, so that a result from the build cache restores it
+    def report = layout.buildDirectory.file("reports/tck-outcomes.txt")
+    systemProperty("tck.report", report.get().asFile.absolutePath)
+    outputs.file(report).withPropertyName("tckOutcomes")
+    doFirst {
+        report.get().asFile.parentFile.mkdirs()
+    }
     inputs.file("src/test/resources/tck-known-failures.properties")
 }
 

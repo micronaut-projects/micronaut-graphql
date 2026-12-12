@@ -21,7 +21,9 @@ import io.micronaut.graphql.annotation.GraphQLName;
 /**
  * Maps {@code @JsonbProperty} of JSON-B, which MicroProfile GraphQL reads as {@code @Name}. The
  * mapping happens before the annotation processor of Micronaut Serialization replaces the
- * annotations of JSON-B with its own.
+ * annotations of JSON-B with its own. An element that has {@code @Name} too is named by it, as
+ * MicroProfile GraphQL names it, whichever of the two it declares first: see
+ * {@link NamePrecedenceVisitor}.
  *
  * @since 6.0.0
  */
