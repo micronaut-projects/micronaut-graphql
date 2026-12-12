@@ -1,0 +1,76 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql;
+
+import graphql.incremental.DelayedIncrementalPartialResult;
+import graphql.incremental.IncrementalExecutionResult;
+import io.micronaut.core.annotation.Internal;
+import org.reactivestreams.Subscription;
+import reactor.core.publisher.BaseSubscriber;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+
+/**
+ * Streams the results of an operation that defers fragments: its initial result, then each
+ * incremental payload.
+ *
+ * <p>The payloads of a result of the {@link GraphQLExecutor} cancel the execution and release the
+ * operation's data loader registry when they are cancelled or end. A stream that is cancelled
+ * once it has the initial result, such as one a client takes only that result from, has not
+ * subscribed to them yet, so it subscribes to them and cancels them at once.</p>
+ *
+ * @author Graeme Rocher
+ * @since 6.0.0
+ */
+@Internal
+public final class IncrementalResults {
+
+    private IncrementalResults() {
+    }
+
+    /**
+     * @param result  the result of an operation that defers fragments
+     * @param initial maps the initial result
+     * @param payload maps each incremental payload
+     * @param <T>     the type of what is streamed
+     * @return the initial result, then each payload
+     */
+    public static <T> Flux<T> stream(IncrementalExecutionResult result,
+                                     Function<? super IncrementalExecutionResult, ? extends T> initial,
+                                     Function<? super DelayedIncrementalPartialResult, ? extends T> payload) {
+        return Flux.defer(() -> {
+            // the payloads are subscribed to once: by the stream, or to cancel them
+            AtomicBoolean subscribed = new AtomicBoolean();
+            Flux<T> payloads = Flux.defer(() -> subscribed.compareAndSet(false, true)
+                    ? Flux.from(result.getIncrementalItemPublisher()).map(payload)
+                    : Flux.empty());
+            return Flux.concat(Mono.fromSupplier(() -> initial.apply(result)), payloads)
+                    .doOnCancel(() -> {
+                        if (subscribed.compareAndSet(false, true)) {
+                            result.getIncrementalItemPublisher().subscribe(new BaseSubscriber<>() {
+                                @Override
+                                protected void hookOnSubscribe(Subscription subscription) {
+                                    subscription.cancel();
+                                }
+                            });
+                        }
+                    });
+        });
+    }
+}

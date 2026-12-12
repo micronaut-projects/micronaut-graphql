@@ -60,7 +60,7 @@ class GraphQLTesterSpec extends Specification {
 
     @Shared
     @AutoCleanup
-    EmbeddedServer server = ApplicationContext.run(EmbeddedServer, ["spec.name": "GraphQLTesterSpec"])
+    EmbeddedServer server = ApplicationContext.run(EmbeddedServer, ["spec.name": "GraphQLTesterSpec", "graphql.execution.incremental.enabled": true])
 
     @Shared
     @AutoCleanup
@@ -211,6 +211,29 @@ class GraphQLTesterSpec extends Specification {
 
         then:
         first.size() == 1
+
+        where:
+        transport   | tester
+        "in process" | inProcess
+        "over HTTP"  | overHttp
+    }
+
+    @Unroll
+    void "an operation that defers a fragment gives its initial result, then its incremental payload #transport"() {
+        when:
+        def responses = tester.document('{ books(minPages: 400) { title ... @defer { pages } } }').executeIncremental().take(5)
+
+        then:
+        responses.size() == 2
+        responses[0].path("books[0].title").entity(String).isEqualTo("Excession")
+        responses[0].toMap().hasNext == true
+        responses[1].toMap() == [incremental: [[path: ["books", 0], data: [pages: 451]]], hasNext: false]
+
+        when: "an operation that defers nothing"
+        responses = tester.document('{ books(minPages: 400) { title } }').executeIncremental().take(5)
+
+        then:
+        responses*.toMap() == [[data: [books: [[title: "Excession"]]]]]
 
         where:
         transport   | tester

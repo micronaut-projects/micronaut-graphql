@@ -51,6 +51,7 @@ public final class GraphQLRequest {
     private final @Nullable HttpRequest<?> httpRequest;
     private final @Nullable MutableHttpResponse<?> httpResponse;
     private final Transport transport;
+    private final boolean incrementalDelivery;
     private final List<Consumer<ExecutionInput.Builder>> executionInputConfigurers;
 
     private GraphQLRequest(Builder builder) {
@@ -64,6 +65,7 @@ public final class GraphQLRequest {
         this.httpRequest = builder.httpRequest;
         this.httpResponse = builder.httpResponse;
         this.transport = builder.transport;
+        this.incrementalDelivery = builder.incrementalDelivery;
         this.executionInputConfigurers = new ArrayList<>(builder.executionInputConfigurers);
     }
 
@@ -154,6 +156,24 @@ public final class GraphQLRequest {
     }
 
     /**
+     * Whether the caller can deliver the results of an operation incrementally: the initial result,
+     * then a payload for each fragment that the operation defers with {@code @defer}. When
+     * incremental delivery is enabled, the result of such an operation is a
+     * {@link graphql.incremental.IncrementalExecutionResult}, whose
+     * {@linkplain graphql.incremental.IncrementalExecutionResult#getIncrementalItemPublisher() publisher}
+     * the caller subscribes to. A request that cannot, the default, is refused before execution
+     * with an error of type {@link GraphQLErrorType#INCREMENTAL_DELIVERY_NOT_ACCEPTED} if its
+     * operation defers a fragment.
+     *
+     * @return whether the caller can deliver incremental results
+     * @since 6.0.0
+     * @see GraphQLExecutionConfiguration.IncrementalConfiguration
+     */
+    public boolean isIncrementalDelivery() {
+        return incrementalDelivery;
+    }
+
+    /**
      * Adds a step that configures the {@link ExecutionInput} built for this request, for example to
      * put values in its {@link graphql.GraphQLContext}.
      *
@@ -187,7 +207,8 @@ public final class GraphQLRequest {
                 .locale(locale)
                 .httpRequest(httpRequest)
                 .httpResponse(httpResponse)
-                .transport(transport);
+                .transport(transport)
+                .incrementalDelivery(incrementalDelivery);
         builder.executionInputConfigurers.addAll(executionInputConfigurers);
         return builder;
     }
@@ -231,6 +252,7 @@ public final class GraphQLRequest {
         private @Nullable HttpRequest<?> httpRequest;
         private @Nullable MutableHttpResponse<?> httpResponse;
         private Transport transport = Transport.OTHER;
+        private boolean incrementalDelivery;
         private final List<Consumer<ExecutionInput.Builder>> executionInputConfigurers = new ArrayList<>(2);
 
         private Builder(String document) {
@@ -329,6 +351,17 @@ public final class GraphQLRequest {
          */
         public Builder transport(Transport transport) {
             this.transport = Objects.requireNonNull(transport, "transport");
+            return this;
+        }
+
+        /**
+         * @param incrementalDelivery whether the caller can deliver the results of an operation
+         *                            incrementally, see {@link GraphQLRequest#isIncrementalDelivery()}
+         * @return this builder
+         * @since 6.0.0
+         */
+        public Builder incrementalDelivery(boolean incrementalDelivery) {
+            this.incrementalDelivery = incrementalDelivery;
             return this;
         }
 

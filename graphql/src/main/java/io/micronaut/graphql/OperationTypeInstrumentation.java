@@ -25,12 +25,26 @@ import graphql.execution.instrumentation.InstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationState;
 import graphql.execution.instrumentation.SimplePerformantInstrumentation;
 import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperationParameters;
+import graphql.language.Argument;
+import graphql.language.BooleanValue;
+import graphql.language.Directive;
+import graphql.language.DirectivesContainer;
+import graphql.language.Field;
+import graphql.language.FragmentDefinition;
+import graphql.language.FragmentSpread;
+import graphql.language.InlineFragment;
 import graphql.language.OperationDefinition;
+import graphql.language.Selection;
+import graphql.language.SelectionSet;
+import graphql.language.Value;
+import graphql.language.VariableReference;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -38,6 +52,9 @@ import java.util.Set;
  * sent over {@code GET}. The check is made on the operation GraphQL Java has selected for
  * execution, after any {@link GraphQLExecutionInputCustomizer} and persisted document provider
  * have run, so it holds whatever document the request text turns into.
+ *
+ * <p>It also refuses an operation that defers a fragment with {@code @defer} when the request
+ * cannot receive incremental results, before anything is executed.</p>
  *
  * @author Graeme Rocher
  * @since 6.0.0
@@ -50,6 +67,17 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
      * The {@link graphql.GraphQLContext} key under which the allowed operation types are stored.
      */
     static final String ALLOWED_OPERATIONS_KEY = OperationTypeInstrumentation.class.getName() + ".allowedOperations";
+
+    /**
+     * The {@link graphql.GraphQLContext} key that marks a request that cannot receive incremental
+     * results, while incremental delivery is enabled.
+     */
+    static final String INCREMENTAL_NOT_ACCEPTED_KEY = OperationTypeInstrumentation.class.getName() + ".incrementalNotAccepted";
+
+    private static final String DEFER = "defer";
+    private static final String SKIP = "skip";
+    private static final String INCLUDE = "include";
+    private static final String IF = "if";
 
     private static final OperationTypeInstrumentation INSTANCE = new OperationTypeInstrumentation();
 
@@ -86,6 +114,97 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
                     .errorType(GraphQLErrorType.OPERATION_NOT_ALLOWED)
                     .build()));
         }
+        if (Boolean.TRUE.equals(executionContext.getGraphQLContext().get(INCREMENTAL_NOT_ACCEPTED_KEY))
+                && defers(executionContext.getOperationDefinition().getSelectionSet(), executionContext.getFragmentsByName(),
+                        executionContext.getCoercedVariables().toMap(), new HashSet<>())) {
+            throw new AbortExecutionException(List.of(GraphqlErrorBuilder.newError()
+                    .message("The operation defers a fragment with @defer, and the request does not accept incremental results")
+                    .errorType(GraphQLErrorType.INCREMENTAL_DELIVERY_NOT_ACCEPTED)
+                    .build()));
+        }
         return super.beginExecuteOperation(parameters, state);
+    }
+
+    /**
+     * @return whether a selection set, or a fragment it spreads, defers a fragment: it has a
+     * {@code @defer} directive whose {@code if} argument is not {@code false}, on a selection that
+     * {@code @skip} and {@code @include} do not exclude
+     */
+    private static boolean defers(@Nullable SelectionSet selectionSet,
+                                  Map<String, FragmentDefinition> fragments,
+                                  Map<String, Object> variables,
+                                  Set<String> visited) {
+        if (selectionSet == null) {
+            return false;
+        }
+        for (Selection<?> selection : selectionSet.getSelections()) {
+            if (selection instanceof DirectivesContainer<?> container && !included(container.getDirectives(), variables)) {
+                // neither executed nor deferred
+                continue;
+            }
+            if (selection instanceof Field field) {
+                if (defers(field.getSelectionSet(), fragments, variables, visited)) {
+                    return true;
+                }
+            } else if (selection instanceof InlineFragment fragment) {
+                if (deferred(fragment.getDirectives(), variables) || defers(fragment.getSelectionSet(), fragments, variables, visited)) {
+                    return true;
+                }
+            } else if (selection instanceof FragmentSpread spread) {
+                if (deferred(spread.getDirectives(), variables)) {
+                    return true;
+                }
+                FragmentDefinition fragment = fragments.get(spread.getName());
+                if (fragment != null && visited.add(spread.getName()) && defers(fragment.getSelectionSet(), fragments, variables, visited)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean deferred(List<Directive> directives, Map<String, Object> variables) {
+        for (Directive directive : directives) {
+            if (DEFER.equals(directive.getName())) {
+                // the argument defaults to true
+                return condition(directive, variables, true);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return whether a selection is executed: neither {@code @skip(if: true)} nor
+     * {@code @include(if: false)} excludes it
+     */
+    private static boolean included(List<Directive> directives, Map<String, Object> variables) {
+        for (Directive directive : directives) {
+            if (SKIP.equals(directive.getName()) && condition(directive, variables, false)) {
+                return false;
+            }
+            if (INCLUDE.equals(directive.getName()) && !condition(directive, variables, true)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @return the value of the {@code if} argument of a directive, a literal or a coerced
+     * variable, or the given default when it has none
+     */
+    private static boolean condition(Directive directive, Map<String, Object> variables, boolean defaultValue) {
+        Argument condition = directive.getArgument(IF);
+        if (condition == null) {
+            return defaultValue;
+        }
+        Value<?> value = condition.getValue();
+        if (value instanceof BooleanValue literal) {
+            return literal.isValue();
+        }
+        if (value instanceof VariableReference variable && variables.get(variable.getName()) instanceof Boolean given) {
+            return given;
+        }
+        return defaultValue;
     }
 }

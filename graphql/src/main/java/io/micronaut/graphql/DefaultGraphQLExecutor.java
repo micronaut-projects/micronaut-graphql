@@ -18,10 +18,17 @@ package io.micronaut.graphql;
 import graphql.ExceptionWhileDataFetching;
 import graphql.ExecutionInput;
 import graphql.ExecutionResult;
+import graphql.ExperimentalApi;
 import graphql.GraphQL;
 import graphql.GraphQLContext;
 import graphql.GraphQLError;
 import graphql.GraphqlErrorBuilder;
+import graphql.incremental.DeferPayload;
+import graphql.incremental.DelayedIncrementalPartialResult;
+import graphql.incremental.DelayedIncrementalPartialResultImpl;
+import graphql.incremental.IncrementalExecutionResult;
+import graphql.incremental.IncrementalExecutionResultImpl;
+import graphql.incremental.IncrementalPayload;
 import graphql.introspection.Introspection;
 import graphql.language.OperationDefinition;
 import graphql.parser.ParserOptions;
@@ -251,9 +258,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         DataLoaderRegistry beanRegistry = operationRegistry.registry();
         Runnable release = operationRegistry.release();
         CompletionStage<ExecutionResult> stage = executeRequest(request, beanRegistry, release);
-        // a subscription releases the registry when its events end
+        // a subscription releases the registry when its events end, and an operation that defers
+        // fragments when its incremental payloads end
         stage.whenComplete((result, error) -> {
-            if (error != null || !isSubscription(result)) {
+            if (error != null || !isSubscription(result) && !(result instanceof IncrementalExecutionResult)) {
                 release.run();
             }
         });
@@ -463,6 +471,15 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         if (parserOptions != null) {
             executionInput.getGraphQLContext().put(ParserOptions.class, parserOptions);
         }
+        if (configuration.getIncremental().isEnabled()) {
+            if (request.isIncrementalDelivery()) {
+                executionInput.getGraphQLContext().put(ExperimentalApi.ENABLE_INCREMENTAL_SUPPORT, true);
+            } else {
+                // GraphQL Java would run deferred fragments with the rest, see OperationTypeInstrumentation
+                executionInput.getGraphQLContext().put(ExperimentalApi.ENABLE_INCREMENTAL_SUPPORT, false);
+                executionInput.getGraphQLContext().put(OperationTypeInstrumentation.INCREMENTAL_NOT_ACCEPTED_KEY, true);
+            }
+        }
     }
 
     private boolean mayIntrospect(GraphQLRequest request, GraphQLContext context) {
@@ -513,6 +530,17 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 if (isSubscription(mapped)) {
                     Flux<?> events = Flux.from((Publisher<?>) mapped.getData()).doFinally(signal -> release.run());
                     mapped = mapped.transform(builder -> builder.data(events));
+                } else if (mapped instanceof IncrementalExecutionResult incremental) {
+                    // the payloads of the deferred fragments, which GraphQL Java runs once they
+                    // are subscribed to; cancelling them, for example because the client went
+                    // away, cancels the execution of those that remain
+                    Flux<DelayedIncrementalPartialResult> payloads = Flux.from(incremental.getIncrementalItemPublisher())
+                            .map(this::mapErrors)
+                            .doOnCancel(executionInput::cancel)
+                            .doFinally(signal -> release.run());
+                    mapped = IncrementalExecutionResultImpl.fromIncrementalExecutionResult(incremental)
+                            .incrementalItemPublisher(payloads)
+                            .build();
                 }
                 result.complete(mapped);
             } catch (RuntimeException failure) {
@@ -542,23 +570,15 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
 
     private ExecutionResult mapErrors(ExecutionResult executionResult) {
         ExecutionResult mapped = executionResult;
-        List<GraphQLError> errors = executionResult.getErrors();
-        if (!errors.isEmpty()) {
-            List<GraphQLError> mappedErrors = null;
-            for (int i = 0; i < errors.size(); i++) {
-                GraphQLError error = errors.get(i);
-                if (error instanceof ExceptionWhileDataFetching fetchError) {
-                    if (mappedErrors == null) {
-                        mappedErrors = new ArrayList<>(errors.subList(0, i));
-                    }
-                    mappedErrors.add(resolve(fetchError.getException(), fetchError));
-                } else if (mappedErrors != null) {
-                    mappedErrors.add(error);
-                }
-            }
-            if (mappedErrors != null) {
-                List<GraphQLError> finalErrors = mappedErrors;
-                mapped = executionResult.transform(builder -> builder.errors(finalErrors));
+        List<GraphQLError> mappedErrors = mapErrors(executionResult.getErrors());
+        if (mappedErrors != null) {
+            // an incremental result stays one, with its incremental payloads
+            mapped = executionResult.transform(builder -> builder.errors(mappedErrors));
+        }
+        if (mapped instanceof IncrementalExecutionResult incremental && incremental.getIncremental() != null) {
+            List<IncrementalPayload> payloads = mapPayloads(incremental.getIncremental());
+            if (payloads != null) {
+                mapped = IncrementalExecutionResultImpl.fromIncrementalExecutionResult(incremental).incremental(payloads).build();
             }
         }
         if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
@@ -568,6 +588,63 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             return mapped.transform(builder -> builder.data(mappedEvents));
         }
         return mapped;
+    }
+
+    /**
+     * @return the errors, with those thrown while fetching data resolved, or {@code null} if
+     * there are none to resolve
+     */
+    private @Nullable List<GraphQLError> mapErrors(@Nullable List<GraphQLError> errors) {
+        if (errors == null || errors.isEmpty()) {
+            return null;
+        }
+        List<GraphQLError> mappedErrors = null;
+        for (int i = 0; i < errors.size(); i++) {
+            GraphQLError error = errors.get(i);
+            if (error instanceof ExceptionWhileDataFetching fetchError) {
+                if (mappedErrors == null) {
+                    mappedErrors = new ArrayList<>(errors.subList(0, i));
+                }
+                mappedErrors.add(resolve(fetchError.getException(), fetchError));
+            } else if (mappedErrors != null) {
+                mappedErrors.add(error);
+            }
+        }
+        return mappedErrors;
+    }
+
+    /**
+     * Resolves the errors of the incremental payloads of a deferred fragment, as those of the
+     * initial result are.
+     */
+    private DelayedIncrementalPartialResult mapErrors(DelayedIncrementalPartialResult result) {
+        List<IncrementalPayload> payloads = result.getIncremental() == null ? null : mapPayloads(result.getIncremental());
+        if (payloads == null) {
+            return result;
+        }
+        return DelayedIncrementalPartialResultImpl.newIncrementalExecutionResult()
+                .incrementalItems(payloads)
+                .hasNext(result.hasNext())
+                .extensions(result.getExtensions())
+                .build();
+    }
+
+    /**
+     * @return the payloads, with the errors of each resolved, or {@code null} if there are none to resolve
+     */
+    private @Nullable List<IncrementalPayload> mapPayloads(List<IncrementalPayload> payloads) {
+        List<IncrementalPayload> mappedPayloads = null;
+        for (int i = 0; i < payloads.size(); i++) {
+            IncrementalPayload payload = payloads.get(i);
+            List<GraphQLError> errors = payload instanceof DeferPayload ? mapErrors(payload.getErrors()) : null;
+            if (errors != null && mappedPayloads == null) {
+                mappedPayloads = new ArrayList<>(payloads.subList(0, i));
+            }
+            if (mappedPayloads != null) {
+                mappedPayloads.add(errors == null ? payload : DeferPayload.newDeferredItem().from((DeferPayload) payload).errors(errors).build());
+            }
+        }
+        return mappedPayloads;
     }
 
     private static ExecutionResult unexpectedEvent(Object event) {
