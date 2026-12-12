@@ -77,6 +77,14 @@ public class ExecutorOverheadBenchmark {
     @Param({"trivial", "nested", "failing"})
     String query;
 
+    /**
+     * The policies of {@code executorWithPolicies}: {@code all} of them, or one alone
+     * ({@code interceptor}, {@code timeout} or {@code restriction}), to tell their costs apart
+     * with {@code -p policies=timeout}.
+     */
+    @Param({"all"})
+    String policies;
+
     private ApplicationContext context;
     private GraphQLExecutor executor;
     private ApplicationContext policiesContext;
@@ -84,6 +92,7 @@ public class ExecutorOverheadBenchmark {
     private GraphQL graphQL;
     private String document;
     private int errors;
+    private boolean restricted;
 
     @Setup
     public void setup() {
@@ -92,12 +101,16 @@ public class ExecutorOverheadBenchmark {
         context = Apps.start(Apps.SCHEMA_FIRST, configuration);
         executor = context.getBean(GraphQLExecutor.class);
         Map<String, Object> policies = new HashMap<>(configuration);
-        policies.put(PassThroughInterceptor.PROPERTY, true);
-        policies.put("graphql.execution.timeout", "30s");
+        if (applies("interceptor")) {
+            policies.put(PassThroughInterceptor.PROPERTY, true);
+        }
+        if (applies("timeout")) {
+            policies.put("graphql.execution.timeout", "30s");
+        }
         policiesContext = Apps.start(Apps.SCHEMA_FIRST, policies);
         policiesExecutor = policiesContext.getBean(GraphQLExecutor.class);
         checkInterceptors(context, 0);
-        checkInterceptors(policiesContext, 1);
+        checkInterceptors(policiesContext, applies("interceptor") ? 1 : 0);
         graphQL = context.getBean(GraphQL.class);
         Object expected = switch (query) {
             case "trivial" -> Queries.trivialData();
@@ -111,6 +124,7 @@ public class ExecutorOverheadBenchmark {
             default -> Queries.FAILING;
         };
         errors = "failing".equals(query) ? 1 : 0;
+        restricted = applies("restriction");
         Apps.check("The executor", check(executor()), expected);
         Apps.check("The executor with policies", check(executorWithPolicies()), expected);
         Apps.check("GraphQL.executeAsync", check(graphQLExecuteAsync()), expected);
@@ -138,9 +152,9 @@ public class ExecutorOverheadBenchmark {
 
     @Benchmark
     public ExecutionResult executorWithPolicies() {
-        GraphQLRequest request = GraphQLRequest.builder(document)
-                .allowedOperations(EnumSet.of(OperationDefinition.Operation.QUERY))
-                .build();
+        GraphQLRequest request = restricted
+                ? GraphQLRequest.builder(document).allowedOperations(EnumSet.of(OperationDefinition.Operation.QUERY)).build()
+                : GraphQLRequest.builder(document).build();
         return check(policiesExecutor.execute(request).toCompletableFuture().join());
     }
 
@@ -161,5 +175,9 @@ public class ExecutorOverheadBenchmark {
             throw new IllegalStateException("Expected " + errors + " errors, got " + result.getErrors());
         }
         return result;
+    }
+
+    private boolean applies(String policy) {
+        return "all".equals(policies) || policy.equals(policies);
     }
 }
