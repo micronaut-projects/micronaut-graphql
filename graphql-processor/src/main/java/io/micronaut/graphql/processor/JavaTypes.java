@@ -96,11 +96,14 @@ final class JavaTypes {
     }
 
     static boolean isSingle(ClassElement type) {
-        return SINGLE.contains(type.getName());
+        // an array of them is not one, though its name is that of its elements
+        return !type.isArray() && SINGLE.contains(type.getName());
     }
 
     static boolean isMulti(ClassElement type) {
-        return MULTI.contains(type.getName()) || type.isAssignable("org.reactivestreams.Publisher") && !isSingle(type);
+        // an array of publishers is not a publisher, though its name is that of its elements
+        return !type.isArray()
+            && (MULTI.contains(type.getName()) || type.isAssignable("org.reactivestreams.Publisher") && !isSingle(type));
     }
 
     static boolean isMap(ClassElement type) {

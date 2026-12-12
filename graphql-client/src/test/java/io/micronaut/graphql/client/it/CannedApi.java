@@ -20,7 +20,10 @@ import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Post;
+import io.micronaut.json.JsonMapper;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.Map;
 
 /**
@@ -28,6 +31,12 @@ import java.util.Map;
  */
 @Controller("/canned")
 public class CannedApi {
+
+    private final JsonMapper jsonMapper;
+
+    CannedApi(JsonMapper jsonMapper) {
+        this.jsonMapper = jsonMapper;
+    }
 
     @Post(consumes = MediaType.APPLICATION_JSON, produces = {MediaType.APPLICATION_JSON, MediaType.TEXT_EVENT_STREAM})
     HttpResponse<String> respond(@Body Map<String, Object> body) {
@@ -41,7 +50,8 @@ public class CannedApi {
             case "data-not-an-object" -> json("{\"data\":1}");
             case "partial" -> json("{\"data\":{\"value\":\"v\"},\"errors\":[{\"message\":\"m\",\"path\":[\"value\"]}]}");
             case "null-value" -> json("{\"data\":{\"value\":null}}");
-            case "variables" -> json("{\"data\":{\"value\":\"" + body.get("variables") + "\"}}");
+            // the variables as they were sent, as JSON, so that their types are kept
+            case "variables" -> json("{\"data\":{\"value\":" + write(body.get("variables")) + "}}");
             case "secret" -> json("{\"data\":{\"value\":{\"secret\":\"s3cr3t-payload\"}}}");
             case "empty-event" -> events("event: next\ndata: {}\n\n");
             case "empty-errors-event" -> events("event: next\ndata: {\"errors\":[]}\n\n");
@@ -49,6 +59,14 @@ public class CannedApi {
             case "oversized-event" -> events("event: next\ndata: " + "x".repeat(200_000));
             default -> HttpResponse.badRequest();
         };
+    }
+
+    private String write(Object value) {
+        try {
+            return jsonMapper.writeValueAsString(value);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static HttpResponse<String> json(String json) {

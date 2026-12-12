@@ -43,11 +43,11 @@ public interface CannedClient {
     @Nullable Integer number(String kind);
 
     @GraphQLOperation("query ($kind: String!, $count: Int = 10) { value }")
-    @Nullable String variables(String kind, OptionalInt count);
+    @Nullable Map<String, Object> variables(String kind, OptionalInt count);
 
     @GraphQLOperation("query ($kind: String!, $counts: [Int], $titles: [String], $input: Counts, $map: Counts) { value }")
-    @Nullable String optionals(String kind, List<OptionalInt> counts, List<Optional<String>> titles, Counts input,
-                               Map<String, OptionalInt> map);
+    @Nullable Map<String, Object> optionals(String kind, List<OptionalInt> counts, List<Optional<String>> titles, Counts input,
+                                            Map<String, OptionalInt> map);
 
     /**
      * An input object with optional properties.

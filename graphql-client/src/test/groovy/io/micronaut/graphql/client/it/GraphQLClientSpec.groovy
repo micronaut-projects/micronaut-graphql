@@ -78,17 +78,28 @@ class GraphQLClientSpec extends Specification {
         given:
         CannedClient client = server.applicationContext.getBean(CannedClient)
 
-        expect:
-        client.variables("variables", OptionalInt.empty()) == "{kind=variables}"
-        client.variables("variables", OptionalInt.of(3)) == "{kind=variables, count=3}"
+        when:
+        Map<String, Object> empty = client.variables("variables", OptionalInt.empty())
+        Map<String, Object> present = client.variables("variables", OptionalInt.of(3))
+
+        then:
+        empty == [kind: "variables"]
+        present == [kind: "variables", count: 3]
+        present.count instanceof Number
     }
 
     void "optional elements of a list, an input object and a map are written as their value or null"() {
-        expect:
-        server.applicationContext.getBean(CannedClient).optionals("variables",
+        when:
+        Map<String, Object> variables = server.applicationContext.getBean(CannedClient).optionals("variables",
             [OptionalInt.of(1), OptionalInt.empty()], [Optional.of("t"), Optional.empty()],
-            new CannedClient.Counts(OptionalInt.empty(), Optional.of("t")), [a: OptionalInt.of(2), b: OptionalInt.empty()]) ==
-            "{kind=variables, counts=[1, null], titles=[t, null], input={title=t}, map={a=2, b=null}}"
+            new CannedClient.Counts(OptionalInt.empty(), Optional.of("t")), [a: OptionalInt.of(2), b: OptionalInt.empty()])
+
+        then: "numbers are written as numbers, and an empty value as null, not as strings"
+        variables == [kind: "variables", counts: [1, null], titles: ["t", null], input: [title: "t"], map: [a: 2, b: null]]
+        variables.counts[0] instanceof Number
+        variables.map.a instanceof Number
+        variables.counts.size() == 2 && variables.counts[1] == null
+        variables.map.containsKey("b") && variables.map.b == null
     }
 
     void "a null argument leaves out a variable with a default value"() {

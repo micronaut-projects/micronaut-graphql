@@ -6,6 +6,18 @@ dependency:micronaut-graphql-client[groupId="io.micronaut.graphql"]
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql", scope="annotationProcessor"]
 
+The client module brings only the API of Micronaut's HTTP client. The application also needs an implementation of it, such as the Netty HTTP client:
+
+dependency:micronaut-http-client[groupId="io.micronaut"]
+
+and a `JsonMapper`, with which the client writes requests and reads responses, such as that of Micronaut Serialization, with its annotation processor for the types that the methods take and return:
+
+dependency:micronaut-serde-jackson[groupId="io.micronaut.serde"]
+
+dependency:micronaut-serde-processor[groupId="io.micronaut.serde", scope="annotationProcessor"]
+
+A subscription over `graphql-ws` also needs Micronaut's WebSocket support, `micronaut-websocket`.
+
 Then declare the operations on an interface:
 
 snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="clazz"]

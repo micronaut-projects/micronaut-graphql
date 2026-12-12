@@ -171,6 +171,18 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         e.message.contains("The parameter isbn of LibraryClient.book binds the variable \$isbn, which the operation does not declare")
     }
 
+    void "a subscription of a client without a schema that returns an array of publishers fails the build"() {
+        when:
+        build('''
+            @GraphQLOperation("subscription { ticks }")
+            reactor.core.publisher.Flux<String>[] ticks();
+            ''', 'schema = ""')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The operation of LibraryClient.ticks is a subscription, so the method returns a Publisher")
+    }
+
     void "review: meta-fields, defaulted variables, optional input properties and maps of objects compile"() {
         when:
         BeanDefinition<?> definition = build(METHODS + '''
