@@ -20,10 +20,12 @@ import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.LightDataFetcher;
 import graphql.schema.PropertyDataFetcher;
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import org.jspecify.annotations.Nullable;
 
@@ -89,22 +91,31 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
     }
 
     /**
-     * The properties of an introspection by the names of their fields: the {@code @GraphQLName} of
-     * the property, or else of the primary constructor's argument of the same name, which is where
-     * Kotlin puts it for a {@code val} of a data class, as the schema is generated; or else the
-     * property's name.
+     * The readable properties of an introspection by the names of their fields, as the schema
+     * generator names them: by the {@code @GraphQLName} of the property, or else of the primary
+     * constructor's argument of the same name, which is where Kotlin puts it for a {@code val} of a
+     * data class; or else by the property's name, which an empty {@code @GraphQLName} keeps too.
+     * Write-only properties, and those that {@code @GraphQLIgnore} leaves out of the object type,
+     * are not fields.
      */
     @SuppressWarnings("unchecked")
     private static Map<String, BeanProperty<Object, Object>> fields(BeanIntrospection<?> introspection) {
-        Map<String, String> argumentNames = new HashMap<>();
+        Map<String, AnnotationMetadata> arguments = new HashMap<>();
         for (Argument<?> argument : introspection.getConstructorArguments()) {
-            argument.getAnnotationMetadata().stringValue(GraphQLName.class)
-                    .ifPresent(name -> argumentNames.put(argument.getName(), name));
+            if (argument.getAnnotationMetadata().hasAnnotation(GraphQLName.class)) {
+                arguments.put(argument.getName(), argument.getAnnotationMetadata());
+            }
         }
         Map<String, BeanProperty<Object, Object>> fields = new HashMap<>();
         for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
-            String name = property.stringValue(GraphQLName.class)
-                    .orElseGet(() -> argumentNames.getOrDefault(property.getName(), property.getName()));
+            if (property.isWriteOnly() || property.hasAnnotation(GraphQLIgnore.class)
+                    && property.booleanValue(GraphQLIgnore.class, "output").orElse(true)) {
+                continue;
+            }
+            AnnotationMetadata named = property.hasAnnotation(GraphQLName.class)
+                    ? property.getAnnotationMetadata()
+                    : arguments.getOrDefault(property.getName(), AnnotationMetadata.EMPTY_METADATA);
+            String name = named.stringValue(GraphQLName.class).filter(value -> !value.isEmpty()).orElse(property.getName());
             fields.putIfAbsent(name, (BeanProperty<Object, Object>) property);
         }
         return Map.copyOf(fields);
