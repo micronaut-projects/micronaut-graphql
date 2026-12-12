@@ -47,6 +47,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
     static volatile CountDownLatch PENDING_STARTED = new CountDownLatch(1)
     static volatile CountDownLatch BLOCKING_STARTED = new CountDownLatch(1)
     static volatile CountDownLatch BLOCKING_RELEASE = new CountDownLatch(1)
+    static volatile CountDownLatch ASYNC_EMIT = new CountDownLatch(1)
 
     @AutoCleanup
     ApplicationContext context
@@ -60,6 +61,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
         PENDING_STARTED = new CountDownLatch(1)
         BLOCKING_STARTED = new CountDownLatch(1)
         BLOCKING_RELEASE = new CountDownLatch(1)
+        ASYNC_EMIT = new CountDownLatch(1)
     }
 
     void "a subclass of the default customizer is invoked"() {
@@ -106,10 +108,13 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
         when:
         CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ blocking }").build()).toCompletableFuture()
-        BLOCKING_STARTED.await(5, TimeUnit.SECONDS)
+        // the customizer emits only now, once the executor waits on it, so the fetcher runs on the worker
+        ASYNC_EMIT.countDown()
+        boolean started = BLOCKING_STARTED.await(5, TimeUnit.SECONDS)
         result.cancel(false)
 
         then: "the input is cancelled while the fetcher is still running"
+        started
         LAST_INPUT.get().cancelled
         BLOCKING_RELEASE.count == 1
 
@@ -261,8 +266,11 @@ class DefaultGraphQLExecutorSpec extends Specification {
         Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
                                             MutableHttpResponse<String> httpResponse) {
             LAST_INPUT.set(executionInput)
-            // emits on another thread, which then runs the synchronous fetcher
-            return Mono.just(executionInput).publishOn(Schedulers.boundedElastic())
+            // emits on another thread once the test allows it, and that thread then runs the synchronous fetcher
+            return Mono.fromCallable {
+                ASYNC_EMIT.await(5, TimeUnit.SECONDS)
+                executionInput
+            }.subscribeOn(Schedulers.boundedElastic())
         }
     }
 
