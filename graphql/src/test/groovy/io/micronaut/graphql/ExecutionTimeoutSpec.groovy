@@ -17,6 +17,7 @@ package io.micronaut.graphql
 
 import graphql.ExecutionInput
 import graphql.ExecutionResult
+import graphql.GraphQLError
 import graphql.GraphQL
 import graphql.schema.DataFetcher
 import graphql.schema.idl.RuntimeWiring
@@ -42,6 +43,7 @@ import java.lang.ref.WeakReference
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -55,6 +57,8 @@ class ExecutionTimeoutSpec extends Specification {
     static final List<ClosingRegistry> REGISTRIES = new CopyOnWriteArrayList<>()
     static final AtomicReference<CompletableFuture<String>> CONTROLLED = new AtomicReference<>()
     static final AtomicReference<CompletableFuture<ExecutionInput>> CUSTOMIZING = new AtomicReference<>()
+    static final AtomicReference<CountDownLatch> RESOLVING = new AtomicReference<>()
+    static final AtomicReference<CountDownLatch> RESOLVED = new AtomicReference<>()
 
     @AutoCleanup
     ApplicationContext context
@@ -63,6 +67,8 @@ class ExecutionTimeoutSpec extends Specification {
         LAST_INPUT.set(null)
         CONTROLLED.set(null)
         CUSTOMIZING.set(null)
+        RESOLVING.set(new CountDownLatch(1))
+        RESOLVED.set(new CountDownLatch(1))
         REGISTRIES.clear()
     }
 
@@ -90,6 +96,26 @@ class ExecutionTimeoutSpec extends Specification {
             assert REGISTRIES.size() == 1
             assert REGISTRIES[0].closed
         }
+    }
+
+    void "an operation whose exception resolver is still running at its deadline is timed out"() {
+        given:
+        start("200ms", [("spec.resolver"): "blocking"])
+
+        when: "a fetch fails asynchronously, and its resolver blocks past the deadline"
+        long started = System.nanoTime()
+        CompletableFuture<ExecutionResult> stage = executor().execute(GraphQLRequest.builder("{ failing }").build()).toCompletableFuture()
+        ExecutionResult result = stage.get(5, TimeUnit.SECONDS)
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+
+        then:
+        RESOLVING.get().count == 0
+        RESOLVED.get().count == 1
+        result.errors[0].errorType == GraphQLErrorType.TIMEOUT
+        elapsed < 200 + 20 + 500
+
+        cleanup:
+        RESOLVED.get().countDown()
     }
 
     void "a fast operation is not timed out, and its entry lets go of its result while a slower one is in flight"() {
@@ -265,12 +291,15 @@ class ExecutionTimeoutSpec extends Specification {
         @Bean
         @Singleton
         GraphQL graphQL() {
-            def registry = new SchemaParser().parse("type Query { hello: String, pending: String, controlled: String }")
+            def registry = new SchemaParser().parse("type Query { hello: String, pending: String, controlled: String, failing: String }")
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { "world" } as DataFetcher)
                             .dataFetcher("pending", { new CompletableFuture<String>() } as DataFetcher)
-                            .dataFetcher("controlled", { CONTROLLED.get() } as DataFetcher))
+                            .dataFetcher("controlled", { CONTROLLED.get() } as DataFetcher)
+                            .dataFetcher("failing", {
+                                CompletableFuture.supplyAsync { throw new IllegalStateException("The fetch failed") }
+                            } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         }
@@ -282,6 +311,17 @@ class ExecutionTimeoutSpec extends Specification {
             def registry = new ClosingRegistry()
             REGISTRIES.add(registry)
             return registry
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.resolver", value = "blocking")
+    static class BlockingResolver implements GraphQLExceptionResolver {
+        @Override
+        GraphQLError resolve(Throwable exception, GraphQLError error) {
+            RESOLVING.get().countDown()
+            RESOLVED.get().await(30, TimeUnit.SECONDS)
+            return error
         }
     }
 

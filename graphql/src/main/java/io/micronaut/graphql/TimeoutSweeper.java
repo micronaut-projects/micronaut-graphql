@@ -286,9 +286,11 @@ final class TimeoutSweeper implements AutoCloseable {
             if (closed) {
                 return;
             }
-            // an operation that registered while this one was starting may have shortened it
             tick = Math.min(tick, needed);
-            scheduleLocked(tick);
+            // the first sweep walks at once, and sets the tick that the operations in the list
+            // need: one that registered as the sweeper stopped may need a shorter tick than the
+            // operation that starts it
+            scheduleLocked(0);
         }
     }
 
@@ -337,13 +339,9 @@ final class TimeoutSweeper implements AutoCloseable {
             running.set(false);
         }
         // an operation that added an entry before the sweeper stopped saw it running, so the
-        // sweeper sees its entry here, and walks at once to find the tick it needs
+        // sweeper sees its entry here and starts again, unless an operation registering now has
         if (tail.get() != head && running.compareAndSet(false, true)) {
-            synchronized (lock) {
-                if (!closed) {
-                    scheduleLocked(0);
-                }
-            }
+            start(MAX_TICK);
         }
     }
 

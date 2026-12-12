@@ -508,19 +508,30 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             execution = CompletableFuture.failedFuture(e);
         }
         execution.whenComplete((executionResult, e) -> {
-            // once the sweeper has claimed the operation, it completes the result
-            if (result.isDone() || deadline != null && !deadline.complete()) {
+            if (result.isDone()) {
                 return;
             }
+            ExecutionResult mapped = null;
+            RuntimeException failure = null;
             try {
-                ExecutionResult mapped = e != null ? failed(unwrap(e)) : mapErrors(executionResult);
+                mapped = e != null ? failed(unwrap(e)) : mapErrors(executionResult);
                 if (isSubscription(mapped)) {
                     Flux<?> events = Flux.from((Publisher<?>) mapped.getData()).doFinally(signal -> release.run());
                     mapped = mapped.transform(builder -> builder.data(events));
                 }
-                result.complete(mapped);
-            } catch (RuntimeException failure) {
+            } catch (RuntimeException mappingFailure) {
+                failure = mappingFailure;
+            }
+            // claimed only once the errors are mapped, by exception resolvers that may take a
+            // while, so that until then the sweeper can still time the operation out; once the
+            // sweeper has claimed it, the sweeper completes the result
+            if (deadline != null && !deadline.complete()) {
+                return;
+            }
+            if (failure != null) {
                 result.completeExceptionally(failure);
+            } else {
+                result.complete(mapped);
             }
         });
         return result;

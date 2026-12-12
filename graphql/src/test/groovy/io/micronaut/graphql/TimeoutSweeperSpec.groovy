@@ -275,6 +275,29 @@ class TimeoutSweeperSpec extends Specification {
         quick.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
     }
 
+    void "an operation that registers as the sweeper stops keeps its tick when another operation restarts the sweeper"() {
+        given: "a 5 ms operation registers while the idle sweeper is still running"
+        sweeper.@running.set(true)
+        Operation quick = new Operation()
+        quick.register(sweeper, Duration.ofMillis(5))
+
+        and: "the sweeper stops, as it does after its idle walk, resetting the tick"
+        sweeper.@tick = TimeUnit.MILLISECONDS.toNanos(TimeoutSweeper.MAX_TICK_MILLIS)
+        sweeper.@running.set(false)
+
+        when: "a 10 s operation wins the restart"
+        Operation slow = new Operation()
+        slow.register(sweeper, Duration.ofSeconds(10))
+
+        then: "the sweeper walks at once, and takes the tick that the 5 ms operation needs"
+        sweeper.nextSweepNanos() <= TimeUnit.MILLISECONDS.toNanos(2)
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert sweeper.tickNanos() == TimeUnit.MILLISECONDS.toNanos(2)
+        }
+        quick.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
+        !slow.result.done
+    }
+
     void "an operation that the sweeper ends twice, as closing and registering can, is completed and cancelled once"() {
         given:
         AtomicInteger dispatched = new AtomicInteger()
