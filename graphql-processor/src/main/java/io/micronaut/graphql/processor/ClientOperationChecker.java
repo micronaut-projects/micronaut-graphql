@@ -15,7 +15,7 @@
  */
 package io.micronaut.graphql.processor;
 
-import graphql.Scalars;
+import graphql.introspection.Introspection;
 import graphql.language.Directive;
 import graphql.language.DirectivesContainer;
 import graphql.language.Document;
@@ -49,6 +49,7 @@ import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLType;
 import graphql.schema.GraphQLTypeUtil;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
@@ -60,6 +61,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -85,6 +87,8 @@ final class ClientOperationChecker {
     private static final String DESERIALIZABLE = "io.micronaut.serde.annotation.Serdeable$Deserializable";
     private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
     private static final String JSON_IGNORE = "com.fasterxml.jackson.annotation.JsonIgnore";
+    private static final String JSON_VALUE = "com.fasterxml.jackson.annotation.JsonValue";
+    private static final Set<String> BUILT_IN_SCALARS = Set.of("Int", "Float", "String", "Boolean", "ID");
     private static final String JSON_NODE = "io.micronaut.json.tree.JsonNode";
     private static final Set<String> VOID = Set.of("void", "java.lang.Void", "kotlin.Unit");
 
@@ -95,6 +99,7 @@ final class ClientOperationChecker {
     private final Map<String, FragmentDefinition> fragments = new HashMap<>();
     private final boolean serde;
     private final Set<String> checkedInputs = new HashSet<>();
+    private final Set<String> reportedCycles = new HashSet<>();
     private boolean failed;
     private boolean elements;
 
@@ -182,13 +187,18 @@ final class ClientOperationChecker {
             nullable = true;
         }
         String what = "The variable $" + definition.getName();
+        // a null argument of a variable with a default value is left out, so that the default applies
+        boolean defaulted = definition.getDefaultValue() != null;
         if (schema == null) {
-            if (definition.getType() instanceof NonNullType && nullable) {
+            if (definition.getType() instanceof NonNullType && nullable && !defaulted) {
                 fail(what + " is non-null, but the parameter " + parameter.getName() + " of " + describe() + " is declared nullable");
             }
             return;
         }
         GraphQLType variableType = schemaType(definition.getType());
+        if (defaulted && variableType instanceof GraphQLNonNull nonNull) {
+            variableType = nonNull.getWrappedType();
+        }
         if (variableType instanceof GraphQLInputType input) {
             checkInput(input, type, nullable, what, "the parameter " + parameter.getName());
         }
@@ -235,6 +245,11 @@ final class ClientOperationChecker {
             return;
         }
         if (schemaType instanceof GraphQLScalarType scalar) {
+            if (BUILT_IN_SCALARS.contains(scalar.getName()) && isBean(type) && !writesValue(type)) {
+                fail(what + " has the type " + scalar.getName() + " in the schema, but " + javaWhat + " of " + describe() + " is "
+                    + type.getName() + ", which the client writes as an object. Pass a scalar value, or a type with a @JsonValue");
+                return;
+            }
             checkScalar(scalar, type, what, javaWhat);
         } else if (schemaType instanceof GraphQLEnumType enumType) {
             if (type.isEnum()) {
@@ -281,9 +296,14 @@ final class ClientOperationChecker {
                     + inputType.getName() + ", which the service rejects. Its fields are " + inputFieldNames(inputType));
                 continue;
             }
-            checkInput(field.getType(), property.getGenericType(), JavaTypes.isNullable(property, property.getGenericType())
-                || property.getGenericType().getName().equals(JavaTypes.OPTIONAL), "The input field " + inputType.getName() + "."
-                + name, "the property " + property.getName() + " of " + type.getSimpleName());
+            ClassElement propertyType = property.getGenericType();
+            boolean nullable = JavaTypes.isNullable(property, propertyType);
+            if (propertyType.getName().equals(JavaTypes.OPTIONAL)) {
+                propertyType = JavaTypes.elementType(propertyType);
+                nullable = true;
+            }
+            checkInput(field.getType(), propertyType, nullable, "The input field " + inputType.getName() + "." + name,
+                "the property " + property.getName() + " of " + type.getSimpleName());
         }
         for (GraphQLInputObjectField field : inputType.getFieldDefinitions()) {
             if (GraphQLTypeUtil.isNonNull(field.getType()) && !field.hasSetDefaultValue() && !written.contains(field.getName())) {
@@ -396,13 +416,14 @@ final class ClientOperationChecker {
         }
         if (!hasPath) {
             Set<String> keys = schema == null ? syntacticKeys(operation.getSelectionSet())
-                : collect(root, List.of(operation.getSelectionSet())).keySet();
+                : collect(root, List.of(new Branch(operation.getSelectionSet(), false))).keySet();
             if (keys.size() == 1) {
                 path.add(keys.iterator().next());
             }
         }
         GraphQLOutputType type = root == null ? null : GraphQLNonNull.nonNull(root);
         List<SelectionSet> selections = List.of(operation.getSelectionSet());
+        List<Branch> branches = List.of(new Branch(operation.getSelectionSet(), false));
         String what = "The data of the operation of " + describe();
         boolean nullable = false;
         List<String> walked = new ArrayList<>();
@@ -433,7 +454,7 @@ final class ClientOperationChecker {
                     + ", which has no fields");
                 return null;
             }
-            Map<String, Selection> fields = collect(composite, selections);
+            Map<String, Selection> fields = collect(composite, branches);
             Selection selection = fields.get(key);
             if (selection == null) {
                 fail("The operation of " + describe() + " selects no field " + key + (walked.isEmpty() ? "" : " in "
@@ -444,13 +465,13 @@ final class ClientOperationChecker {
             nullable = nullable || selection.conditional();
             what = "The field " + composite.getName() + "." + selection.name() + (key.equals(selection.name()) ? "" : " (" + key + ")");
             type = selection.type();
-            selections = selection.selections();
+            branches = selection.selections();
             walked.add(key);
         }
         if (!path.isEmpty() && type != null && !GraphQLTypeUtil.isNonNull(type)) {
             nullable = true;
         }
-        return new Selected(path.toArray(String[]::new), type, selections, nullable, what);
+        return new Selected(path.toArray(String[]::new), type, branches, nullable, what);
     }
 
     private @Nullable GraphQLObjectType rootType() {
@@ -461,7 +482,7 @@ final class ClientOperationChecker {
         };
     }
 
-    private void checkOutput(GraphQLOutputType type, List<SelectionSet> selections, ClassElement declaredType, boolean nonNull,
+    private void checkOutput(GraphQLOutputType type, List<Branch> selections, ClassElement declaredType, boolean nonNull,
                              String what, String javaWhat) {
         ClassElement javaType = declaredType;
         boolean javaNonNull = nonNull;
@@ -480,7 +501,8 @@ final class ClientOperationChecker {
             fail(what + " is nullable in the schema, but " + javaWhat + " is declared non-null");
             return;
         }
-        if (isUntyped(javaType) || JavaTypes.isMap(javaType)) {
+        if (isUntyped(javaType) || JavaTypes.isMap(javaType) && schemaType instanceof GraphQLCompositeType) {
+            // the value of an object, as a map of its fields
             return;
         }
         if (schemaType instanceof GraphQLList list) {
@@ -517,7 +539,7 @@ final class ClientOperationChecker {
         }
     }
 
-    private void checkObject(GraphQLCompositeType schemaType, List<SelectionSet> selections, ClassElement type, String what,
+    private void checkObject(GraphQLCompositeType schemaType, List<Branch> selections, ClassElement type, String what,
                              String javaWhat) {
         if (!isBean(type)) {
             fail(what + " is the type " + schemaType.getName() + " in the schema, but " + javaWhat + " is " + type.getName()
@@ -548,13 +570,24 @@ final class ClientOperationChecker {
                 : ((PropertyElement) element).getGenericType();
             boolean nonNull = JavaTypes.isNonNull(element, propertyType);
             GraphQLOutputType fieldType = selection.type();
-            if (selection.conditional()) {
+            String fieldWhat = "The field " + schemaType.getName() + "." + selection.name() + (name.equals(selection.name()) ? ""
+                : " (" + name + ")");
+            String propertyWhat = "the property " + element.getName() + " of " + type.getSimpleName();
+            if (selection.conditional() && fieldType instanceof GraphQLNonNull nonNullType) {
                 // a field of a fragment on another type, or under @skip or @include, can be missing
-                fieldType = (GraphQLOutputType) GraphQLTypeUtil.unwrapNonNull(fieldType);
+                String missing = fieldWhat + " may be left out of the response, as it is selected under @skip or @include, or in a"
+                    + " fragment on another type, but " + propertyWhat;
+                if (propertyType.isPrimitive() && !propertyType.isArray()) {
+                    fail(missing + " is the primitive type " + propertyType.getName() + ", which cannot be null. Use its wrapper type");
+                    continue;
+                }
+                if (nonNull) {
+                    fail(missing + " is declared non-null");
+                    continue;
+                }
+                fieldType = (GraphQLOutputType) nonNullType.getWrappedType();
             }
-            checkOutput(fieldType, selection.selections(), propertyType, nonNull,
-                "The field " + schemaType.getName() + "." + selection.name() + (name.equals(selection.name()) ? "" : " (" + name + ")"),
-                "the property " + element.getName() + " of " + type.getSimpleName());
+            checkOutput(fieldType, selection.selections(), propertyType, nonNull, fieldWhat, propertyWhat);
         }
     }
 
@@ -591,10 +624,13 @@ final class ClientOperationChecker {
      * The fields that selection sets select on a type, by response key, with their
      * sub-selections merged.
      */
-    private Map<String, Selection> collect(GraphQLCompositeType parent, List<SelectionSet> selectionSets) {
+    private Map<String, Selection> collect(GraphQLCompositeType parent, List<Branch> branches) {
         Map<String, Selection> fields = new LinkedHashMap<>();
-        for (SelectionSet selectionSet : selectionSets) {
-            collect(parent, selectionSet, false, fields, new HashSet<>());
+        // the fields of an occurrence that is left out may be missing when another occurrence is
+        // in the response; those of a single occurrence are there whenever their parent is
+        boolean merged = branches.size() > 1;
+        for (Branch branch : branches) {
+            collect(parent, branch.selectionSet(), merged && branch.conditional(), fields, new HashSet<>());
         }
         return fields;
     }
@@ -605,8 +641,12 @@ final class ClientOperationChecker {
             boolean skippable = conditional || isConditional(selection);
             if (selection instanceof Field field) {
                 GraphQLOutputType type;
-                if (field.getName().equals("__typename")) {
-                    type = GraphQLNonNull.nonNull(Scalars.GraphQLString);
+                if (field.getName().equals(Introspection.TypeNameMetaFieldDef.getName())) {
+                    type = Introspection.TypeNameMetaFieldDef.getType();
+                } else if (field.getName().equals(Introspection.SchemaMetaFieldDef.getName()) && isQueryType(parent)) {
+                    type = Introspection.SchemaMetaFieldDef.getType();
+                } else if (field.getName().equals(Introspection.TypeMetaFieldDef.getName()) && isQueryType(parent)) {
+                    type = Introspection.TypeMetaFieldDef.getType();
                 } else if (parent instanceof GraphQLFieldsContainer container) {
                     GraphQLFieldDefinition definition = container.getFieldDefinition(field.getName());
                     if (definition == null) {
@@ -618,9 +658,9 @@ final class ClientOperationChecker {
                 }
                 String key = field.getResultKey();
                 Selection existing = fields.get(key);
-                List<SelectionSet> subSelections = new ArrayList<>(existing == null ? List.of() : existing.selections());
+                List<Branch> subSelections = new ArrayList<>(existing == null ? List.of() : existing.selections());
                 if (field.getSelectionSet() != null) {
-                    subSelections.add(field.getSelectionSet());
+                    subSelections.add(new Branch(field.getSelectionSet(), skippable));
                 }
                 fields.put(key, new Selection(field.getName(), type, subSelections,
                     existing == null ? skippable : existing.conditional() && skippable));
@@ -638,6 +678,11 @@ final class ClientOperationChecker {
                 visited.remove(spread.getName());
             }
         }
+    }
+
+    private boolean isQueryType(GraphQLCompositeType type) {
+        GraphQLObjectType query = schema.getQueryType();
+        return query != null && query.getName().equals(type.getName());
     }
 
     private GraphQLCompositeType compositeType(String name, GraphQLCompositeType fallback) {
@@ -678,35 +723,68 @@ final class ClientOperationChecker {
     }
 
     private Set<String> syntacticKeys(List<SelectionSet> selectionSets) {
-        Set<String> keys = new java.util.LinkedHashSet<>();
+        Set<String> keys = new LinkedHashSet<>();
         for (SelectionSet selectionSet : selectionSets) {
-            for (graphql.language.Selection<?> selection : selectionSet.getSelections()) {
-                if (selection instanceof Field field) {
-                    keys.add(field.getResultKey());
-                } else if (selection instanceof InlineFragment fragment) {
-                    keys.addAll(syntacticKeys(fragment.getSelectionSet()));
-                } else if (selection instanceof FragmentSpread spread && fragments.containsKey(spread.getName())) {
-                    keys.addAll(syntacticKeys(fragments.get(spread.getName()).getSelectionSet()));
+            syntacticKeys(selectionSet, keys, new LinkedHashSet<>());
+        }
+        return keys;
+    }
+
+    private void syntacticKeys(SelectionSet selectionSet, Set<String> keys, Set<String> active) {
+        for (graphql.language.Selection<?> selection : selectionSet.getSelections()) {
+            if (selection instanceof Field field) {
+                keys.add(field.getResultKey());
+            } else if (selection instanceof InlineFragment fragment) {
+                syntacticKeys(fragment.getSelectionSet(), keys, active);
+            } else if (selection instanceof FragmentSpread spread && fragments.containsKey(spread.getName())) {
+                if (enter(spread, active)) {
+                    syntacticKeys(fragments.get(spread.getName()).getSelectionSet(), keys, active);
+                    active.remove(spread.getName());
                 }
             }
         }
-        return keys;
     }
 
     private List<SelectionSet> syntacticSelections(List<SelectionSet> selectionSets, String key) {
         List<SelectionSet> selections = new ArrayList<>();
         for (SelectionSet selectionSet : selectionSets) {
-            for (graphql.language.Selection<?> selection : selectionSet.getSelections()) {
-                if (selection instanceof Field field && field.getResultKey().equals(key) && field.getSelectionSet() != null) {
-                    selections.add(field.getSelectionSet());
-                } else if (selection instanceof InlineFragment fragment) {
-                    selections.addAll(syntacticSelections(List.of(fragment.getSelectionSet()), key));
-                } else if (selection instanceof FragmentSpread spread && fragments.containsKey(spread.getName())) {
-                    selections.addAll(syntacticSelections(List.of(fragments.get(spread.getName()).getSelectionSet()), key));
+            syntacticSelections(selectionSet, key, selections, new LinkedHashSet<>());
+        }
+        return selections;
+    }
+
+    private void syntacticSelections(SelectionSet selectionSet, String key, List<SelectionSet> selections, Set<String> active) {
+        for (graphql.language.Selection<?> selection : selectionSet.getSelections()) {
+            if (selection instanceof Field field && field.getResultKey().equals(key) && field.getSelectionSet() != null) {
+                selections.add(field.getSelectionSet());
+            } else if (selection instanceof InlineFragment fragment) {
+                syntacticSelections(fragment.getSelectionSet(), key, selections, active);
+            } else if (selection instanceof FragmentSpread spread && fragments.containsKey(spread.getName())) {
+                if (enter(spread, active)) {
+                    syntacticSelections(fragments.get(spread.getName()).getSelectionSet(), key, selections, active);
+                    active.remove(spread.getName());
                 }
             }
         }
-        return selections;
+    }
+
+    /**
+     * Without a schema the document is not validated, so a fragment may spread itself.
+     *
+     * @return whether the fragment is not already being walked, which fails the build otherwise
+     */
+    private boolean enter(FragmentSpread spread, Set<String> active) {
+        String name = spread.getName();
+        if (active.add(name)) {
+            return true;
+        }
+        if (reportedCycles.add(name)) {
+            List<String> cycle = new ArrayList<>(active);
+            cycle = cycle.subList(cycle.indexOf(name), cycle.size());
+            fail("The fragment " + name + " of the document of " + describe() + " spreads itself, through " + String.join(", ", cycle)
+                + ", which GraphQL does not allow");
+        }
+        return false;
     }
 
     // ---- types
@@ -742,6 +820,14 @@ final class ClientOperationChecker {
     private static boolean isBean(ClassElement type) {
         String name = type.getName();
         return !type.isPrimitive() && !type.isEnum() && !type.isArray() && !name.startsWith("java.") && !name.startsWith("kotlin.");
+    }
+
+    /**
+     * @return whether a type is written as the value of its {@code @JsonValue} member rather than as an object
+     */
+    private static boolean writesValue(ClassElement type) {
+        return !type.getEnclosedElements(ElementQuery.ALL_METHODS.annotated(a -> a.hasAnnotation(JSON_VALUE))).isEmpty()
+            || !type.getEnclosedElements(ElementQuery.ALL_FIELDS.annotated(a -> a.hasAnnotation(JSON_VALUE))).isEmpty();
     }
 
     private static boolean isUntyped(ClassElement type) {
@@ -788,7 +874,7 @@ final class ClientOperationChecker {
      * @param nullable   whether its value can be null, as the field or one on its path is nullable
      * @param what       the field, for messages
      */
-    private record Selected(String[] path, @Nullable GraphQLOutputType type, List<SelectionSet> selections, boolean nullable,
+    private record Selected(String[] path, @Nullable GraphQLOutputType type, List<Branch> selections, boolean nullable,
                             String what) {
     }
 
@@ -797,10 +883,19 @@ final class ClientOperationChecker {
      *
      * @param name        the name of the field
      * @param type        its type
-     * @param selections  its sub-selections
+     * @param selections  its sub-selections, one for each occurrence
      * @param conditional whether it may be left out: it is only selected in a fragment on
      *                    another type, or under {@code @skip} or {@code @include}
      */
-    private record Selection(String name, GraphQLOutputType type, List<SelectionSet> selections, boolean conditional) {
+    private record Selection(String name, GraphQLOutputType type, List<Branch> selections, boolean conditional) {
+    }
+
+    /**
+     * An occurrence of a field: its sub-selection.
+     *
+     * @param selectionSet the sub-selection
+     * @param conditional  whether the occurrence may be left out of the response
+     */
+    private record Branch(SelectionSet selectionSet, boolean conditional) {
     }
 }

@@ -43,6 +43,7 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
             id: ID!
             title: String!
             pages: Int
+            year: Int!
             genre: Genre!
             author: Author!
         }
@@ -167,6 +168,61 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         e.message.contains("The parameter isbn of LibraryClient.book binds the variable \$isbn, which the operation does not declare")
     }
 
+    void "review: meta-fields, defaulted variables, optional input properties and maps of objects compile"() {
+        when:
+        BeanDefinition<?> definition = build(METHODS + '''
+            @GraphQLOperation("{ __schema { queryType { name } } }")
+            SchemaInfo schemaInfo();
+
+            @GraphQLOperation("query ($n: String!) { __type(name: $n) { name } }")
+            @GraphQLPath("__type.name")
+            @Nullable String typeName(String n);
+
+            @GraphQLOperation("subscription ($count: Int! = 10) { ticks(count: $count) }")
+            org.reactivestreams.Publisher<Integer> tenTicks(@Nullable Integer count);
+
+            @GraphQLOperation("mutation ($input: BookInput!) { addBook(input: $input) { title } }")
+            Title addOptional(OptionalInput input);
+
+            @GraphQLOperation("{ book(id: 1) { title } }")
+            java.util.@Nullable Map<String, Object> bookMap();
+            ''')
+
+        then:
+        prepared(definition, "schemaInfo").stringValues(PreparedOperation, "path") == ["__schema"] as String[]
+        prepared(definition, "typeName").stringValues(PreparedOperation, "path") == ["__type", "name"] as String[]
+        prepared(definition, "tenTicks").stringValues(PreparedOperation, "defaulted") == ["count"] as String[]
+        prepared(definition, "addOptional")
+        prepared(definition, "bookMap").stringValues(PreparedOperation, "path") == ["book"] as String[]
+    }
+
+    void "review: a client without a schema takes a nullable parameter for a variable with a default"() {
+        when:
+        BeanDefinition<?> definition = build('''
+            @GraphQLOperation("subscription ($count: Int! = 10) { ticks(count: $count) }")
+            org.reactivestreams.Publisher<Integer> tenTicks(@Nullable Integer count);
+            ''', 'schema = ""')
+
+        then:
+        prepared(definition, "tenTicks").stringValues(PreparedOperation, "defaulted") == ["count"] as String[]
+    }
+
+    @Unroll
+    void "review: a fragment that spreads itself fails the build of a client without a schema, #description"() {
+        when:
+        build(methods, 'schema = ""')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The fragment " + fragment + " of the document of LibraryClient.")
+        e.message.contains("spreads itself")
+
+        where:
+        description      | fragment | methods
+        "at the root"    | "Q"      | '@GraphQLOperation("query { ...Q } fragment Q on Query { book(id: 1) { title } ...Q }") Title book();'
+        "along the path" | "A"      | '@GraphQLOperation("query { book(id: 1) { ...A } } fragment A on Book { title ...A }") @GraphQLPath("book.title") String title();'
+    }
+
     @Unroll
     void "#description fails the build"() {
         when:
@@ -200,6 +256,9 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         "a path through a list"           | METHODS + '@GraphQLOperation("{ books { title } }") @GraphQLPath("books.title") String title();'                | "goes through the list books"
         "a subscription not a publisher"  | METHODS.replace("org.reactivestreams.Publisher<Integer> ticks", "Integer ticks")                                | "The operation of LibraryClient.ticks is a subscription, so the method returns a Publisher"
         "a missing document file"         | '@GraphQLOperation(documentName = "missing") java.util.List<Title> books();'                                    | "The GraphQL document missing does not exist: there is no missing.graphql or missing.gql in"
+        "a bean for a scalar variable"    | METHODS + '@GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }") @Nullable Title find(Title id);'  | "The variable \$id has the type ID in the schema, but the parameter id of LibraryClient.find is test.Title, which the client writes as an object"
+        "a map for a list field"          | METHODS + '@GraphQLOperation("{ books { title } }") java.util.Map<String, Object> bookMap();'                  | "The field Query.books is a list in the schema, but the return type of LibraryClient.bookMap is java.util.Map, which is not a collection"
+        "a field only under @include"     | METHODS + '@GraphQLOperation("query ($all: Boolean!) { book(id: 1) { title } book(id: 1) @include(if: $all) { year } }") @GraphQLPath("book") @Nullable Year year(boolean all);' | "The field Book.year may be left out of the response, as it is selected under @skip or @include, or in a fragment on another type, but the property year of Year is the primitive type int"
     }
 
     void "a missing schema fails the build"() {
@@ -253,6 +312,18 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
             @Serdeable
             record ShortInput(String title) {}
+
+            @Serdeable
+            record Year(int year) {}
+
+            @Serdeable
+            record TypeRef(@Nullable String name) {}
+
+            @Serdeable
+            record SchemaInfo(TypeRef queryType) {}
+
+            @Serdeable
+            record OptionalInput(String title, java.util.Optional<Integer> pages, Genre genre) {}
 
             @io.micronaut.graphql.client.annotation.GraphQLClient(value = "https://example.com"''' + (members ? ", " + members : "") + ''')
             interface LibraryClient {
