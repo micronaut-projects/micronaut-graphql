@@ -358,6 +358,7 @@ final class SchemaValidator {
             return;
         }
         Map<String, PropertyElement> properties = properties(type);
+        Map<String, MethodElement> components = null;
         for (FieldDefinition field : fields(typeName).values()) {
             String coordinate = typeName + "." + field.getName();
             if (resolvedFields.contains(coordinate)) {
@@ -368,7 +369,10 @@ final class SchemaValidator {
                 checkValue(field, property.getGenericType(), property, coordinate);
                 continue;
             }
-            MethodElement accessor = recordAccessor(type, field.getName());
+            if (components == null) {
+                components = recordComponents(type);
+            }
+            MethodElement accessor = components.get(field.getName());
             if (accessor != null) {
                 checkValue(field, accessor.getGenericReturnType(), accessor, coordinate);
                 continue;
@@ -389,18 +393,34 @@ final class SchemaValidator {
     }
 
     /**
-     * The accessor of a record component, for a record whose bean properties lack it: under
-     * Groovy, a precompiled generic record, such as {@code Connection<T>}, has no bean properties,
-     * though the introspection that reads it at runtime has them.
+     * The accessors of the components of a record that its bean properties lack, by their GraphQL
+     * names: under Groovy, a precompiled generic record, such as {@code Connection<T>}, has no
+     * bean properties, though the introspection that reads it at runtime has them. A component is
+     * named and ignored as its property would be. A component that has a bean property is left to
+     * the property, so that a component renamed or ignored there is not found by its Java name.
      */
-    private static @Nullable MethodElement recordAccessor(ClassElement type, String name) {
+    private static Map<String, MethodElement> recordComponents(ClassElement type) {
         if (!type.isRecord()) {
-            return null;
+            return Map.of();
         }
-        return type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAccessible().named(name)).stream()
-                .filter(method -> method.getParameters().length == 0)
-                .findFirst()
-                .orElse(null);
+        Set<String> resolved = new HashSet<>();
+        JavaTypes.beanProperties(type).forEach(property -> resolved.add(property.getName()));
+        Map<String, MethodElement> components = new HashMap<>();
+        type.getPrimaryConstructor().ifPresent(constructor -> {
+            for (ParameterElement component : constructor.getParameters()) {
+                String javaName = component.getName();
+                if (resolved.contains(javaName)) {
+                    continue;
+                }
+                type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAccessible().named(javaName)).stream()
+                        .filter(method -> method.getParameters().length == 0)
+                        .findFirst()
+                        .filter(accessor -> !JavaTypes.isIgnoredOutput(accessor) && !JavaTypes.isIgnoredOutput(component))
+                        .ifPresent(accessor -> components.putIfAbsent(
+                                JavaTypes.graphQLName(accessor, JavaTypes.graphQLName(component, javaName)), accessor));
+            }
+        });
+        return components;
     }
 
     private void checkUnion(UnionTypeDefinition union, ClassElement type) {

@@ -160,4 +160,64 @@ class GroovyGraphQLApiVisitorSpec extends AbstractBeanDefinitionSpec {
         def e = thrown(Throwable)
         e.message.contains("No resolver method or property resolves the field BookConnection.totalCount")
     }
+
+    void "a record component renamed for GraphQL does not resolve a field of its Java name"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books: [Book!]! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            record Book(@GraphQLName("name") String title) {
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<Book> books() { [] }
+            }
+            ''')
+
+        then:
+        def e = thrown(Throwable)
+        e.message.contains("No resolver method or property resolves the field Book.title")
+    }
+
+    void "a record component ignored for output does not resolve a field"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books: [Book!]! }
+            type Book { title: String! secret: String }
+            ''')
+
+        when:
+        buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            record Book(String title, @GraphQLIgnore String secret) {
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<Book> books() { [] }
+            }
+            ''')
+
+        then:
+        def e = thrown(Throwable)
+        e.message.contains("No resolver method or property resolves the field Book.secret")
+    }
 }

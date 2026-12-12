@@ -23,6 +23,12 @@ import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.BeanProvider
+import io.micronaut.context.scope.AbstractConcurrentCustomScope
+import io.micronaut.context.scope.CreatedBean
+import io.micronaut.inject.BeanIdentifier
+import jakarta.annotation.PreDestroy
+import jakarta.inject.Scope
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Prototype
@@ -34,6 +40,10 @@ import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
+import java.lang.annotation.Documented
+import java.lang.annotation.Retention
+import java.lang.annotation.RetentionPolicy
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 class DataLoaderRegistryLifecycleSpec extends Specification {
@@ -53,6 +63,53 @@ class DataLoaderRegistryLifecycleSpec extends Specification {
         result.errors.isEmpty()
         registries.created.size() == 1
         registries.created[0].closed
+    }
+
+    void "the prototype beans a prototype registry depends on are destroyed with it"() {
+        given:
+        start("prototype")
+        def registries = context.getBean(Registries)
+
+        when:
+        execute("{ hello }")
+
+        then:
+        registries.created.size() == 1
+        registries.created[0].closed
+        registries.dependencies.size() == 1
+        registries.dependencies[0].disposed
+    }
+
+    void "a registry that a custom scope holds is not destroyed when a query ends"() {
+        given:
+        start("custom")
+        def registries = context.getBean(Registries)
+
+        when:
+        execute("{ hello }")
+        execute("{ hello }")
+
+        then:
+        registries.created.size() == 1
+        !registries.created[0].closed
+    }
+
+    void "a registry from a provider of the caller's own is used and not destroyed"() {
+        given:
+        start("none")
+        def registry = new ClosingRegistry()
+        def executor = new DefaultGraphQLExecutor(context, [], [], context.getBean(GraphQLExecutionInputCustomizer),
+                { -> registry } as BeanProvider<DataLoaderRegistry>, [], context.getBean(GraphQLExecutionConfiguration))
+
+        when:
+        ExecutionResult first = executor.execute(GraphQLRequest.builder("{ hello }").build()).toCompletableFuture().join()
+        ExecutionResult second = executor.execute(GraphQLRequest.builder("{ hello }").build()).toCompletableFuture().join()
+
+        then:
+        first.errors.isEmpty()
+        second.errors.isEmpty()
+        first.data == [hello: "world"]
+        !registry.closed
     }
 
     void "a prototype registry is destroyed when the events of its subscription end"() {
@@ -109,6 +166,59 @@ class DataLoaderRegistryLifecycleSpec extends Specification {
     @Requires(property = "spec.name", value = "DataLoaderRegistryLifecycleSpec")
     static class Registries {
         final List<ClosingRegistry> created = new CopyOnWriteArrayList<>()
+        final List<Dependency> dependencies = new CopyOnWriteArrayList<>()
+    }
+
+    /**
+     * A prototype bean that a registry depends on, with a pre-destroy method.
+     */
+    @Prototype
+    @Requires(property = "spec.name", value = "DataLoaderRegistryLifecycleSpec")
+    static class Dependency {
+        volatile boolean disposed
+
+        Dependency(Registries registries) {
+            registries.dependencies.add(this)
+        }
+
+        @PreDestroy
+        void dispose() {
+            disposed = true
+        }
+    }
+
+    /**
+     * A scope that holds its beans until the context closes, and is not a scoped proxy.
+     */
+    @Scope
+    @Documented
+    @Retention(RetentionPolicy.RUNTIME)
+    static @interface Shared {
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "DataLoaderRegistryLifecycleSpec")
+    static class SharedScope extends AbstractConcurrentCustomScope<Shared> {
+        private final Map<BeanIdentifier, CreatedBean<?>> beans = new ConcurrentHashMap<>()
+
+        SharedScope() {
+            super(Shared)
+        }
+
+        @Override
+        protected Map<BeanIdentifier, CreatedBean<?>> getScopeMap(boolean forCreation) {
+            beans
+        }
+
+        @Override
+        boolean isRunning() {
+            true
+        }
+
+        @Override
+        void close() {
+            beans.clear()
+        }
     }
 
     @Factory
@@ -118,7 +228,16 @@ class DataLoaderRegistryLifecycleSpec extends Specification {
         @Prototype
         @Bean(preDestroy = "close")
         @Requires(property = "registry.scope", value = "prototype")
-        ClosingRegistry prototypeRegistry(Registries registries) {
+        ClosingRegistry prototypeRegistry(Registries registries, Dependency dependency) {
+            def registry = new ClosingRegistry()
+            registries.created.add(registry)
+            registry
+        }
+
+        @Shared
+        @Bean(preDestroy = "close")
+        @Requires(property = "registry.scope", value = "custom")
+        ClosingRegistry sharedRegistry(Registries registries) {
             def registry = new ClosingRegistry()
             registries.created.add(registry)
             registry

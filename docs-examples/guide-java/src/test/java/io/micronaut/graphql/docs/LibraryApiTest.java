@@ -16,11 +16,13 @@
 package io.micronaut.graphql.docs;
 
 import io.micronaut.graphql.test.GraphQLTester;
+import io.micronaut.context.annotation.Property;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 @MicronautTest
+@Property(name = "graphql.execution.errors.show-messages-for", value = "java.lang.IllegalArgumentException") // the tests see why a mutation is rejected
 class LibraryApiTest {
 
     @Inject
@@ -41,7 +43,7 @@ class LibraryApiTest {
     void aBookOfAnUnknownAuthorIsRejected() {
         tester.document("mutation { addBook(input: {title: \"Dune\", pages: 412, authorId: \"herbert\"}) { id } }")
             .execute()
-            .errors().expect(error -> true)
+            .errors().expect(error -> error.message().contains("No author has the id herbert"))
             .verify();
 
         tester.document("{ books { author { name } } }")
@@ -53,7 +55,7 @@ class LibraryApiTest {
     void anExplicitNullIsRejected() {
         tester.document("mutation { updateBook(id: \"1\", patch: {pages: null}) { pages } }")
             .execute()
-            .errors().expect(error -> true)
+            .errors().expect(error -> error.message().contains("cannot be null"))
             .verify();
 
         tester.document("{ book(id: \"1\") { pages } }")
