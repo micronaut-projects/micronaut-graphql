@@ -91,7 +91,7 @@ final class SchemaValidator {
     /**
      * For each schema enum, the Java constant each of its values is bound to, with what binds it.
      */
-    private final Map<String, Map<String, EnumBinding>> enumConstants = new HashMap<>();
+    private final Map<String, Map<String, List<EnumBinding>>> enumConstants = new HashMap<>();
     private TypeDefinitionRegistry registry;
     private Map<String, String> rootTypes;
     private Set<String> resolvedFields;
@@ -496,12 +496,20 @@ final class SchemaValidator {
             String name = constant.stringValue(GraphQLName.class).orElse(constant.getName());
             javaValues.add(name);
             EnumBinding bound = new EnumBinding(constant.getName(), type.getSimpleName() + "." + constant.getName());
-            EnumBinding previous = enumConstants(enumType.getName()).putIfAbsent(name, bound);
-            if (previous != null && !previous.constant().equals(constant.getName())) {
-                // the runtime converts an enum value to a single constant name for every Java enum
-                context.fail("The value " + name + " of the enum " + enumType.getName() + " is bound to " + previous.boundBy()
-                        + " and to " + bound.boundBy() + ". Java enums bound to the same schema enum must use the same constant"
-                        + " name for each value, in this module and the modules it depends on", constant);
+            List<EnumBinding> bindings = enumConstants(enumType.getName()).computeIfAbsent(name, value -> new ArrayList<>());
+            // every binding is checked, those of all the dependencies included, so that the
+            // order of the classpath does not decide whether a conflict is found
+            for (EnumBinding previous : bindings) {
+                if (!previous.constant().equals(constant.getName())) {
+                    // the runtime converts an enum value to a single constant name for every Java enum
+                    context.fail("The value " + name + " of the enum " + enumType.getName() + " is bound to " + previous.boundBy()
+                            + " and to " + bound.boundBy() + ". Java enums bound to the same schema enum must use the same constant"
+                            + " name for each value, in this module and the modules it depends on", constant);
+                    break;
+                }
+            }
+            if (bindings.stream().noneMatch(previous -> previous.constant().equals(constant.getName()))) {
+                bindings.add(bound);
             }
             enumValues.add(enumType.getName() + "." + name + "=" + constant.getName());
             if (!schemaValues.contains(name)) {
@@ -521,16 +529,19 @@ final class SchemaValidator {
      * The constants that the values of a schema enum are bound to, starting with those of the
      * Java enums of the modules on the classpath.
      */
-    private Map<String, EnumBinding> enumConstants(String enumName) {
+    private Map<String, List<EnumBinding>> enumConstants(String enumName) {
         return enumConstants.computeIfAbsent(enumName, name -> {
-            Map<String, EnumBinding> constants = new HashMap<>();
+            Map<String, List<EnumBinding>> constants = new HashMap<>();
             String prefix = name + ".";
             for (String line : files.externalEnumValues()) {
                 int equals = line.indexOf('=');
                 if (line.startsWith(prefix) && equals > prefix.length()) {
                     String constant = line.substring(equals + 1);
-                    constants.putIfAbsent(line.substring(prefix.length(), equals),
-                            new EnumBinding(constant, "the constant " + constant + " of a Java enum of a dependency"));
+                    List<EnumBinding> bindings = constants.computeIfAbsent(line.substring(prefix.length(), equals), value -> new ArrayList<>());
+                    // each constant that a dependency binds the value to, not only the first found
+                    if (bindings.stream().noneMatch(binding -> binding.constant().equals(constant))) {
+                        bindings.add(new EnumBinding(constant, "the constant " + constant + " of a Java enum of a dependency"));
+                    }
                 }
             }
             return constants;

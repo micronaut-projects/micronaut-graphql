@@ -246,6 +246,14 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 context.fail("The @Source parameter of a @Batched method must be a List or a Set of the objects", source);
                 return null;
             }
+            // the objects are given as a LinkedHashSet to a parameter that is a Set, and as a List otherwise
+            String declared = sourceType.getName();
+            String given = sourceType.isAssignable("java.util.Set") ? "java.util.LinkedHashSet" : "java.util.List";
+            if (context.getClassElement(given).filter(collection -> collection.isAssignable(declared)).isEmpty()) {
+                context.fail("The @Source parameter of a @Batched method must be a List or a Set of the objects, or a type that"
+                        + " they are given as: a " + given + ", which " + declared + " is not", source);
+                return null;
+            }
             sourceType = JavaTypes.elementType(sourceType);
             ClassElement result = unwrapSingle(method.getGenericReturnType());
             if (!JavaTypes.isMap(result) && !JavaTypes.isList(result) && !JavaTypes.isMulti(result)) {
