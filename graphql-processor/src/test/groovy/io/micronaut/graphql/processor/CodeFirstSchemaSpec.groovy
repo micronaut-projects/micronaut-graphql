@@ -603,6 +603,52 @@ enum Genre {
         sdl.contains('  later: Book\n')
     }
 
+    void "a nested class is named by its simple name, as the runtime names it"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            class Hero {
+                public enum ShirtSize { S, M, L }
+
+                @Introspected
+                public static class Cape {
+                    private String color;
+                    public String getColor() { return color; }
+                    public void setColor(String color) { this.color = color; }
+                }
+
+                private ShirtSize size;
+                private Cape cape;
+                public ShirtSize getSize() { return size; }
+                public void setSize(ShirtSize size) { this.size = size; }
+                public Cape getCape() { return cape; }
+                public void setCape(Cape cape) { this.cape = cape; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Hero hero() { return null; }
+
+                @Mutation
+                Hero save(Hero hero) { return hero; }
+            }
+            ''')
+
+        then:
+        !sdl.contains('$')
+        sdl.contains('enum ShirtSize {')
+        sdl.contains('type Cape {')
+        sdl.contains('input CapeInput {')
+        sdl.contains('  size: ShirtSize\n')
+        sdl.contains('  cape: Cape\n')
+    }
+
     void "a record component ignored with @GraphQLIgnore is not an input field"() {
         when:
         String sdl = generate('''

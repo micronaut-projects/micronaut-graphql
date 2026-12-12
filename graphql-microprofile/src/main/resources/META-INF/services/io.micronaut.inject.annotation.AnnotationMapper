@@ -9,3 +9,5 @@ io.micronaut.graphql.microprofile.SourceMapper
 io.micronaut.graphql.microprofile.TypeMapper
 io.micronaut.graphql.microprofile.InterfaceMapper
 io.micronaut.graphql.microprofile.EnumMapper
+io.micronaut.graphql.microprofile.JsonbPropertyMapper
+io.micronaut.graphql.microprofile.JsonbTransientMapper

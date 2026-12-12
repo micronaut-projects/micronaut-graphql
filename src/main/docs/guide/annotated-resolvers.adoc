@@ -166,4 +166,4 @@ The module already wires the scalars of the <<code-first, code-first mapping>>, 
 
 === Printing the schema
 
-Set `graphql.schema.printer.enabled` to `true` to serve the schema as SDL at the GraphQL path followed by `/schema`, `/graphql/schema` by default.
+Set `graphql.schema.printer.enabled` to `true` to serve the schema as SDL at the GraphQL path followed by `/schema`, `/graphql/schema` by default, and followed by `/schema.graphql`, where MicroProfile GraphQL serves it.

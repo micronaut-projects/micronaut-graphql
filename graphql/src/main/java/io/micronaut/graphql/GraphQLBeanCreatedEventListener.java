@@ -40,7 +40,8 @@ import java.util.Set;
  * Completes the {@link GraphQL} bean:
  * <ul>
  *     <li>replaces GraphQL Java's reflective default property fetcher with a Micronaut
- *     introspection-aware variant while preserving explicit data fetchers;</li>
+ *     introspection-aware variant while preserving explicit data fetchers and a default data
+ *     fetcher of the application's own;</li>
  *     <li>adds the {@link OperationTypeInstrumentation} that enforces the operation types a
  *     request may execute, and the configured depth and complexity limits;</li>
  *     <li>adds a cache of parsed documents, unless the bean has a document provider of its own;</li>

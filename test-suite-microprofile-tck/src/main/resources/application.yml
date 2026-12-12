@@ -1,0 +1,11 @@
+micronaut:
+  application:
+    name: microprofile-graphql-tck
+graphql:
+  http:
+    # the TCK posts with Accept: application/json and reads errors from a 200 response
+    legacy-status-codes: true
+  schema:
+    # the TCK downloads the schema from /graphql/schema.graphql
+    printer:
+      enabled: true

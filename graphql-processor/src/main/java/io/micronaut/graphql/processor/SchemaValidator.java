@@ -93,6 +93,30 @@ final class SchemaValidator {
      * For each schema enum, the Java constant each of its values is bound to, with what binds it.
      */
     private final Map<String, Map<String, EnumBinding>> enumConstants = new HashMap<>();
+    /**
+     * The Java property that each field of an object type that no resolver method resolves is
+     * read from, by the class it is read from and the name of the field, as {@code class#field}:
+     * the runtime reads the property by this name rather than by the GraphQL name its
+     * introspection gives it, which the annotation processors of the module that compiled the
+     * class decided. A class names the property of a field the same way whatever type it is
+     * checked against, so the type is not part of the key.
+     */
+    private final Map<String, String> fieldProperties = new LinkedHashMap<>();
+    /**
+     * The fields of a class read from properties of different names.
+     */
+    private final Set<String> ambiguousFields = new HashSet<>();
+    /**
+     * The constructor parameter or writable property that each field of an input object type
+     * sets, by the class it builds and the name of the field, as {@code class#field}: the runtime
+     * sets it from the field of this name rather than of the GraphQL name its introspection
+     * gives it, which the annotation processors of the module that compiled the class decided.
+     */
+    private final Map<String, String> inputProperties = new LinkedHashMap<>();
+    /**
+     * The input fields of a class that set constructor parameters or properties of different names.
+     */
+    private final Set<String> ambiguousInputs = new HashSet<>();
     private TypeDefinitionRegistry registry;
     private Map<String, String> rootTypes;
     private Set<String> resolvedFields;
@@ -153,6 +177,51 @@ final class SchemaValidator {
      */
     Set<String> enumValues() {
         return enumValues;
+    }
+
+    /**
+     * @return the Java property that each field of an object type that no resolver method
+     * resolves is read from, for each class it is read from, as {@code class#field=property}
+     * lines
+     */
+    Set<String> fieldProperties() {
+        Set<String> lines = new LinkedHashSet<>();
+        fieldProperties.forEach((key, property) -> {
+            if (!ambiguousFields.contains(key)) {
+                lines.add(key + "=" + property);
+            }
+        });
+        return lines;
+    }
+
+    /**
+     * @return the constructor parameter or writable property that each field of an input object
+     * type sets, for each class it builds, as {@code class#field=property} lines
+     */
+    Set<String> inputProperties() {
+        Set<String> lines = new LinkedHashSet<>();
+        inputProperties.forEach((key, property) -> {
+            if (!ambiguousInputs.contains(key)) {
+                lines.add(key + "=" + property);
+            }
+        });
+        return lines;
+    }
+
+    private void setFrom(ClassElement type, String field, String property) {
+        String key = type.getName() + "#" + field;
+        String previous = inputProperties.putIfAbsent(key, property);
+        if (previous != null && !previous.equals(property)) {
+            ambiguousInputs.add(key);
+        }
+    }
+
+    private void readFrom(ClassElement type, String field, String property) {
+        String key = type.getName() + "#" + field;
+        String previous = fieldProperties.putIfAbsent(key, property);
+        if (previous != null && !previous.equals(property)) {
+            ambiguousFields.add(key);
+        }
     }
 
     private @Nullable TypeDefinitionRegistry parse() {
@@ -351,6 +420,26 @@ final class SchemaValidator {
             checkObject(name, type);
         } else if (definition instanceof UnionTypeDefinition union && type.isSealed()) {
             checkUnion(union, type);
+            checkImplementations(type);
+        } else if (definition instanceof InterfaceTypeDefinition) {
+            checkImplementations(type);
+        }
+    }
+
+    /**
+     * Checks the object types of the classes that a value of an interface or a union type can
+     * be: the concrete permitted subtypes of a sealed type, or the class itself if it is
+     * concrete, each against the object type it is named as, if the schema has one. The runtime
+     * reads their fields from the properties found here, as for any other object type.
+     */
+    private void checkImplementations(ClassElement type) {
+        List<ClassElement> classes = type.isSealed() ? JavaTypes.concreteSubtypes(type)
+                : type.isInterface() || type.isAbstract() ? List.of() : List.of(type);
+        for (ClassElement implementation : classes) {
+            String name = JavaTypes.graphQLName(implementation);
+            if (registry.getTypeOrNull(name) instanceof ObjectTypeDefinition) {
+                checkObject(name, implementation);
+            }
         }
     }
 
@@ -368,6 +457,7 @@ final class SchemaValidator {
             PropertyElement property = properties.get(field.getName());
             if (property != null) {
                 checkValue(field, property.getGenericType(), property, coordinate);
+                readFrom(type, field.getName(), property.getName());
                 continue;
             }
             if (components == null) {
@@ -376,6 +466,8 @@ final class SchemaValidator {
             MethodElement accessor = components.get(field.getName());
             if (accessor != null) {
                 checkValue(field, accessor.getGenericReturnType(), accessor, coordinate);
+                // the component, which the introspection of the record names as its accessor
+                readFrom(type, field.getName(), accessor.getName());
                 continue;
             }
             context.fail("No resolver method or property resolves the field " + coordinate + ": " + type.getName()
@@ -498,9 +590,11 @@ final class SchemaValidator {
         Map<String, InputValueDefinition> fields = inputFields(typeName);
         Map<String, Element> targets = new LinkedHashMap<>();
         Map<String, ClassElement> targetTypes = new HashMap<>();
+        Set<String> parameters = new HashSet<>();
         MethodElement constructor = type.getPrimaryConstructor().orElse(null);
         if (constructor != null) {
             for (ParameterElement parameter : constructor.getParameters()) {
+                parameters.add(parameter.getName());
                 if (JavaTypes.isIgnored(type, parameter.getName())) {
                     // not an input field: the runtime passes null, or InputValue.omitted()
                     // InputValue.omitted() is not null
@@ -535,6 +629,10 @@ final class SchemaValidator {
                 context.fail("The input type " + typeName + " has the field " + field.getName() + ", but " + type.getName()
                         + " has no constructor parameter or writable property named " + field.getName(), type);
                 continue;
+            }
+            if (target instanceof ParameterElement || !parameters.contains(target.getName())) {
+                // the runtime sets a property only if no constructor parameter has its name
+                setFrom(type, field.getName(), target.getName());
             }
             ClassElement targetType = targetTypes.get(field.getName());
             checkInput(field.getType(), targetType, target,

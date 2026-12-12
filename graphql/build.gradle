@@ -21,6 +21,8 @@ dependencies {
     api(mn.micronaut.websocket)
 
     testImplementation(mnSerde.micronaut.serde.jackson)
+    // the @Name of MicroProfile GraphQL, on classes compiled without the mappers of Micronaut GraphQL for MicroProfile
+    testImplementation(libs.managed.microprofile.graphql.api)
     testImplementation(mn.micronaut.jackson.databind)
     testImplementation(mn.micronaut.http.server.netty)
     testImplementation(mn.micronaut.http.client)

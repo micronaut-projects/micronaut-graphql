@@ -19,3 +19,12 @@ project(":test-suite-graal") {
         }
     }
 }
+
+// the main sources of the TCK suite are the applications of the MicroProfile GraphQL TCK
+project(":test-suite-microprofile-tck") {
+    if (System.getenv("SONAR_TOKEN") != null) {
+        sonar {
+            skipProject = true
+        }
+    }
+}

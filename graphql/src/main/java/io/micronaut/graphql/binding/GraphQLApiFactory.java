@@ -22,8 +22,11 @@ import graphql.language.OperationTypeDefinition;
 import graphql.language.TypeDefinition;
 import graphql.language.UnionTypeDefinition;
 import graphql.schema.DataFetcher;
+import graphql.schema.DataFetcherFactory;
+import graphql.schema.GraphQLCodeRegistry;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLScalarType;
+import graphql.schema.SingletonPropertyDataFetcher;
 import graphql.schema.idl.RuntimeWiring;
 import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
@@ -39,6 +42,7 @@ import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.graphql.DataLoaderRegistrar;
+import io.micronaut.graphql.MicronautBeanPropertyDataFetcher;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
@@ -98,6 +102,12 @@ final class GraphQLApiFactory {
      */
     static final String ENUM_VALUES_INDEX = "META-INF/micronaut/graphql/enum-values";
 
+    /**
+     * The index of the constructor parameter or writable property that each field of an input
+     * object type sets, written by the annotation processor: {@code class#field=property} lines.
+     */
+    static final String INPUT_PROPERTIES_INDEX = "META-INF/micronaut/graphql/input-properties";
+
     private static final String DEFAULT_SCHEMA = "graphql/schema.graphqls";
     private static final String CLASSPATH = "classpath:";
 
@@ -119,8 +129,15 @@ final class GraphQLApiFactory {
                     ConversionService conversionService,
                     @Nullable GraphQLRolesResolver rolesResolver) {
         TypeDefinitionRegistry registry = typeDefinitions(beanContext.getClassLoader(), resourceResolver, configuration);
-        RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring();
-        bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), rolesResolver, wiring);
+        // reads the fields that the processor bound to properties from them, unless a configurer
+        // gives the wiring a default data fetcher of its own
+        DataFetcherFactory<Object> defaultDataFetcher = MicronautBeanPropertyDataFetcher.factory(beanContext.getClassLoader());
+        RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring()
+                .codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(defaultDataFetcher));
+        // sets the constructor parameters and properties that the processor bound input fields to
+        InputConverter converter = new InputConverter(conversionService,
+                InputConverter.boundProperties(indexLines(beanContext.getClassLoader(), INPUT_PROPERTIES_INDEX)));
+        bindResolvers(beanContext, configuration, converter, rootTypes(registry), rolesResolver, wiring);
         registry.scalars().forEach((name, scalar) -> {
             GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
             if (builtIn != null) {
@@ -139,7 +156,14 @@ final class GraphQLApiFactory {
         for (RuntimeWiringConfigurer configurer : sorted) {
             configurer.configure(wiring);
         }
-        GraphQLSchema schema = new SchemaGenerator().makeExecutableSchema(registry, wiring.build());
+        RuntimeWiring runtimeWiring = wiring.build();
+        GraphQLCodeRegistry codeRegistry = runtimeWiring.getCodeRegistry();
+        if (GraphQLCodeRegistry.newCodeRegistry(codeRegistry).getDefaultDataFetcherFactory() == SingletonPropertyDataFetcher.singletonFactory()) {
+            // a configurer replaced the code registry without choosing a default data fetcher:
+            // GraphQL Java's own, which a new code registry has, is not a choice
+            runtimeWiring = wiring.codeRegistry(GraphQLCodeRegistry.newCodeRegistry(codeRegistry).defaultDataFetcher(defaultDataFetcher)).build();
+        }
+        GraphQLSchema schema = new SchemaGenerator().makeExecutableSchema(registry, runtimeWiring);
         return GraphQL.newGraphQL(schema).build();
     }
 

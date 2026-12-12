@@ -13,6 +13,13 @@ dependencies {
     testImplementation(mn.micronaut.inject.java.test)
     testImplementation(projects.micronautGraphqlProcessor)
     testImplementation(libs.managed.microprofile.graphql.api)
+    testImplementation(libs.jakarta.json.bind.api)
+    // its transformers replace the annotations of JSON-B, as they do in an application that uses it
+    testImplementation(mnSerde.micronaut.serde.processor)
+    testImplementation(mnSerde.micronaut.serde.api)
+    // runs the schema of a resolver compiled against a model compiled apart
+    testImplementation(projects.micronautGraphql)
+    testImplementation(mnSerde.micronaut.serde.jackson)
 }
 
 tasks.withType(Test).configureEach {

@@ -32,6 +32,7 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.env.Environment
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.graphql.annotation.GraphQLIgnore
 import io.micronaut.graphql.annotation.GraphQLName
 import io.micronaut.http.annotation.Get
@@ -39,6 +40,7 @@ import io.micronaut.http.annotation.QueryValue
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Singleton
+import org.eclipse.microprofile.graphql.Name
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
@@ -147,11 +149,88 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         dataFetcher.get(fieldDefinition("alias"), book, { null }) == null
     }
 
+    void "a property named by the @Name of MicroProfile GraphQL, compiled without its mappers, is found by the GraphQL name of its introspection"() {
+        given:
+        def dataFetcher = dataFetcher()
+
+        expect: "the introspection keeps @Name, which no mapper made a GraphQL name"
+        def property = BeanIntrospection.getIntrospection(Paint).getRequiredProperty("color", String)
+        property.stringValue("org.eclipse.microprofile.graphql.Name").get() == "shade"
+        !property.hasAnnotation(GraphQLName)
+
+        and: "the default data fetcher does not guess other names"
+        dataFetcher.get(fieldDefinition("color"), new Paint(), { null }) == "Brown"
+        dataFetcher.get(fieldDefinition("shade"), new Paint(), { null }) == null
+    }
+
+    void "a field that the index binds to a property of its class is read from it by its Java name, whatever the name of the field"() {
+        given:
+        def dataFetcher = boundDataFetcher([
+                (SwappedPaint.name): [right: "left", left: "right"],
+                (Paint.name)       : [shade: "color"],
+                (FieldPaint.name)  : [shade: "color"],
+                (Colored.name)     : [hue: "color"]])
+
+        expect: "fields named by the names of each other's properties"
+        dataFetcher.get(fieldDefinition("right"), new SwappedPaint(), { null }) == "left value"
+        dataFetcher.get(fieldDefinition("left"), new SwappedPaint(), { null }) == "right value"
+
+        and: "a field named by @Name, which the introspection does not know"
+        dataFetcher.get(fieldDefinition("shade"), new Paint(), { null }) == "Brown"
+
+        and: "the introspection reads the property, not reflection"
+        dataFetcher.get(fieldDefinition("shade"), new FieldPaint("Brown"), { null }) == "Brown"
+
+        and: "a subclass without an introspection of its own, through the introspection of the class of the index"
+        dataFetcher.get(fieldDefinition("shade"), new DerivedPaint(), { null }) == "Brown"
+
+        and: "a class whose interface is in the index"
+        dataFetcher.get(fieldDefinition("hue"), new ColoredPaint(), { null }) == "Teal"
+
+        and: "a field or a class that the index does not have is read as the introspection names it"
+        dataFetcher.get(fieldDefinition("color"), new Paint(), { null }) == "Brown"
+        dataFetcher.get(fieldDefinition("name"), new Book("Micronaut GraphQL"), { null }) == "Micronaut GraphQL"
+        dataFetcher.get(fieldDefinition("shade"), [shade: "Map"], { null }) == "Map"
+    }
+
+    void "a subclass reads each field from the property that the nearest class of the index binding that field binds it to"() {
+        given: "the index binds shade in Paint, and only finish in DetailedPaint"
+        def dataFetcher = boundDataFetcher([
+                (Paint.name)          : [shade: "color"],
+                (DetailedPaint.name)  : [finish: "finish"],
+                (RestrictedPaint.name): [finish: "finish"]])
+
+        expect:
+        dataFetcher.get(fieldDefinition("shade"), new DetailedPaint(), { null }) == "Brown"
+        dataFetcher.get(fieldDefinition("finish"), new DetailedPaint(), { null }) == "Matte"
+
+        and: "through the introspection of the class of the index, for a property that the subclass's leaves out"
+        dataFetcher.get(fieldDefinition("shade"), new RestrictedPaint(), { null }) == "Brown"
+        dataFetcher.get(fieldDefinition("finish"), new RestrictedPaint(), { null }) == "Matte"
+    }
+
+    void "a property never takes the GraphQL name of another property"() {
+        given:
+        def dataFetcher = dataFetcher()
+        def paint = new ShadingPaint()
+
+        expect:
+        dataFetcher.get(fieldDefinition("shade"), paint, { null }) == "shade"
+        dataFetcher.get(fieldDefinition("color"), paint, { null }) == "color"
+        dataFetcher.get(fieldDefinition("tint"), paint, { null }) == "hue"
+        dataFetcher.get(fieldDefinition("hue"), paint, { null }) == "tone"
+    }
+
     private static GraphQLFieldDefinition fieldDefinition(String name) {
         GraphQLFieldDefinition.newFieldDefinition()
                 .name(name)
                 .type(Scalars.GraphQLString)
                 .build()
+    }
+
+    private static MicronautBeanPropertyDataFetcher<Object> boundDataFetcher(Map<String, Map<String, String>> properties) {
+        (MicronautBeanPropertyDataFetcher<Object>) MicronautBeanPropertyDataFetcher.factory(properties)
+                .get((DataFetcherFactoryEnvironment) null)
     }
 
     private static MicronautBeanPropertyDataFetcher<Object> dataFetcher() {
@@ -288,6 +367,102 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
          */
         String getTitle() {
             return "read by reflection"
+        }
+    }
+
+    /**
+     * Compiled without the mappers of Micronaut GraphQL for MicroProfile, as a dependency may be.
+     */
+    @Introspected
+    static class Paint {
+        @Name("shade")
+        String getColor() {
+            return "Brown"
+        }
+    }
+
+    @Introspected
+    static class SwappedPaint {
+        String getLeft() {
+            return "left value"
+        }
+
+        String getRight() {
+            return "right value"
+        }
+    }
+
+    /**
+     * Without an introspection of its own.
+     */
+    static class DerivedPaint extends Paint {
+    }
+
+    @Introspected
+    static class DetailedPaint extends Paint {
+        String getFinish() {
+            return "Matte"
+        }
+    }
+
+    @Introspected(includes = "finish")
+    static class RestrictedPaint extends Paint {
+        String getFinish() {
+            return "Matte"
+        }
+    }
+
+    static interface Colored {
+        String getColor()
+    }
+
+    @Introspected
+    static class ColoredPaint implements Colored {
+        @Override
+        String getColor() {
+            return "Teal"
+        }
+    }
+
+    @Introspected(accessKind = Introspected.AccessKind.FIELD)
+    static class FieldPaint {
+        @Name("shade")
+        public final String color
+
+        FieldPaint(String color) {
+            this.color = color
+        }
+
+        /**
+         * What the reflective fallback would read, so that the test sees the introspection read the field.
+         */
+        String getColor() {
+            return "read by reflection"
+        }
+    }
+
+    /**
+     * Properties whose @Name and Java names are the GraphQL names of others.
+     */
+    @Introspected
+    static class ShadingPaint {
+        String getShade() {
+            return "shade"
+        }
+
+        @Name("shade")
+        String getColor() {
+            return "color"
+        }
+
+        @GraphQLName("tint")
+        String getHue() {
+            return "hue"
+        }
+
+        @GraphQLName("hue")
+        String getTone() {
+            return "tone"
         }
     }
 

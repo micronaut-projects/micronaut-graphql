@@ -47,18 +47,18 @@ import java.util.Set;
  *
  * <ul>
  *     <li>names a query, a mutation or a subscription as MicroProfile GraphQL does: by its
- *     annotation, by {@code @Name}, or by the method's name without a {@code get}, {@code set}
- *     or {@code is} prefix;</li>
+ *     annotation, by {@code @Name}, by the {@code @JsonbProperty} of JSON-B, or by the method's
+ *     name without a {@code get}, {@code set} or {@code is} prefix;</li>
  *     <li>makes a method with a {@code @Source} parameter a {@link Field} of the source's type,
  *     named the same way or by the name of {@code @Source}, and {@link Batched} if the
  *     parameter is a list of sources, as well as a root field if it is a {@code @Query} or a
  *     {@code @Mutation};</li>
  *     <li>names the object type and the input type of a model class apart: by {@code @Type} and
- *     {@code @Input}, else by {@code @Name}, else by the class name, with {@code Input}
- *     appended for the input type;</li>
- *     <li>leaves a property with {@code @Ignore} out of the object type if the annotation is on
- *     its getter, out of the input type if it is on its setter, and out of both if it is on
- *     its field;</li>
+ *     {@code @Input}, else by {@code @Name}, else by the class name, without the names of the
+ *     classes that enclose a nested class, with {@code Input} appended for the input type;</li>
+ *     <li>leaves a property with {@code @Ignore}, or the {@code @JsonbTransient} of JSON-B, out
+ *     of the object type if the annotation is on its getter, out of the input type if it is on
+ *     its setter, and out of both if it is on its field;</li>
  *     <li>fails the build for an annotation that Micronaut GraphQL does not support, rather than
  *     ignoring what it changes.</li>
  * </ul>
@@ -83,6 +83,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
     private static final String TYPE = PACKAGE + "Type";
     private static final String INPUT = PACKAGE + "Input";
     private static final String IGNORE = PACKAGE + "Ignore";
+    private static final String JSONB_TRANSIENT = JsonbTransientMapper.KEPT;
 
     private static final Set<String> UNSUPPORTED = Set.of(
         PACKAGE + "DateFormat",
@@ -91,7 +92,8 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
     @Override
     public Set<String> getSupportedAnnotationNames() {
         // the classes of the model too, which javac gives the processor for their annotations
-        return Set.of(GRAPHQL_API, TYPE, INPUT, NAME, IGNORE, DEFAULT_VALUE, PACKAGE + "DateFormat", PACKAGE + "NumberFormat");
+        return Set.of(GRAPHQL_API, TYPE, INPUT, NAME, IGNORE, DEFAULT_VALUE, PACKAGE + "DateFormat", PACKAGE + "NumberFormat",
+            "jakarta.json.bind.annotation.JsonbProperty", "jakarta.json.bind.annotation.JsonbTransient");
     }
 
     @Override
@@ -103,7 +105,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
             // the name of the object type is mapped from @Type or @Name, for the runtime to read too
             String named = element.stringValue(NAME).filter(s -> !s.isEmpty()).orElse(null);
             String input = element.stringValue(INPUT).filter(s -> !s.isEmpty())
-                .orElse(named != null ? named : element.getSimpleName() + "Input");
+                .orElse(named != null ? named : simpleName(element) + "Input");
             element.annotate(GraphQLName.class, builder -> builder.member("input", input));
         }
         for (PropertyElement property : element.getBeanProperties()) {
@@ -115,6 +117,22 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         for (Element member : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
             model(member, context);
         }
+    }
+
+    /**
+     * @param type a class
+     * @return its simple name as {@link Class#getSimpleName()} gives it at runtime: without the
+     * names of the classes that enclose a nested class
+     */
+    private static String simpleName(ClassElement type) {
+        String name = type.getSimpleName();
+        if (type.isInner()) {
+            int nested = name.lastIndexOf('$');
+            if (nested >= 0) {
+                return name.substring(nested + 1);
+            }
+        }
+        return name;
     }
 
     /**
@@ -138,14 +156,18 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         Optional<? extends Element> field = property.getField();
         Optional<? extends Element> getter = property.getReadMethod();
         Optional<? extends Element> setter = property.getWriteMethod();
-        boolean onField = field.map(f -> f.hasDeclaredAnnotation(IGNORE)).orElse(false);
-        boolean input = onField || setter.map(s -> s.hasDeclaredAnnotation(IGNORE)).orElse(false);
-        boolean output = onField || getter.map(g -> g.hasDeclaredAnnotation(IGNORE)).orElse(false);
+        boolean onField = field.map(MicroProfileGraphQLVisitor::ignored).orElse(false);
+        boolean input = onField || setter.map(MicroProfileGraphQLVisitor::ignored).orElse(false);
+        boolean output = onField || getter.map(MicroProfileGraphQLVisitor::ignored).orElse(false);
         if (!input && !output) {
             return;
         }
         Element at = field.isPresent() ? field.get() : getter.isPresent() ? getter.get() : setter.orElseThrow();
         at.annotate(GraphQLIgnore.class, builder -> builder.member("input", input).member("output", output));
+    }
+
+    private static boolean ignored(Element element) {
+        return element.hasDeclaredAnnotation(IGNORE) || element.hasDeclaredAnnotation(JSONB_TRANSIENT);
     }
 
     @Override
@@ -170,6 +192,8 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         if (unsupported(method, context)) {
             return;
         }
+        // as NamePrecedenceVisitor did in the isolating processor, if that saw the class
+        NamePrecedenceVisitor.preferName(method);
         if (method.hasAnnotation(DEFAULT_VALUE)) {
             context.fail("@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only", method);
             return;
@@ -257,7 +281,8 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
     }
 
     private static String name(MethodElement method) {
-        Optional<String> named = method.stringValue(NAME).filter(s -> !s.isEmpty());
+        // as @Name, or else @JsonbProperty of JSON-B, maps it
+        Optional<String> named = method.stringValue(GraphQLName.class).filter(s -> !s.isEmpty());
         if (named.isPresent()) {
             return named.get();
         }

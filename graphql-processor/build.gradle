@@ -16,6 +16,8 @@ dependencies {
     testImplementation(mn.micronaut.http.client)
     testImplementation(mnSerde.micronaut.serde.jackson)
     testImplementation(mnSecurity.micronaut.security.annotations)
+    // the API of MicroProfile GraphQL without the mappers of micronaut-graphql-microprofile
+    testImplementation(libs.managed.microprofile.graphql.api)
     testRuntimeOnly(mn.snakeyaml)
 }
 

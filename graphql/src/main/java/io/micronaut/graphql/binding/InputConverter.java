@@ -31,6 +31,7 @@ import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -47,9 +48,80 @@ import java.util.Set;
 final class InputConverter {
 
     private final ConversionService conversionService;
+    /**
+     * The constructor parameter or property that the annotation processor bound each input
+     * field to, by field, by the name of the class it builds.
+     */
+    private final Map<String, Map<String, String>> boundProperties;
+    /**
+     * The input field that sets each constructor parameter or property of a class, by its Java
+     * name: those the annotation processor bound, empty for a class it bound none of.
+     */
+    private final ClassValue<Map<String, String>> boundFields = new ClassValue<>() {
+        @Override
+        protected Map<String, String> computeValue(Class<?> type) {
+            Map<String, String> fields = new HashMap<>();
+            Set<String> ambiguous = new HashSet<>();
+            boundProperties.getOrDefault(type.getName(), Map.of()).forEach((field, property) -> {
+                if (fields.putIfAbsent(property, field) != null) {
+                    ambiguous.add(property);
+                }
+            });
+            fields.keySet().removeAll(ambiguous);
+            return Map.copyOf(fields);
+        }
+    };
 
+    /**
+     * @param conversionService the conversion service
+     */
     InputConverter(ConversionService conversionService) {
+        this(conversionService, Map.of());
+    }
+
+    /**
+     * @param conversionService the conversion service
+     * @param boundProperties   the constructor parameter or property that each input field
+     *                          sets, by field, by the name of the class it builds
+     */
+    InputConverter(ConversionService conversionService, Map<String, Map<String, String>> boundProperties) {
         this.conversionService = conversionService;
+        this.boundProperties = boundProperties;
+    }
+
+    /**
+     * Reads the lines of the indexes of the annotation processor: an input field that modules
+     * compiled separately bound to properties of different names is left to the introspection.
+     *
+     * @param lines the {@code class#field=property} lines
+     * @return the property that each input field sets, by field, by the name of the class it builds
+     */
+    static Map<String, Map<String, String>> boundProperties(Iterable<String> lines) {
+        Map<String, Map<String, String>> properties = new HashMap<>();
+        Set<String> ambiguous = new HashSet<>();
+        for (String line : lines) {
+            int hash = line.indexOf('#');
+            int equals = line.indexOf('=', hash + 1);
+            if (hash <= 0 || equals <= hash + 1 || equals == line.length() - 1) {
+                continue;
+            }
+            String className = line.substring(0, hash);
+            String field = line.substring(hash + 1, equals);
+            String property = line.substring(equals + 1);
+            String previous = properties.computeIfAbsent(className, name -> new HashMap<>()).putIfAbsent(field, property);
+            if (previous != null && !previous.equals(property)) {
+                ambiguous.add(className + "#" + field);
+            }
+        }
+        Map<String, Map<String, String>> unambiguous = new HashMap<>();
+        properties.forEach((className, fields) -> {
+            Map<String, String> kept = new HashMap<>(fields);
+            kept.keySet().removeIf(field -> ambiguous.contains(className + "#" + field));
+            if (!kept.isEmpty()) {
+                unambiguous.put(className, Map.copyOf(kept));
+            }
+        });
+        return Map.copyOf(unambiguous);
     }
 
     /**
@@ -139,14 +211,15 @@ final class InputConverter {
         BeanIntrospection<T> introspection = BeanIntrospector.SHARED.findIntrospection(type)
                 .orElseThrow(() -> new IllegalStateException("The input type " + type.getName()
                         + " has no bean introspection. Annotate it with @Introspected or @Serdeable"));
+        Map<String, String> bound = boundFields.get(type);
         Argument<?>[] constructorArguments = introspection.getConstructorArguments();
         Object[] arguments = new Object[constructorArguments.length];
         Set<String> constructed = new HashSet<>(constructorArguments.length);
         for (int i = 0; i < constructorArguments.length; i++) {
             Argument<?> argument = constructorArguments[i];
-            String name = graphQLName(argument.getAnnotationMetadata(), argument.getName());
+            String name = fieldName(bound, argument.getAnnotationMetadata(), argument.getName());
             constructed.add(argument.getName());
-            if (introspection.getProperty(argument.getName()).map(property -> isIgnored(property.getAnnotationMetadata())).orElse(false)) {
+            if (name == null || introspection.getProperty(argument.getName()).map(property -> isIgnored(property.getAnnotationMetadata())).orElse(false)) {
                 // not an input field: a record component the schema ignores
                 arguments[i] = argument.getType() == InputValue.class ? InputValue.omitted() : null;
                 continue;
@@ -158,7 +231,10 @@ final class InputConverter {
             if (property.isReadOnly() || constructed.contains(property.getName()) || isIgnored(property.getAnnotationMetadata())) {
                 continue;
             }
-            String name = graphQLName(property.getAnnotationMetadata(), property.getName());
+            String name = fieldName(bound, property.getAnnotationMetadata(), property.getName());
+            if (name == null) {
+                continue;
+            }
             if (values.containsKey(name)) {
                 property.set(bean, convert(true, values.get(name), property.asArgument()));
             } else if (InputValue.class.equals(property.getType())) {
@@ -167,6 +243,25 @@ final class InputConverter {
             }
         }
         return bean;
+    }
+
+    /**
+     * The input field that sets a constructor parameter or property: the one the annotation
+     * processor bound it to, else the one its introspection names, unless the processor bound
+     * that field to another.
+     *
+     * @param bound              the input field of each constructor parameter or property the processor bound, by its Java name
+     * @param annotationMetadata the annotation metadata of the constructor parameter or property
+     * @param name               its Java name
+     * @return the name of its input field, or {@code null} if no field sets it
+     */
+    private static @Nullable String fieldName(Map<String, String> bound, AnnotationMetadata annotationMetadata, String name) {
+        String field = bound.get(name);
+        if (field != null) {
+            return field;
+        }
+        field = graphQLName(annotationMetadata, name);
+        return bound.containsValue(field) ? null : field;
     }
 
     /**

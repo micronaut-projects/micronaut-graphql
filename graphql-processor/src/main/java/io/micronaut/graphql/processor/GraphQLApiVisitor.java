@@ -24,7 +24,6 @@ import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.ContextValue;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
-import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Source;
@@ -99,6 +98,20 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     static final String ENUM_VALUES_INDEX = "micronaut/graphql/enum-values";
 
     /**
+     * The index of the Java property that each field of an object type that no resolver method
+     * resolves is read from, for each class it is read from, relative to {@code META-INF}:
+     * {@code class#field=property} lines.
+     */
+    static final String FIELD_PROPERTIES_INDEX = "micronaut/graphql/field-properties";
+
+    /**
+     * The index of the constructor parameter or writable property that each field of an input
+     * object type sets, for each class it builds, relative to {@code META-INF}:
+     * {@code class#field=property} lines.
+     */
+    static final String INPUT_PROPERTIES_INDEX = "micronaut/graphql/input-properties";
+
+    /**
      * The access annotation of Micronaut Security, whose rules are checked for each field.
      */
     static final String SECURED = "io.micronaut.security.annotation.Secured";
@@ -171,6 +184,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         SchemaValidator validator = new SchemaValidator(context, schema, bindings, fallback);
         validator.validate();
         writeIndex(context, ENUM_VALUES_INDEX, validator.enumValues(), originating);
+        writeIndex(context, FIELD_PROPERTIES_INDEX, validator.fieldProperties(), originating);
+        writeIndex(context, INPUT_PROPERTIES_INDEX, validator.inputProperties(), originating);
     }
 
     private @Nullable SchemaFiles generate(VisitorContext context, SchemaFiles schema, Element fallback, Element... originating) {
@@ -336,7 +351,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 return null;
             } else if (!parameter.hasAnnotation(ContextValue.class) && !JavaTypes.isEnvironment(parameter.getGenericType())) {
                 String name = parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
-                        .orElseGet(() -> parameter.stringValue(GraphQLName.class).orElse(parameter.getName()));
+                        .orElseGet(() -> JavaTypes.graphQLName(parameter, parameter.getName()));
                 arguments.add(new ResolverBinding.ArgumentBinding(parameter, name));
             }
         }
