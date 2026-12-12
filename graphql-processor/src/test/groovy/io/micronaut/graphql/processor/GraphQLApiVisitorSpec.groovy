@@ -81,6 +81,9 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
     @TempDir
     Path schemaDir
 
+    @TempDir
+    Path libraryDir
+
     void setup() {
         System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, schemaDir.toString())
     }
@@ -154,6 +157,10 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a batch environment outside @Batched" | '@Query String name(org.dataloader.BatchLoaderEnvironment environment) { return ""; }' | "Only a @Batched method can take a BatchLoaderEnvironment"
         "a batched sorted set source"   | '@Field @Batched java.util.Map<Book, String> author(@Source java.util.SortedSet<Book> books) { return null; }' | "they are given as: a java.util.LinkedHashSet, which java.util.SortedSet is not"
         "a batched array list source"   | '@Field @Batched java.util.Map<Book, String> author(@Source java.util.ArrayList<Book> books) { return null; }' | "they are given as: a java.util.List, which java.util.ArrayList is not"
+        "a batch map keyed by another type" | '@Field @Batched java.util.Map<String, String> author(@Source java.util.List<Book> books) { return null; }' | "must key it by the objects of its @Source parameter: a test.Book is not a java.lang.String"
+        "a nested single result"        | '@Query java.util.concurrent.CompletionStage<java.util.concurrent.CompletableFuture<Book>> book() { return null; }' | "cannot return a java.util.concurrent.CompletableFuture inside a java.util.concurrent.CompletionStage"
+        "a publisher in a single result" | '@Query java.util.concurrent.CompletionStage<java.util.concurrent.Flow.Publisher<Book>> book() { return null; }' | "as only the outer one is awaited"
+        "a nested batch result"         | '@Field @Batched java.util.concurrent.CompletionStage<java.util.concurrent.CompletionStage<java.util.List<String>>> author(@Source java.util.List<Book> books) { return null; }' | "as only the outer one is awaited"
         "an unordered batch result"     | '@Field @Batched java.util.Set<String> author(@Source java.util.List<Book> books) { return null; }' | "A @Batched method must return a Map from each object to its value"
         "two root annotations"          | '@Query @Mutation Book book() { return null; }'                            | "A method can have only one of @Query, @Mutation, @Subscription and @Field"
     }
@@ -292,7 +299,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
      */
     private <T> T withEnumLibraries(List<List<String>> libraries, Closure<T> build) {
         List<Path> paths = libraries.collect { lines ->
-            Path library = Files.createTempDirectory("graphql-library")
+            Path library = Files.createTempDirectory(libraryDir, "graphql-library")
             Files.createDirectories(library.resolve("META-INF/micronaut/graphql"))
             Files.writeString(library.resolve("META-INF/micronaut/graphql/enum-values"), lines.join("\n") + "\n")
             library

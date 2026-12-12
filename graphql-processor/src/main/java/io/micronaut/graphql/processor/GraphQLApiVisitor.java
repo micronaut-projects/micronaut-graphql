@@ -195,6 +195,14 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     + " without blocking. Return a CompletionStage, or the value itself", method);
             return null;
         }
+        ClassElement returned = method.getGenericReturnType();
+        ClassElement inner = JavaTypes.isSingle(returned) ? returned.getFirstTypeArgument().orElse(null) : null;
+        if (inner != null && (JavaTypes.isSingle(inner) || JavaTypes.isMulti(inner))) {
+            // the runtime awaits only the outer CompletionStage or Publisher, which would leave GraphQL Java the inner one
+            context.fail("A resolver method cannot return a " + inner.getName() + " inside a " + returned.getName()
+                    + ", as only the outer one is awaited. Return the value in one CompletionStage or Publisher", method);
+            return null;
+        }
         boolean batched = method.hasAnnotation(Batched.class);
         if (batched && kind != ResolverBinding.Kind.FIELD) {
             context.fail("@Batched applies only to @Field methods", method);
@@ -261,6 +269,15 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                         + " order of the objects, directly or in a CompletionStage or Publisher", method);
                 return null;
             }
+            List<ClassElement> entries = JavaTypes.typeArguments(result);
+            ClassElement key = JavaTypes.isMap(result) && !entries.isEmpty() ? entries.get(0) : null;
+            // the values are looked up by each object, so a map keyed by anything else finds none of them
+            if (key != null && !JavaTypes.isUntyped(key) && !JavaTypes.isUntyped(sourceType)
+                    && !sourceType.isAssignable(key.getName())) {
+                context.fail("A @Batched method that returns a Map must key it by the objects of its @Source parameter: a "
+                        + sourceType.getName() + " is not a " + key.getName(), method);
+                return null;
+            }
         }
         String explicitType = method.stringValue(Field.class, "type").filter(s -> !s.isEmpty()).orElse(null);
         String typeName = explicitType != null ? explicitType : JavaTypes.graphQLName(sourceType);
@@ -272,13 +289,12 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
 
     /**
      * @param type a return type
-     * @return the type past any single-value async wrapper
+     * @return the type in a single-value async wrapper, which the runtime awaits once, or the type itself
      */
     static ClassElement unwrapSingle(ClassElement type) {
-        ClassElement unwrapped = type;
-        while (JavaTypes.isSingle(unwrapped) && unwrapped.getFirstTypeArgument().isPresent()) {
-            unwrapped = unwrapped.getFirstTypeArgument().get();
+        if (JavaTypes.isSingle(type) && type.getFirstTypeArgument().isPresent()) {
+            return type.getFirstTypeArgument().get();
         }
-        return unwrapped;
+        return type;
     }
 }
