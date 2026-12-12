@@ -56,11 +56,13 @@ A field that no method resolves is read from the property of the same name, such
 
 snippet::io.micronaut.graphql.docs.Book[project-base="docs-examples/guide", tags="clazz"]
 
+An input type is built through its introspection in the same way:
+
 snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/guide", tags="clazz"]
 
 When the application has `@GraphQLApi` beans and declares no `GraphQL` bean of its own, the module builds the `GraphQL` bean from the SDL files and the annotated methods. A `GraphQL` bean that you declare takes precedence, as described in <<graphql-bean, Configuring the GraphQL Bean>>.
 
-==== Build-time validation
+=== Build-time validation
 
 The processor parses the SDL files when the application compiles, and checks the annotated methods, and the Java types they take and return, against the schema. Each mismatch is a compilation error reported on the Java element that causes it:
 
@@ -87,7 +89,7 @@ tasks.named("compileJava") {
 
 The processor writes `META-INF/micronaut/graphql/schema-files`, the list of SDL files the runtime loads, and `META-INF/micronaut/graphql/bindings`, the fields the module's methods resolve. A library can contribute SDL files and resolvers: an application that compiles against it validates its own resolvers against the whole schema, and counts the library's resolvers when it checks that every root field is resolved. Give the SDL files of each module distinct names.
 
-==== Resolver methods
+=== Resolver methods
 
 Besides field arguments, a resolver method can take:
 
@@ -108,6 +110,8 @@ Besides field arguments, a resolver method can take:
 Use `@Argument` to bind a parameter to an argument of another name. An argument or input field declared as `InputValue<T>` tells an omitted value from an explicit `null`, which a mutation that updates only the fields it is sent needs:
 
 snippet::io.micronaut.graphql.docs.BookPatch[project-base="docs-examples/guide", tags="clazz"]
+
+The mutation then updates only the fields it was sent:
 
 snippet::io.micronaut.graphql.docs.LibraryApi[project-base="docs-examples/guide", tags="patch"]
 
@@ -142,17 +146,17 @@ graphql:
 <2> The executor they run on. Default `blocking`.
 <3> The SDL files to load, instead of those the processor found.
 
-==== Batched fields
+=== Batched fields
 
 A `@Batched` `@Field` method resolves the field for all the objects of a request at once, instead of once per object. Its `@Source` parameter is a `List` or `Set` of the objects, and it returns a `Map` from each object to its value, or a `List` of values in the order of the objects, directly or in a `CompletionStage` or `Mono`. It can also return a stream, such as a `Flux`, of the value of each object in order. Only a `@Batched` method can take a `BatchLoaderEnvironment`. A `DataLoader` is created for the field the first time a request fetches it, so the method is called once for each level of the response, however many objects that level contains. Set `maxBatchSize` to split larger batches.
 
 To add data loaders of your own to every request, declare a api:graphql.DataLoaderRegistrar[] bean.
 
-==== Interfaces and unions
+=== Interfaces and unions
 
-The object type of a value returned for an interface or a union is the one its class maps to: the type named by the class's `@GraphQLName`, or its simple name, searching up through its superclasses. A `Map` value names its type in a `__typename` entry. To resolve the types another way, register a type resolver with a `RuntimeWiringConfigurer`.
+The object type of a value returned for an interface or a union is the one its class maps to: the type named by the class's `@GraphQLName`, or its simple name, searching up through its superclasses. A `Map` value names its type in a `+__typename+` entry. To resolve the types another way, register a type resolver with a `RuntimeWiringConfigurer`.
 
-==== Runtime wiring
+=== Runtime wiring
 
 A api:graphql.binding.RuntimeWiringConfigurer[] bean adds to the wiring of the schema: custom scalars, directives, and data fetchers or type resolvers that replace those of the annotated methods.
 
@@ -160,6 +164,6 @@ snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples
 
 The module already wires the scalars of the <<code-first, code-first mapping>>, such as `DateTime` and `Long`: a configurer adds the others the schema declares, such as `Url` here.
 
-==== Printing the schema
+=== Printing the schema
 
 Set `graphql.schema.printer.enabled` to `true` to serve the schema as SDL at the GraphQL path followed by `/schema`, `/graphql/schema` by default, and followed by `/schema.graphql`, where MicroProfile GraphQL serves it.

@@ -1,4 +1,4 @@
-==== Metrics
+=== Metrics
 
 With https://micronaut-projects.github.io/micronaut-micrometer/latest/guide/[Micronaut Micrometer] on the classpath, GraphQL records these meters:
 
@@ -28,7 +28,7 @@ With https://micronaut-projects.github.io/micronaut-micrometer/latest/guide/[Mic
 
 The tags only take values that the schema bounds, never the names of client operations. Set `graphql.metrics.enabled` to `false` to turn the meters off.
 
-==== Tracing
+=== Tracing
 
 With https://micronaut-projects.github.io/micronaut-tracing/latest/guide/[Micronaut Tracing] for OpenTelemetry, or any other `OpenTelemetry` bean, GraphQL records:
 
@@ -37,7 +37,7 @@ With https://micronaut-projects.github.io/micronaut-tracing/latest/guide/[Micron
 
 Set `graphql.tracing.enabled` to `false` to turn the spans off.
 
-==== Instrumentations of your own
+=== Instrumentations of your own
 
 Every bean of type `graphql.execution.instrumentation.Instrumentation` is added to the `GraphQL` bean, in order, unless the `GraphQL` bean was built with it already, and every bean of type `org.dataloader.instrumentation.DataLoaderInstrumentation` instruments the data loaders of each request.
 

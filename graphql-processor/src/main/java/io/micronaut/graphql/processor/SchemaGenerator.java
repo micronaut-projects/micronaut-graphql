@@ -279,7 +279,61 @@ final class SchemaGenerator {
         }
         Document.Builder printed = Document.newDocument();
         document.forEach(printed::definition);
-        return HEADER + AstPrinter.printAst(printed.build()).stripTrailing() + "\n";
+        return HEADER + print(printed.build()).stripTrailing() + "\n";
+    }
+
+    /**
+     * Prints the document. The printer of GraphQL Java writes the arguments of a field with a description
+     * one to a line without indenting them, closing the list on the last one's line, and a described argument
+     * of a field without one inside the field's line, so a field with a description or a described argument
+     * is printed again here: its arguments stay on its line, or, when one has a description of its own, are
+     * indented on lines of their own with the list closed on a line after them.
+     */
+    private static String print(Document document) {
+        String sdl = AstPrinter.printAst(document);
+        Set<FieldDefinition> seen = new HashSet<>();
+        for (var definition : document.getDefinitions()) {
+            List<FieldDefinition> fields;
+            if (definition instanceof ObjectTypeDefinition object) {
+                fields = object.getFieldDefinitions();
+            } else if (definition instanceof InterfaceTypeDefinition anInterface) {
+                fields = anInterface.getFieldDefinitions();
+            } else {
+                continue;
+            }
+            for (FieldDefinition field : fields) {
+                if (!field.getInputValueDefinitions().isEmpty()
+                        && (field.getDescription() != null || hasDescribedArgument(field)) && seen.add(field)) {
+                    sdl = sdl.replace(indent(AstPrinter.printAst(field), "  "), printField(field));
+                }
+            }
+        }
+        return sdl;
+    }
+
+    private static String printField(FieldDefinition field) {
+        FieldDefinition undescribed = field.transform(builder -> builder.description(null));
+        String description = AstPrinter.printAst(field.transform(builder -> builder.inputValueDefinitions(List.of())));
+        // the description's line, without the field that follows it
+        description = description.substring(0, description.lastIndexOf('\n') + 1);
+        if (!hasDescribedArgument(field)) {
+            return indent(description + AstPrinter.printAst(undescribed), "  ");
+        }
+        StringBuilder printed = new StringBuilder(description).append(field.getName()).append("(\n");
+        for (InputValueDefinition argument : field.getInputValueDefinitions()) {
+            printed.append(indent(AstPrinter.printAst(argument), "  ")).append('\n');
+        }
+        String rest = AstPrinter.printAst(undescribed.transform(builder -> builder.inputValueDefinitions(List.of())));
+        printed.append(')').append(rest.substring(field.getName().length()));
+        return indent(printed.toString(), "  ");
+    }
+
+    private static boolean hasDescribedArgument(FieldDefinition field) {
+        return field.getInputValueDefinitions().stream().anyMatch(argument -> argument.getDescription() != null);
+    }
+
+    private static String indent(String text, String indent) {
+        return indent + text.replace("\n", "\n" + indent);
     }
 
     private void extendExternal(String typeName, Iterable<ResolverBinding> fields) {
