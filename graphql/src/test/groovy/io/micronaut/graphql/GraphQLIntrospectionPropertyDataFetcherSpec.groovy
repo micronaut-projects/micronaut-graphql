@@ -163,20 +163,34 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         dataFetcher.get(fieldDefinition("shade"), new Paint(), { null }) == null
     }
 
-    void "a data fetcher bound to a property reads it by its Java name, whatever the name of the field"() {
+    void "a field that the index binds to a property of its class is read from it by its Java name, whatever the name of the field"() {
+        given:
+        def dataFetcher = boundDataFetcher([
+                (SwappedPaint.name): [right: "left", left: "right"],
+                (Paint.name)       : [shade: "color"],
+                (FieldPaint.name)  : [shade: "color"],
+                (Colored.name)     : [hue: "color"]])
+
         expect: "fields named by the names of each other's properties"
-        MicronautBeanPropertyDataFetcher.reading("left").get(fieldDefinition("right"), new SwappedPaint(), { null }) == "left value"
-        MicronautBeanPropertyDataFetcher.reading("right").get(fieldDefinition("left"), new SwappedPaint(), { null }) == "right value"
+        dataFetcher.get(fieldDefinition("right"), new SwappedPaint(), { null }) == "left value"
+        dataFetcher.get(fieldDefinition("left"), new SwappedPaint(), { null }) == "right value"
 
         and: "a field named by @Name, which the introspection does not know"
-        MicronautBeanPropertyDataFetcher.reading("color").get(fieldDefinition("shade"), new Paint(), { null }) == "Brown"
+        dataFetcher.get(fieldDefinition("shade"), new Paint(), { null }) == "Brown"
 
         and: "the introspection reads the property, not reflection"
-        MicronautBeanPropertyDataFetcher.reading("color").get(fieldDefinition("shade"), new FieldPaint("Brown"), { null }) == "Brown"
+        dataFetcher.get(fieldDefinition("shade"), new FieldPaint("Brown"), { null }) == "Brown"
 
-        and: "a source without the property is read as the default data fetcher reads it"
-        MicronautBeanPropertyDataFetcher.reading("color").get(fieldDefinition("shade"), [shade: "Map"], { null }) == "Map"
-        MicronautBeanPropertyDataFetcher.reading("color").get(fieldDefinition("name"), new Book("Micronaut GraphQL"), { null }) == "Micronaut GraphQL"
+        and: "a subclass without an introspection of its own, through the introspection of the class of the index"
+        dataFetcher.get(fieldDefinition("shade"), new DerivedPaint(), { null }) == "Brown"
+
+        and: "a class whose interface is in the index"
+        dataFetcher.get(fieldDefinition("hue"), new ColoredPaint(), { null }) == "Teal"
+
+        and: "a field or a class that the index does not have is read as the introspection names it"
+        dataFetcher.get(fieldDefinition("color"), new Paint(), { null }) == "Brown"
+        dataFetcher.get(fieldDefinition("name"), new Book("Micronaut GraphQL"), { null }) == "Micronaut GraphQL"
+        dataFetcher.get(fieldDefinition("shade"), [shade: "Map"], { null }) == "Map"
     }
 
     void "a property never takes the GraphQL name of another property"() {
@@ -196,6 +210,11 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
                 .name(name)
                 .type(Scalars.GraphQLString)
                 .build()
+    }
+
+    private static MicronautBeanPropertyDataFetcher<Object> boundDataFetcher(Map<String, Map<String, String>> properties) {
+        (MicronautBeanPropertyDataFetcher<Object>) MicronautBeanPropertyDataFetcher.factory(properties)
+                .get((DataFetcherFactoryEnvironment) null)
     }
 
     private static MicronautBeanPropertyDataFetcher<Object> dataFetcher() {
@@ -354,6 +373,24 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
 
         String getRight() {
             return "right value"
+        }
+    }
+
+    /**
+     * Without an introspection of its own.
+     */
+    static class DerivedPaint extends Paint {
+    }
+
+    static interface Colored {
+        String getColor()
+    }
+
+    @Introspected
+    static class ColoredPaint implements Colored {
+        @Override
+        String getColor() {
+            return "Teal"
         }
     }
 

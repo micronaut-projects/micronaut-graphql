@@ -363,6 +363,193 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
+    void "the fields of the subtypes of a sealed type from a model compiled without the mappers read the properties the schema bound them to"() {
+        given: "no schema files, so the schema is generated"
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+
+        when: "the model is compiled by a dependency without Micronaut GraphQL for MicroProfile"
+        Path model = compileWithoutMappers("test.model.Palette", '''
+            package test.model;
+
+            import io.micronaut.core.annotation.Introspected;
+            import org.eclipse.microprofile.graphql.Name;
+
+            public final class Palette {
+                public sealed interface Pigment permits Paint, Ink {}
+
+                public sealed interface Colorant permits Dye {
+                    String getName();
+                }
+
+                @Introspected
+                public static final class Paint implements Pigment {
+                    @Name("shade")
+                    public String getColor() { return "Brown"; }
+                }
+
+                @Introspected
+                public static final class Ink implements Pigment {
+                    @Name("tone")
+                    public String getColor() { return "Black"; }
+                }
+
+                @Introspected
+                public static final class Dye implements Colorant {
+                    public String getName() { return "Woad"; }
+                    @Name("shade")
+                    public String getColor() { return "Indigo"; }
+                }
+            }
+            ''')
+
+        and: "the resolvers return its sealed types, as a union and as an interface"
+        Path resolvers = withClassPath(model) {
+            compile("test.Api", '''
+                package test;
+
+                import org.eclipse.microprofile.graphql.*;
+                import test.model.Palette;
+
+                @GraphQLApi
+                public class Api {
+                    @Query
+                    public Palette.Pigment paint() { return new Palette.Paint(); }
+
+                    @Query
+                    public Palette.Pigment ink() { return new Palette.Ink(); }
+
+                    @Query
+                    public Palette.Colorant colorant() { return new Palette.Dye(); }
+                }
+                ''')
+        }
+
+        then:
+        String sdl = Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls"))
+        sdl.contains("union Pigment")
+        sdl.contains("interface Colorant")
+
+        expect:
+        query(model, resolvers, '''{
+            paint { ... on Paint { shade } ... on Ink { tone } }
+            ink { ... on Paint { shade } ... on Ink { tone } }
+            colorant { name ... on Dye { shade } }
+        }''') == [paint: [shade: "Brown"], ink: [tone: "Black"], colorant: [name: "Woad", shade: "Indigo"]]
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    void "each class of a type of the schema reads a field from the property the schema bound it to in that class"() {
+        given: "a schema whose type Paint two classes of a model compiled without the mappers are bound to"
+        Path schemaDir = Files.createTempDirectory("schema")
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query {
+                paint: Paint
+                otherPaint: Paint
+            }
+            type Paint {
+                shade: String
+            }
+            ''')
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, schemaDir.toString())
+
+        when:
+        Path model = compileWithoutMappers("test.model.Paints", '''
+            package test.model;
+
+            import io.micronaut.core.annotation.Introspected;
+            import org.eclipse.microprofile.graphql.Name;
+
+            public final class Paints {
+                @Introspected
+                public static final class Paint {
+                    @Name("shade")
+                    public String getColor() { return "Brown"; }
+                }
+
+                @Introspected
+                public static final class OtherPaint {
+                    public String getShade() { return "Umber"; }
+                }
+            }
+            ''')
+        Path resolvers = withClassPath(model) {
+            compile("test.Api", '''
+                package test;
+
+                import org.eclipse.microprofile.graphql.*;
+                import test.model.Paints;
+
+                @GraphQLApi
+                public class Api {
+                    @Query
+                    public Paints.Paint paint() { return new Paints.Paint(); }
+
+                    @Query
+                    public Paints.OtherPaint otherPaint() { return new Paints.OtherPaint(); }
+                }
+                ''')
+        }
+
+        and: "the schema file is with the classes of the resolvers, as a resource of the application"
+        Files.createDirectories(resolvers.resolve("graphql"))
+        Files.copy(schemaDir.resolve("schema.graphqls"), resolvers.resolve("graphql/schema.graphqls"))
+
+        then:
+        query(model, resolvers, "{ paint { shade } otherPaint { shade } }") == [paint: [shade: "Brown"], otherPaint: [shade: "Umber"]]
+
+        and: "the index binds the field to a property of each class"
+        Files.readString(resolvers.resolve("META-INF/micronaut/graphql/field-properties")).readLines().containsAll(
+            ['test.model.Paints$Paint#shade=color', 'test.model.Paints$OtherPaint#shade=shade'])
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    void "a default data fetcher of the application replaces the one that reads the properties the schema bound fields to"() {
+        given: "no schema files, so the schema is generated"
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+
+        when:
+        Path resolvers = compile("test.Api", '''
+            package test;
+
+            import graphql.schema.DataFetcher;
+            import graphql.schema.GraphQLCodeRegistry;
+            import io.micronaut.graphql.binding.RuntimeWiringConfigurer;
+            import jakarta.inject.Singleton;
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public Book book() { return new Book("Micronaut GraphQL"); }
+            }
+
+            @io.micronaut.core.annotation.Introspected
+            record Book(String title) {}
+
+            @Singleton
+            class DefaultFetcher implements RuntimeWiringConfigurer {
+                @Override
+                public void configure(graphql.schema.idl.RuntimeWiring.Builder builder) {
+                    DataFetcher<Object> custom = environment -> "custom";
+                    builder.codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(environment -> custom));
+                }
+            }
+            ''')
+
+        then:
+        query(resolvers, resolvers, "{ book { title } }") == [book: [title: "custom"]]
+
+        and: "the processor bound the field to its property"
+        Files.readString(resolvers.resolve("META-INF/micronaut/graphql/field-properties")).readLines().contains("test.Book#title=title")
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
     /**
      * Its fields are named apart from its properties: two of them by the name of the other.
      */

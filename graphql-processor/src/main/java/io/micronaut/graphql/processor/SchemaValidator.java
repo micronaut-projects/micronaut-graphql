@@ -95,13 +95,15 @@ final class SchemaValidator {
     private final Map<String, Map<String, EnumBinding>> enumConstants = new HashMap<>();
     /**
      * The Java property that each field of an object type that no resolver method resolves is
-     * read from, by the coordinate of the field: the runtime reads the property by this name
-     * rather than by the GraphQL name its introspection gives it, which the annotation processors
-     * of the module that compiled its class decided.
+     * read from, by the class it is read from and the name of the field, as {@code class#field}:
+     * the runtime reads the property by this name rather than by the GraphQL name its
+     * introspection gives it, which the annotation processors of the module that compiled the
+     * class decided. A class names the property of a field the same way whatever type it is
+     * checked against, so the type is not part of the key.
      */
     private final Map<String, String> fieldProperties = new LinkedHashMap<>();
     /**
-     * The fields read from properties of different names in the classes of their type.
+     * The fields of a class read from properties of different names.
      */
     private final Set<String> ambiguousFields = new HashSet<>();
     private TypeDefinitionRegistry registry;
@@ -168,23 +170,24 @@ final class SchemaValidator {
 
     /**
      * @return the Java property that each field of an object type that no resolver method
-     * resolves is read from, as {@code Type.field=property} lines, but for a field read from
-     * properties of different names in the classes of its type
+     * resolves is read from, for each class it is read from, as {@code class#field=property}
+     * lines
      */
     Set<String> fieldProperties() {
         Set<String> lines = new LinkedHashSet<>();
-        fieldProperties.forEach((coordinate, property) -> {
-            if (!ambiguousFields.contains(coordinate)) {
-                lines.add(coordinate + "=" + property);
+        fieldProperties.forEach((key, property) -> {
+            if (!ambiguousFields.contains(key)) {
+                lines.add(key + "=" + property);
             }
         });
         return lines;
     }
 
-    private void readFrom(String coordinate, String property) {
-        String previous = fieldProperties.putIfAbsent(coordinate, property);
+    private void readFrom(ClassElement type, String field, String property) {
+        String key = type.getName() + "#" + field;
+        String previous = fieldProperties.putIfAbsent(key, property);
         if (previous != null && !previous.equals(property)) {
-            ambiguousFields.add(coordinate);
+            ambiguousFields.add(key);
         }
     }
 
@@ -384,6 +387,26 @@ final class SchemaValidator {
             checkObject(name, type);
         } else if (definition instanceof UnionTypeDefinition union && type.isSealed()) {
             checkUnion(union, type);
+            checkImplementations(type);
+        } else if (definition instanceof InterfaceTypeDefinition) {
+            checkImplementations(type);
+        }
+    }
+
+    /**
+     * Checks the object types of the classes that a value of an interface or a union type can
+     * be: the concrete permitted subtypes of a sealed type, or the class itself if it is
+     * concrete, each against the object type it is named as, if the schema has one. The runtime
+     * reads their fields from the properties found here, as for any other object type.
+     */
+    private void checkImplementations(ClassElement type) {
+        List<ClassElement> classes = type.isSealed() ? JavaTypes.concreteSubtypes(type)
+                : type.isInterface() || type.isAbstract() ? List.of() : List.of(type);
+        for (ClassElement implementation : classes) {
+            String name = JavaTypes.graphQLName(implementation);
+            if (registry.getTypeOrNull(name) instanceof ObjectTypeDefinition) {
+                checkObject(name, implementation);
+            }
         }
     }
 
@@ -401,7 +424,7 @@ final class SchemaValidator {
             PropertyElement property = properties.get(field.getName());
             if (property != null) {
                 checkValue(field, property.getGenericType(), property, coordinate);
-                readFrom(coordinate, property.getName());
+                readFrom(type, field.getName(), property.getName());
                 continue;
             }
             if (components == null) {
@@ -411,7 +434,7 @@ final class SchemaValidator {
             if (accessor != null) {
                 checkValue(field, accessor.getGenericReturnType(), accessor, coordinate);
                 // the component, which the introspection of the record names as its accessor
-                readFrom(coordinate, accessor.getName());
+                readFrom(type, field.getName(), accessor.getName());
                 continue;
             }
             context.fail("No resolver method or property resolves the field " + coordinate + ": " + type.getName()

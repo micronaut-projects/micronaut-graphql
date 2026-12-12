@@ -21,7 +21,6 @@ import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.LightDataFetcher;
 import graphql.schema.PropertyDataFetcher;
 import io.micronaut.core.annotation.AnnotationMetadata;
-import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
@@ -30,28 +29,44 @@ import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import org.jspecify.annotations.Nullable;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
  * A GraphQL data fetcher that prefers Micronaut bean introspection before
  * falling back to GraphQL Java's reflective property lookup.
  *
- * <p>The default data fetcher finds the property of a field by the GraphQL name that the
- * introspection gives it. The fetcher of a field that the annotation processor bound to a
- * property, see {@link #reading(String)}, reads that property by its Java name: the processor
- * that named the field need not have named the property as the one that wrote the introspection
- * did, for a class compiled in another module.</p>
+ * <p>A field of a class that the annotation processor bound to a property, in the index it writes,
+ * is read from that property, by its Java name: the processor that named the field need not have
+ * named the property as the one that wrote the introspection did, for a class compiled in another
+ * module. Another field is read from the property that the introspection gives its name.</p>
  *
  * @param <T> The fetched type
  * @since 1.0
  */
-@Internal
-public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
+final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
 
-    private static final MicronautBeanPropertyDataFetcher<Object> INSTANCE = new MicronautBeanPropertyDataFetcher<>(null);
-    private static final DataFetcherFactory<Object> FACTORY = environment -> INSTANCE;
+    /**
+     * The index of the property that the annotation processor bound each field of a class to:
+     * {@code class#field=property} lines.
+     */
+    static final String FIELD_PROPERTIES_INDEX = "META-INF/micronaut/graphql/field-properties";
+
+    private static final MicronautBeanPropertyDataFetcher<Object> UNBOUND = new MicronautBeanPropertyDataFetcher<>(Map.of());
     /**
      * The introspected properties of each class by the names of their GraphQL fields: empty for a
      * class without an introspection.
@@ -66,48 +81,52 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
     };
 
     /**
-     * The readable properties of each class by their Java names: empty for a class without an
-     * introspection.
+     * The property that the annotation processor bound each field to, by field, by the name of
+     * the class it is read from.
      */
-    private static final ClassValue<Map<String, BeanProperty<Object, Object>>> PROPERTIES = new ClassValue<>() {
+    private final Map<String, Map<String, String>> boundProperties;
+    /**
+     * The properties that the fields of each class are bound to, by field: those of the nearest
+     * class of the index among the class, its superclasses and its interfaces.
+     */
+    private final ClassValue<Map<String, BeanProperty<Object, Object>>> bound = new ClassValue<>() {
         @Override
-        @SuppressWarnings("unchecked")
         protected Map<String, BeanProperty<Object, Object>> computeValue(Class<?> type) {
-            Map<String, BeanProperty<Object, Object>> properties = new HashMap<>();
-            BeanIntrospector.SHARED.findIntrospection(type).ifPresent(introspection -> {
-                for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
-                    if (!property.isWriteOnly()) {
-                        properties.put(property.getName(), (BeanProperty<Object, Object>) property);
-                    }
-                }
-            });
-            return Map.copyOf(properties);
+            return boundFields(type);
         }
     };
 
-    /**
-     * The Java name of the property this fetcher reads, or null to find it by the name of the field.
-     */
-    private final @Nullable String property;
-
-    private MicronautBeanPropertyDataFetcher(@Nullable String property) {
-        this.property = property;
+    private MicronautBeanPropertyDataFetcher(Map<String, Map<String, String>> boundProperties) {
+        this.boundProperties = boundProperties;
     }
 
+    /**
+     * @return the factory of the data fetcher, without the properties the annotation processor bound fields to
+     */
     static DataFetcherFactory<Object> factory() {
-        return FACTORY;
+        return environment -> UNBOUND;
     }
 
     /**
-     * A data fetcher that reads a field from the property of the given Java name, which the
-     * annotation processor bound the field to. A source that has no such property, such as a map,
-     * is read as the default data fetcher reads it.
-     *
-     * @param property the Java name of the property
-     * @return the data fetcher
+     * @param classLoader the class loader to read the index of the annotation processor from
+     * @return the factory of the data fetcher, which reads the fields of the index from their properties
      */
-    public static LightDataFetcher<Object> reading(String property) {
-        return new MicronautBeanPropertyDataFetcher<>(property);
+    static DataFetcherFactory<Object> factory(ClassLoader classLoader) {
+        Map<String, Map<String, String>> properties = boundProperties(classLoader);
+        if (properties.isEmpty()) {
+            return factory();
+        }
+        MicronautBeanPropertyDataFetcher<Object> fetcher = new MicronautBeanPropertyDataFetcher<>(properties);
+        return environment -> fetcher;
+    }
+
+    /**
+     * @param properties the property that each field is bound to, by field, by the name of the class it is read from
+     * @return the factory of the data fetcher, which reads these fields from their properties
+     */
+    static DataFetcherFactory<Object> factory(Map<String, Map<String, String>> properties) {
+        MicronautBeanPropertyDataFetcher<Object> fetcher = new MicronautBeanPropertyDataFetcher<>(Map.copyOf(properties));
+        return environment -> fetcher;
     }
 
     @Override
@@ -132,14 +151,113 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         if (source instanceof Map<?, ?> map) {
             return map.containsKey(propertyName) ? PropertyLookup.resolved(map.get(propertyName)) : PropertyLookup.unresolved();
         }
-        if (this.property != null) {
-            BeanProperty<Object, Object> bound = PROPERTIES.get(source.getClass()).get(this.property);
-            if (bound != null) {
-                return PropertyLookup.resolved(bound.get(source));
+        Class<?> type = source.getClass();
+        BeanProperty<Object, Object> property = boundProperties.isEmpty() ? null : bound.get(type).get(propertyName);
+        if (property == null) {
+            property = FIELDS.get(type).get(propertyName);
+        }
+        return property == null ? PropertyLookup.unresolved() : PropertyLookup.resolved(property.get(source));
+    }
+
+    /**
+     * The properties that the fields of a class are bound to: those of the nearest class of the
+     * index, the class itself, else its superclasses, else its interfaces, read through the
+     * introspection of the class, or else of that class of the index.
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, BeanProperty<Object, Object>> boundFields(Class<?> type) {
+        Class<?> indexed = nearestIndexed(type);
+        if (indexed == null) {
+            return Map.of();
+        }
+        Optional<? extends BeanIntrospection<?>> introspection = BeanIntrospector.SHARED.findIntrospection(type);
+        if (introspection.isEmpty()) {
+            introspection = BeanIntrospector.SHARED.findIntrospection(indexed);
+        }
+        if (introspection.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, BeanProperty<Object, Object>> readable = new HashMap<>();
+        for (BeanProperty<?, Object> property : introspection.get().getBeanProperties()) {
+            if (!property.isWriteOnly()) {
+                readable.put(property.getName(), (BeanProperty<Object, Object>) property);
             }
         }
-        BeanProperty<Object, Object> property = FIELDS.get(source.getClass()).get(propertyName);
-        return property == null ? PropertyLookup.unresolved() : PropertyLookup.resolved(property.get(source));
+        Map<String, BeanProperty<Object, Object>> fields = new HashMap<>();
+        boundProperties.get(indexed.getName()).forEach((field, property) -> {
+            BeanProperty<Object, Object> read = readable.get(property);
+            if (read != null) {
+                fields.put(field, read);
+            }
+        });
+        return Map.copyOf(fields);
+    }
+
+    private @Nullable Class<?> nearestIndexed(Class<?> type) {
+        for (Class<?> superclass = type; superclass != null && superclass != Object.class; superclass = superclass.getSuperclass()) {
+            if (boundProperties.containsKey(superclass.getName())) {
+                return superclass;
+            }
+        }
+        Deque<Class<?>> interfaces = new ArrayDeque<>();
+        Set<Class<?>> seen = new HashSet<>();
+        for (Class<?> superclass = type; superclass != null; superclass = superclass.getSuperclass()) {
+            interfaces.addAll(List.of(superclass.getInterfaces()));
+        }
+        while (!interfaces.isEmpty()) {
+            Class<?> candidate = interfaces.removeFirst();
+            if (!seen.add(candidate)) {
+                continue;
+            }
+            if (boundProperties.containsKey(candidate.getName())) {
+                return candidate;
+            }
+            interfaces.addAll(List.of(candidate.getInterfaces()));
+        }
+        return null;
+    }
+
+    /**
+     * Reads the indexes of the annotation processor: a field that modules compiled separately
+     * bound to properties of different names is left to the introspection.
+     */
+    private static Map<String, Map<String, String>> boundProperties(ClassLoader classLoader) {
+        Map<String, Map<String, String>> properties = new HashMap<>();
+        Set<String> ambiguous = new HashSet<>();
+        try {
+            Enumeration<URL> indexes = classLoader.getResources(FIELD_PROPERTIES_INDEX);
+            while (indexes.hasMoreElements()) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(indexes.nextElement().openStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        line = line.trim();
+                        int hash = line.indexOf('#');
+                        int equals = line.indexOf('=', hash + 1);
+                        if (line.startsWith("#") || hash <= 0 || equals <= hash + 1) {
+                            continue;
+                        }
+                        String className = line.substring(0, hash);
+                        String field = line.substring(hash + 1, equals);
+                        String property = line.substring(equals + 1);
+                        String previous = properties.computeIfAbsent(className, name -> new HashMap<>()).putIfAbsent(field, property);
+                        if (previous != null && !previous.equals(property)) {
+                            ambiguous.add(className + "#" + field);
+                        }
+                    }
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to read " + FIELD_PROPERTIES_INDEX, e);
+        }
+        Map<String, Map<String, String>> unambiguous = new HashMap<>();
+        properties.forEach((className, fields) -> {
+            Map<String, String> kept = new HashMap<>(fields);
+            kept.keySet().removeIf(field -> ambiguous.contains(className + "#" + field));
+            if (!kept.isEmpty()) {
+                unambiguous.put(className, Map.copyOf(kept));
+            }
+        });
+        return Map.copyOf(unambiguous);
     }
 
     /**

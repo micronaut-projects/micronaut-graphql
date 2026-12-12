@@ -117,7 +117,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition.getExecutableMethods().size() == 4
     }
 
-    void "the property each field is read from is indexed, but for a field a resolver resolves or the classes of its type read from properties of different names"() {
+    void "the property each field is read from is indexed for each class of its type, but for a field a resolver resolves"() {
         given:
         schema('''
             type Query { paint: Paint otherPaint: Paint }
@@ -152,7 +152,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             ''')
 
         then:
-        index.readLines() == ["Paint.tone=tint"]
+        index.readLines() == ["test.Paint#shade=color", "test.Paint#tone=tint", "test.OtherPaint#shade=shade", "test.OtherPaint#tone=tint"]
     }
 
     void "#description fails the build"() {

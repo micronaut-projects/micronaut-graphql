@@ -99,7 +99,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
 
     /**
      * The index of the Java property that each field of an object type that no resolver method
-     * resolves is read from, relative to {@code META-INF}: {@code Type.field=property} lines.
+     * resolves is read from, for each class it is read from, relative to {@code META-INF}:
+     * {@code class#field=property} lines.
      */
     static final String FIELD_PROPERTIES_INDEX = "micronaut/graphql/field-properties";
 
