@@ -22,9 +22,25 @@ The client sends a query or a mutation as a JSON `POST` that accepts `applicatio
 
 ==== The schema
 
-The processor validates the documents against a copy of the schema of the service in `src/main/resources/graphql-client/schema.graphqls`, or the `.graphqls` files of a directory. `@GraphQLClient(schema = ...)` names another file or directory, relative to `src/main/resources/graphql-client`. An empty `schema` skips the validation against a schema, for a service whose schema you do not have. The processor then still binds the variables, and checks the return type against the selected fields.
+The processor validates the documents against a copy of the schema of the service in `src/main/resources/graphql-client/schema.graphqls`, or the `.graphqls` files of a directory. `@GraphQLClient(schema = ...)` names another file or directory, relative to `src/main/resources/graphql-client`. An empty `schema` skips the validation against a schema, for a service whose schema you do not have. Without a schema, the processor still:
 
-The `micronaut.graphql.client.dir` annotation processor option sets another directory than `src/main/resources/graphql-client`.
+* binds each parameter to a variable that the operation declares, and checks that each required variable is bound, and that a nullable parameter binds no non-null variable without a default value;
+* checks that a `@GraphQLPath` leads to fields that the operation selects, that a subscription returns a `Publisher`, and that no method returns a `Future` that is not a `CompletionStage`;
+* rejects a fragment that spreads itself.
+
+It does not check the types of the variables, nor the return type against the selected fields: neither their types nor whether every property of the return type is selected. As it cannot tell whether a value is a list, a method that returns a `Publisher` gives the elements of a list, or a value that is not a list as a single element.
+
+The `micronaut.graphql.client.dir` annotation processor option sets another directory than `src/main/resources/graphql-client`, with a path that is absolute or relative to the project directory. As the schema and the document files are not sources, declare their directory as an input of the compilation, so that a change to a `.graphqls` or `.graphql` file recompiles the clients:
+
+.build.gradle
+[source,groovy]
+----
+tasks.named("compileJava") {
+    inputs.dir("src/main/resources/graphql-client")
+}
+----
+
+The task is `compileGroovy` for Groovy sources, and `kaptKotlin` for Kotlin sources processed by kapt.
 
 ==== Documents
 
@@ -94,6 +110,8 @@ By default the client subscribes over a WebSocket, with the `graphql-transport-w
 
 `@GraphQLClient(subscriptionTransport = SSE)` subscribes instead with a `POST` whose response is a stream of server-sent events, as the GraphQL over HTTP specification defines, which a Micronaut GraphQL service accepts by default.
 
+A WebSocket gives the events of a subscription as the service sends them, so the client buffers those that the subscriber has not requested yet: a subscriber that falls more than `micronaut.graphql.client.max-buffered-events` events behind, 1024 by default, fails the subscription, which closes the connection. A server-sent event longer than `micronaut.graphql.client.max-event-size` bytes, 16 MiB by default, fails the subscription too.
+
 include::{includedir}configurationProperties/io.micronaut.graphql.client.GraphQLClientConfiguration.adoc[]
 
 ==== Build-time validation
@@ -102,10 +120,10 @@ The processor compiles the documents of each method when the application compile
 
 * A document that does not parse, or that does not validate against the schema, such as one that selects a field the schema does not have.
 * A document file that does not exist, a document with several operations and no `operationName`, or an `operationName` that the document does not define.
-* A parameter that binds no variable of the operation, a required variable that no parameter binds, or a nullable parameter of a non-null variable.
-* A parameter whose type does not fit the type of its variable: a scalar of another type, a collection for a variable that is not a list, an enum with constants the schema does not have, or an input object with a property the input type does not have, or without one of its required fields.
+* A parameter that binds no variable of the operation, a required variable that no parameter binds, or a nullable parameter of a non-null variable that has no default value.
+* A parameter whose type does not fit the type of its variable: a scalar of another type, a type written as an object for a `String` or `ID` variable, unless it has a `@JsonValue`, a collection for a variable that is not a list, an enum with constants the schema does not have, or an input object with a property the input type does not have, or without one of its required fields.
 * A return type whose properties are not all selected. The client reads the properties of the type, and all of them must be in the response: a property that the document does not select is an error. A field that the document selects and the type does not have is ignored.
-* A return type that does not fit the selected field: a scalar of another type, a collection for a field that is not a list, an enum without a constant for each value of the schema's enum, a primitive or non-null property for a nullable field, or a type that is not `@Serdeable`.
+* A return type that does not fit the selected field: a scalar of another type, a collection for a field that is not a list, an enum without a constant for each value of the schema's enum, a `Map` for a field that is not of an object type, a primitive or non-null property for a nullable field, or for a field that may be left out, as it is selected under `@skip` or `@include` or in a fragment on another type, or a type that is not `@Serdeable`.
 * A `@GraphQLPath` that leads to a field the document does not select, or that goes through a list.
 * A subscription method that does not return a `Publisher`.
 
