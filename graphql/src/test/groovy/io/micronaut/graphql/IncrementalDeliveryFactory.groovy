@@ -18,6 +18,9 @@ package io.micronaut.graphql
 import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.GraphQLContext
+import graphql.schema.Coercing
+import graphql.schema.GraphQLScalarType
 import graphql.execution.instrumentation.Instrumentation
 import graphql.execution.instrumentation.InstrumentationState
 import graphql.execution.instrumentation.parameters.InstrumentationCreateStateParameters
@@ -58,7 +61,8 @@ class IncrementalDeliveryFactory {
     static final String SDL = """
         type Query { hello: String book(id: ID!): Book books: [Book!]! }
         type Mutation { touch: Boolean }
-        type Book { id: ID! title: String! slow: String failing: String author: Author }
+        type Book { id: ID! title: String! slow: String failing: String author: Author opaque: Opaque }
+        scalar Opaque
         type Author { name: String! }
     """
 
@@ -79,6 +83,7 @@ class IncrementalDeliveryFactory {
     GraphQL graphQL(IncrementalState state) {
         def books = ["1", "2"].collect { [id: it, title: "Title " + it, authorId: "a" + it] }
         def wiring = RuntimeWiring.newRuntimeWiring()
+                .scalar(GraphQLScalarType.newScalar().name("Opaque").coercing(new UnwritableCoercing()).build())
                 .type(TypeRuntimeWiring.newTypeWiring("Query")
                         .dataFetcher("hello", { "world" } as DataFetcher)
                         .dataFetcher("book", { env -> books.find { it.id == env.getArgument("id") } } as DataFetcher)
@@ -95,6 +100,7 @@ class IncrementalDeliveryFactory {
                             }
                         } as DataFetcher)
                         .dataFetcher("failing", { throw new IllegalStateException("secret") } as DataFetcher)
+                        .dataFetcher("opaque", { "opaque" } as DataFetcher)
                         .dataFetcher("author", { env -> env.getDataLoader("authors").load(env.source.authorId) } as DataFetcher))
                 .build()
         GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(SDL), wiring)).build()
@@ -124,6 +130,25 @@ class IncrementalDeliveryFactory {
         @Override
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
             chain.proceed(request).thenApply { result -> result.transform { builder -> builder.addExtension("intercepted", true) } }
+        }
+    }
+
+    /**
+     * A scalar whose values the JSON serializer cannot write.
+     */
+    static class UnwritableCoercing implements Coercing<Object, Object> {
+        @Override
+        Object serialize(Object dataFetcherResult, GraphQLContext graphQLContext, Locale locale) {
+            new Unwritable()
+        }
+    }
+
+    /**
+     * A value whose only property fails to be read.
+     */
+    static class Unwritable {
+        String getValue() {
+            throw new IllegalStateException("cannot be written")
         }
     }
 

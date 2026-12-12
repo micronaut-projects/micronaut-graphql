@@ -375,17 +375,19 @@ public class GraphQLController {
         // whether the last part sent was followed by a delimiter that opens another
         AtomicBoolean open = new AtomicBoolean();
         Flux<byte[]> parts = results(result)
+                // encoded before the errors are handled, so that a result that cannot be written as
+                // JSON also ends the stream with an error part and the close delimiter
+                .map(part -> new EncodedPart(graphQLJsonSerializer.serializeToBytes(part), Boolean.TRUE.equals(part.get(HAS_NEXT))))
                 .onErrorResume(e -> {
                     LOG.error("Error streaming GraphQL results: {}", e.getMessage(), e);
                     Map<String, Object> error = new LinkedHashMap<>(errors(GraphQLExecutionConfiguration.ErrorsConfiguration.DEFAULT_MESSAGE));
                     error.put(HAS_NEXT, false);
-                    return Mono.just(error);
+                    return Mono.just(new EncodedPart(graphQLJsonSerializer.serializeToBytes(error), false));
                 })
                 .map(part -> {
-                    boolean hasNext = Boolean.TRUE.equals(part.get(HAS_NEXT));
-                    open.set(hasNext);
+                    open.set(part.hasNext());
                     return concat(first.getAndSet(false) ? FIRST_PART : NEXT_PART,
-                            graphQLJsonSerializer.serializeToBytes(part), hasNext ? DELIMITER : CLOSE_DELIMITER);
+                            part.json(), part.hasNext() ? DELIMITER : CLOSE_DELIMITER);
                 })
                 // a stream that ends after a part that announced another is closed with an empty last part
                 .concatWith(Mono.fromSupplier(() -> open.get()
@@ -487,12 +489,13 @@ public class GraphQLController {
             if (e != null) {
                 return failed(httpResponse, e);
             }
-            int status = status(result, request, responseType);
             if (result instanceof IncrementalExecutionResult
                     || MULTIPART_MIXED_TYPE.equals(responseType) && result.isDataPresent()) {
-                // a result with data: a success, or a partial success with the configured status
-                return multipart(httpResponse, status, result);
+                // a result with data: a success, or a partial success with the configured status,
+                // whatever the client would have got as JSON, since the response is multipart/mixed
+                return multipart(httpResponse, status(result, request, MULTIPART_MIXED_TYPE), result);
             }
+            int status = status(result, request, responseType);
             if (status == HttpStatus.METHOD_NOT_ALLOWED.getCode()) {
                 httpResponse.header(HttpHeaders.ALLOW, HttpMethod.POST.name());
             }
@@ -1045,5 +1048,14 @@ public class GraphQLController {
         } catch (NumberFormatException _) {
             throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "Unknown multipart variable path: " + variablePath);
         }
+    }
+
+    /**
+     * The JSON body of a part of a multipart response.
+     *
+     * @param json    the JSON
+     * @param hasNext whether another part follows
+     */
+    private record EncodedPart(byte[] json, boolean hasNext) {
     }
 }

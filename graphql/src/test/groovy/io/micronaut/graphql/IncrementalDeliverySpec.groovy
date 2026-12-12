@@ -455,6 +455,42 @@ class IncrementalDeliverySpec extends Specification {
         ]
     }
 
+    void "a payload that cannot be written as JSON ends the stream with an error part and the close delimiter"() {
+        given:
+        start()
+
+        when:
+        HttpResponse<byte[]> response = post([query: '{ book(id: "1") { title ... @defer { opaque } } }'], DEFER_ACCEPT)
+        String body = new String(response.body(), StandardCharsets.UTF_8)
+
+        then: "the initial part was sent, then a last part with a masked error"
+        response.status.code == 200
+        body.endsWith("\r\n-----\r\n")
+        parts(body) == [
+                [data: [book: [title: "Title 1"]], hasNext: true],
+                [errors: [[message: "Internal server error"]], hasNext: false],
+        ]
+    }
+
+    void "a multipart response has the configured partial success status, even with legacy status codes for JSON"() {
+        given:
+        start(true, ["graphql.http.partial-success-status": 294, "graphql.http.legacy-status-codes": true])
+
+        when:
+        HttpResponse<byte[]> response = post([query: '{ book(id: "1") { title failing ... @defer { slow } } }'], DEFER_ACCEPT)
+
+        then:
+        response.code() == 294
+        response.header(HttpHeaders.CONTENT_TYPE).startsWith("multipart/mixed")
+
+        when: "a JSON response keeps the legacy status"
+        response = post([query: '{ book(id: "1") { title failing } }'], DEFER_ACCEPT)
+
+        then:
+        response.code() == 200
+        response.header(HttpHeaders.CONTENT_TYPE).startsWith("application/json")
+    }
+
     void "an initial result with field errors has the configured partial success status"() {
         given:
         start(true, ["graphql.http.partial-success-status": 294])
