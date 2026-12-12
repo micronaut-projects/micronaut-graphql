@@ -23,19 +23,19 @@ a backend. Each call is counted and costs a configurable amount of CPU.
 ## The benchmarks
 
 Every benchmark checks its result in `@Setup` against data computed from how the data is defined,
-not by the code under test. `StartupBenchmark` is the exception: it must stay cold, so each
-invocation checks its own result. Every invocation fails if the query has unexpected errors, and
+not by the code under test. `StartupBenchmark` is the exception: it must stay cold, so the
+untimed `@TearDown` of each invocation checks its result and closes its context. Every invocation fails if the query has unexpected errors, and
 returns its result to JMH's blackhole.
 
 | Benchmark | Question | Parameters |
 |---|---|---|
-| `ExecutorOverheadBenchmark` | What does `GraphQLExecutor` add to a query, over calling `GraphQL.executeAsync` on the same bean? That covers interceptors, operation-type restriction, the execution input and its context, a data loader registry for each request, the timeout and error mapping. | `query`: `trivial` (`{ ping }`), `nested` (3 levels, 10 authors × 3 books), `failing` (a field that throws an expected exception, whose message the configuration shows, so that errors are built and mapped) |
+| `ExecutorOverheadBenchmark` | What does `GraphQLExecutor` add to a query, over calling `GraphQL.executeAsync` on the same bean? `executor` uses the default configuration: no interceptor, no timeout, and a request that allows every operation type, so the executor neither restricts operations nor schedules a timeout. It builds the execution input and its context, gives each request a data loader registry, and maps errors. `executorWithPolicies` adds what applications commonly configure: a pass-through interceptor, a `graphql.execution.timeout` that is scheduled for each request, and a query-only request, as a `GET` sends, whose restriction is enforced. `graphQLExecuteAsync` calls the bean directly. | `query`: `trivial` (`{ ping }`), `nested` (3 levels, 10 authors × 3 books), `failing` (a field that throws an expected exception, whose message the configuration shows, so that errors are built and mapped) |
 | `ResolverBindingBenchmark` | What do annotated resolvers bound at compile time (`@Query`, `@Field` with an argument, `@Batched`) cost, compared with the same schema wired by hand with `DataFetcher`s and a `DataLoaderRegistrar`? The query reads 100 books. | `binding`: `annotated` (resolvers run on the calling thread), `annotated-offload` (the default `graphql.schema.offload-blocking: true`, which runs blocking resolver methods on the blocking executor), `hand-written` |
-| `NPlusOneBenchmark` | What does `@Batched` save on N+1? 100 authors, each with a list of books, resolved by one `@Batched` call or by 100 per-author calls. Every query checks that it made exactly 1 or 100 backend calls. The `backendCalls` and `queries` counters report them. | `resolver`: `batched`, `naive`. `callCost`: `Blackhole.consumeCPU` tokens per backend call. `0` measures the overhead of the data loader itself. `10000` shows the saving when a call costs something. |
+| `NPlusOneBenchmark` | What does `@Batched` save on N+1? 100 authors, each with a list of books, resolved by one `@Batched` call or by 100 per-author calls. Each query counts its own backend calls, with a counter in its extensions that the resolver methods read from their `GraphQLRequest`, so the count holds with several threads (`-t`). Every query checks that it made exactly 1 or 100. The `backendCalls` and `queries` counters report them. | `resolver`: `batched`, `naive`. `callCost`: `Blackhole.consumeCPU` tokens per backend call. `0` measures the overhead of the data loader itself. `10000` shows the saving when a call costs something. |
 | `SchemaStyleBenchmark` | Does the same API cost more to build, or per query, schema first or code first? `buildGraphQL` creates a new `GraphQL` bean in a warm JVM: the SDL, the resolver binding, the executable schema and the bean listener. `query` runs the query of `ResolverBindingBenchmark`. | `style`: `schema-first`, `code-first`, `hand-written` (the baseline without annotated resolvers) |
-| `StartupBenchmark` | How long from a cold JVM to the first result, in each style? It covers the context start, the `GraphQL` bean and one query, with one invocation in each of many forks. | `style`, as above |
+| `StartupBenchmark` | How long from a cold JVM to the first result, in each style? It covers the context start, the `GraphQL` bean and one query, with one invocation in each of many forks. The score stops at the first result: checking it and closing the context happen in an untimed `@TearDown(Level.Invocation)`, which fails the run if the result is wrong. | `style`, as above |
 | `DocumentCacheBenchmark` | What does the document cache (`graphql.execution.document-cache.enabled`) save on a repeated query? `@Setup` checks that the `GraphQL` bean really has the cache on or off. | `cache`: `true`, `false`. `query`: `trivial`, `nested`, `large` (20 aliases and 2 fragments that return little data, so that parsing and validation dominate) |
-| `HttpEndToEndBenchmark` | How many trivial queries per second does an application serve over HTTP? It sends `POST /graphql` through the embedded Netty server with the Micronaut HTTP client, over loopback, with the default configuration. **Noisy**: see below. | `api`: `schema-first` (annotated, with the resolver offloaded by default), `hand-written` (a `GraphQL` bean of the application's own, as in 5.x) |
+| `HttpEndToEndBenchmark` | How many trivial queries per second does an application serve over HTTP? It sends `POST /graphql` through the embedded Netty server with the Micronaut HTTP client, over loopback, with the default configuration. **Noisy**: see below. | `api`: `ping` (`PingGraphQLFactory`, a `GraphQL` bean of the application's own with only `ping`, which also runs on 5.x), `schema-first` (annotated, with the resolver offloaded by default) |
 
 ## Running
 
@@ -117,15 +117,56 @@ no code-first schemas and no document cache. Benchmarks 1 to 5 measure features 
 has. They are written against the 6.0 API, under the 6.0 package `io.micronaut.graphql`, so they
 don't compile against 5.x.
 
-Only `HttpEndToEndBenchmark` with `api=hand-written` measures something that both versions have:
-a `GraphQL` bean of the application's own, served over HTTP. This comparison is not wired up. To
-make it:
+Only `HttpEndToEndBenchmark` with `api=ping` measures something that both versions have: a
+`GraphQL` bean of the application's own, served over HTTP. That case is built from two classes,
+`HttpEndToEndBenchmark` and `PingGraphQLFactory`, which use only Micronaut, GraphQL Java and JMH,
+and no Micronaut GraphQL type. The same two files therefore compile against 5.x. The 5.x side is
+not wired up in this repository. To build it, create a standalone Gradle project outside it:
 
-1. Create a worktree of the 5.x release, for example the `v5.1.0` tag.
-2. Copy this module into it, with only `HttpEndToEndBenchmark`, `Apps` and a `HandWrittenWiring`
-   without the `DataLoaderRegistrar` bean, which is a 6.0 API that the `ping` query doesn't need.
-3. Run the same command in both worktrees, with the same JDK, on the same quiet machine:
-   `java -jar ... 'HttpEndToEnd' -p api=hand-written -f 5 -prof gc`.
+```groovy
+// build.gradle
+plugins {
+    id 'java'
+}
 
-The two versions also use different graphql-java versions (5.x uses 26.0), so a difference
-belongs partly to graphql-java.
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // the Micronaut core and serde versions of this repository's gradle/libs.versions.toml, so that
+    // only Micronaut GraphQL and GraphQL Java differ
+    def core = platform('io.micronaut:micronaut-core-bom:5.3.1')
+    annotationProcessor(core)
+    annotationProcessor('io.micronaut:micronaut-inject-java')
+    annotationProcessor('org.openjdk.jmh:jmh-generator-annprocess:1.37')
+
+    implementation(core)
+    implementation(platform('io.micronaut.serde:micronaut-serde-bom:3.2.6'))
+    implementation('io.micronaut.graphql:micronaut-graphql:5.1.0')
+    implementation('io.micronaut:micronaut-http-server-netty')
+    implementation('io.micronaut:micronaut-http-client')
+    implementation('io.micronaut.serde:micronaut-serde-jackson')
+    implementation('org.openjdk.jmh:jmh-core:1.37')
+}
+
+tasks.register('jmh', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'org.openjdk.jmh.Main'
+    args 'HttpEndToEnd', '-p', 'api=ping', '-f', '5', '-prof', 'gc'
+}
+```
+
+1. Copy `HttpEndToEndBenchmark.java` and `PingGraphQLFactory.java` into its
+   `src/main/java/io/micronaut/graphql/benchmarks/`. The two files refer to no other class of this
+   module, only to each other.
+2. Run `./gradlew jmh` there. Then run
+   `java -jar benchmarks/build/libs/benchmarks-*-jmh.jar HttpEndToEnd -p api=ping -f 5 -prof gc`
+   here, with the same JDK, on the same quiet machine.
+
+Two differences remain:
+
+- GraphQL Java differs: 5.1.0 uses 26.0 and 6.0 uses 26.2, so part of any difference belongs to
+  GraphQL Java.
+- The 5.x project runs from its classpath, while this module runs from a fat jar. That affects
+  class loading at startup, not the steady-state throughput that the benchmark measures.

@@ -24,11 +24,11 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The same data and backend as the schema-first module's {@code Library}, with the code-first
  * types: the two modules cannot share types, since the code-first schema is generated from them.
+ * The backend calls are not counted: only the N+1 benchmark counts them, on the schema-first API.
  */
 public final class Library {
 
@@ -44,7 +44,6 @@ public final class Library {
     private static final Map<String, Author> AUTHORS_BY_ID = new HashMap<>();
     private static final Map<String, Book> BOOKS_BY_ID = new HashMap<>();
     private static final Map<String, List<Book>> BOOKS_BY_AUTHOR = new HashMap<>();
-    private static final AtomicLong BACKEND_CALLS = new AtomicLong();
     private static volatile long callCost;
 
     static {
@@ -100,13 +99,6 @@ public final class Library {
     }
 
     /**
-     * @return the number of backend calls made so far
-     */
-    public static long backendCalls() {
-        return BACKEND_CALLS.get();
-    }
-
-    /**
      * @param tokens the CPU work of a backend call, in {@link Blackhole#consumeCPU(long)} tokens
      */
     public static void setCallCost(long tokens) {
@@ -114,7 +106,6 @@ public final class Library {
     }
 
     private static void backendCall() {
-        BACKEND_CALLS.incrementAndGet();
         long tokens = callCost;
         if (tokens > 0) {
             Blackhole.consumeCPU(tokens);

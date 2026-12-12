@@ -16,6 +16,7 @@
 package io.micronaut.graphql.benchmarks.schemafirst;
 
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
@@ -95,7 +96,7 @@ public class LibraryApi {
     @Field
     @Batched
     public Map<Book, Author> author(@Source List<Book> books) {
-        Map<String, Author> authors = Library.loadAuthors(books.stream().map(Book::authorId).distinct().toList());
+        Map<String, Author> authors = Library.loadAuthors(books.stream().map(Book::authorId).distinct().toList(), null);
         Map<Book, Author> result = new HashMap<>(books.size() * 2);
         for (Book book : books) {
             result.put(book, authors.get(book.authorId()));
@@ -105,12 +106,13 @@ public class LibraryApi {
 
     /**
      * @param authors the authors of a response level
+     * @param request the request, which counts its backend calls
      * @return the books of each, loaded in one backend call
      */
     @Field("books")
     @Batched
-    public Map<Author, List<Book>> booksOfAuthors(@Source List<Author> authors) {
-        Map<String, List<Book>> books = Library.loadBooks(authors.stream().map(Author::id).toList());
+    public Map<Author, List<Book>> booksOfAuthors(@Source List<Author> authors, GraphQLRequest request) {
+        Map<String, List<Book>> books = Library.loadBooks(authors.stream().map(Author::id).toList(), BackendCalls.of(request));
         Map<Author, List<Book>> result = new HashMap<>(authors.size() * 2);
         for (Author author : authors) {
             result.put(author, books.get(author.id()));
@@ -119,11 +121,12 @@ public class LibraryApi {
     }
 
     /**
-     * @param author an author
+     * @param author  an author
+     * @param request the request, which counts its backend calls
      * @return the author's books, loaded in a backend call of its own
      */
     @Field
-    public List<Book> booksNaive(@Source Author author) {
-        return Library.loadBooks(List.of(author.id())).get(author.id());
+    public List<Book> booksNaive(@Source Author author, GraphQLRequest request) {
+        return Library.loadBooks(List.of(author.id()), BackendCalls.of(request)).get(author.id());
     }
 }

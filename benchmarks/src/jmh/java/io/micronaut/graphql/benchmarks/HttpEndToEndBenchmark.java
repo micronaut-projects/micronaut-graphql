@@ -34,19 +34,21 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Warmup;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
  * How many trivial queries per second does a Micronaut GraphQL application serve over HTTP?
- * A {@code POST /graphql} through the embedded Netty server, sent with the Micronaut HTTP client
- * from the benchmark thread, over loopback, with the default configuration.
+ * A {@code POST /graphql} of {@code { ping }} through the embedded Netty server, sent with the
+ * Micronaut HTTP client from the benchmark thread, over loopback, with the default configuration.
  *
  * <ul>
+ *     <li>{@code ping}: {@link PingGraphQLFactory}, a {@code GraphQL} bean of the application's
+ *     own with one field, whose data fetcher runs on the event loop. This class and that one use
+ *     no Micronaut GraphQL type, so that they also run against 5.x: see the README.</li>
  *     <li>{@code schema-first}: the annotated API, whose resolver method runs on the blocking
  *     executor, as it does by default.</li>
- *     <li>{@code hand-written}: a {@code GraphQL} bean of the application's own, whose data
- *     fetcher runs on the event loop: what 5.x also serves, see the README.</li>
  * </ul>
  *
  * <p>Noisy: the client, the server's event loop and the executor share the machine with the
@@ -65,7 +67,7 @@ public class HttpEndToEndBenchmark {
     private static final String BODY = "{\"query\":\"{ ping }\"}";
     private static final String EXPECTED = "{\"data\":{\"ping\":\"pong\"}}";
 
-    @Param({Apps.SCHEMA_FIRST, Apps.HAND_WRITTEN})
+    @Param({"ping", "schema-first"})
     String api;
 
     private EmbeddedServer server;
@@ -74,9 +76,14 @@ public class HttpEndToEndBenchmark {
 
     @Setup
     public void setup() {
-        server = ApplicationContext.run(EmbeddedServer.class, Apps.configuration(api, Map.of(
-                "graphql.schema.offload-blocking", true,
-                "micronaut.server.port", -1)));
+        Map<String, Object> configuration = new HashMap<>();
+        configuration.put("micronaut.server.port", -1);
+        configuration.put("benchmark.api", api);
+        if ("schema-first".equals(api)) {
+            // both API modules index their SDL: load only this one's
+            configuration.put("graphql.schema.locations", "classpath:graphql/library.graphqls");
+        }
+        server = ApplicationContext.run(EmbeddedServer.class, configuration);
         client = server.getApplicationContext().createBean(HttpClient.class, server.getURL());
         blocking = client.toBlocking();
         ping();

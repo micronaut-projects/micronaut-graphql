@@ -18,6 +18,8 @@ package io.micronaut.graphql.benchmarks;
 import graphql.ExecutionResult;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.graphql.GraphQLExecutor;
+import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.graphql.benchmarks.schemafirst.BackendCalls;
 import io.micronaut.graphql.benchmarks.schemafirst.Library;
 import org.openjdk.jmh.annotations.AuxCounters;
 import org.openjdk.jmh.annotations.Benchmark;
@@ -44,8 +46,10 @@ import java.util.concurrent.TimeUnit;
  * costs {@code callCost} {@code Blackhole.consumeCPU} tokens: with {@code 0}, the result is the
  * overhead of the data loader itself; with more, what batching saves when calls are not free.
  *
- * <p>Every query checks that it made exactly the expected number of backend calls (1 or 100), and
- * the {@code backendCalls} and {@code queries} counters report them: their ratio is the number of
+ * <p>Every query counts its own backend calls, with a {@link BackendCalls} counter in its
+ * extensions, so that queries running at the same time on other threads ({@code -t}) don't count
+ * each other's. Each checks that it made exactly the expected number (1 or 100), and the
+ * {@code backendCalls} and {@code queries} counters report them: their ratio is the number of
  * calls per query.</p>
  */
 @State(Scope.Benchmark)
@@ -65,7 +69,7 @@ public class NPlusOneBenchmark {
     private ApplicationContext context;
     private GraphQLExecutor executor;
     private String document;
-    private long callsPerQuery;
+    private int callsPerQuery;
 
     /**
      * The backend calls and queries of an iteration.
@@ -92,12 +96,7 @@ public class NPlusOneBenchmark {
         document = Queries.authorsWithBooks(field);
         callsPerQuery = "batched".equals(resolver) ? 1 : 100;
         Library.setCallCost(callCost);
-        long before = Library.backendCalls();
-        Apps.check(resolver, Apps.execute(executor, document), Queries.authorsWithBooksData(field));
-        long calls = Library.backendCalls() - before;
-        if (calls != callsPerQuery) {
-            throw new IllegalStateException(resolver + " made " + calls + " backend calls, expected " + callsPerQuery);
-        }
+        Apps.check(resolver, query(new Calls()), Queries.authorsWithBooksData(field));
     }
 
     @TearDown
@@ -108,13 +107,14 @@ public class NPlusOneBenchmark {
 
     @Benchmark
     public ExecutionResult query(Calls calls) {
-        long before = Library.backendCalls();
-        ExecutionResult result = Apps.execute(executor, document);
-        long made = Library.backendCalls() - before;
-        if (made != callsPerQuery) {
-            throw new IllegalStateException(resolver + " made " + made + " backend calls, expected " + callsPerQuery);
+        BackendCalls made = new BackendCalls();
+        GraphQLRequest request = GraphQLRequest.builder(document).extensions(made.extensions()).build();
+        ExecutionResult result = Apps.ok(executor.execute(request).toCompletableFuture().join());
+        int count = made.count();
+        if (count != callsPerQuery) {
+            throw new IllegalStateException(resolver + " made " + count + " backend calls, expected " + callsPerQuery);
         }
-        calls.backendCalls += made;
+        calls.backendCalls += count;
         calls.queries++;
         return result;
     }

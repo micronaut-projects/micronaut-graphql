@@ -83,7 +83,7 @@ public class HandWrittenWiring {
                         .dataFetcher("books", env -> env.<Author, List<Book>>getDataLoader(BOOKS_LOADER).load(env.getSource()))
                         .dataFetcher("booksNaive", env -> {
                             Author author = env.getSource();
-                            return Library.loadBooks(List.of(author.id())).get(author.id());
+                            return Library.loadBooks(List.of(author.id()), null).get(author.id());
                         }))
                 .build();
         return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build();
@@ -95,7 +95,7 @@ public class HandWrittenWiring {
     @Singleton
     DataLoaderRegistrar dataLoaders() {
         MappedBatchLoader<Book, Author> authors = books -> {
-            Map<String, Author> loaded = Library.loadAuthors(books.stream().map(Book::authorId).distinct().toList());
+            Map<String, Author> loaded = Library.loadAuthors(books.stream().map(Book::authorId).distinct().toList(), null);
             Map<Book, Author> result = new HashMap<>(books.size() * 2);
             for (Book book : books) {
                 result.put(book, loaded.get(book.authorId()));
@@ -103,7 +103,7 @@ public class HandWrittenWiring {
             return CompletableFuture.completedFuture(result);
         };
         MappedBatchLoader<Author, List<Book>> books = authorSet -> {
-            Map<String, List<Book>> loaded = Library.loadBooks(authorSet.stream().map(Author::id).toList());
+            Map<String, List<Book>> loaded = Library.loadBooks(authorSet.stream().map(Author::id).toList(), null);
             Map<Author, List<Book>> result = new HashMap<>(authorSet.size() * 2);
             for (Author author : authorSet) {
                 result.put(author, loaded.get(author.id()));

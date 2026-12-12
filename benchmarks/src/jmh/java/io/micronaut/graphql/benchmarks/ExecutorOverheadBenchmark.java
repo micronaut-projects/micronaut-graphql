@@ -17,8 +17,10 @@ package io.micronaut.graphql.benchmarks;
 
 import graphql.ExecutionResult;
 import graphql.GraphQL;
+import graphql.language.OperationDefinition;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.graphql.GraphQLExecutor;
+import io.micronaut.graphql.GraphQLInterceptor;
 import io.micronaut.graphql.GraphQLRequest;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
@@ -33,16 +35,30 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Warmup;
 
+import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
  * What does {@link GraphQLExecutor} add to a query, over calling {@link GraphQL#executeAsync}
- * on the same {@code GraphQL} bean? The executor runs the interceptors, restricts the operation
- * types, builds the execution input and its context, gives the request a data loader registry
- * (the application has {@code @Batched} fields, so it does), applies the timeout and maps errors.
- * Both paths use the bean's document cache, which {@link DocumentCacheBenchmark} measures.
+ * on the same {@code GraphQL} bean?
+ *
+ * <ul>
+ *     <li>{@code executor}: the default configuration, which has no interceptor and no timeout,
+ *     with a request that allows every operation type, so that the executor neither restricts the
+ *     operation types nor schedules a timeout. It builds the execution input and its context,
+ *     gives the request a data loader registry (the application has {@code @Batched} fields, so it
+ *     does) and maps errors.</li>
+ *     <li>{@code executorWithPolicies}: the same, with what an application commonly adds: an
+ *     interceptor (one that passes the request on), a timeout ({@code graphql.execution.timeout})
+ *     that the executor schedules for each request, and a request restricted to queries, as a
+ *     {@code GET} request is, which the executor enforces on the operation it executes.</li>
+ *     <li>{@code graphQLExecuteAsync}: the bean, called directly.</li>
+ * </ul>
+ *
+ * All three use the bean's document cache, which {@link DocumentCacheBenchmark} measures.
  *
  * <p>{@code failing} runs a field that throws, so that both paths build an error and the executor
  * maps it. The exception is an expected one, whose message the configuration shows
@@ -63,15 +79,25 @@ public class ExecutorOverheadBenchmark {
 
     private ApplicationContext context;
     private GraphQLExecutor executor;
+    private ApplicationContext policiesContext;
+    private GraphQLExecutor policiesExecutor;
     private GraphQL graphQL;
     private String document;
     private int errors;
 
     @Setup
     public void setup() {
-        context = Apps.start(Apps.SCHEMA_FIRST, Map.of(
-                "graphql.execution.errors.show-messages-for", List.of(IllegalStateException.class.getName())));
+        Map<String, Object> configuration = Map.of(
+                "graphql.execution.errors.show-messages-for", List.of(IllegalStateException.class.getName()));
+        context = Apps.start(Apps.SCHEMA_FIRST, configuration);
         executor = context.getBean(GraphQLExecutor.class);
+        Map<String, Object> policies = new HashMap<>(configuration);
+        policies.put(PassThroughInterceptor.PROPERTY, true);
+        policies.put("graphql.execution.timeout", "30s");
+        policiesContext = Apps.start(Apps.SCHEMA_FIRST, policies);
+        policiesExecutor = policiesContext.getBean(GraphQLExecutor.class);
+        checkInterceptors(context, 0);
+        checkInterceptors(policiesContext, 1);
         graphQL = context.getBean(GraphQL.class);
         Object expected = switch (query) {
             case "trivial" -> Queries.trivialData();
@@ -86,12 +112,15 @@ public class ExecutorOverheadBenchmark {
         };
         errors = "failing".equals(query) ? 1 : 0;
         Apps.check("The executor", check(executor()), expected);
+        Apps.check("The executor with policies", check(executorWithPolicies()), expected);
         Apps.check("GraphQL.executeAsync", check(graphQLExecuteAsync()), expected);
         if (errors > 0) {
             // the executor mapped the error, without logging it
-            String message = executor().getErrors().get(0).getMessage();
-            if (!"Failing on purpose".equals(message)) {
-                throw new IllegalStateException("The executor mapped the error to " + message);
+            for (ExecutionResult result : List.of(executor(), executorWithPolicies())) {
+                String message = result.getErrors().get(0).getMessage();
+                if (!"Failing on purpose".equals(message)) {
+                    throw new IllegalStateException("The executor mapped the error to " + message);
+                }
             }
         }
     }
@@ -99,6 +128,7 @@ public class ExecutorOverheadBenchmark {
     @TearDown
     public void tearDown() {
         context.close();
+        policiesContext.close();
     }
 
     @Benchmark
@@ -107,8 +137,23 @@ public class ExecutorOverheadBenchmark {
     }
 
     @Benchmark
+    public ExecutionResult executorWithPolicies() {
+        GraphQLRequest request = GraphQLRequest.builder(document)
+                .allowedOperations(EnumSet.of(OperationDefinition.Operation.QUERY))
+                .build();
+        return check(policiesExecutor.execute(request).toCompletableFuture().join());
+    }
+
+    @Benchmark
     public ExecutionResult graphQLExecuteAsync() {
         return check(graphQL.executeAsync(builder -> builder.query(document)).join());
+    }
+
+    private static void checkInterceptors(ApplicationContext context, int expected) {
+        int interceptors = context.getBeansOfType(GraphQLInterceptor.class).size();
+        if (interceptors != expected) {
+            throw new IllegalStateException("The context has " + interceptors + " interceptors, expected " + expected);
+        }
     }
 
     private ExecutionResult check(ExecutionResult result) {

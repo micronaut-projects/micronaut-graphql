@@ -24,15 +24,15 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The data of the benchmarks, and the backend that loads it: {@value #AUTHORS} authors, each with
  * {@value #BOOKS_PER_AUTHOR} books. Book {@code bN} is written by author {@code a(N % AUTHORS)}.
  *
  * <p>The methods that look up related data stand for calls to a backend, such as a database: each
- * is counted, and costs {@link #setCallCost(long) a configurable amount of CPU}, so that the N+1
- * benchmark can show what batching saves when a call is not free.</p>
+ * costs {@link #setCallCost(long) a configurable amount of CPU}, so that the N+1 benchmark can show
+ * what batching saves when a call is not free, and is counted by the request's
+ * {@link BackendCalls}, if it has one.</p>
  */
 public final class Library {
 
@@ -57,7 +57,6 @@ public final class Library {
     private static final Map<String, Author> AUTHORS_BY_ID = new HashMap<>();
     private static final Map<String, Book> BOOKS_BY_ID = new HashMap<>();
     private static final Map<String, List<Book>> BOOKS_BY_AUTHOR = new HashMap<>();
-    private static final AtomicLong BACKEND_CALLS = new AtomicLong();
     private static volatile long callCost;
 
     static {
@@ -114,11 +113,12 @@ public final class Library {
     /**
      * One backend call that loads several authors.
      *
-     * @param ids the ids of the authors
+     * @param ids   the ids of the authors
+     * @param calls the counter of the request's calls, if any
      * @return the authors, by id
      */
-    public static Map<String, Author> loadAuthors(Collection<String> ids) {
-        backendCall();
+    public static Map<String, Author> loadAuthors(Collection<String> ids, @Nullable BackendCalls calls) {
+        backendCall(calls);
         Map<String, Author> authors = new LinkedHashMap<>();
         for (String id : ids) {
             authors.put(id, AUTHORS_BY_ID.get(id));
@@ -130,22 +130,16 @@ public final class Library {
      * One backend call that loads the books of several authors.
      *
      * @param authorIds the ids of the authors
+     * @param calls     the counter of the request's calls, if any
      * @return the books of each author, by the author's id
      */
-    public static Map<String, List<Book>> loadBooks(Collection<String> authorIds) {
-        backendCall();
+    public static Map<String, List<Book>> loadBooks(Collection<String> authorIds, @Nullable BackendCalls calls) {
+        backendCall(calls);
         Map<String, List<Book>> books = new LinkedHashMap<>();
         for (String id : authorIds) {
             books.put(id, BOOKS_BY_AUTHOR.getOrDefault(id, List.of()));
         }
         return books;
-    }
-
-    /**
-     * @return the number of backend calls made so far
-     */
-    public static long backendCalls() {
-        return BACKEND_CALLS.get();
     }
 
     /**
@@ -157,8 +151,10 @@ public final class Library {
         callCost = tokens;
     }
 
-    private static void backendCall() {
-        BACKEND_CALLS.incrementAndGet();
+    private static void backendCall(@Nullable BackendCalls calls) {
+        if (calls != null) {
+            calls.increment();
+        }
         long tokens = callCost;
         if (tokens > 0) {
             Blackhole.consumeCPU(tokens);

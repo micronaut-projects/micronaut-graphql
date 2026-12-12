@@ -3,7 +3,7 @@ import java.util.zip.ZipFile
 plugins {
     id 'io.micronaut.build.internal.graphql-base'
     id 'io.micronaut.library'
-    id 'me.champeau.jmh' version '0.7.4'
+    alias(libs.plugins.jmh)
 }
 
 // JMH benchmarks of Micronaut GraphQL. Not published, and not part of check: run them with
@@ -49,7 +49,7 @@ def listProperty = { String name ->
 def smoke = providers.gradleProperty("jmhSmoke").isPresent()
 
 jmh {
-    jmhVersion = libs.versions.jmh.get()
+    jmhVersion = libs.versions.jmh.asProvider().get()
     duplicateClassesStrategy = DuplicatesStrategy.EXCLUDE
     // an exception in a benchmark, or in a @Setup check, fails the build
     failOnError = true
