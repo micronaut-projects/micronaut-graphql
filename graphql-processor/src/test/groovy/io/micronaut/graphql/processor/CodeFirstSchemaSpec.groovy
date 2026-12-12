@@ -485,7 +485,7 @@ enum Genre {
         ClassLoader loader = withDependency('''
                 type Query { book(id: ID!): Book }
                 type Book { title: String! }
-                ''', [], GENERATED.substring("META-INF/".length())) {
+                ''', [], GENERATED) {
             buildClassLoader('test.Api', '''
                 package test;
 
@@ -540,6 +540,65 @@ enum Genre {
         e.message.contains("or use a subclass of the generic class for each type argument")
     }
 
+    void "two uses of a generic class with deeply nested, different type arguments fail the build"() {
+        when:
+        generate('''
+            package test;
+
+            import java.util.List;
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Box<T>(T value) {}
+
+            @Introspected
+            record Book(String title) {}
+
+            @Introspected
+            record Author(String name) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Box<List<List<List<List<Book>>>>> book() { return null; }
+
+                @Query
+                Box<List<List<List<List<Author>>>>> author() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("maps the class test.Box<java.util.List<java.util.List<java.util.List<java.util.List<test.Author>>>>>"
+                + " to the GraphQL type Box, which the class test.Box<java.util.List<java.util.List<java.util.List<java.util.List<test.Book>>>>> already maps to")
+    }
+
+    void "a generic class with a recursive bound maps to one GraphQL type"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Ranked<T extends Comparable<T>>(T value) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Ranked<String> first() { return null; }
+
+                @Query
+                Ranked<String> second() { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type Ranked {')
+    }
+
     void "an ignored InputValue component need not be nullable"() {
         when:
         String sdl = generate('''
@@ -575,10 +634,10 @@ enum Genre {
     private <T> T withDependency(String sdl, List<String> bindings, String sdlPath, Closure<T> build) {
         Path library = Files.createTempDirectory("graphql-library")
         Files.createDirectories(library.resolve("META-INF/micronaut/graphql"))
-        String classpathPath = sdlPath.startsWith("graphql/") ? sdlPath : "META-INF/" + sdlPath
-        Files.createDirectories(library.resolve(classpathPath).parent)
-        Files.writeString(library.resolve(classpathPath), sdl)
-        Files.writeString(library.resolve("META-INF/micronaut/graphql/schema-files"), classpathPath + "\n")
+        // the SDL is written, and indexed, at exactly the classpath path given
+        Files.createDirectories(library.resolve(sdlPath).parent)
+        Files.writeString(library.resolve(sdlPath), sdl)
+        Files.writeString(library.resolve("META-INF/micronaut/graphql/schema-files"), sdlPath + "\n")
         Files.writeString(library.resolve("META-INF/micronaut/graphql/bindings"), bindings.join("\n") + "\n")
         String classPath = System.getProperty("java.class.path")
         // the test compiler has no -classpath option, so javac reads this property

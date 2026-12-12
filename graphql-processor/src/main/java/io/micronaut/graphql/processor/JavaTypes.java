@@ -20,9 +20,11 @@ import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.PropertyElement;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -147,18 +149,33 @@ final class JavaTypes {
      * the GraphQL types of two uses of a generic class apart
      */
     static String describe(ClassElement type) {
-        return describe(type, 0);
+        return describe(type, new HashSet<>());
     }
 
-    private static String describe(ClassElement type, int depth) {
-        Map<String, ClassElement> arguments = type.getTypeArguments();
-        // a recursive bound, such as T extends Comparable<T>, is not followed far
-        if (arguments.isEmpty() || depth > 3) {
-            return type.getName();
+    /**
+     * @param type      a type
+     * @param variables the type variables whose bounds are being described, around this type
+     */
+    private static String describe(ClassElement type, Set<String> variables) {
+        String variable = type instanceof GenericPlaceholderElement placeholder ? placeholder.getVariableName() : null;
+        if (variable != null && !variables.add(variable)) {
+            // a recursive bound, such as T extends Comparable<T>, is described once: written
+            // type arguments, however deeply nested, are finite and described in full
+            return variable;
         }
-        StringJoiner joiner = new StringJoiner(", ", type.getName() + "<", ">");
-        arguments.values().forEach(argument -> joiner.add(describe(argument, depth + 1)));
-        return joiner.toString();
+        try {
+            Map<String, ClassElement> arguments = type.getTypeArguments();
+            if (arguments.isEmpty()) {
+                return type.getName();
+            }
+            StringJoiner joiner = new StringJoiner(", ", type.getName() + "<", ">");
+            arguments.values().forEach(argument -> joiner.add(describe(argument, variables)));
+            return joiner.toString();
+        } finally {
+            if (variable != null) {
+                variables.remove(variable);
+            }
+        }
     }
 
     /**
