@@ -18,9 +18,13 @@ package io.micronaut.graphql.client.it;
 import io.micronaut.graphql.client.GraphQLResponse;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.annotation.GraphQLOperation;
+import io.micronaut.serde.annotation.Serdeable;
 import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Flux;
 
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalInt;
 
 /**
@@ -40,6 +44,20 @@ public interface CannedClient {
 
     @GraphQLOperation("query ($kind: String!, $count: Int = 10) { value }")
     @Nullable String variables(String kind, OptionalInt count);
+
+    @GraphQLOperation("query ($kind: String!, $counts: [Int], $titles: [String], $input: Counts, $map: Counts) { value }")
+    @Nullable String optionals(String kind, List<OptionalInt> counts, List<Optional<String>> titles, Counts input,
+                               Map<String, OptionalInt> map);
+
+    /**
+     * An input object with optional properties.
+     *
+     * @param count an optional int
+     * @param title an optional string
+     */
+    @Serdeable
+    record Counts(OptionalInt count, Optional<String> title) {
+    }
 
     /**
      * Its subscriptions run over server-sent events.

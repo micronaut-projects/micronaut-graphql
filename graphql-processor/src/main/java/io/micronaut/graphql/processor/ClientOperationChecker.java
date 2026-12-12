@@ -227,20 +227,24 @@ final class ClientOperationChecker {
     }
 
     private void checkInput(GraphQLInputType schemaType, ClassElement type, boolean nullable, String what, String javaWhat) {
-        // a type with a @JsonValue member is written as the value of that member, which may be null
+        // an optional is written as its value, or null when it is empty, and a type with a
+        // @JsonValue member as the value of that member, which may be null
         Set<String> seen = new HashSet<>();
         Element member;
-        while ((isBean(type) || type.isEnum()) && seen.add(type.getName()) && (member = jsonValue(type)) != null) {
-            javaWhat = "the @JsonValue " + member.getName() + " of " + javaWhat;
-            ClassElement memberType = member instanceof MethodElement method ? method.getGenericReturnType()
-                : ((io.micronaut.inject.ast.FieldElement) member).getGenericType();
-            nullable = nullable || JavaTypes.isNullable(member, memberType);
-            ClassElement present = presentType(memberType);
+        while (true) {
+            ClassElement present = presentType(type);
             if (present != null) {
-                memberType = present;
+                type = present;
                 nullable = true;
+            } else if ((isBean(type) || type.isEnum() && !type.isArray()) && seen.add(type.getName())
+                && (member = jsonValue(type)) != null) {
+                javaWhat = "the @JsonValue " + member.getName() + " of " + javaWhat;
+                type = member instanceof MethodElement method ? method.getGenericReturnType()
+                    : ((io.micronaut.inject.ast.FieldElement) member).getGenericType();
+                nullable = nullable || JavaTypes.isNullable(member, type);
+            } else {
+                break;
             }
-            type = memberType;
         }
         if (schemaType instanceof GraphQLNonNull nonNull) {
             if (nullable) {
@@ -323,11 +327,6 @@ final class ClientOperationChecker {
             }
             ClassElement propertyType = property.getGenericType();
             boolean nullable = JavaTypes.isNullable(property, propertyType);
-            ClassElement present = presentType(propertyType);
-            if (present != null) {
-                propertyType = present;
-                nullable = true;
-            }
             checkInput(field.getType(), propertyType, nullable, "The input field " + inputType.getName() + "." + name,
                 "the property " + property.getName() + " of " + type.getSimpleName());
         }
@@ -379,17 +378,17 @@ final class ClientOperationChecker {
             // an empty publisher, or a stage completed with null
             nonNull = false;
         }
-        boolean returnsVoid = VOID.contains(type.getName());
+        boolean returnsVoid = !type.isArray() && VOID.contains(type.getName());
         if (returnsVoid && subscription) {
             fail("The subscription of " + describe() + " returns a Publisher of the values of its events, not of " + type.getName());
             return null;
         }
-        boolean response = type.getName().equals(GraphQLClientVisitor.GRAPHQL_RESPONSE);
+        boolean response = !type.isArray() && type.getName().equals(GraphQLClientVisitor.GRAPHQL_RESPONSE);
         if (response) {
             type = type.getFirstTypeArgument().orElse(ClassElement.of(Object.class));
             nonNull = false;
         }
-        if (type.getName().equals(JavaTypes.OPTIONAL)) {
+        if (!type.isArray() && type.getName().equals(JavaTypes.OPTIONAL)) {
             type = JavaTypes.elementType(type);
             nonNull = false;
         }
@@ -512,7 +511,7 @@ final class ClientOperationChecker {
                              String what, String javaWhat) {
         ClassElement javaType = declaredType;
         boolean javaNonNull = nonNull;
-        if (javaType.getName().equals(JavaTypes.OPTIONAL)) {
+        if (!javaType.isArray() && javaType.getName().equals(JavaTypes.OPTIONAL)) {
             javaType = JavaTypes.elementType(javaType);
             javaNonNull = false;
         }
@@ -527,7 +526,7 @@ final class ClientOperationChecker {
             fail(what + " is nullable in the schema, but " + javaWhat + " is declared non-null");
             return;
         }
-        if (isUntyped(javaType) || JavaTypes.isMap(javaType) && schemaType instanceof GraphQLCompositeType) {
+        if (isUntyped(javaType) || !javaType.isArray() && JavaTypes.isMap(javaType) && schemaType instanceof GraphQLCompositeType) {
             // the value of an object, as a map of its fields
             return;
         }
@@ -1000,6 +999,9 @@ final class ClientOperationChecker {
          * @return the kind of JSON value of a type, or null when it is not known
          */
         static @Nullable JsonKind of(ClassElement type) {
+            if (type.isArray()) {
+                return null;
+            }
             String name = type.getName();
             if (type.isEnum() || STRINGS.contains(name) || type.isAssignable(CharSequence.class)) {
                 return STRING;
@@ -1019,9 +1021,12 @@ final class ClientOperationChecker {
     /**
      * @return the type of the value of an {@code Optional}, {@code OptionalInt},
      * {@code OptionalLong} or {@code OptionalDouble}, which is written as that value, or null when
-     * it is empty, or null for another type
+     * it is empty, or null for another type, an array included
      */
     private static @Nullable ClassElement presentType(ClassElement type) {
+        if (type.isArray()) {
+            return null;
+        }
         return switch (type.getName()) {
             case JavaTypes.OPTIONAL -> JavaTypes.elementType(type);
             case "java.util.OptionalInt" -> PrimitiveElement.INT;
@@ -1078,7 +1083,7 @@ final class ClientOperationChecker {
     }
 
     private static boolean isUntyped(ClassElement type) {
-        return JavaTypes.isUntyped(type) || type.getName().equals(JSON_NODE);
+        return !type.isArray() && (JavaTypes.isUntyped(type) || type.getName().equals(JSON_NODE));
     }
 
     private static boolean isIgnored(Element element) {

@@ -83,6 +83,14 @@ class GraphQLClientSpec extends Specification {
         client.variables("variables", OptionalInt.of(3)) == "{kind=variables, count=3}"
     }
 
+    void "optional elements of a list, an input object and a map are written as their value or null"() {
+        expect:
+        server.applicationContext.getBean(CannedClient).optionals("variables",
+            [OptionalInt.of(1), OptionalInt.empty()], [Optional.of("t"), Optional.empty()],
+            new CannedClient.Counts(OptionalInt.empty(), Optional.of("t")), [a: OptionalInt.of(2), b: OptionalInt.empty()]) ==
+            "{kind=variables, counts=[1, null], titles=[t, null], input={title=t}, map={a=2, b=null}}"
+    }
+
     void "a null argument leaves out a variable with a default value"() {
         expect: "the default genre, FICTION, applies"
         client.search(null, null)*.title() == ["Excession"]
