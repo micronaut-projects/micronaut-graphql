@@ -220,4 +220,36 @@ class GroovyGraphQLApiVisitorSpec extends AbstractBeanDefinitionSpec {
         def e = thrown(Throwable)
         e.message.contains("No resolver method or property resolves the field Book.secret")
     }
+
+    void "the components of a precompiled generic record whose primary constructor is a creator factory are checked"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { page: BookPage! }
+            type BookPage { items: [Book!]! total: Int! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.processor.CreatedPage
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                CreatedPage<Book> page() { CreatedPage.empty() }
+            }
+            ''')
+
+        then:
+        definition != null
+    }
 }
