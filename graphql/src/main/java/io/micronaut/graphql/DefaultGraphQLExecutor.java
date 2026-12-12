@@ -485,6 +485,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         // the deadline starts before execution, which runs synchronous data fetchers on this thread
         TimeoutSweeper.Entry deadline = deadline(result, executionInput);
+        if (result.isDone() || deadline != null && deadline.isTimedOut()) {
+            // the executor closed before the operation started, perhaps while an input customizer
+            // ran: it is ended, and not started
+            return result;
+        }
         result.whenComplete((r, e) -> {
             if (deadline != null) {
                 // the sweeper no longer holds the result
@@ -503,7 +508,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             execution = CompletableFuture.failedFuture(e);
         }
         execution.whenComplete((executionResult, e) -> {
-            if (result.isDone()) {
+            // once the sweeper has claimed the operation, it completes the result
+            if (result.isDone() || deadline != null && !deadline.complete()) {
                 return;
             }
             try {
@@ -625,7 +631,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * completes the result with an error classified {@link GraphQLErrorType#TIMEOUT} and cancels
      * the execution.
      *
-     * @return the operation's entry in the sweeper, or {@code null} without a timeout
+     * <p>Once the executor is closed, no sweeper would end the operation, so the result is
+     * completed with the error at once and the execution cancelled.</p>
+     *
+     * @return the operation's entry in the sweeper, or {@code null} without a timeout or once the
+     * executor is closed
      */
     private TimeoutSweeper.@Nullable Entry deadline(CompletableFuture<ExecutionResult> result, ExecutionInput executionInput) {
         Duration timeout = configuration.getTimeout();
@@ -633,7 +643,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             return null;
         }
         TimeoutSweeper sweeper = timeoutSweeper();
-        return sweeper == null ? null : sweeper.register(result, executionInput, timeout);
+        if (sweeper == null) {
+            executionInput.cancel();
+            result.complete(notExecuted(GraphQLErrorType.TIMEOUT, TimeoutSweeper.SHUTDOWN_MESSAGE));
+            return null;
+        }
+        return sweeper.register(result, executionInput, timeout);
     }
 
     /**

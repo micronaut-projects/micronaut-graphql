@@ -54,6 +54,7 @@ class ExecutionTimeoutSpec extends Specification {
     static final AtomicReference<ExecutionInput> LAST_INPUT = new AtomicReference<>()
     static final List<ClosingRegistry> REGISTRIES = new CopyOnWriteArrayList<>()
     static final AtomicReference<CompletableFuture<String>> CONTROLLED = new AtomicReference<>()
+    static final AtomicReference<CompletableFuture<ExecutionInput>> CUSTOMIZING = new AtomicReference<>()
 
     @AutoCleanup
     ApplicationContext context
@@ -61,6 +62,7 @@ class ExecutionTimeoutSpec extends Specification {
     def setup() {
         LAST_INPUT.set(null)
         CONTROLLED.set(null)
+        CUSTOMIZING.set(null)
         REGISTRIES.clear()
     }
 
@@ -184,6 +186,34 @@ class ExecutionTimeoutSpec extends Specification {
         pending.get().errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
     }
 
+    void "an operation whose input customizer resumes after the context closed is ended, not started, and releases its registry"() {
+        given:
+        start("30s", [("spec.customizer"): "pending", ("spec.registry"): "prototype"])
+        DefaultGraphQLExecutor executor = executor()
+        CompletableFuture<ExecutionResult> stage = executor.execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+
+        expect: "the customizer has the input, and has not resumed"
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert CUSTOMIZING.get() != null
+        }
+        LAST_INPUT.get() != null
+        !stage.done
+
+        when:
+        context.close()
+        CUSTOMIZING.get().complete(LAST_INPUT.get())
+
+        then:
+        ExecutionResult result = stage.get(5, TimeUnit.SECONDS)
+        result.errors[0].errorType == GraphQLErrorType.TIMEOUT
+        result.errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+        LAST_INPUT.get().cancelled
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert REGISTRIES.size() == 1
+            assert REGISTRIES[0].closed
+        }
+    }
+
     void "without a timeout the executor has no sweeper"() {
         given:
         context = ApplicationContext.run(["spec.name": ExecutionTimeoutSpec.simpleName])
@@ -252,6 +282,19 @@ class ExecutionTimeoutSpec extends Specification {
             def registry = new ClosingRegistry()
             REGISTRIES.add(registry)
             return registry
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.customizer", value = "pending")
+    static class PendingCustomizer implements GraphQLExecutionInputCustomizer {
+        @Override
+        Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
+                                            MutableHttpResponse<String> httpResponse) {
+            LAST_INPUT.set(executionInput)
+            CompletableFuture<ExecutionInput> resumed = new CompletableFuture<>()
+            CUSTOMIZING.set(resumed)
+            return Mono.fromFuture(resumed)
         }
     }
 

@@ -23,8 +23,11 @@ import spock.util.concurrent.PollingConditions
 
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class TimeoutSweeperSpec extends Specification {
 
@@ -53,7 +56,7 @@ class TimeoutSweeperSpec extends Specification {
         slow.register(sweeper, Duration.ofMillis(100))
         fast.register(sweeper, Duration.ofMillis(100))
         ExecutionResult answer = ExecutionResult.newExecutionResult().data("fast").build()
-        fast.result.complete(answer)
+        fast.complete(answer)
         ExecutionResult timedOut = slow.result.get(5, TimeUnit.SECONDS)
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
 
@@ -90,7 +93,7 @@ class TimeoutSweeperSpec extends Specification {
                     Operation operation = new Operation()
                     operation.register(sweeper, Duration.ofMillis(100))
                     if (i % 10 != 0) {
-                        operation.result.complete(ExecutionResult.newExecutionResult().data(i).build())
+                        operation.complete(ExecutionResult.newExecutionResult().data(i).build())
                     }
                     operations[t].add(operation)
                 }
@@ -228,6 +231,106 @@ class TimeoutSweeperSpec extends Specification {
         Duration.ofSeconds(Long.MAX_VALUE) | false
     }
 
+    void "once the sweeper has claimed an operation, the operation's own result is dropped, however long the completer takes"() {
+        given: "a completer that holds the timeouts until released"
+        Queue<Runnable> held = new ConcurrentLinkedQueue<>()
+        TimeoutSweeper holding = new TimeoutSweeper(Duration.ofMillis(50), { Runnable task -> held.add(task) } as Executor)
+        Operation operation = new Operation()
+        operation.register(holding, Duration.ofMillis(20))
+
+        when: "the sweeper hands the timeout to the completer"
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert held.size() == 1
+        }
+
+        then: "the fetch that finishes meanwhile cannot complete the result"
+        !operation.complete(ExecutionResult.newExecutionResult().data("late").build())
+        !operation.result.done
+
+        when:
+        held.poll().run()
+
+        then: "the result is the timeout's, and the execution is cancelled"
+        operation.result.get().errors[0].errorType == GraphQLErrorType.TIMEOUT
+        operation.input.cancelled
+
+        cleanup:
+        holding.close()
+    }
+
+    void "an operation that shortens the tick while another starts the sweeper keeps the shorter tick"() {
+        given: "a registration with a long timeout has claimed the start of the sweeper, and not started it yet"
+        sweeper.@running.set(true)
+
+        when: "a registration with a short timeout comes in meanwhile"
+        Operation quick = new Operation()
+        quick.register(sweeper, Duration.ofMillis(5))
+
+        and: "the first registration starts the sweeper with its own tick"
+        sweeper.start(TimeoutSweeper.tick(Duration.ofSeconds(10).toNanos()))
+
+        then:
+        sweeper.tickNanos() == TimeUnit.MILLISECONDS.toNanos(2)
+        sweeper.nextSweepNanos() <= TimeUnit.MILLISECONDS.toNanos(2)
+        quick.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
+    }
+
+    void "an operation that the sweeper ends twice, as closing and registering can, is completed and cancelled once"() {
+        given:
+        AtomicInteger dispatched = new AtomicInteger()
+        TimeoutSweeper counting = new TimeoutSweeper(Duration.ofMillis(50), { Runnable task ->
+            dispatched.incrementAndGet()
+            task.run()
+        } as Executor)
+        Operation operation = new Operation()
+        operation.register(counting, Duration.ofSeconds(30))
+
+        when:
+        counting.settle(operation.entry, "first")
+        counting.settle(operation.entry, "second")
+
+        then:
+        dispatched.get() == 1
+        operation.result.get().errors[0].message == "first"
+        operation.input.cancelled
+
+        cleanup:
+        counting.close()
+    }
+
+    void "operations registered while the sweeper closes are all ended and cancelled"() {
+        given:
+        int threads = 8
+        int perThread = 2_000
+        List<List<Operation>> operations = (0..<threads).collect { [] }
+        CountDownLatch go = new CountDownLatch(1)
+
+        when:
+        List<Thread> registering = (0..<threads).collect { int t ->
+            Thread.start {
+                go.await()
+                for (int i = 0; i < perThread; i++) {
+                    Operation operation = new Operation()
+                    operation.register(sweeper, Duration.ofSeconds(30))
+                    operations[t].add(operation)
+                }
+            }
+        }
+        go.countDown()
+        Thread.sleep(2)
+        sweeper.close()
+        registering*.join()
+        List<Operation> all = operations.flatten() as List<Operation>
+
+        then:
+        all.size() == threads * perThread
+        new PollingConditions(timeout: 10, delay: 0.1).eventually {
+            assert all.every { it.result.done && it.input.cancelled }
+        }
+        all.every { it.result.get().errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE }
+        all.every { !it.entry.holdsResult() }
+    }
+
     /**
      * An operation as the executor registers it: its result lets go of the entry when it completes.
      */
@@ -240,6 +343,13 @@ class TimeoutSweeperSpec extends Specification {
             TimeoutSweeper.Entry registered = sweeper.register(result, input, timeout)
             entry = registered
             result.whenComplete { r, e -> registered.done() }
+        }
+
+        /**
+         * Completes the result as the executor does, unless the sweeper has claimed it.
+         */
+        boolean complete(ExecutionResult answer) {
+            return entry.complete() && result.complete(answer)
         }
     }
 }
