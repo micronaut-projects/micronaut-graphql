@@ -22,9 +22,12 @@ import graphql.schema.LightDataFetcher;
 import graphql.schema.PropertyDataFetcher;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
+import io.micronaut.core.beans.BeanProperty;
+import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.annotation.GraphQLName;
 import org.jspecify.annotations.Nullable;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -39,6 +42,18 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
 
     private static final MicronautBeanPropertyDataFetcher<Object> INSTANCE = new MicronautBeanPropertyDataFetcher<>();
     private static final DataFetcherFactory<Object> FACTORY = environment -> INSTANCE;
+    /**
+     * The introspected properties of each class by the names of their GraphQL fields: empty for a
+     * class without an introspection.
+     */
+    private static final ClassValue<Map<String, BeanProperty<Object, Object>>> FIELDS = new ClassValue<>() {
+        @Override
+        protected Map<String, BeanProperty<Object, Object>> computeValue(Class<?> type) {
+            return BeanIntrospector.SHARED.findIntrospection(type)
+                    .map(MicronautBeanPropertyDataFetcher::fields)
+                    .orElse(Map.of());
+        }
+    };
 
     private MicronautBeanPropertyDataFetcher() {
     }
@@ -69,20 +84,30 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         if (source instanceof Map<?, ?> map) {
             return map.containsKey(propertyName) ? PropertyLookup.resolved(map.get(propertyName)) : PropertyLookup.unresolved();
         }
-        return BeanIntrospector.SHARED.findIntrospection(source.getClass())
-                .map(introspection -> readIntrospectedProperty(introspection, source, propertyName))
-                .orElse(PropertyLookup.unresolved());
+        BeanProperty<Object, Object> property = FIELDS.get(source.getClass()).get(propertyName);
+        return property == null ? PropertyLookup.unresolved() : PropertyLookup.resolved(property.get(source));
     }
 
-    private <B> PropertyLookup readIntrospectedProperty(BeanIntrospection<B> introspection, Object source, String propertyName) {
-        B bean = introspection.getBeanType().cast(source);
-        return introspection.getProperty(propertyName)
-                .filter(property -> !property.hasAnnotation(GraphQLName.class))
-                .or(() -> introspection.getBeanProperties().stream()
-                        .filter(property -> propertyName.equals(property.stringValue(GraphQLName.class).orElse(null)))
-                        .findFirst())
-                .map(property -> PropertyLookup.resolved(property.get(bean)))
-                .orElseGet(PropertyLookup::unresolved);
+    /**
+     * The properties of an introspection by the names of their fields: the {@code @GraphQLName} of
+     * the property, or else of the primary constructor's argument of the same name, which is where
+     * Kotlin puts it for a {@code val} of a data class, as the schema is generated; or else the
+     * property's name.
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, BeanProperty<Object, Object>> fields(BeanIntrospection<?> introspection) {
+        Map<String, String> argumentNames = new HashMap<>();
+        for (Argument<?> argument : introspection.getConstructorArguments()) {
+            argument.getAnnotationMetadata().stringValue(GraphQLName.class)
+                    .ifPresent(name -> argumentNames.put(argument.getName(), name));
+        }
+        Map<String, BeanProperty<Object, Object>> fields = new HashMap<>();
+        for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
+            String name = property.stringValue(GraphQLName.class)
+                    .orElseGet(() -> argumentNames.getOrDefault(property.getName(), property.getName()));
+            fields.putIfAbsent(name, (BeanProperty<Object, Object>) property);
+        }
+        return Map.copyOf(fields);
     }
 
     private record PropertyLookup(boolean resolved, @Nullable Object value) {
