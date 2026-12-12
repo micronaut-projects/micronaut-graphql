@@ -39,8 +39,10 @@ import graphql.schema.idl.errors.SchemaProblem;
 import graphql.schema.validation.InvalidSchemaException;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
+import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
@@ -357,25 +359,70 @@ final class SchemaValidator {
             return;
         }
         Map<String, PropertyElement> properties = properties(type);
+        Map<String, MethodElement> components = null;
         for (FieldDefinition field : fields(typeName).values()) {
             String coordinate = typeName + "." + field.getName();
             if (resolvedFields.contains(coordinate)) {
                 continue;
             }
             PropertyElement property = properties.get(field.getName());
-            if (property == null) {
-                context.fail("No resolver method or property resolves the field " + coordinate + ": " + type.getName()
-                        + " has no property " + field.getName() + ", and no @Field method resolves it", type);
+            if (property != null) {
+                checkValue(field, property.getGenericType(), property, coordinate);
                 continue;
             }
-            ClassElement propertyType = property.getGenericType();
-            boolean nullable = JavaTypes.isNullable(property, propertyType);
-            if (propertyType.getName().equals(JavaTypes.OPTIONAL)) {
-                propertyType = JavaTypes.elementType(propertyType);
-                nullable = true;
+            if (components == null) {
+                components = recordComponents(type);
             }
-            checkOutput(field.getType(), propertyType, nullable, property, "The field " + coordinate);
+            MethodElement accessor = components.get(field.getName());
+            if (accessor != null) {
+                checkValue(field, accessor.getGenericReturnType(), accessor, coordinate);
+                continue;
+            }
+            context.fail("No resolver method or property resolves the field " + coordinate + ": " + type.getName()
+                    + " has no property " + field.getName() + ", and no @Field method resolves it", type);
         }
+    }
+
+    private void checkValue(FieldDefinition field, ClassElement valueType, Element element, String coordinate) {
+        ClassElement type = valueType;
+        boolean nullable = JavaTypes.isNullable(element, type);
+        if (type.getName().equals(JavaTypes.OPTIONAL)) {
+            type = JavaTypes.elementType(type);
+            nullable = true;
+        }
+        checkOutput(field.getType(), type, nullable, element, "The field " + coordinate);
+    }
+
+    /**
+     * The accessors of the components of a record that its bean properties lack, by their GraphQL
+     * names: under Groovy, a precompiled generic record, such as {@code Connection<T>}, has no
+     * bean properties, though the introspection that reads it at runtime has them. The components
+     * are the record's instance fields, which a record has for its components only, rather than
+     * the parameters of its primary constructor, which may be a {@code @Creator} factory. A
+     * component is named and ignored as its property would be. A component that has a bean
+     * property is left to the property, so that a component renamed or ignored there is not
+     * found by its Java name.
+     */
+    private static Map<String, MethodElement> recordComponents(ClassElement type) {
+        if (!type.isRecord()) {
+            return Map.of();
+        }
+        Set<String> resolved = new HashSet<>();
+        JavaTypes.beanProperties(type).forEach(property -> resolved.add(property.getName()));
+        Map<String, MethodElement> components = new HashMap<>();
+        for (FieldElement component : type.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyInstance().onlyDeclared())) {
+            String javaName = component.getName();
+            if (resolved.contains(javaName)) {
+                continue;
+            }
+            type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAccessible().named(javaName)).stream()
+                    .filter(method -> method.getParameters().length == 0)
+                    .findFirst()
+                    .filter(accessor -> !JavaTypes.isIgnoredOutput(accessor) && !JavaTypes.isIgnoredOutput(component))
+                    .ifPresent(accessor -> components.putIfAbsent(
+                            JavaTypes.graphQLName(accessor, JavaTypes.graphQLName(component, javaName)), accessor));
+        }
+        return components;
     }
 
     private void checkUnion(UnionTypeDefinition union, ClassElement type) {

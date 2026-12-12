@@ -144,7 +144,7 @@ public class GraphQLExecutionConfiguration {
         }
 
         /**
-         * Sets whether parsed and validated documents are cached. Default {@code true}.
+         * Sets whether parsed and validated documents are cached. Default true.
          *
          * @param enabled whether documents are cached
          */
@@ -161,7 +161,7 @@ public class GraphQLExecutionConfiguration {
 
         /**
          * Sets the maximum number of cached documents; the least recently used are evicted first.
-         * Default {@value #DEFAULT_MAXIMUM_SIZE}.
+         * Default 1000.
          *
          * @param maximumSize the maximum number of cached documents
          */
@@ -270,8 +270,8 @@ public class GraphQLExecutionConfiguration {
         /**
          * Sets the exception types, by fully qualified class name, whose messages are reported to
          * clients. Subclasses match too. Other exceptions are reported with the
-         * {@link #getDefaultMessage() default message}, unless they implement
-         * {@link graphql.GraphQLError} or a {@link GraphQLExceptionResolver} handles them.
+         * default message, unless they implement
+         * GraphQLError or a GraphQLExceptionResolver handles them.
          *
          * @param showMessagesFor the exception class names
          */
@@ -288,7 +288,7 @@ public class GraphQLExecutionConfiguration {
 
         /**
          * Sets the exception types, by fully qualified class name, whose messages are never
-         * reported, even when a type in {@link #getShowMessagesFor()} matches. Subclasses match too.
+         * reported, even when a type in show-messages-for matches. Subclasses match too.
          *
          * @param hideMessagesFor the exception class names
          */
@@ -305,7 +305,7 @@ public class GraphQLExecutionConfiguration {
 
         /**
          * Sets the message of an error whose exception message is hidden. Default
-         * {@value #DEFAULT_MESSAGE}.
+         * Internal server error.
          *
          * @param defaultMessage the message
          */
@@ -338,7 +338,7 @@ public class GraphQLExecutionConfiguration {
         }
 
         /**
-         * Sets whether the schema may be introspected. Default {@code true}. GraphiQL and other
+         * Sets whether the schema may be introspected. Default true. GraphiQL and other
          * tools that read the schema need it.
          *
          * @param enabled whether the schema may be introspected
@@ -356,7 +356,7 @@ public class GraphQLExecutionConfiguration {
 
         /**
          * Sets the roles of which a user needs one to introspect the schema. Default empty, for
-         * anyone. The roles are found by the {@code GraphQLRolesResolver} bean, which Micronaut
+         * anyone. The roles are found by the GraphQLRolesResolver bean, which Micronaut
          * Security provides.
          *
          * @param roles the roles

@@ -56,9 +56,9 @@ public class GraphQLSchemaConfiguration {
     }
 
     /**
-     * Sets the locations of the SDL files, such as {@code classpath:graphql/schema.graphqls}.
+     * Sets the locations of the SDL files, such as classpath:graphql/schema.graphqls.
      * By default, the files that the annotation processor found under
-     * {@code src/main/resources/graphql} when the application compiled.
+     * src/main/resources/graphql when the application compiled.
      *
      * @param locations the locations of the SDL files
      */
@@ -74,12 +74,12 @@ public class GraphQLSchemaConfiguration {
     }
 
     /**
-     * Sets whether resolver methods that block run on the {@link #getBlockingExecutor() blocking
-     * executor}, rather than on the thread that executes the request, which is an event loop
+     * Sets whether resolver methods that block run on the blocking
+     * executor, rather than on the thread that executes the request, which is an event loop
      * thread for HTTP and WebSocket requests. A method blocks unless it returns a
-     * {@code CompletionStage} or a reactive type, or is annotated with {@code @NonBlocking}.
-     * A method annotated with {@code @ExecuteOn} runs on the executor it names.
-     * Default {@value #DEFAULT_OFFLOAD_BLOCKING}.
+     * CompletionStage or a reactive type, or is annotated with @NonBlocking.
+     * A method annotated with @ExecuteOn runs on the executor it names.
+     * Default true.
      *
      * @param offloadBlocking whether blocking resolver methods run on an executor
      */
@@ -96,7 +96,7 @@ public class GraphQLSchemaConfiguration {
 
     /**
      * Sets the name of the executor that runs blocking resolver methods.
-     * Default {@value TaskExecutors#BLOCKING}.
+     * Default blocking.
      *
      * @param blockingExecutor the name of the executor
      */

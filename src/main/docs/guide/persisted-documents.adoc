@@ -1,0 +1,54 @@
+A persisted document is a GraphQL document that the server already has, which a request names instead of sending it. Persisted documents make requests smaller, let a `GET` request fit a URL and a CDN cache, and, when only trusted documents may be executed, stop clients from running documents the application does not know.
+
+Turn them on with:
+
+[configuration]
+----
+graphql:
+  persisted-documents:
+    enabled: true
+----
+
+=== Automatic persisted queries
+
+Clients such as Apollo Client implement https://github.com/apollographql/apollo-link-persisted-queries#protocol[automatic persisted queries]. The client sends the SHA-256 hash of the document in the `persistedQuery` extension, without the document:
+
+[source,json]
+----
+{"extensions": {"persistedQuery": {"version": 1, "sha256Hash": "ecf4edb46db40b5132295c0291d62fb65d6759a9eedfa4d5d612dd5ec54a6b38"}}}
+----
+
+If the server does not have it, the response has the error `PersistedQueryNotFound`, and the client sends the document again with its hash. The server checks the hash and, if the document parses and validates against the schema, keeps it for the requests that follow, then executes it. The server keeps the `graphql.persisted-documents.automatic.max-size` most recently used documents, 1000 by default, in memory. Set `graphql.persisted-documents.automatic.enabled` to `false` to stop clients from registering documents.
+
+Without `graphql.persisted-documents.enabled`, a request with only a hash gets the error `PersistedQueryNotSupported`, and the client sends the document.
+
+=== Trusted documents
+
+A manifest lists the documents the application trusts, which a request names in the `documentId` parameter of a `GET` request, or the `documentId` field of a `POST` body:
+
+[source,json]
+----
+{"documentId": "sha256:ecf4edb46db40b5132295c0291d62fb65d6759a9eedfa4d5d612dd5ec54a6b38", "variables": {}}
+----
+
+A request cannot have both a `query` and a `documentId`. The manifest is a JSON object of documents by identifier, as the client preset of GraphQL Code Generator writes, or an Apollo persisted query manifest. By default, `META-INF/graphql/persisted-documents.json` is read from the classpath if it exists. Configure others with:
+
+[configuration]
+----
+graphql:
+  persisted-documents:
+    enabled: true
+    manifests:
+      - classpath:graphql/persisted-documents.json
+    trusted-only: true
+----
+
+An identifier that is a SHA-256 hash, with or without a `sha256:` prefix, must be the hash of its document. Each document is validated against the schema when the application starts, which fails to start if one does not validate. Set `graphql.persisted-documents.validate` to `false` to skip the validation.
+
+With `trusted-only`, a request may only execute a document of the manifests. It names one, by its identifier or by its hash, or sends a document whose SHA-256 hash is the identifier of one. Any other document gets an error with the classification `PERSISTED_DOCUMENT_REQUIRED`, and clients cannot register documents. A `GET` request still executes only queries, whichever document it names.
+
+To find trusted documents elsewhere, such as in a database, provide a bean of type `io.micronaut.graphql.persisted.PersistedDocumentStore`. Every store is asked, in order, and the manifests are one of them. A store returns a `CompletionStage` of the document, and is called on the thread that handles the request, which can be an event loop thread: a store that blocks must look the document up on another thread.
+
+snippet::io.micronaut.graphql.docs.DatabaseDocumentStore[project-base="docs-examples/guide", tags="clazz"]
+
+Requests over graphql-ws send their documents: with `trusted-only`, they too may only execute trusted documents.

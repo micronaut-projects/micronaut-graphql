@@ -1,0 +1,41 @@
+plugins {
+    id("micronaut-graphql.docs-examples-conventions")
+    id "groovy"
+}
+
+// The examples of the guide's pages on annotated resolvers, execution, persisted documents, observability and
+// testing, in Groovy. The schema is in src/main/resources/graphql, which the processor validates the resolvers against.
+// The Groovy compiler runs the processor's visitors from the compile classpath.
+micronaut {
+    version.set(libs.versions.micronaut.platform.get())
+    coreVersion.set(libs.versions.micronaut.asProvider().get())
+}
+
+dependencies {
+    testCompileOnly(projects.micronautGraphqlProcessor)
+    testCompileOnly(mnSerde.micronaut.serde.processor)
+
+    implementation(mn.groovy)
+    implementation(mnSerde.micronaut.serde.jackson)
+
+    testImplementation(projects.micronautGraphqlTest)
+    testImplementation(libs.managed.graphql.java.extended.scalars)
+    testImplementation(mn.micronaut.http.client)
+    testImplementation(mn.micronaut.websocket)
+    testImplementation(mnTest.micronaut.test.spock)
+    testRuntimeOnly(mnTest.junit.platform.suite)
+}
+
+tasks.named("compileTestGroovy") {
+    inputs.dir("src/main/resources/graphql")
+    groovyOptions.parameters = true
+    // The processor finds src/main/resources/graphql from the project directory, which the Groovy compiler only
+    // gives on the first compilation of a clean build: Micronaut's DirectoryClassWriterOutputVisitor gives no
+    // generated file once build/classes/groovy/generated exists. Without the directory the processor would
+    // generate a schema instead of validating the resolvers against this one, so the directory is set here.
+    groovyOptions.forkOptions.jvmArgs += "-Dmicronaut.graphql.schema.dir=${file("src/main/resources/graphql")}".toString()
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+}

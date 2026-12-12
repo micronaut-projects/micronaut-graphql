@@ -1,0 +1,49 @@
+=== Metrics
+
+With https://micronaut-projects.github.io/micronaut-micrometer/latest/guide/[Micronaut Micrometer] on the classpath, GraphQL records these meters:
+
+|===
+|Meter |Type |Tags |What it measures
+
+|`graphql.request`
+|Timer
+|`operation`, `outcome`
+|Each operation, from parsing its document to its result. `operation` is `query`, `mutation`, `subscription`, or `unknown` for a document that does not parse or validate. `outcome` is `SUCCESS`, `PARTIAL` (data and errors), `REQUEST_ERROR` (no data) or `INTERNAL_ERROR`.
+
+|`graphql.datafetcher`
+|Timer
+|`field`, `outcome`
+|The data fetcher of each field, such as a resolver method, until its value is ready. `field` is the schema coordinate, such as `Query.books`, and `outcome` is `SUCCESS` or `ERROR`. Fields that trivial property fetchers resolve, which read a property of an object, are not timed: they would add a timer for every field, for little insight.
+
+|`graphql.dataloader`
+|Timer
+|`loader`, `outcome`
+|Each batch that a data loader loads, such as the batch of a `@Batched` resolver method. `loader` is the name of the data loader.
+
+|`graphql.dataloader.batch.size`
+|Distribution summary
+|`loader`
+|The number of keys of each batch.
+|===
+
+The tags only take values that the schema bounds, never the names of client operations. Set `graphql.metrics.enabled` to `false` to turn the meters off.
+
+=== Tracing
+
+With https://micronaut-projects.github.io/micronaut-tracing/latest/guide/[Micronaut Tracing] for OpenTelemetry, or any other `OpenTelemetry` bean, GraphQL records:
+
+- a server span for each operation, as a child of the current span, such as that of the HTTP request, with the attributes of the https://opentelemetry.io/docs/specs/semconv/graphql/graphql-spans/[GraphQL semantic conventions]: `graphql.operation.type` and `graphql.operation.name`. It is named after the operation type, such as `query`, and not its name, which clients choose without bound. An operation with errors has the status `ERROR`, without a description, as the messages of errors can hold data of the request.
+- a child span for the data fetcher of each field that a trivial property fetcher does not resolve, named after the field's schema coordinate, such as `Query.books`, with the attributes `graphql.field.coordinate` and `graphql.field.path`. It ends once the value of the field is fetched, from a `CompletionStage` or a `Publisher` too, and has the status `ERROR` if fetching it failed. The data fetcher runs in the context of the operation, with its baggage, with the field's span current, so that the spans of the calls it makes, such as database queries or HTTP client requests, are its children. That holds for a blocking resolver method that is offloaded to another thread too. Set `graphql.tracing.data-fetchers` to `false` to record only the operation spans.
+
+Set `graphql.tracing.enabled` to `false` to turn the spans off.
+
+=== Instrumentations of your own
+
+Every bean of type `graphql.execution.instrumentation.Instrumentation` is added to the `GraphQL` bean, in order, unless the `GraphQL` bean was built with it already, and every bean of type `org.dataloader.instrumentation.DataLoaderInstrumentation` instruments the data loaders of each request.
+
+A `DataLoaderRegistry` bean is used as it is, when no resolver method is `@Batched`, so that a registry such as a `ScheduledDataLoaderRegistry` keeps how it dispatches. To instrument its data loaders, such as with the `graphql.dataloader` meters, build it with the instrumentation:
+
+snippet::io.micronaut.graphql.docs.DataLoaderRegistryFactory[project-base="docs-examples/guide", tags="registry"]
+<1> A registry, and its data loaders, for each operation, so that the values a data loader caches for one operation, such as those one user may see, are not given to another. A registry bean that is not a singleton is resolved for each operation, over HTTP and graphql-ws alike. Don't make it `@RequestScope`: a request-scoped bean is a proxy, which a `ScheduledDataLoaderRegistry` cannot have, and graphql-ws messages have no request scope.
+<2> Closed when the operation ends, or when the events of a subscription end: the executor destroys a registry bean that it resolved for an operation and that is neither a singleton nor a scoped proxy, so that its pre-destroy method runs. Closing stops a registry in ticker mode from scheduling its dispatch checks again.
+<3> The application's scheduler, the `scheduled` executor, which Micronaut registers as an `ExecutorService`, rather than a scheduler of its own for each operation. The registry does not shut down a scheduler it did not create.

@@ -1,0 +1,74 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.docs
+
+// tag::imports[]
+import groovy.transform.CompileStatic
+import io.micronaut.data.model.Pageable
+import io.micronaut.graphql.annotation.Field
+import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.GraphQLDescription
+import io.micronaut.graphql.annotation.GraphQLId
+import io.micronaut.graphql.annotation.Mutation
+import io.micronaut.graphql.annotation.Query
+import io.micronaut.graphql.annotation.Source
+import io.micronaut.graphql.pagination.Connection
+import io.micronaut.graphql.pagination.DataConnections
+import org.jspecify.annotations.NonNull
+import org.jspecify.annotations.Nullable
+// end::imports[]
+
+// tag::clazz[]
+@GraphQLApi
+@CompileStatic
+class CatalogApi {
+
+    private final BookRepository bookRepository
+
+    CatalogApi(BookRepository bookRepository) {
+        this.bookRepository = bookRepository
+    }
+
+    @Query
+    @GraphQLDescription("Lists the books, of one genre if given")
+    @NonNull List<@NonNull Book> books(@Nullable Genre genre) {
+        bookRepository.findAll().findAll { genre == null || it.genre() == genre }
+    }
+
+    @Query
+    Optional<Book> book(@GraphQLId @NonNull String id) {
+        bookRepository.findById(id)
+    }
+
+    // tag::page[]
+    @Query
+    @NonNull Connection<Book> bookPage(@Nullable Integer first, @Nullable String after) {
+        Pageable pageable = DataConnections.pageable(first, after)
+        DataConnections.of(bookRepository.findAll(pageable))
+    }
+    // end::page[]
+
+    @Mutation
+    @NonNull Book addBook(@NonNull BookInput input) {
+        bookRepository.save(input.title(), input.genre())
+    }
+
+    @Field
+    @NonNull String summary(@Source Book book) {
+        "${book.title()} (${book.sold()} sold)"
+    }
+}
+// end::clazz[]
