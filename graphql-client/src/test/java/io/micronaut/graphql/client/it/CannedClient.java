@@ -21,6 +21,8 @@ import io.micronaut.graphql.client.annotation.GraphQLOperation;
 import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Flux;
 
+import java.util.OptionalInt;
+
 /**
  * A client of canned responses, without a schema.
  */
@@ -35,6 +37,9 @@ public interface CannedClient {
 
     @GraphQLOperation("query ($kind: String!) { value }")
     @Nullable Integer number(String kind);
+
+    @GraphQLOperation("query ($kind: String!, $count: Int = 10) { value }")
+    @Nullable String variables(String kind, OptionalInt count);
 
     /**
      * Its subscriptions run over server-sent events.

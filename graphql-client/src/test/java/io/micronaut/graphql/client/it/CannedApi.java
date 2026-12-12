@@ -41,6 +41,7 @@ public class CannedApi {
             case "data-not-an-object" -> json("{\"data\":1}");
             case "partial" -> json("{\"data\":{\"value\":\"v\"},\"errors\":[{\"message\":\"m\",\"path\":[\"value\"]}]}");
             case "null-value" -> json("{\"data\":{\"value\":null}}");
+            case "variables" -> json("{\"data\":{\"value\":\"" + body.get("variables") + "\"}}");
             case "secret" -> json("{\"data\":{\"value\":{\"secret\":\"s3cr3t-payload\"}}}");
             case "empty-event" -> events("event: next\ndata: {}\n\n");
             case "empty-errors-event" -> events("event: next\ndata: {\"errors\":[]}\n\n");

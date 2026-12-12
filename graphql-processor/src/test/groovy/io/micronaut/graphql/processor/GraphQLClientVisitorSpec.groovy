@@ -243,6 +243,15 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
             @GraphQLOperation("query ($id: ID!, $title: String) { book(id: $id) { title } search(title: $title) { title } }")
             GraphQLResponse<java.util.Map<String, Object>> scalars(long id, @Nullable Genre title);
+
+            @GraphQLOperation("query ($first: Int! = 10) { search(first: $first) { title } }")
+            java.util.List<Title> firstDefaulted(java.util.OptionalInt first);
+
+            @GraphQLOperation("query ($first: Int) { search(first: $first) { title } }")
+            java.util.List<Title> firstNullable(java.util.OptionalInt first);
+
+            @GraphQLOperation("query ($first: Int!) { search(first: $first) { title } }")
+            java.util.List<Title> firstCoded(Code first);
             ''')
 
         then:
@@ -255,6 +264,9 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         prepared(definition, "sharedFragment").stringValues(PreparedOperation, "path") == ["book"] as String[]
         prepared(definition, "complementary").stringValues(PreparedOperation, "path") == ["book"] as String[]
         prepared(definition, "scalars").stringValues(PreparedOperation, "variables") == ["id", "title"] as String[]
+        prepared(definition, "firstDefaulted").stringValues(PreparedOperation, "defaulted") == ["first"] as String[]
+        prepared(definition, "firstNullable").stringValues(PreparedOperation, "variables") == ["first"] as String[]
+        prepared(definition, "firstCoded").stringValues(PreparedOperation, "variables") == ["first"] as String[]
     }
 
     @Unroll
@@ -313,6 +325,8 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         "a @JsonValue list"               | METHODS + '@GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }") @Nullable Title find(Ids id);'   | "The variable \$id is not a list in the schema, but the @JsonValue ids of the parameter id of LibraryClient.find is a collection, java.util.List"
         "an int for a String variable"    | METHODS + '@GraphQLOperation("query ($title: String) { search(title: $title) { title } }") java.util.List<Title> byTitle(int title);' | "The variable \$title has the type String in the schema, but the parameter title of LibraryClient.byTitle is int, which the client writes as an integral JSON number within 32 bits. A String takes a JSON string"
         "a long for an Int variable"      | METHODS + '@GraphQLOperation("subscription ($count: Int!) { ticks(count: $count) }") org.reactivestreams.Publisher<Integer> longTicks(long count);' | "The variable \$count has the type Int in the schema, but the parameter count of LibraryClient.longTicks is long, which the client writes as an integral JSON number, which may not fit in 32 bits. An Int takes an integral number within 32 bits"
+        "an empty OptionalInt"            | METHODS.replace("ticks(int count)", "ticks(java.util.OptionalInt count)")                                    | "The variable \$count is non-null in the schema, but the parameter count of LibraryClient.ticks is declared nullable"
+        "an enum written as a number"     | METHODS + '@GraphQLOperation("query ($title: String!) { search(title: $title) { title } }") java.util.List<Title> byCode(Code title);' | "The variable \$title has the type String in the schema, but the @JsonValue code of the parameter title of LibraryClient.byCode is int, which the client writes as an integral JSON number within 32 bits. A String takes a JSON string"
         "a double for an ID variable"     | METHODS + '@GraphQLOperation("query ($id: ID!) { book(id: $id) { title } }") @Nullable Title find(double id);' | "The variable \$id has the type ID in the schema, but the parameter id of LibraryClient.find is double, which the client writes as a JSON number, which may not be integral. An ID takes a JSON string or an integral number"
         "a nullable @JsonValue, defaulted" | METHODS + '@GraphQLOperation("subscription ($count: Int! = 10) { ticks(count: $count) }") org.reactivestreams.Publisher<Integer> maybeTicks(MaybeCount count);' | "The variable \$count is non-null in the schema, but the @JsonValue value of the parameter count of LibraryClient.maybeTicks is declared nullable"
         "a nullable @JsonValue"           | METHODS.replace("ticks(int count)", "ticks(MaybeCount count)")                                                | "The variable \$count is non-null in the schema, but the @JsonValue value of the parameter count of LibraryClient.ticks is declared nullable"
@@ -380,6 +394,13 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
             record Count(int value) {
                 @com.fasterxml.jackson.annotation.JsonValue
                 public int value() { return value; }
+            }
+
+            enum Code {
+                LOW, HIGH;
+
+                @com.fasterxml.jackson.annotation.JsonValue
+                public int code() { return ordinal() + 1; }
             }
 
             @Serdeable

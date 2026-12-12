@@ -55,6 +55,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -186,6 +189,12 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             Object value = arguments[i];
             if (value instanceof Optional<?> optional) {
                 value = optional.orElse(null);
+            } else if (value instanceof OptionalInt optional) {
+                value = optional.isPresent() ? optional.getAsInt() : null;
+            } else if (value instanceof OptionalLong optional) {
+                value = optional.isPresent() ? optional.getAsLong() : null;
+            } else if (value instanceof OptionalDouble optional) {
+                value = optional.isPresent() ? optional.getAsDouble() : null;
             }
             if (value == null && operation.defaulted().contains(name)) {
                 // the default value of the document applies

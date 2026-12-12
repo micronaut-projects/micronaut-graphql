@@ -58,6 +58,7 @@ import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
@@ -192,8 +193,9 @@ final class ClientOperationChecker {
     private void checkVariable(VariableDefinition definition, ParameterElement parameter) {
         ClassElement type = parameter.getGenericType();
         boolean nullable = JavaTypes.isNullable(parameter, type);
-        if (type.getName().equals(JavaTypes.OPTIONAL)) {
-            type = JavaTypes.elementType(type);
+        ClassElement present = presentType(type);
+        if (present != null) {
+            type = present;
             nullable = true;
         }
         String what = "The variable $" + definition.getName();
@@ -228,13 +230,14 @@ final class ClientOperationChecker {
         // a type with a @JsonValue member is written as the value of that member, which may be null
         Set<String> seen = new HashSet<>();
         Element member;
-        while (isBean(type) && seen.add(type.getName()) && (member = jsonValue(type)) != null) {
+        while ((isBean(type) || type.isEnum()) && seen.add(type.getName()) && (member = jsonValue(type)) != null) {
             javaWhat = "the @JsonValue " + member.getName() + " of " + javaWhat;
             ClassElement memberType = member instanceof MethodElement method ? method.getGenericReturnType()
                 : ((io.micronaut.inject.ast.FieldElement) member).getGenericType();
             nullable = nullable || JavaTypes.isNullable(member, memberType);
-            if (memberType.getName().equals(JavaTypes.OPTIONAL)) {
-                memberType = JavaTypes.elementType(memberType);
+            ClassElement present = presentType(memberType);
+            if (present != null) {
+                memberType = present;
                 nullable = true;
             }
             type = memberType;
@@ -320,8 +323,9 @@ final class ClientOperationChecker {
             }
             ClassElement propertyType = property.getGenericType();
             boolean nullable = JavaTypes.isNullable(property, propertyType);
-            if (propertyType.getName().equals(JavaTypes.OPTIONAL)) {
-                propertyType = JavaTypes.elementType(propertyType);
+            ClassElement present = presentType(propertyType);
+            if (present != null) {
+                propertyType = present;
                 nullable = true;
             }
             checkInput(field.getType(), propertyType, nullable, "The input field " + inputType.getName() + "." + name,
@@ -980,10 +984,10 @@ final class ClientOperationChecker {
 
         private static final Set<String> STRINGS = Set.of("char", "java.lang.Character", "java.util.UUID");
         private static final Set<String> INTS = Set.of("int", "short", "byte", "java.lang.Integer", "java.lang.Short",
-            "java.lang.Byte", "java.util.OptionalInt");
-        private static final Set<String> INTEGERS = Set.of("long", "java.lang.Long", "java.math.BigInteger", "java.util.OptionalLong");
+            "java.lang.Byte");
+        private static final Set<String> INTEGERS = Set.of("long", "java.lang.Long", "java.math.BigInteger");
         private static final Set<String> NUMBERS = Set.of("float", "double", "java.lang.Float", "java.lang.Double",
-            "java.math.BigDecimal", "java.lang.Number", "java.util.OptionalDouble");
+            "java.math.BigDecimal", "java.lang.Number");
         private static final Set<String> BOOLEANS = Set.of("boolean", "java.lang.Boolean");
 
         private final String description;
@@ -1010,6 +1014,21 @@ final class ClientOperationChecker {
             }
             return null;
         }
+    }
+
+    /**
+     * @return the type of the value of an {@code Optional}, {@code OptionalInt},
+     * {@code OptionalLong} or {@code OptionalDouble}, which is written as that value, or null when
+     * it is empty, or null for another type
+     */
+    private static @Nullable ClassElement presentType(ClassElement type) {
+        return switch (type.getName()) {
+            case JavaTypes.OPTIONAL -> JavaTypes.elementType(type);
+            case "java.util.OptionalInt" -> PrimitiveElement.INT;
+            case "java.util.OptionalLong" -> PrimitiveElement.LONG;
+            case "java.util.OptionalDouble" -> PrimitiveElement.DOUBLE;
+            default -> null;
+        };
     }
 
     private static Set<String> enumValues(GraphQLEnumType type) {

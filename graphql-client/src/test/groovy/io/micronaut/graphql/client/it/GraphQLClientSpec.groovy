@@ -33,6 +33,7 @@ import reactor.core.publisher.SignalType
 import spock.util.concurrent.PollingConditions
 
 import java.time.Duration
+import java.util.OptionalInt
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -71,6 +72,15 @@ class GraphQLClientSpec extends Specification {
         expect:
         client.author("1") == new Author("Iain M. Banks")
         client.author("42") == null
+    }
+
+    void "an empty OptionalInt leaves out a variable with a default value, and a present one is its value"() {
+        given:
+        CannedClient client = server.applicationContext.getBean(CannedClient)
+
+        expect:
+        client.variables("variables", OptionalInt.empty()) == "{kind=variables}"
+        client.variables("variables", OptionalInt.of(3)) == "{kind=variables, count=3}"
     }
 
     void "a null argument leaves out a variable with a default value"() {
