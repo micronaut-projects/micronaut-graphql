@@ -625,6 +625,47 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
+    void "a code registry of a configurer without a default data fetcher keeps the one that reads the properties the schema bound fields to"() {
+        given: "no schema files, so the schema is generated"
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+
+        when: "the model is compiled by a dependency without Micronaut GraphQL for MicroProfile"
+        Path model = compileWithoutMappers("test.model.Paint", PAINT)
+
+        and: "the resolvers are compiled with the mappers, with a configurer that replaces the code registry"
+        Path resolvers = withClassPath(model) {
+            compile("test.Api", '''
+                package test;
+
+                import graphql.schema.GraphQLCodeRegistry;
+                import io.micronaut.graphql.binding.RuntimeWiringConfigurer;
+                import jakarta.inject.Singleton;
+                import org.eclipse.microprofile.graphql.*;
+                import test.model.Paint;
+
+                @GraphQLApi
+                public class Api {
+                    @Query
+                    public Paint paint() { return new Paint(); }
+                }
+
+                @Singleton
+                class CodeRegistry implements RuntimeWiringConfigurer {
+                    @Override
+                    public void configure(graphql.schema.idl.RuntimeWiring.Builder builder) {
+                        builder.codeRegistry(GraphQLCodeRegistry.newCodeRegistry());
+                    }
+                }
+                ''')
+        }
+
+        then:
+        query(model, resolvers, "{ paint { shade } }") == [paint: [shade: "Brown"]]
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
     void "a default data fetcher of the application replaces the one that reads the properties the schema bound fields to"() {
         given: "no schema files, so the schema is generated"
         System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())

@@ -22,9 +22,11 @@ import graphql.language.OperationTypeDefinition;
 import graphql.language.TypeDefinition;
 import graphql.language.UnionTypeDefinition;
 import graphql.schema.DataFetcher;
+import graphql.schema.DataFetcherFactory;
 import graphql.schema.GraphQLCodeRegistry;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLScalarType;
+import graphql.schema.SingletonPropertyDataFetcher;
 import graphql.schema.idl.RuntimeWiring;
 import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
@@ -123,9 +125,9 @@ final class GraphQLApiFactory {
         TypeDefinitionRegistry registry = typeDefinitions(beanContext.getClassLoader(), resourceResolver, configuration);
         // reads the fields that the processor bound to properties from them, unless a configurer
         // gives the wiring a default data fetcher of its own
+        DataFetcherFactory<Object> defaultDataFetcher = MicronautBeanPropertyDataFetcher.factory(beanContext.getClassLoader());
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring()
-                .codeRegistry(GraphQLCodeRegistry.newCodeRegistry()
-                        .defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(beanContext.getClassLoader())));
+                .codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(defaultDataFetcher));
         bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), rolesResolver, wiring);
         registry.scalars().forEach((name, scalar) -> {
             GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
@@ -145,7 +147,14 @@ final class GraphQLApiFactory {
         for (RuntimeWiringConfigurer configurer : sorted) {
             configurer.configure(wiring);
         }
-        GraphQLSchema schema = new SchemaGenerator().makeExecutableSchema(registry, wiring.build());
+        RuntimeWiring runtimeWiring = wiring.build();
+        GraphQLCodeRegistry codeRegistry = runtimeWiring.getCodeRegistry();
+        if (GraphQLCodeRegistry.newCodeRegistry(codeRegistry).getDefaultDataFetcherFactory() == SingletonPropertyDataFetcher.singletonFactory()) {
+            // a configurer replaced the code registry without choosing a default data fetcher:
+            // GraphQL Java's own, which a new code registry has, is not a choice
+            runtimeWiring = wiring.codeRegistry(GraphQLCodeRegistry.newCodeRegistry(codeRegistry).defaultDataFetcher(defaultDataFetcher)).build();
+        }
+        GraphQLSchema schema = new SchemaGenerator().makeExecutableSchema(registry, runtimeWiring);
         return GraphQL.newGraphQL(schema).build();
     }
 
