@@ -27,7 +27,13 @@ import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.processor.GraphQLApiVisitor
 import io.micronaut.inject.BeanDefinition
 
+import graphql.ExecutionResult
+import graphql.GraphQL
+import io.micronaut.context.ApplicationContext
+
+import javax.tools.JavaFileObject
 import java.nio.file.Files
+import java.nio.file.Path
 
 class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
@@ -226,6 +232,63 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         "@JsonbProperty is declared first" | { String it -> "@JsonbProperty(\"jsonb$it\") @Name(\"name$it\")" }
     }
 
+    void "a model compiled apart, with @JsonbProperty declared before @Name, is named by @Name in the schema and at runtime"() {
+        given: "no schema files, so the schema is generated"
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+
+        when: "the model is compiled, as a dependency of the resolvers"
+        Path model = compile("test.model.Hero", '''
+            package test.model;
+
+            import jakarta.json.bind.annotation.JsonbProperty;
+            import org.eclipse.microprofile.graphql.Name;
+
+            @io.micronaut.core.annotation.Introspected
+            public class Hero {
+                @JsonbProperty("jsonbColor")
+                @Name("nameColor")
+                private String costumeColor = "Brown";
+                public String getCostumeColor() { return costumeColor; }
+                public void setCostumeColor(String costumeColor) { this.costumeColor = costumeColor; }
+            }
+            ''')
+
+        and: "the resolvers are compiled against it, where no visitor sees the model"
+        Path resolvers = withClassPath(model) {
+            compile("test.Api", '''
+                package test;
+
+                import org.eclipse.microprofile.graphql.*;
+                import test.model.Hero;
+
+                @GraphQLApi
+                public class Api {
+                    @Query
+                    public Hero hero() { return new Hero(); }
+                }
+                ''')
+        }
+
+        then:
+        String sdl = Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls"))
+        sdl.contains("type Hero {\n  nameColor: String\n}")
+        !sdl.contains("jsonb")
+
+        when: "the field is queried by @Name"
+        ApplicationContext context = ApplicationContext.builder()
+            .classLoader(new URLClassLoader([model.toUri().toURL(), resolvers.toUri().toURL()] as URL[], getClass().classLoader))
+            .start()
+        ExecutionResult result = context.getBean(GraphQL).execute("{ hero { nameColor } }")
+
+        then:
+        result.errors.empty
+        result.data == [hero: [nameColor: "Brown"]]
+
+        cleanup:
+        context?.close()
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
     void "a nested class with @Type is named without its enclosing class as an input type"() {
         given: "no schema files, so the schema is generated"
         System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
@@ -313,6 +376,45 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         '@DefaultValue("x")'      | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only, not on the fields of an input type"
         '@DateFormat("yyyy")'     | "@DateFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
         '@NumberFormat("#.0")'    | "@NumberFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
+    }
+
+    /**
+     * Compiles a class with the annotation processors, and writes what the compilation generates
+     * to a directory, as the classes of a dependency.
+     */
+    private Path compile(String className, String source) {
+        Path output = Files.createTempDirectory("classes")
+        newJavaParser().withCloseable { parser ->
+            for (JavaFileObject file : parser.generate(className, source)) {
+                // the path of the file, after the location it was written to
+                String path = file.toUri().path.replaceFirst('^/[A-Z_]+/', '')
+                InputStream content
+                try {
+                    content = file.openInputStream()
+                } catch (FileNotFoundException ignored) {
+                    // a file that was opened for writing but not written
+                    continue
+                }
+                Path target = output.resolve(path)
+                Files.createDirectories(target.parent)
+                content.withCloseable { Files.copy(it, target) }
+            }
+        }
+        return output
+    }
+
+    /**
+     * Compiles with a dependency on the classpath.
+     */
+    private static <T> T withClassPath(Path dependency, Closure<T> build) {
+        String classPath = System.getProperty("java.class.path")
+        // the test compiler has no -classpath option, so javac reads this property
+        System.setProperty("java.class.path", classPath + File.pathSeparator + dependency)
+        try {
+            return build.call()
+        } finally {
+            System.setProperty("java.class.path", classPath)
+        }
     }
 
     private static io.micronaut.inject.ExecutableMethod<?, ?> method(BeanDefinition<?> definition, String name) {

@@ -24,7 +24,6 @@ import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.ContextValue;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
-import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Source;
@@ -336,7 +335,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 return null;
             } else if (!parameter.hasAnnotation(ContextValue.class) && !JavaTypes.isEnvironment(parameter.getGenericType())) {
                 String name = parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
-                        .orElseGet(() -> parameter.stringValue(GraphQLName.class).orElse(parameter.getName()));
+                        .orElseGet(() -> JavaTypes.graphQLName(parameter, parameter.getName()));
                 arguments.add(new ResolverBinding.ArgumentBinding(parameter, name));
             }
         }

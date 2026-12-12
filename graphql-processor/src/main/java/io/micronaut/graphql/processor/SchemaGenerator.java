@@ -44,7 +44,6 @@ import graphql.schema.idl.errors.SchemaProblem;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.GraphQLDescription;
 import io.micronaut.graphql.annotation.GraphQLId;
-import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.EnumConstantElement;
@@ -587,7 +586,7 @@ final class SchemaGenerator {
         if (type instanceof EnumElement enumElement) {
             for (EnumConstantElement constant : enumElement.elements()) {
                 EnumValueDefinition.Builder value = EnumValueDefinition.newEnumValueDefinition()
-                        .name(constant.stringValue(GraphQLName.class).orElse(constant.getName()))
+                        .name(JavaTypes.graphQLName(constant, constant.getName()))
                         .description(description(constant));
                 if (isDeprecated(constant)) {
                     value.directive(new Directive(DEPRECATED));
