@@ -397,6 +397,55 @@ class GraphQLTesterSpec extends Specification {
         "message" | '{"errors":[{"code":1}]}'
     }
 
+    void "a successful response whose body is not a GraphQL response fails the request"() {
+        given: "an endpoint that answers 200 with a body of its own, as a health endpoint does"
+        def status = GraphQLTester.create(new HttpGraphQLTransport(client, "/status", jsonMapper), jsonMapper)
+
+        when:
+        status.document("{ books { title } }").executeAndVerify()
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "The request failed: The response is not a GraphQL response: 200 OK"
+
+        when:
+        status.document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        IllegalStateException streamed = thrown()
+        streamed.message == "The response is not a GraphQL response: 200 OK"
+    }
+
+    void "interrupting the caller while it waits stops the request and keeps the interrupt"() {
+        given:
+        INTERRUPTED.set(new CountDownLatch(1))
+        FETCHING.set(new CountDownLatch(1))
+        def failure = new AtomicReference<Throwable>()
+        def stillInterrupted = new AtomicReference<Boolean>()
+        def caller = Thread.start {
+            try {
+                inProcess.withTimeout(Duration.ofSeconds(30)).document("{ interruptible }").execute()
+            } catch (Throwable e) {
+                failure.set(e)
+            } finally {
+                stillInterrupted.set(Thread.currentThread().isInterrupted())
+            }
+        }
+
+        when:
+        boolean fetching = FETCHING.get().await(5, TimeUnit.SECONDS)
+        caller.interrupt()
+        caller.join(5000)
+
+        then:
+        fetching
+        !caller.alive
+        failure.get() instanceof AssertionError
+        failure.get().message == "Interrupted while waiting for a response"
+        stillInterrupted.get()
+        INTERRUPTED.get().await(5, TimeUnit.SECONDS)
+    }
+
     void "a response that does not come in time fails"() {
         when:
         inProcess.withTimeout(Duration.ofMillis(50)).document("{ slow }").execute()
@@ -407,6 +456,7 @@ class GraphQLTesterSpec extends Specification {
     }
 
     static final AtomicReference<CountDownLatch> INTERRUPTED = new AtomicReference<>(new CountDownLatch(1))
+    static final AtomicReference<CountDownLatch> FETCHING = new AtomicReference<>(new CountDownLatch(1))
 
     static record Marker(String value) implements PropagatedContextElement {
     }
@@ -418,6 +468,15 @@ class GraphQLTesterSpec extends Specification {
         HttpResponse<String> broken(String kind) {
             String body = [empty: '{"errors":[]}', data: '{"data":"unavailable"}', message: '{"errors":[{"code":1}]}'][kind]
             return HttpResponse.serverError(body).contentType(MediaType.APPLICATION_JSON_TYPE)
+        }
+    }
+
+    @Controller("/status")
+    @Requires(property = "spec.name", value = "GraphQLTesterSpec")
+    static class StatusEndpoint {
+        @Post(consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> status() {
+            return HttpResponse.ok('{"status":"UP"}').contentType(MediaType.APPLICATION_JSON_TYPE)
         }
     }
 
@@ -456,6 +515,7 @@ class GraphQLTesterSpec extends Specification {
                                         .build()
                             } as DataFetcher)
                             .dataFetcher("interruptible", { env ->
+                                FETCHING.get().countDown()
                                 try {
                                     new CountDownLatch(1).await(10, TimeUnit.SECONDS)
                                 } catch (InterruptedException e) {

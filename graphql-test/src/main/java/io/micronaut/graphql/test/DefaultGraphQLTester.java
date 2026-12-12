@@ -164,18 +164,26 @@ final class DefaultGraphQLTester implements GraphQLTester {
             try {
                 return new DefaultResponse(response.get(timeout.toMillis(), TimeUnit.MILLISECONDS));
             } catch (TimeoutException e) {
-                // stops what is still running: a fetcher on the dispatching thread, if it can be
-                // interrupted, and the execution, if its transport can cancel it
-                dispatch.interrupt();
-                if (dispatched.getAndSet(CANCELLED) instanceof CompletionStage<?> stage) {
-                    stage.toCompletableFuture().cancel(true);
-                }
+                stop(dispatch, dispatched);
                 throw fail("No response within " + timeout);
             } catch (InterruptedException e) {
+                // the test runner stopped the test: what the request still runs is stopped too
+                stop(dispatch, dispatched);
                 Thread.currentThread().interrupt();
                 throw fail("Interrupted while waiting for a response");
             } catch (ExecutionException e) {
                 throw new IllegalStateException("The request failed: " + e.getCause().getMessage(), e.getCause());
+            }
+        }
+
+        /**
+         * Stops what a request still runs: a fetcher on the dispatching thread, if it can be
+         * interrupted, and the execution, if its transport can cancel it.
+         */
+        private static void stop(Thread dispatch, AtomicReference<Object> dispatched) {
+            dispatch.interrupt();
+            if (dispatched.getAndSet(CANCELLED) instanceof CompletionStage<?> stage) {
+                stage.toCompletableFuture().cancel(true);
             }
         }
 

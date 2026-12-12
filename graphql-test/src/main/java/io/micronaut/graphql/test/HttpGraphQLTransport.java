@@ -40,6 +40,7 @@ import java.io.UncheckedIOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -54,13 +55,15 @@ import java.util.concurrent.CompletionStage;
  * <p>A response with an error status whose body is a GraphQL response, such as that of a document
  * that does not validate, is given as that response, with its errors. Any other response with an
  * error status, such as a {@code 404} of a path that is not the GraphQL endpoint, fails the
- * request.</p>
+ * request, as does a successful response whose body is not a GraphQL response, such as that of a
+ * health endpoint.</p>
  *
  * @since 6.0.0
  */
 public final class HttpGraphQLTransport implements GraphQLTransport {
 
     private static final Argument<Map<String, Object>> RESPONSE = Argument.mapOf(String.class, Object.class);
+    private static final Set<String> RESULT_ENTRIES = Set.of("data", "errors", "extensions");
     private static final ByteBodyFactory BODIES = ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE);
 
     private final HttpClient client;
@@ -83,7 +86,11 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
         HttpRequest<?> httpRequest = HttpRequest.POST(path, body(request))
             .contentType(MediaType.APPLICATION_JSON_TYPE)
             .accept(GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE, MediaType.APPLICATION_JSON_TYPE);
-        return Mono.from(client.retrieve(httpRequest, RESPONSE, RESPONSE))
+        return Mono.from(client.exchange(httpRequest, RESPONSE, RESPONSE))
+            .flatMap(response -> response.getBody(RESPONSE)
+                .filter(HttpGraphQLTransport::isResult)
+                .map(Mono::just)
+                .orElseGet(() -> Mono.error(notGraphQL(response, null))))
             .onErrorResume(HttpClientResponseException.class, e -> e.getResponse().getBody(RESPONSE)
                 .filter(HttpGraphQLTransport::isGraphQLResponse)
                 .map(Mono::just)
@@ -150,6 +157,23 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
     private static IllegalStateException notGraphQL(HttpResponse<?> response, @Nullable Throwable cause) {
         return new IllegalStateException("The response is not a GraphQL response: " + response.getStatus().getCode()
             + " " + response.reason(), cause);
+    }
+
+    /**
+     * The body of a successful response is taken for a GraphQL response only if it has data, an
+     * object or null, or errors, as the GraphQL response of a request with errors has, and no
+     * entries other than data, errors and extensions.
+     *
+     * @return whether the body of a successful response is a GraphQL response
+     */
+    private static boolean isResult(Map<String, Object> response) {
+        if (!RESULT_ENTRIES.containsAll(response.keySet())) {
+            return false;
+        }
+        if (response.containsKey("errors")) {
+            return isGraphQLResponse(response);
+        }
+        return response.containsKey("data") && (response.get("data") == null || response.get("data") instanceof Map<?, ?>);
     }
 
     /**
