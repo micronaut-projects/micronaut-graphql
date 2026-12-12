@@ -20,12 +20,14 @@ import graphql.GraphQL;
 import graphql.GraphQLError;
 import graphql.ParseAndValidate;
 import graphql.ParseAndValidateResult;
+import graphql.parser.ParserOptions;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.StartupEvent;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.ResourceResolver;
+import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLJsonSerializer;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
@@ -59,13 +61,16 @@ final class ManifestDocumentStore implements PersistedDocumentStore, Application
     private final Map<String, String> documents;
     private final PersistedDocumentsConfiguration configuration;
     private final BeanContext beanContext;
+    private final @Nullable Integer maxTokens;
 
     ManifestDocumentStore(PersistedDocumentsConfiguration configuration,
+                          GraphQLExecutionConfiguration executionConfiguration,
                           ResourceResolver resourceResolver,
                           GraphQLJsonSerializer serializer,
                           BeanContext beanContext) {
         this.configuration = configuration;
         this.beanContext = beanContext;
+        this.maxTokens = executionConfiguration.getLimits().getMaxTokens();
         Map<String, String> read = new LinkedHashMap<>();
         List<String> manifests = configuration.getManifests();
         if (manifests == null) {
@@ -104,10 +109,13 @@ final class ManifestDocumentStore implements PersistedDocumentStore, Application
         if (graphQL == null) {
             return;
         }
+        // the documents are parsed with the limits that a request's document is parsed with
+        Map<Object, Object> context = maxTokens == null ? Map.of() : Map.of(ParserOptions.class,
+                ParserOptions.getDefaultOperationParserOptions().transform(builder -> builder.maxTokens(maxTokens)));
         Map<String, String> invalid = new LinkedHashMap<>();
         documents.forEach((id, document) -> {
             ParseAndValidateResult result = ParseAndValidate.parseAndValidate(graphQL.getGraphQLSchema(),
-                    ExecutionInput.newExecutionInput(document).build());
+                    ExecutionInput.newExecutionInput(document).graphQLContext(context).build());
             if (result.isFailure()) {
                 invalid.put(id, result.getErrors().stream().map(GraphQLError::getMessage).collect(Collectors.joining("; ")));
             }
