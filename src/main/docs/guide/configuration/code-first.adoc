@@ -106,6 +106,11 @@ The module provides the scalars in the last four rows. A `RuntimeWiringConfigure
 
 A value is nullable unless it is primitive or annotated non-null: with `@NonNull`, `@NotNull` or `@Nonnull` of any package, which includes the annotations Kotlin compiles its non-null types to. Annotate the type arguments of a list to make its elements non-null, as in `List<@NonNull Book>`.
 
+Some languages lose part of that information on the way to the processor:
+
+* Kotlin: compile with kapt. Its stubs drop the nullability of type arguments, so a `List<Book>` is `[Book]!`, with nullable elements. The processor does not run under KSP yet.
+* Python: a type is non-null only when annotated so, as in `Annotated[str, NonNull]`, and a Python `int` maps to `Int`.
+
 Each of these fails the build, reported on the element that reaches the type:
 
 * a `Map`, `Object` or type variable, which has no GraphQL type;
