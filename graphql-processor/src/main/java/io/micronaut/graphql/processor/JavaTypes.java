@@ -368,22 +368,25 @@ final class JavaTypes {
     }
 
     /**
-     * The GraphQL name of a parameter, a property or an enum constant: the {@code @Name} of
-     * MicroProfile GraphQL if it has one, else {@link GraphQLName}, else its Java name.
+     * The GraphQL name of a parameter, a property or an enum constant: its {@link GraphQLName},
+     * else its Java name. When the element's {@link GraphQLName} was mapped from the annotations of
+     * MicroProfile GraphQL, its {@code @Name} takes precedence.
      *
      * <p>Micronaut GraphQL for MicroProfile maps both {@code @Name} and the {@code @JsonbProperty}
      * of JSON-B onto {@link GraphQLName}, and the annotation metadata keeps the value of the one
      * the element declares first. MicroProfile GraphQL gives {@code @Name} the precedence, as its
      * visitor does for the classes of the compilation: so does this, for the classes of the
-     * classpath, which the visitor does not see.</p>
+     * classpath, which the visitor does not see. An element without a {@link GraphQLName} is named
+     * by its Java name even if it has a {@code @Name}: without the mappers, the runtime does not
+     * read {@code @Name} either.</p>
      *
      * @param element a parameter, a property or an enum constant
      * @param name    its Java name
      * @return its GraphQL name
      */
     static String graphQLName(Element element, String name) {
-        return element.stringValue(MICROPROFILE_NAME).filter(s -> !s.isEmpty())
-                .or(() -> element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()))
+        return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty())
+                .map(mapped -> element.stringValue(MICROPROFILE_NAME).filter(s -> !s.isEmpty()).orElse(mapped))
                 .orElse(name);
     }
 }
