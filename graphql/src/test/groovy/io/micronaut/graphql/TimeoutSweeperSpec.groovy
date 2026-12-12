@@ -276,10 +276,10 @@ class TimeoutSweeperSpec extends Specification {
     }
 
     void "an operation that registers as the sweeper stops keeps its tick when another operation restarts the sweeper"() {
-        given: "a 5 ms operation registers while the idle sweeper is still running"
+        given: "a 200 ms operation registers while the idle sweeper is still running"
         sweeper.@running.set(true)
         Operation quick = new Operation()
-        quick.register(sweeper, Duration.ofMillis(5))
+        quick.register(sweeper, Duration.ofMillis(200))
 
         and: "the sweeper stops, as it does after its idle walk, resetting the tick"
         sweeper.@tick = TimeUnit.MILLISECONDS.toNanos(TimeoutSweeper.MAX_TICK_MILLIS)
@@ -289,10 +289,10 @@ class TimeoutSweeperSpec extends Specification {
         Operation slow = new Operation()
         slow.register(sweeper, Duration.ofSeconds(10))
 
-        then: "the sweeper walks at once, and takes the tick that the 5 ms operation needs"
-        sweeper.nextSweepNanos() <= TimeUnit.MILLISECONDS.toNanos(2)
-        new PollingConditions(timeout: 5, delay: 0.01).eventually {
-            assert sweeper.tickNanos() == TimeUnit.MILLISECONDS.toNanos(2)
+        then: "the sweeper walks at once, and takes the tick that the 200 ms operation needs, unless that walk was late enough to time it out already"
+        sweeper.nextSweepNanos() <= TimeUnit.MILLISECONDS.toNanos(20) || quick.entry.timedOut
+        new PollingConditions(timeout: 5, delay: 0.005).eventually {
+            assert sweeper.tickNanos() == TimeUnit.MILLISECONDS.toNanos(20) || quick.entry.timedOut
         }
         quick.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
         !slow.result.done

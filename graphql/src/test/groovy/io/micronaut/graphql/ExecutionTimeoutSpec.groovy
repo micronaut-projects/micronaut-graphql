@@ -102,14 +102,18 @@ class ExecutionTimeoutSpec extends Specification {
         given:
         start("200ms", [("spec.resolver"): "blocking"])
 
-        when: "a fetch fails asynchronously, and its resolver blocks past the deadline"
+        CompletableFuture<String> fetched = new CompletableFuture<>()
+        CONTROLLED.set(fetched)
+
+        when: "the fetch fails on another thread once the operation is running, and its resolver blocks past the deadline"
         long started = System.nanoTime()
-        CompletableFuture<ExecutionResult> stage = executor().execute(GraphQLRequest.builder("{ failing }").build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> stage = executor().execute(GraphQLRequest.builder("{ controlled }").build()).toCompletableFuture()
+        Thread.start { fetched.completeExceptionally(new IllegalStateException("The fetch failed")) }
+        assert RESOLVING.get().await(5, TimeUnit.SECONDS)
         ExecutionResult result = stage.get(5, TimeUnit.SECONDS)
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
 
-        then:
-        RESOLVING.get().count == 0
+        then: "the operation times out while the resolver still blocks"
         RESOLVED.get().count == 1
         result.errors[0].errorType == GraphQLErrorType.TIMEOUT
         elapsed < 200 + 20 + 500
@@ -291,15 +295,12 @@ class ExecutionTimeoutSpec extends Specification {
         @Bean
         @Singleton
         GraphQL graphQL() {
-            def registry = new SchemaParser().parse("type Query { hello: String, pending: String, controlled: String, failing: String }")
+            def registry = new SchemaParser().parse("type Query { hello: String, pending: String, controlled: String }")
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { "world" } as DataFetcher)
                             .dataFetcher("pending", { new CompletableFuture<String>() } as DataFetcher)
-                            .dataFetcher("controlled", { CONTROLLED.get() } as DataFetcher)
-                            .dataFetcher("failing", {
-                                CompletableFuture.supplyAsync { throw new IllegalStateException("The fetch failed") }
-                            } as DataFetcher))
+                            .dataFetcher("controlled", { CONTROLLED.get() } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         }

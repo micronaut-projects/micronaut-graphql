@@ -508,7 +508,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             execution = CompletableFuture.failedFuture(e);
         }
         execution.whenComplete((executionResult, e) -> {
-            if (result.isDone()) {
+            // the sweeper may own the timeout before its completer completes the result: the
+            // errors are then not mapped, which would run the exception resolvers for nothing
+            if (result.isDone() || deadline != null && deadline.isTimedOut()) {
                 return;
             }
             ExecutionResult mapped = null;
