@@ -96,6 +96,9 @@ public class ExecutorOverheadBenchmark {
 
     @Setup
     public void setup() {
+        if (!List.of("all", "interceptor", "timeout", "restriction").contains(policies)) {
+            throw new IllegalArgumentException("Unknown policies " + policies + ": use all, interceptor, timeout or restriction");
+        }
         Map<String, Object> configuration = Map.of(
                 "graphql.execution.errors.show-messages-for", List.of(IllegalStateException.class.getName()));
         context = Apps.start(Apps.SCHEMA_FIRST, configuration);
