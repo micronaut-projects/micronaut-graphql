@@ -89,7 +89,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     static final String BINDINGS_INDEX = "micronaut/graphql/bindings";
 
     /**
-     * The index of the enum values whose Java constant has another name, relative to
+     * The index of the enum values and their Java constant names, relative to
      * {@code META-INF}: {@code Enum.VALUE=CONSTANT} lines.
      */
     static final String ENUM_VALUES_INDEX = "micronaut/graphql/enum-values";
@@ -112,6 +112,13 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     @Override
     public Set<String> getSupportedOptions() {
         return Set.of(SCHEMA_DIR_OPTION, GENERATED_SCHEMA_OPTION);
+    }
+
+    @Override
+    public void start(VisitorContext context) {
+        bindings.clear();
+        apis.clear();
+        finished = false;
     }
 
     @Override
@@ -250,6 +257,14 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     + " without blocking. Return a CompletionStage, or the value itself", method);
             return null;
         }
+        ClassElement returned = method.getGenericReturnType();
+        ClassElement inner = JavaTypes.isSingle(returned) ? returned.getFirstTypeArgument().orElse(null) : null;
+        if (inner != null && (JavaTypes.isSingle(inner) || JavaTypes.isMulti(inner))) {
+            // the runtime awaits only the outer CompletionStage or Publisher, which would leave GraphQL Java the inner one
+            context.fail("A resolver method cannot return a " + inner.getName() + " inside a " + returned.getName()
+                    + ", as only the outer one is awaited. Return the value in one CompletionStage or Publisher", method);
+            return null;
+        }
         boolean batched = method.hasAnnotation(Batched.class);
         if (batched && kind != ResolverBinding.Kind.FIELD) {
             context.fail("@Batched applies only to @Field methods", method);
@@ -301,11 +316,34 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 context.fail("The @Source parameter of a @Batched method must be a List or a Set of the objects", source);
                 return null;
             }
+            // the objects are given as a LinkedHashSet to a parameter that is a Set, and as a List otherwise
+            String declared = sourceType.getName();
+            String given = sourceType.isAssignable("java.util.Set") ? "java.util.LinkedHashSet" : "java.util.List";
+            if (context.getClassElement(given).filter(collection -> collection.isAssignable(declared)).isEmpty()) {
+                context.fail("The @Source parameter of a @Batched method must be a List or a Set of the objects, or a type that"
+                        + " they are given as: a " + given + ", which " + declared + " is not", source);
+                return null;
+            }
             sourceType = JavaTypes.elementType(sourceType);
-            ClassElement result = unwrapSingle(method.getGenericReturnType());
+            ClassElement rawResult = method.isSuspend() ? JavaTypes.unwrapSuspendResult(method) : method.getGenericReturnType();
+            ClassElement result = unwrapSingle(rawResult);
             if (!JavaTypes.isMap(result) && !JavaTypes.isList(result) && !JavaTypes.isMulti(result)) {
                 context.fail("A @Batched method must return a Map from each object to its value, or a List of values in the"
                         + " order of the objects, directly or in a CompletionStage or Publisher", method);
+                return null;
+            }
+            if (source.getGenericType().isAssignable("java.util.Set") && !JavaTypes.isMap(result)) {
+                context.fail("A @Batched method with a @Source Set must return a Map, because a Set does not preserve"
+                        + " the order of the source objects", source);
+                return null;
+            }
+            List<ClassElement> entries = JavaTypes.typeArguments(result);
+            ClassElement key = JavaTypes.isMap(result) && !entries.isEmpty() ? entries.get(0) : null;
+            // the values are looked up by each object, so a map keyed by anything else finds none of them
+            if (key != null && !JavaTypes.isUntyped(key) && !JavaTypes.isUntyped(sourceType)
+                    && !sourceType.isAssignable(key.getName())) {
+                context.fail("A @Batched method that returns a Map must key it by the objects of its @Source parameter: a "
+                        + sourceType.getName() + " is not a " + key.getName(), method);
                 return null;
             }
         }
@@ -319,13 +357,12 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
 
     /**
      * @param type a return type
-     * @return the type past any single-value async wrapper
+     * @return the type in a single-value async wrapper, which the runtime awaits once, or the type itself
      */
     static ClassElement unwrapSingle(ClassElement type) {
-        ClassElement unwrapped = type;
-        while (JavaTypes.isSingle(unwrapped) && unwrapped.getFirstTypeArgument().isPresent()) {
-            unwrapped = unwrapped.getFirstTypeArgument().get();
+        if (JavaTypes.isSingle(type) && type.getFirstTypeArgument().isPresent()) {
+            return type.getFirstTypeArgument().get();
         }
-        return unwrapped;
+        return type;
     }
 }
