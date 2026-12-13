@@ -26,6 +26,8 @@ import java.util.Map;
 
 /**
  * Deserializes GraphQLResponseBody.
+ *
+ * @since 4.0
  */
 @Singleton
 public class GraphQLResponseBodyDeserializer implements Deserializer<GraphQLResponseBody> {
@@ -41,6 +43,9 @@ public class GraphQLResponseBodyDeserializer implements Deserializer<GraphQLResp
         if (decoded == null) {
             throw new IOException("GraphQL response body cannot be null");
         }
-        return new GraphQLResponseBody((Map<String, Object>) decoded);
+        if (!(decoded instanceof Map<?, ?> map)) {
+            throw new IOException("GraphQL response body must be a JSON object");
+        }
+        return new GraphQLResponseBody((Map<String, Object>) map);
     }
 }

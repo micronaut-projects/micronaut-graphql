@@ -26,7 +26,7 @@ import java.util.List;
  * Configuration of how the GraphQL HTTP endpoint accepts requests.
  *
  * @author Graeme Rocher
- * @since 5.2.0
+ * @since 6.0.0
  */
 @ConfigurationProperties(GraphQLHttpConfiguration.PREFIX)
 public class GraphQLHttpConfiguration {
@@ -210,6 +210,9 @@ public class GraphQLHttpConfiguration {
          * @param maxSize the maximum number of operations
          */
         public void setMaxSize(int maxSize) {
+            if (maxSize < 1) {
+                throw new IllegalArgumentException("graphql.http.batching.max-size must be at least 1");
+            }
             this.maxSize = maxSize;
         }
     }
