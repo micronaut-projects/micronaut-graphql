@@ -97,6 +97,9 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
     @TempDir
     Path schemaDir
 
+    @TempDir
+    Path libraryDir
+
     void setup() {
         System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, schemaDir.toString())
     }
@@ -170,6 +173,12 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a batched method argument"     | '@Field @Batched java.util.List<String> author(@Source java.util.List<Book> books, String style) { return null; }' | "A @Batched method takes no field arguments"
         "a subscription without stream" | '@Subscription Book added() { return null; }'                              | "A @Subscription method must return a Publisher"
         "a batch environment outside @Batched" | '@Query String name(org.dataloader.BatchLoaderEnvironment environment) { return ""; }' | "Only a @Batched method can take a BatchLoaderEnvironment"
+        "a batched sorted set source"   | '@Field @Batched java.util.Map<Book, String> author(@Source java.util.SortedSet<Book> books) { return null; }' | "they are given as: a java.util.LinkedHashSet, which java.util.SortedSet is not"
+        "a batched array list source"   | '@Field @Batched java.util.Map<Book, String> author(@Source java.util.ArrayList<Book> books) { return null; }' | "they are given as: a java.util.List, which java.util.ArrayList is not"
+        "a batch map keyed by another type" | '@Field @Batched java.util.Map<String, String> author(@Source java.util.List<Book> books) { return null; }' | "must key it by the objects of its @Source parameter: a test.Book is not a java.lang.String"
+        "a nested single result"        | '@Query java.util.concurrent.CompletionStage<java.util.concurrent.CompletableFuture<Book>> book() { return null; }' | "cannot return a java.util.concurrent.CompletableFuture inside a java.util.concurrent.CompletionStage"
+        "a publisher in a single result" | '@Query java.util.concurrent.CompletionStage<java.util.concurrent.Flow.Publisher<Book>> book() { return null; }' | "as only the outer one is awaited"
+        "a nested batch result"         | '@Field @Batched java.util.concurrent.CompletionStage<java.util.concurrent.CompletionStage<java.util.List<String>>> author(@Source java.util.List<Book> books) { return null; }' | "as only the outer one is awaited"
         "an unordered batch result"     | '@Field @Batched java.util.Set<String> author(@Source java.util.List<Book> books) { return null; }' | "A @Batched method must return a Map from each object to its value"
         "two root annotations"          | '@Query @Mutation Book book() { return null; }'                            | "A method can have only one of @Query, @Mutation, @Subscription and @Field"
     }
@@ -277,16 +286,45 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition.getExecutableMethods().size() == 4
     }
 
+    void "a Java enum must bind each value to the constant of every dependency, whatever their order: #order"() {
+        given:
+        schema(SCHEMA)
+
+        when: "this module binds Genre.FICTION to FICTION, as one library does, while another binds it to NOVEL"
+        withEnumLibraries(libraries) {
+            build(RESOLVERS)
+        }
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The value FICTION of the enum Genre is bound to the constant NOVEL of a Java enum of a dependency and to Genre.FICTION")
+
+        where:
+        order             | libraries
+        "FICTION, NOVEL"  | [['Genre.FICTION=FICTION', 'Genre.HISTORY=HISTORY'], ['Genre.FICTION=NOVEL']]
+        "NOVEL, FICTION"  | [['Genre.FICTION=NOVEL'], ['Genre.FICTION=FICTION', 'Genre.HISTORY=HISTORY']]
+    }
+
     /**
      * Compiles with a dependency on the classpath whose Java enums bind the given values.
      */
     private <T> T withEnumValues(List<String> lines, Closure<T> build) {
-        Path library = Files.createTempDirectory("graphql-library")
-        Files.createDirectories(library.resolve("META-INF/micronaut/graphql"))
-        Files.writeString(library.resolve("META-INF/micronaut/graphql/enum-values"), lines.join("\n") + "\n")
+        return withEnumLibraries([lines], build)
+    }
+
+    /**
+     * Compiles with dependencies on the classpath, in order, whose Java enums bind the given values.
+     */
+    private <T> T withEnumLibraries(List<List<String>> libraries, Closure<T> build) {
+        List<Path> paths = libraries.collect { lines ->
+            Path library = Files.createTempDirectory(libraryDir, "graphql-library")
+            Files.createDirectories(library.resolve("META-INF/micronaut/graphql"))
+            Files.writeString(library.resolve("META-INF/micronaut/graphql/enum-values"), lines.join("\n") + "\n")
+            library
+        }
         String classPath = System.getProperty("java.class.path")
         // the test compiler has no -classpath option, so javac reads this property
-        System.setProperty("java.class.path", classPath + File.pathSeparator + library)
+        System.setProperty("java.class.path", ([classPath] + paths*.toString()).join(File.pathSeparator))
         try {
             return build.call()
         } finally {

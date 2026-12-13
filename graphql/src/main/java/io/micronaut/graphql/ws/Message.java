@@ -231,6 +231,14 @@ final class ConnectionAckMessage extends PayloadMessage<Map<String, Object>> {
 @Serdeable
 final class PingMessage extends PayloadMessage<Map<String, Object>> {
 
+    PingMessage() {
+    }
+
+    @JsonCreator
+    PingMessage(@Nullable @JsonProperty("payload") Map<String, Object> payload) {
+        super(payload);
+    }
+
     /**
      * Get the required value of the message's <code>type</code> field.
      *
@@ -249,6 +257,14 @@ final class PingMessage extends PayloadMessage<Map<String, Object>> {
  */
 @Serdeable
 final class PongMessage extends PayloadMessage<Map<String, Object>> {
+
+    PongMessage() {
+    }
+
+    @JsonCreator
+    PongMessage(@Nullable @JsonProperty("payload") Map<String, Object> payload) {
+        super(payload);
+    }
 
     /**
      * Get the required value of the message's <code>type</code> field.
@@ -322,7 +338,7 @@ final class NextMessage extends RequiredPayloadMessage<Map<String, Object>> {
  * A graphql-ws message for subscribing to the execution of a query.
  */
 @Serdeable
-final class SubscribeMessage extends RequiredPayloadMessage<Map<String, Object>> {
+final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.SubscribePayload> {
 
     @NonNull
     private final String id;
@@ -335,7 +351,7 @@ final class SubscribeMessage extends RequiredPayloadMessage<Map<String, Object>>
      */
     @JsonCreator
     public SubscribeMessage(@NonNull @JsonProperty("id") String id, @NonNull @JsonProperty("payload") SubscribePayload payload) {
-        super(payload.toMap());
+        super(payload);
         checkRequiredId(id);
         this.id = id;
     }
@@ -370,7 +386,7 @@ final class SubscribeMessage extends RequiredPayloadMessage<Map<String, Object>>
     @JsonIgnore
     @NonNull
     SubscribePayload getSubscribePayload() {
-        return SubscribePayload.fromMap(getPayload());
+        return getPayload();
     }
 
     @Serdeable

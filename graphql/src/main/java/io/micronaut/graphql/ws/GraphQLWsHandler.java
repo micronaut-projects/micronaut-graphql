@@ -17,6 +17,7 @@ package io.micronaut.graphql.ws;
 
 import graphql.ExecutionResult;
 import io.micronaut.graphql.GraphQLConfiguration;
+import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.context.annotation.Requires;
@@ -43,6 +44,10 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.util.context.ContextView;
 
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -86,7 +91,7 @@ public class GraphQLWsHandler {
 
     private static final Logger LOG = LoggerFactory.getLogger(GraphQLWsHandler.class);
 
-    private static final String INTERNAL_ERROR_MESSAGE = "Internal server error";
+    private static final int MAX_CLOSE_REASON_BYTES = 123;
 
     private final ScheduledExecutorTaskScheduler scheduler;
 
@@ -96,13 +101,15 @@ public class GraphQLWsHandler {
 
     private final List<GraphQLWsConnectionInterceptor> interceptors;
 
+    private final String defaultErrorMessage;
+
     /**
      * Constructor for the graphql-ws WebSocket handler.
      *
      * @param scheduler The task scheduler for handling connection initialisation timeouts.
      * @param executor The executor of GraphQL operations.
      * @param configuration The configuration of the graphql-ws support.
-     * @deprecated Use {@link #GraphQLWsHandler(ScheduledExecutorTaskScheduler, GraphQLExecutor, GraphQLWsConfiguration, List)}
+     * @deprecated Use {@link #GraphQLWsHandler(ScheduledExecutorTaskScheduler, GraphQLExecutor, GraphQLWsConfiguration, List, GraphQLExecutionConfiguration)}
      */
     @Deprecated(since = "6.0.0", forRemoval = true)
     public GraphQLWsHandler(ScheduledExecutorTaskScheduler scheduler, GraphQLExecutor executor, GraphQLWsConfiguration configuration) {
@@ -117,18 +124,39 @@ public class GraphQLWsHandler {
      * @param configuration The configuration of the graphql-ws support.
      * @param interceptors The handlers of {@code connection_init} messages.
      * @since 6.0.0
+     * @deprecated Use {@link #GraphQLWsHandler(ScheduledExecutorTaskScheduler, GraphQLExecutor, GraphQLWsConfiguration, List, GraphQLExecutionConfiguration)}
+     */
+    @Deprecated(since = "6.0.0", forRemoval = true)
+    public GraphQLWsHandler(ScheduledExecutorTaskScheduler scheduler,
+                            GraphQLExecutor executor,
+                            GraphQLWsConfiguration configuration,
+                            List<GraphQLWsConnectionInterceptor> interceptors) {
+        this(scheduler, executor, configuration, interceptors, new GraphQLExecutionConfiguration());
+    }
+
+    /**
+     * Constructor for the graphql-ws WebSocket handler.
+     *
+     * @param scheduler              The task scheduler for timeouts and keep-alive pings.
+     * @param executor               The executor of GraphQL operations.
+     * @param configuration          The configuration of the graphql-ws support.
+     * @param interceptors           The handlers of {@code connection_init} messages.
+     * @param executionConfiguration The execution configuration providing the default error message.
+     * @since 6.0.0
      */
     @Inject
     public GraphQLWsHandler(ScheduledExecutorTaskScheduler scheduler,
                             GraphQLExecutor executor,
                             GraphQLWsConfiguration configuration,
-                            List<GraphQLWsConnectionInterceptor> interceptors) {
+                            List<GraphQLWsConnectionInterceptor> interceptors,
+                            GraphQLExecutionConfiguration executionConfiguration) {
         this.scheduler = scheduler;
         this.executor = executor;
         this.configuration = configuration;
         List<GraphQLWsConnectionInterceptor> sorted = new ArrayList<>(interceptors);
         OrderUtil.sort(sorted);
         this.interceptors = List.copyOf(sorted);
+        this.defaultErrorMessage = executionConfiguration.getErrors().getDefaultMessage();
     }
 
     /**
@@ -144,11 +172,11 @@ public class GraphQLWsHandler {
         session.put(HTTP_REQUEST_KEY, request);
         SessionState state = new SessionState();
         session.put(STATE_KEY, state);
-        scheduler.schedule(configuration.getConnectionInitWaitTimeout(), () -> {
+        state.setInitTimeout(scheduler.schedule(configuration.getConnectionInitWaitTimeout(), () -> {
             if (state.init.get() == SessionState.NOT_INITIALISED && session.isOpen()) {
                 session.close(new CloseReason(4408, "Connection initialisation timeout."));
             }
-        });
+        }));
         if (LOG.isTraceEnabled()) {
             LOG.trace("Opened websocket connection with id {}", session.getId());
         }
@@ -177,12 +205,15 @@ public class GraphQLWsHandler {
             if (!state.init.compareAndSet(SessionState.NOT_INITIALISED, SessionState.INITIALISING)) {
                 return tooManyInitialisationRequests(session);
             }
+            state.clearInitTimeout();
             return initialise(init, session, state);
-        } else if (message instanceof PingMessage) {
+        } else if (message instanceof PingMessage ping) {
             if (LOG.isTraceEnabled()) {
                 LOG.trace("Received a ping message for session id {}", session.getId());
             }
-            return session.send(new PongMessage());
+            return session.send(ping.getPayload() == null ? new PongMessage() : new PongMessage(ping.getPayload()));
+        } else if (message instanceof PongMessage) {
+            return Mono.empty();
         } else if (message instanceof SubscribeMessage m) {
             if (LOG.isTraceEnabled()) {
                 LOG.trace("Received subscription message for session id {}", session.getId());
@@ -197,14 +228,13 @@ public class GraphQLWsHandler {
             if (LOG.isTraceEnabled()) {
                 LOG.trace("Received complete message for session id {}", session.getId());
             }
-            Disposable operation = state.operations.remove(m.getId());
-            if (operation != null) {
-                // cancels the operation at once; the protocol sends no complete back
-                operation.dispose();
-                if (state.operations.isEmpty()) {
-                    // the operation's own end finds it already removed, so it is armed here
-                    armIdleTimer(session, state);
-                }
+            if (state.removeOperation(m.getId())) {
+                // the operation's own end finds it already removed, so it is armed here
+                armIdleTimer(session, state);
+            }
+        } else if (message instanceof ConnectionAckMessage || message instanceof NextMessage || message instanceof ErrorMessage) {
+            if (session.isOpen()) {
+                session.close(new CloseReason(4400, "Invalid message."));
             }
         }
         return Mono.empty();
@@ -232,6 +262,9 @@ public class GraphQLWsHandler {
                 return Mono.empty();
             });
         return ackPayload.flatMap(entries -> {
+            if (state.closed || !session.isOpen()) {
+                return Mono.empty();
+            }
             state.init.set(SessionState.ACKNOWLEDGED);
             startKeepAlive(session, state);
             armIdleTimer(session, state);
@@ -280,15 +313,15 @@ public class GraphQLWsHandler {
             return Mono.error(new IllegalStateException("The HTTP request from the original WebSocket connection could not be retrieved."));
         }
         int maxOperations = configuration.getMaxOperations();
-        if (maxOperations > 0 && state.operations.size() >= maxOperations && !state.operations.containsKey(id)) {
+        Disposable.Swap operation = Disposables.swap();
+        SessionState.Admission admission = state.admit(id, operation, maxOperations);
+        if (admission == SessionState.Admission.CLOSING) {
+            // the idle timeout or session closure ended the connection
+            return Mono.empty();
+        }
+        if (admission == SessionState.Admission.LIMIT_EXCEEDED) {
             return Mono.from(session.send(new ErrorMessage(id, List.of(Map.of("message",
                 "The connection already runs the maximum number of operations, " + maxOperations)))));
-        }
-        Disposable.Swap operation = Disposables.swap();
-        SessionState.Admission admission = state.admit(id, operation);
-        if (admission == SessionState.Admission.CLOSING) {
-            // the idle timeout closes the connection
-            return Mono.empty();
         }
         if (admission == SessionState.Admission.DUPLICATE) {
             return subscriberAlreadyExists(id, session);
@@ -315,7 +348,7 @@ public class GraphQLWsHandler {
             .map(executionResult -> toMessage(id, executionResult))
             .onErrorResume(e -> {
                 LOG.error("Error executing graphql-ws operation {} for session id {}: {}", id, session.getId(), e.getMessage(), e);
-                return Mono.just(new ErrorMessage(id, List.of(Map.of("message", INTERNAL_ERROR_MESSAGE))));
+                return Mono.just(new ErrorMessage(id, List.of(Map.of("message", defaultErrorMessage))));
             })
             // an error message ends the operation, without a complete message
             .takeUntil(ErrorMessage.class::isInstance)
@@ -330,9 +363,9 @@ public class GraphQLWsHandler {
             .concatMap(session::send)
             // the error message is part of the operation, so that its id is released only once
             // the client has been told, and a new operation with the id cannot receive it
-            .onErrorResume(e -> sendFailed(id, session, e))
+            .onErrorResume(e -> sendFailed(id, session, e, defaultErrorMessage))
             .doFinally(signal -> {
-                if (state.operations.remove(id, operation) && state.operations.isEmpty()) {
+                if (state.removeOperation(id, operation)) {
                     armIdleTimer(session, state);
                 }
             })
@@ -348,7 +381,7 @@ public class GraphQLWsHandler {
      * encoded. The operation has ended, so the client is told with an {@code error} message, or,
      * if that cannot be sent either, by closing the connection.
      */
-    private static Mono<Message> sendFailed(String id, WebSocketSession session, Throwable e) {
+    private static Mono<Message> sendFailed(String id, WebSocketSession session, Throwable e, String errorMessage) {
         if (!session.isOpen()) {
             if (LOG.isDebugEnabled()) {
                 LOG.debug("Could not send graphql-ws operation {} to closed session id {}: {}", id, session.getId(), e.getMessage());
@@ -356,11 +389,11 @@ public class GraphQLWsHandler {
             return Mono.empty();
         }
         LOG.error("Error sending graphql-ws operation {} for session id {}: {}", id, session.getId(), e.getMessage(), e);
-        Message errorMessage = new ErrorMessage(id, List.of(Map.of("message", INTERNAL_ERROR_MESSAGE)));
-        return Mono.from(session.send(errorMessage))
+        Message error = new ErrorMessage(id, List.of(Map.of("message", errorMessage)));
+        return Mono.from(session.send(error))
             .onErrorResume(sendError -> {
                 if (session.isOpen()) {
-                    session.close(new CloseReason(4500, INTERNAL_ERROR_MESSAGE + "."));
+                    session.close(new CloseReason(4500, truncateCloseReason(errorMessage + ".")));
                 }
                 return Mono.empty();
             });
@@ -402,8 +435,21 @@ public class GraphQLWsHandler {
     }
 
     private Mono<Message> subscriberAlreadyExists(String id, WebSocketSession session) {
-        session.close(new CloseReason(4409, "Subscriber for " + id + " already exists."));
+        session.close(new CloseReason(4409, truncateCloseReason("Subscriber for " + id + " already exists.")));
         return Mono.empty();
+    }
+
+    private static String truncateCloseReason(String reason) {
+        byte[] utf8 = reason.getBytes(StandardCharsets.UTF_8);
+        if (utf8.length <= MAX_CLOSE_REASON_BYTES) {
+            return reason;
+        }
+        ByteBuffer out = ByteBuffer.allocate(MAX_CLOSE_REASON_BYTES);
+        StandardCharsets.UTF_8.newEncoder()
+            .onMalformedInput(CodingErrorAction.IGNORE)
+            .onUnmappableCharacter(CodingErrorAction.IGNORE)
+            .encode(CharBuffer.wrap(reason), out, true);
+        return new String(out.array(), 0, out.position(), StandardCharsets.UTF_8);
     }
 
     /**
@@ -449,6 +495,8 @@ public class GraphQLWsHandler {
 
         private final ConcurrentMap<String, Disposable> operations = new ConcurrentHashMap<>();
 
+        private final AtomicReference<@Nullable ScheduledFuture<?>> initTimeout = new AtomicReference<>();
+
         private final AtomicReference<@Nullable ScheduledFuture<?>> keepAlive = new AtomicReference<>();
 
         private final AtomicReference<@Nullable ScheduledFuture<?>> idleTimer = new AtomicReference<>();
@@ -460,6 +508,14 @@ public class GraphQLWsHandler {
         private volatile boolean closed;
 
         private volatile Map<String, Object> initPayload = Map.of();
+
+        private void setInitTimeout(ScheduledFuture<?> timer) {
+            replace(initTimeout, timer);
+        }
+
+        private void clearInitTimeout() {
+            replace(initTimeout, null);
+        }
 
         private void setKeepAlive(ScheduledFuture<?> timer) {
             replace(keepAlive, timer);
@@ -514,15 +570,39 @@ public class GraphQLWsHandler {
          * @return whether it is admitted
          */
         synchronized Admission admit(String id, Disposable operation) {
-            if (idleClosing) {
+            return admit(id, operation, 0);
+        }
+
+        synchronized Admission admit(String id, Disposable operation, int maxOperations) {
+            if (closed || idleClosing) {
                 return Admission.CLOSING;
             }
-            if (operations.putIfAbsent(id, operation) != null) {
+            if (operations.containsKey(id)) {
                 return Admission.DUPLICATE;
             }
+            if (maxOperations > 0 && operations.size() >= maxOperations) {
+                return Admission.LIMIT_EXCEEDED;
+            }
+            operations.put(id, operation);
             idlePeriod.incrementAndGet();
             setIdleTimer(null);
             return Admission.ADMITTED;
+        }
+
+        synchronized boolean removeOperation(String id) {
+            Disposable operation = operations.remove(id);
+            if (operation == null) {
+                return false;
+            }
+            operation.dispose();
+            return !closed && !idleClosing && operations.isEmpty();
+        }
+
+        synchronized boolean removeOperation(String id, Disposable expected) {
+            if (operations.remove(id, expected)) {
+                return !closed && !idleClosing && operations.isEmpty();
+            }
+            return false;
         }
 
         /**
@@ -531,6 +611,7 @@ public class GraphQLWsHandler {
         enum Admission {
             ADMITTED,
             DUPLICATE,
+            LIMIT_EXCEEDED,
             CLOSING
         }
 
@@ -552,8 +633,9 @@ public class GraphQLWsHandler {
             }
         }
 
-        private void dispose() {
+        private synchronized void dispose() {
             closed = true;
+            replace(initTimeout, null);
             replace(keepAlive, null);
             replace(idleTimer, null);
             operations.values().forEach(Disposable::dispose);
