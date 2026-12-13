@@ -19,6 +19,7 @@ import io.micronaut.data.model.Pageable;
 import io.micronaut.data.model.Sort;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * A {@link Pageable} that starts at any offset, not only at a multiple of its size, so that a
@@ -32,6 +33,16 @@ import java.util.List;
  * @since 6.0.0
  */
 record OffsetPageable(long offset, int size, Sort sort, boolean requestTotal) implements Pageable {
+
+    OffsetPageable {
+        if (offset < 0) {
+            throw new IllegalArgumentException("offset must not be negative, not " + offset);
+        }
+        if (size <= 0) {
+            throw new IllegalArgumentException("size must be positive, not " + size);
+        }
+        Objects.requireNonNull(sort, "sort");
+    }
 
     @Override
     public int getNumber() {

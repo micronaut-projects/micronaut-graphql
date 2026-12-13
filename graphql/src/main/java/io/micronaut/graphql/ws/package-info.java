@@ -19,8 +19,10 @@
  * @author Jeremy Grelle
  * @since 4.0
  */
+@NullMarked
 @Configuration
 @RequiresGraphQLWs
 package io.micronaut.graphql.ws;
 
 import io.micronaut.context.annotation.Configuration;
+import org.jspecify.annotations.NullMarked;

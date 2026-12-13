@@ -26,6 +26,8 @@ import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
 
+import java.util.Collection;
+
 /**
  * Checks the access rule of a resolver method before the method resolves the field. A user who
  * may not call it gets an error for the field, which is {@code null}, while the rest of the
@@ -36,11 +38,14 @@ import org.jspecify.annotations.Nullable;
 @Internal
 final class SecuredDataFetcher implements DataFetcher<Object> {
 
+    private static final Object ROLES_KEY = new Object();
+    private static final Object UNAUTHENTICATED = new Object();
+
     private final AccessRule rule;
-    private final GraphQLRolesResolver rolesResolver;
+    private final @Nullable GraphQLRolesResolver rolesResolver;
     private final DataFetcher<?> delegate;
 
-    SecuredDataFetcher(AccessRule rule, GraphQLRolesResolver rolesResolver, DataFetcher<?> delegate) {
+    SecuredDataFetcher(AccessRule rule, @Nullable GraphQLRolesResolver rolesResolver, DataFetcher<?> delegate) {
         this.rule = rule;
         this.rolesResolver = rolesResolver;
         this.delegate = delegate;
@@ -52,13 +57,31 @@ final class SecuredDataFetcher implements DataFetcher<Object> {
             return delegate.get(environment);
         }
         GraphQLContext context = environment.getGraphQlContext();
-        GraphQLRequest request = context.get(GraphQLRequest.class);
-        AccessRule.Decision decision = rule.decide(request == null ? null : rolesResolver.roles(request, context));
+        AccessRule.Decision decision = rule.decide(resolveRoles(context));
         return switch (decision) {
             case ALLOWED -> delegate.get(environment);
             case UNAUTHORIZED -> denied(environment, GraphQLErrorType.UNAUTHORIZED, "Unauthorized");
             case FORBIDDEN -> denied(environment, GraphQLErrorType.FORBIDDEN, "Forbidden");
         };
+    }
+
+    @SuppressWarnings("unchecked")
+    private @Nullable Collection<String> resolveRoles(GraphQLContext context) {
+        if (rolesResolver == null) {
+            // @DenyAll without a roles resolver denies every request without an external lookup
+            return null;
+        }
+        Object cached = context.get(ROLES_KEY);
+        if (cached == UNAUTHENTICATED) {
+            return null;
+        }
+        if (cached != null) {
+            return (Collection<String>) cached;
+        }
+        GraphQLRequest request = context.get(GraphQLRequest.class);
+        Collection<String> roles = request == null ? null : rolesResolver.roles(request, context);
+        context.put(ROLES_KEY, roles == null ? UNAUTHENTICATED : roles);
+        return roles;
     }
 
     private static DataFetcherResult<Object> denied(DataFetchingEnvironment environment, GraphQLErrorType type, String message) {

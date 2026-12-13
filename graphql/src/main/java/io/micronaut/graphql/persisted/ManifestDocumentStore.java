@@ -35,6 +35,7 @@ import org.jspecify.annotations.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -85,7 +86,7 @@ final class ManifestDocumentStore implements PersistedDocumentStore, Application
                 read(manifest, in.get(), serializer, read);
             }
         }
-        this.documents = Map.copyOf(read);
+        this.documents = Collections.unmodifiableMap(read);
     }
 
     @Override
