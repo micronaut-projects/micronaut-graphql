@@ -103,7 +103,7 @@ public final class InputValue<T> {
     }
 
     @Override
-    public boolean equals(Object o) {
+    public boolean equals(@Nullable Object o) {
         return o instanceof InputValue<?> that && present == that.present && Objects.equals(value, that.value);
     }
 

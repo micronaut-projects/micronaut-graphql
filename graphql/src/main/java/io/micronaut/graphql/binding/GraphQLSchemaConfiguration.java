@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding;
 
 import io.micronaut.context.annotation.ConfigurationProperties;
+import io.micronaut.core.util.Toggleable;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.scheduling.TaskExecutors;
 
@@ -47,6 +48,7 @@ public class GraphQLSchemaConfiguration {
     private List<String> locations = List.of();
     private boolean offloadBlocking = DEFAULT_OFFLOAD_BLOCKING;
     private String blockingExecutor = TaskExecutors.BLOCKING;
+    private PrinterConfiguration printer = new PrinterConfiguration();
 
     /**
      * @return the locations of the SDL files
@@ -102,5 +104,62 @@ public class GraphQLSchemaConfiguration {
      */
     public void setBlockingExecutor(String blockingExecutor) {
         this.blockingExecutor = blockingExecutor;
+    }
+
+    /**
+     * @return the schema printer endpoint configuration
+     * @since 6.0.0
+     */
+    public PrinterConfiguration getPrinter() {
+        return printer;
+    }
+
+    /**
+     * Sets the schema printer endpoint configuration.
+     *
+     * @param printer the schema printer configuration
+     * @since 6.0.0
+     */
+    public void setPrinter(PrinterConfiguration printer) {
+        this.printer = printer;
+    }
+
+    /**
+     * Configuration of the {@code /graphql/schema} SDL printer endpoint.
+     *
+     * @since 6.0.0
+     */
+    @ConfigurationProperties(PrinterConfiguration.PREFIX)
+    public static class PrinterConfiguration implements Toggleable {
+
+        /**
+         * The prefix of the schema printer configuration properties.
+         */
+        public static final String PREFIX = "printer";
+
+        /**
+         * The default enabled value.
+         */
+        public static final boolean DEFAULT_ENABLED = false;
+
+        private boolean enabled = DEFAULT_ENABLED;
+
+        /**
+         * @return whether the schema printer endpoint is enabled
+         */
+        @Override
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        /**
+         * Sets whether the {@code /graphql/schema} endpoint serves the schema as SDL.
+         * Default {@value #DEFAULT_ENABLED}.
+         *
+         * @param enabled whether the endpoint is enabled
+         */
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
     }
 }

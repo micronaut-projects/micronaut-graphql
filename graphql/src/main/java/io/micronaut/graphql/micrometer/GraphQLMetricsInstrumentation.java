@@ -16,15 +16,16 @@
 package io.micronaut.graphql.micrometer;
 
 import graphql.ExecutionResult;
+import graphql.execution.DataFetcherResult;
+import graphql.execution.instrumentation.FieldFetchingInstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationState;
+import graphql.execution.instrumentation.SimpleInstrumentationContext;
+import graphql.execution.instrumentation.SimplePerformantInstrumentation;
 import graphql.execution.instrumentation.parameters.InstrumentationCreateStateParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperationParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationExecutionParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters;
-import graphql.execution.instrumentation.FieldFetchingInstrumentationContext;
-import graphql.execution.instrumentation.SimpleInstrumentationContext;
-import graphql.execution.instrumentation.SimplePerformantInstrumentation;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.GraphQLNamedType;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -34,7 +35,9 @@ import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Records the {@value GraphQLMetrics#REQUEST} timer of each operation, and the
@@ -55,7 +58,7 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
 
     @Override
     public @Nullable InstrumentationState createState(InstrumentationCreateStateParameters parameters) {
-        return new State();
+        return new State(registry.config().clock().monotonicTime());
     }
 
     @Override
@@ -64,13 +67,7 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
         if (!(state instanceof State requestState)) {
             return null;
         }
-        long start = System.nanoTime();
-        return SimpleInstrumentationContext.whenCompleted((result, error) -> Timer.builder(GraphQLMetrics.REQUEST)
-                .description("The time GraphQL operations take, from parsing to the result")
-                .tag(GraphQLMetrics.OPERATION_TAG, requestState.operation)
-                .tag(GraphQLMetrics.OUTCOME_TAG, outcome(result, error))
-                .register(registry)
-                .record(System.nanoTime() - start, TimeUnit.NANOSECONDS));
+        return SimpleInstrumentationContext.whenCompleted((result, error) -> recordOperation(requestState, result, error));
     }
 
     @Override
@@ -83,19 +80,46 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
     }
 
     @Override
+    public CompletableFuture<ExecutionResult> instrumentExecutionResult(ExecutionResult executionResult,
+                                                                      InstrumentationExecutionParameters parameters,
+                                                                      @Nullable InstrumentationState state) {
+        if (state instanceof State requestState) {
+            // Aborted executions (such as depth or complexity rejections) reach instrumentExecutionResult
+            // without completing beginExecution's context, so record the timer here if not yet recorded.
+            recordOperation(requestState, executionResult, null);
+        }
+        return super.instrumentExecutionResult(executionResult, parameters, state);
+    }
+
+    @Override
     public @Nullable FieldFetchingInstrumentationContext beginFieldFetching(InstrumentationFieldFetchParameters parameters,
                                                                             @Nullable InstrumentationState state) {
         if (parameters.isTrivialDataFetcher()) {
             return null;
         }
         String field = coordinate(parameters.getEnvironment());
-        long start = System.nanoTime();
-        return FieldFetchingInstrumentationContext.adapter(SimpleInstrumentationContext.whenCompleted((value, error) -> Timer.builder(GraphQLMetrics.DATA_FETCHER)
-                .description("The time the data fetchers of fields take, from the call to the value")
-                .tag(GraphQLMetrics.FIELD_TAG, field)
-                .tag(GraphQLMetrics.OUTCOME_TAG, error == null ? GraphQLMetrics.SUCCESS : GraphQLMetrics.ERROR)
+        long start = registry.config().clock().monotonicTime();
+        return FieldFetchingInstrumentationContext.adapter(SimpleInstrumentationContext.whenCompleted((value, error) -> {
+            boolean failed = error != null || (value instanceof DataFetcherResult<?> dfr && dfr.hasErrors());
+            Timer.builder(GraphQLMetrics.DATA_FETCHER)
+                    .description("The time the data fetchers of fields take, from the call to the value")
+                    .tag(GraphQLMetrics.FIELD_TAG, field)
+                    .tag(GraphQLMetrics.OUTCOME_TAG, failed ? GraphQLMetrics.ERROR : GraphQLMetrics.SUCCESS)
+                    .register(registry)
+                    .record(registry.config().clock().monotonicTime() - start, TimeUnit.NANOSECONDS);
+        }));
+    }
+
+    private void recordOperation(State requestState, @Nullable ExecutionResult result, @Nullable Throwable error) {
+        if (!requestState.recorded.compareAndSet(false, true)) {
+            return;
+        }
+        Timer.builder(GraphQLMetrics.REQUEST)
+                .description("The time GraphQL operations take, from parsing to the result")
+                .tag(GraphQLMetrics.OPERATION_TAG, requestState.operation)
+                .tag(GraphQLMetrics.OUTCOME_TAG, outcome(result, error))
                 .register(registry)
-                .record(System.nanoTime() - start, TimeUnit.NANOSECONDS)));
+                .record(registry.config().clock().monotonicTime() - requestState.start, TimeUnit.NANOSECONDS);
     }
 
     /**
@@ -117,7 +141,13 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
     }
 
     private static final class State implements InstrumentationState {
+        private final long start;
+        private final AtomicBoolean recorded = new AtomicBoolean();
         // the type is known once the document parses and the operation is chosen
         private volatile String operation = "unknown";
+
+        State(long start) {
+            this.start = start;
+        }
     }
 }

@@ -1,0 +1,153 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql;
+
+import graphql.ErrorClassification;
+import graphql.ErrorType;
+import graphql.ExecutionResult;
+import graphql.GraphQLError;
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.http.HttpMethod;
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpStatus;
+import io.micronaut.http.MediaType;
+import io.micronaut.http.MutableHttpResponse;
+import io.micronaut.http.exceptions.HttpStatusException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletionException;
+
+import static io.micronaut.graphql.GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON;
+import static io.micronaut.graphql.GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_UTF8;
+import static io.micronaut.graphql.GraphQLMediaType.APPLICATION_JSON_UTF8;
+import static io.micronaut.http.HttpStatus.BAD_REQUEST;
+import static io.micronaut.http.HttpStatus.UNPROCESSABLE_ENTITY;
+import static io.micronaut.http.MediaType.APPLICATION_JSON;
+import static io.micronaut.http.MediaType.APPLICATION_JSON_TYPE;
+
+/**
+ * Maps GraphQL execution results and errors to GraphQL-over-HTTP status codes and responses.
+ *
+ * @since 6.0.0
+ */
+@Internal
+final class GraphQLHttpStatusMapper {
+
+    private static final Logger LOG = LoggerFactory.getLogger(GraphQLHttpStatusMapper.class);
+    private static final int MIN_SUCCESS = 200;
+    private static final int MAX_SUCCESS = 299;
+    private static final int PARTIAL_SUCCESS = 294;
+
+    private final GraphQLJsonSerializer graphQLJsonSerializer;
+    private final GraphQLHttpConfiguration httpConfiguration;
+    private final GraphQLExecutionConfiguration executionConfiguration;
+
+    GraphQLHttpStatusMapper(GraphQLJsonSerializer graphQLJsonSerializer,
+                            GraphQLHttpConfiguration httpConfiguration,
+                            GraphQLExecutionConfiguration executionConfiguration) {
+        this.graphQLJsonSerializer = graphQLJsonSerializer;
+        this.httpConfiguration = httpConfiguration;
+        this.executionConfiguration = executionConfiguration;
+    }
+
+    int status(ExecutionResult result, GraphQLRequest request, MediaType responseType) {
+        boolean get = HttpMethod.GET.equals(request.getHttpRequest() == null ? null : request.getHttpRequest().getMethod());
+        if (!result.isDataPresent() && get && hasError(result, GraphQLErrorType.OPERATION_NOT_ALLOWED)) {
+            // the method is wrong for the operation, which legacy status codes do not hide
+            return HttpStatus.METHOD_NOT_ALLOWED.getCode();
+        }
+        if (httpConfiguration.isLegacyStatusCodes() && APPLICATION_JSON_TYPE.equals(responseType)) {
+            return HttpStatus.OK.getCode();
+        }
+        if (result.isDataPresent()) {
+            return result.getErrors().isEmpty() ? HttpStatus.OK.getCode() : httpConfiguration.getPartialSuccessStatus();
+        }
+        for (GraphQLError error : result.getErrors()) {
+            ErrorClassification classification = error.getErrorType();
+            if (classification == ErrorType.InvalidSyntax || classification == GraphQLErrorType.BAD_REQUEST) {
+                return BAD_REQUEST.getCode();
+            }
+            if (classification == GraphQLErrorType.OPERATION_NOT_ALLOWED) {
+                return UNPROCESSABLE_ENTITY.getCode();
+            }
+            if (classification == GraphQLErrorType.TIMEOUT) {
+                return HttpStatus.SERVICE_UNAVAILABLE.getCode();
+            }
+        }
+        // validation, an operation that cannot be determined, variables that cannot be coerced, a limit
+        return UNPROCESSABLE_ENTITY.getCode();
+    }
+
+    private static boolean hasError(ExecutionResult result, ErrorClassification classification) {
+        for (GraphQLError error : result.getErrors()) {
+            if (error.getErrorType() == classification) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    MutableHttpResponse<byte[]> respond(MutableHttpResponse<byte[]> httpResponse, int status, MediaType responseType, Object body) {
+        boolean success = status >= MIN_SUCCESS && status <= MAX_SUCCESS;
+        MediaType contentType = success && APPLICATION_JSON_TYPE.equals(responseType) ? APPLICATION_JSON_UTF8 : APPLICATION_GRAPHQL_RESPONSE_JSON_UTF8;
+        if (status == PARTIAL_SUCCESS) {
+            httpResponse.status(status, "Partial Success");
+        } else {
+            httpResponse.status(status);
+        }
+        return GraphQLMediaTypeNegotiator.varyByAccept(httpResponse)
+                .contentType(contentType)
+                .body(graphQLJsonSerializer.serializeToBytes(body));
+    }
+
+    MutableHttpResponse<byte[]> requestError(HttpStatus status, String message) {
+        return requestError(HttpResponse.status(status), status, message);
+    }
+
+    MutableHttpResponse<byte[]> requestError(MutableHttpResponse<byte[]> httpResponse, HttpStatus status, String message) {
+        return GraphQLMediaTypeNegotiator.varyByAccept(httpResponse.status(status))
+                .contentType(APPLICATION_GRAPHQL_RESPONSE_JSON_UTF8)
+                .body(graphQLJsonSerializer.serializeToBytes(errors(message)));
+    }
+
+    MutableHttpResponse<byte[]> notAcceptable() {
+        return requestError(HttpStatus.NOT_ACCEPTABLE, "The response can only be "
+                + APPLICATION_GRAPHQL_RESPONSE_JSON + " or " + APPLICATION_JSON);
+    }
+
+    MutableHttpResponse<byte[]> failed(MutableHttpResponse<byte[]> httpResponse, Throwable e) {
+        Throwable cause = e;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        if (cause instanceof GraphQLRequestException requestException) {
+            return requestError(httpResponse, requestException.getStatus(), requestException.getMessage());
+        }
+        if (cause instanceof HttpStatusException statusException) {
+            // thrown by an interceptor, for example to refuse an unauthenticated request
+            return requestError(httpResponse, statusException.getStatus(), statusException.getMessage());
+        }
+        LOG.error("Error executing GraphQL request: {}", cause.getMessage(), cause);
+        return requestError(httpResponse, HttpStatus.INTERNAL_SERVER_ERROR, executionConfiguration.getErrors().getDefaultMessage());
+    }
+
+    static Map<String, Object> errors(String message) {
+        return Map.of("errors", List.of(Map.of("message", message)));
+    }
+}

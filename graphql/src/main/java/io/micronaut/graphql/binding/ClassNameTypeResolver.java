@@ -17,6 +17,7 @@ package io.micronaut.graphql.binding;
 
 import graphql.TypeResolutionEnvironment;
 import graphql.schema.GraphQLObjectType;
+import graphql.schema.GraphQLSchema;
 import graphql.schema.TypeResolver;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
@@ -28,7 +29,8 @@ import java.util.Map;
 /**
  * Resolves the object type of a value of an interface or union type from the value's class: the
  * object type named by the class's {@link GraphQLName}, or by its simple name, searching up
- * through its superclasses. A map value names its type with a {@code __typename} entry.
+ * through its superclasses and implemented interfaces. A map value names its type with a
+ * {@code __typename} entry.
  *
  * @since 6.0.0
  */
@@ -49,13 +51,32 @@ final class ClassNameTypeResolver implements TypeResolver {
     @Override
     public @Nullable GraphQLObjectType getType(TypeResolutionEnvironment environment) {
         Object object = environment.getObject();
+        GraphQLSchema schema = environment.getSchema();
         if (object instanceof Map<?, ?> map && map.get("__typename") instanceof String name) {
-            return environment.getSchema().getObjectType(name);
+            return schema.getObjectType(name);
         }
         for (Class<?> type = object.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
-            GraphQLObjectType objectType = environment.getSchema().getObjectType(NAMES.get(type));
+            GraphQLObjectType objectType = schema.getObjectType(NAMES.get(type));
             if (objectType != null) {
                 return objectType;
+            }
+            GraphQLObjectType ifaceType = resolveInterfaces(schema, type.getInterfaces());
+            if (ifaceType != null) {
+                return ifaceType;
+            }
+        }
+        return null;
+    }
+
+    private static @Nullable GraphQLObjectType resolveInterfaces(GraphQLSchema schema, Class<?>[] interfaces) {
+        for (Class<?> iface : interfaces) {
+            GraphQLObjectType objectType = schema.getObjectType(NAMES.get(iface));
+            if (objectType != null) {
+                return objectType;
+            }
+            GraphQLObjectType nested = resolveInterfaces(schema, iface.getInterfaces());
+            if (nested != null) {
+                return nested;
             }
         }
         return null;
@@ -66,8 +87,17 @@ final class ClassNameTypeResolver implements TypeResolver {
      * @return the name of the GraphQL type it maps to
      */
     static String typeName(Class<?> type) {
-        return BeanIntrospector.SHARED.findIntrospection(type)
-                .flatMap(introspection -> ((BeanIntrospection<?>) introspection).stringValue(GraphQLName.class))
-                .orElseGet(type::getSimpleName);
+        String introspected = BeanIntrospector.SHARED.findIntrospection(type)
+                .flatMap(introspection -> ((BeanIntrospection<?>) introspection).stringValue(GraphQLName.class)
+                        .filter(s -> !s.isEmpty()))
+                .orElse(null);
+        if (introspected != null) {
+            return introspected;
+        }
+        GraphQLName annotation = type.getAnnotation(GraphQLName.class);
+        if (annotation != null && !annotation.value().isEmpty()) {
+            return annotation.value();
+        }
+        return type.getSimpleName();
     }
 }

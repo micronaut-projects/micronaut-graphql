@@ -16,7 +16,7 @@
 package io.micronaut.graphql.persisted;
 
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.core.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -77,8 +77,11 @@ final class DocumentIds {
      * @return a description of why the identifier cannot name the document, or {@code null} if it can
      */
     static @Nullable String mismatch(String id, String document) {
-        if (isDigest(id) && !id.equals(sha256(document))) {
-            return "The SHA-256 digest of the document is " + sha256(document) + ", not " + id;
+        if (isDigest(id)) {
+            String actual = sha256(document);
+            if (!id.equals(actual)) {
+                return "The SHA-256 digest of the document is " + actual + ", not " + id;
+            }
         }
         return null;
     }
