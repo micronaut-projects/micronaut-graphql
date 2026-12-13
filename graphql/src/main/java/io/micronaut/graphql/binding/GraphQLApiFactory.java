@@ -47,8 +47,10 @@ import io.micronaut.graphql.annotation.Source;
 import io.micronaut.graphql.annotation.Subscription;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
+import io.micronaut.inject.ProxyBeanDefinition;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.scheduling.annotation.ExecuteOn;
+import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
@@ -106,14 +108,46 @@ final class GraphQLApiFactory {
      * @param conversionService converts arguments
      * @return the GraphQL instance
      */
-    @Singleton
-    @Requires(missingBeans = GraphQL.class)
     GraphQL graphQL(BeanContext beanContext,
                     ResourceResolver resourceResolver,
                     GraphQLSchemaConfiguration configuration,
                     List<RuntimeWiringConfigurer> configurers,
                     ConversionService conversionService) {
-        TypeDefinitionRegistry registry = typeDefinitions(beanContext.getClassLoader(), resourceResolver, configuration);
+        return graphQL(beanContext, resourceResolver, configuration, List.of(), configurers, null, conversionService);
+    }
+
+    /**
+     * @param beanContext        the bean context
+     * @param resourceResolver   resolves the SDL files
+     * @param configuration      the schema configuration
+     * @param registryConfigurers the type definition registry configurers
+     * @param configurers        the runtime wiring configurers
+     * @param schemaFactory      optional executable schema factory (for example for Apollo Federation)
+     * @param conversionService  converts arguments
+     * @return the GraphQL instance
+     */
+    @Inject
+    @Singleton
+    @Requires(missingBeans = GraphQL.class)
+    GraphQL graphQL(BeanContext beanContext,
+                    ResourceResolver resourceResolver,
+                    GraphQLSchemaConfiguration configuration,
+                    List<TypeDefinitionRegistryConfigurer> registryConfigurers,
+                    List<RuntimeWiringConfigurer> configurers,
+                    @Nullable ExecutableSchemaFactory schemaFactory,
+                    ConversionService conversionService) {
+        TypeDefinitionRegistry registry = typeDefinitions(beanContext.getClassLoader(), resourceResolver, configuration, !registryConfigurers.isEmpty());
+        if (!registryConfigurers.isEmpty()) {
+            List<TypeDefinitionRegistryConfigurer> sortedRegistries = new ArrayList<>(registryConfigurers);
+            OrderUtil.sort(sortedRegistries);
+            for (TypeDefinitionRegistryConfigurer configurer : sortedRegistries) {
+                configurer.configure(registry);
+            }
+        }
+        if (registry.types().isEmpty() && registry.scalars().isEmpty() && registry.schemaDefinition().isEmpty()) {
+            throw new ConfigurationException("No GraphQL schema was found for the @GraphQLApi beans. Add SDL files under"
+                    + " src/main/resources/graphql, or set " + GraphQLSchemaConfiguration.PREFIX + ".locations");
+        }
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring();
         bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), wiring);
         wireRenamedEnumValues(beanContext.getClassLoader(), registry, wiring);
@@ -127,7 +161,10 @@ final class GraphQLApiFactory {
         for (RuntimeWiringConfigurer configurer : sorted) {
             configurer.configure(wiring);
         }
-        GraphQLSchema schema = new SchemaGenerator().makeExecutableSchema(registry, wiring.build());
+        RuntimeWiring runtimeWiring = wiring.build();
+        GraphQLSchema schema = schemaFactory != null
+                ? schemaFactory.build(registry, runtimeWiring)
+                : new SchemaGenerator().makeExecutableSchema(registry, runtimeWiring);
         return GraphQL.newGraphQL(schema).build();
     }
 
@@ -151,8 +188,20 @@ final class GraphQLApiFactory {
                                Map<String, String> rootTypes,
                                RuntimeWiring.Builder wiring) {
         Map<String, ExecutableMethod<?, ?>> bound = new HashMap<>();
-        for (BeanDefinition<?> definition : beanContext.getBeanDefinitions(Qualifiers.byStereotype(GraphQLApi.class))) {
-            Supplier<Object> bean = SupplierUtil.memoized(() -> beanContext.getBean(definition));
+        Collection<BeanDefinition<Object>> definitions = beanContext.getBeanDefinitions(Qualifiers.byStereotype(GraphQLApi.class));
+        Set<Class<?>> proxiedTargets = new java.util.HashSet<>();
+        for (BeanDefinition<?> definition : definitions) {
+            if (definition instanceof ProxyBeanDefinition<?> proxy) {
+                proxiedTargets.add(proxy.getTargetType());
+            }
+        }
+        for (BeanDefinition<?> definition : definitions) {
+            if (!definition.isProxy() && proxiedTargets.contains(definition.getBeanType())) {
+                continue;
+            }
+            Supplier<Object> bean = definition.isSingleton()
+                    ? SupplierUtil.memoized(() -> beanContext.getBean(definition))
+                    : () -> beanContext.getBean(definition);
             for (ExecutableMethod<?, ?> executableMethod : definition.getExecutableMethods()) {
                 String typeName = typeName(executableMethod, rootTypes);
                 if (typeName == null) {
@@ -264,12 +313,13 @@ final class GraphQLApiFactory {
 
     private static TypeDefinitionRegistry typeDefinitions(ClassLoader classLoader,
                                                           ResourceResolver resourceResolver,
-                                                          GraphQLSchemaConfiguration configuration) {
+                                                          GraphQLSchemaConfiguration configuration,
+                                                          boolean hasConfigurers) {
         List<String> locations = configuration.getLocations().isEmpty() ? indexedLocations(classLoader) : configuration.getLocations();
         if (locations.isEmpty() && resourceResolver.getResource(CLASSPATH + DEFAULT_SCHEMA).isPresent()) {
             locations = List.of(CLASSPATH + DEFAULT_SCHEMA);
         }
-        if (locations.isEmpty()) {
+        if (locations.isEmpty() && !hasConfigurers) {
             throw new ConfigurationException("No GraphQL schema was found for the @GraphQLApi beans. Add SDL files under"
                     + " src/main/resources/graphql, or set " + GraphQLSchemaConfiguration.PREFIX + ".locations");
         }

@@ -147,7 +147,7 @@ final class SchemaValidator {
     }
 
     /**
-     * @return the enum values whose Java constant has another name, as
+     * @return the enum values and their Java constant names, as
      * {@code Enum.VALUE=CONSTANT} lines
      */
     Set<String> enumValues() {
@@ -263,7 +263,9 @@ final class SchemaValidator {
 
     private void checkResult(ResolverBinding binding, FieldDefinition field, String coordinate) {
         MethodElement method = binding.method();
-        ClassElement type = method.getGenericReturnType();
+        ClassElement type = method.isSuspend()
+                ? JavaTypes.unwrapSuspendResult(method)
+                : method.getGenericReturnType();
         // The Java signature of a suspend function returns a nullable Object, whatever the function returns
         boolean nullable = method.isSuspend() ? JavaTypes.isNullableType(type) : JavaTypes.isNullable(method, type);
         if (binding.kind() == ResolverBinding.Kind.SUBSCRIPTION) {
@@ -282,8 +284,17 @@ final class SchemaValidator {
         if (type.getName().equals(JavaTypes.OPTIONAL)) {
             type = JavaTypes.elementType(type);
             nullable = true;
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
+            type = ClassElement.of(int.class);
+            nullable = true;
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
+            type = ClassElement.of(long.class);
+            nullable = true;
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
+            type = ClassElement.of(double.class);
+            nullable = true;
         }
-        if (type.getName().equals("void") || type.getName().equals("java.lang.Void")) {
+        if (type.getName().equals("void") || type.getName().equals("java.lang.Void") || type.getName().equals("kotlin.Unit")) {
             context.fail("The resolver of " + coordinate + " returns no value", method);
             return;
         }
@@ -366,6 +377,15 @@ final class SchemaValidator {
             if (propertyType.getName().equals(JavaTypes.OPTIONAL)) {
                 propertyType = JavaTypes.elementType(propertyType);
                 nullable = true;
+            } else if (propertyType.getName().equals(JavaTypes.OPTIONAL_INT)) {
+                propertyType = ClassElement.of(int.class);
+                nullable = true;
+            } else if (propertyType.getName().equals(JavaTypes.OPTIONAL_LONG)) {
+                propertyType = ClassElement.of(long.class);
+                nullable = true;
+            } else if (propertyType.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
+                propertyType = ClassElement.of(double.class);
+                nullable = true;
             }
             checkOutput(field.getType(), propertyType, nullable, property, "The field " + coordinate);
         }
@@ -392,12 +412,21 @@ final class SchemaValidator {
         ClassElement javaType = type;
         if (javaType.getName().equals(JavaTypes.OPTIONAL) || javaType.getName().equals(JavaTypes.INPUT_VALUE)) {
             javaType = JavaTypes.elementType(javaType);
+        } else if (javaType.getName().equals(JavaTypes.OPTIONAL_INT)) {
+            javaType = ClassElement.of(int.class);
+        } else if (javaType.getName().equals(JavaTypes.OPTIONAL_LONG)) {
+            javaType = ClassElement.of(long.class);
+        } else if (javaType.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
+            javaType = ClassElement.of(double.class);
         }
         if (schemaType instanceof NonNullType nonNull) {
             checkInputValue(nonNull.getType(), javaType, at, what);
             return;
         }
-        if (javaType.isPrimitive() && !javaType.isArray()) {
+        if (javaType.isPrimitive() && !javaType.isArray()
+                && !type.getName().equals(JavaTypes.OPTIONAL_INT)
+                && !type.getName().equals(JavaTypes.OPTIONAL_LONG)
+                && !type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
             context.fail(what + " is nullable in the schema, but bound to the primitive type " + javaType.getName()
                     + ". Use " + boxed(javaType.getName()) + ", or make the argument non-null", at);
             return;
@@ -444,10 +473,12 @@ final class SchemaValidator {
         Map<String, InputValueDefinition> fields = inputFields(typeName);
         Map<String, Element> targets = new LinkedHashMap<>();
         Map<String, ClassElement> targetTypes = new HashMap<>();
+        Set<String> constructedJavaNames = new HashSet<>();
         MethodElement constructor = type.getPrimaryConstructor().orElse(null);
         if (constructor != null) {
             for (ParameterElement parameter : constructor.getParameters()) {
                 String name = JavaTypes.graphQLName(parameter, parameter.getName());
+                constructedJavaNames.add(parameter.getName());
                 targets.put(name, parameter);
                 targetTypes.put(name, parameter.getGenericType());
                 if (!fields.containsKey(name)) {
@@ -458,7 +489,7 @@ final class SchemaValidator {
         }
         for (PropertyElement property : type.getBeanProperties()) {
             String name = JavaTypes.graphQLName(property, property.getName());
-            if (!property.isReadOnly() && !targets.containsKey(name)) {
+            if (!property.isReadOnly() && !constructedJavaNames.contains(property.getName()) && !targets.containsKey(name)) {
                 targets.put(name, property);
                 targetTypes.put(name, property.getGenericType());
             }
@@ -493,7 +524,7 @@ final class SchemaValidator {
         }
         Set<String> javaValues = new LinkedHashSet<>();
         for (EnumConstantElement constant : enumElement.elements()) {
-            String name = constant.stringValue(GraphQLName.class).orElse(constant.getName());
+            String name = constant.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(constant.getName());
             javaValues.add(name);
             EnumBinding bound = new EnumBinding(constant.getName(), type.getSimpleName() + "." + constant.getName());
             List<EnumBinding> bindings = enumConstants(enumType.getName()).computeIfAbsent(name, value -> new ArrayList<>());
@@ -571,6 +602,8 @@ final class SchemaValidator {
             object.getFieldDefinitions().forEach(field -> fields.put(field.getName(), field));
         }
         registry.objectTypeExtensions().getOrDefault(typeName, List.of())
+                .forEach(extension -> extension.getFieldDefinitions().forEach(field -> fields.put(field.getName(), field)));
+        registry.interfaceTypeExtensions().getOrDefault(typeName, List.of())
                 .forEach(extension -> extension.getFieldDefinitions().forEach(field -> fields.put(field.getName(), field)));
         return fields;
     }

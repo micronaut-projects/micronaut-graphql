@@ -133,7 +133,8 @@ record SchemaFiles(Map<String, String> ownFiles, Map<String, String> externalFil
             names.add(name.toString());
         }
         int resources = names.lastIndexOf(RESOURCES);
-        if (resources < 0) {
+        // Only treat 'resources' as a classpath root when it follows the standard src/<sourceSet>/resources layout.
+        if (resources < 2 || !"src".equals(names.get(resources - 2))) {
             return DEFAULT_PREFIX;
         }
         return String.join("/", names.subList(resources + 1, names.size()));
@@ -162,6 +163,7 @@ record SchemaFiles(Map<String, String> ownFiles, Map<String, String> externalFil
         try {
             return context.getClasspathResources(path);
         } catch (RuntimeException e) {
+            context.warn("Unable to inspect compile classpath for " + path + ": " + e.getMessage(), null);
             return List.of();
         }
     }

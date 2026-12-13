@@ -15,22 +15,30 @@
  */
 package io.micronaut.graphql.binding;
 
+import graphql.GraphqlErrorException;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.type.Argument;
+import io.micronaut.core.type.GenericPlaceholder;
+import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.annotation.GraphQLName;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Array;
+import java.lang.reflect.Constructor;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
 
 /**
@@ -41,6 +49,15 @@ import java.util.Set;
  * @since 6.0.0
  */
 final class InputConverter {
+
+    static final int MAX_DEPTH = 64;
+
+    private static final ClassValue<InputPlan<?>> PLANS = new ClassValue<>() {
+        @Override
+        protected InputPlan<?> computeValue(Class<?> type) {
+            return InputPlan.of(type);
+        }
+    };
 
     private final ConversionService conversionService;
 
@@ -57,10 +74,14 @@ final class InputConverter {
      * @return the converted value
      */
     @Nullable Object convert(boolean present, @Nullable Object value, Argument<?> target) {
+        return convert(present, value, target, 0);
+    }
+
+    private @Nullable Object convert(boolean present, @Nullable Object value, Argument<?> target, int depth) {
         if (target.getType() == InputValue.class) {
-            return present ? InputValue.of(convert(value, typeArgument(target))) : InputValue.omitted();
+            return present ? InputValue.of(convert(value, typeArgument(target), depth)) : InputValue.omitted();
         }
-        return convert(value, target);
+        return convert(value, target, depth);
     }
 
     /**
@@ -71,9 +92,31 @@ final class InputConverter {
      * @return the converted value
      */
     @Nullable Object convert(@Nullable Object value, Argument<?> target) {
+        return convert(value, target, 0);
+    }
+
+    private @Nullable Object convert(@Nullable Object value, Argument<?> target, int depth) {
+        if (depth > MAX_DEPTH) {
+            throw GraphqlErrorException.newErrorException()
+                    .message("Input nesting exceeds the maximum depth of " + MAX_DEPTH)
+                    .errorClassification(GraphQLErrorType.BAD_REQUEST)
+                    .build();
+        }
         Class<?> type = target.getType();
         if (type == Optional.class) {
-            return Optional.ofNullable(convert(value, typeArgument(target)));
+            return Optional.ofNullable(convert(value, typeArgument(target), depth));
+        }
+        if (type == OptionalInt.class) {
+            Integer converted = (Integer) convert(value, Argument.INT, depth);
+            return converted == null ? OptionalInt.empty() : OptionalInt.of(converted);
+        }
+        if (type == OptionalLong.class) {
+            Long converted = (Long) convert(value, Argument.LONG, depth);
+            return converted == null ? OptionalLong.empty() : OptionalLong.of(converted);
+        }
+        if (type == OptionalDouble.class) {
+            Double converted = (Double) convert(value, Argument.DOUBLE, depth);
+            return converted == null ? OptionalDouble.empty() : OptionalDouble.of(converted);
         }
         if (value == null) {
             return null;
@@ -82,10 +125,10 @@ final class InputConverter {
             return value;
         }
         if (value instanceof Map<?, ?> map && !Map.class.isAssignableFrom(type)) {
-            return instantiate(map, target.getType());
+            return instantiate(map, target, depth + 1);
         }
         if (value instanceof Collection<?> collection && isCollection(type)) {
-            return convertCollection(collection, target);
+            return convertCollection(collection, target, depth + 1);
         }
         Class<?> wrapper = target.getWrapperType();
         if (wrapper.isInstance(value)) {
@@ -98,23 +141,29 @@ final class InputConverter {
         return type.isArray() || Iterable.class.isAssignableFrom(type);
     }
 
-    private Object convertCollection(Collection<?> values, Argument<?> target) {
+    private Object convertCollection(Collection<?> values, Argument<?> target, int depth) {
+        if (depth > MAX_DEPTH) {
+            throw GraphqlErrorException.newErrorException()
+                    .message("Input nesting exceeds the maximum depth of " + MAX_DEPTH)
+                    .errorClassification(GraphQLErrorType.BAD_REQUEST)
+                    .build();
+        }
         Class<?> type = target.getType();
         if (type.isArray()) {
             Argument<?> component = Argument.of(type.getComponentType());
             Object array = Array.newInstance(type.getComponentType(), values.size());
             int i = 0;
             for (Object value : values) {
-                Array.set(array, i++, convert(value, component));
+                Array.set(array, i++, convert(value, component, depth));
             }
             return array;
         }
         Argument<?> element = typeArgument(target);
         Collection<Object> converted = Set.class.isAssignableFrom(type)
-                ? (type.isAssignableFrom(LinkedHashSet.class) ? new LinkedHashSet<>(values.size()) : new HashSet<>(values.size()))
+                ? (type.isAssignableFrom(LinkedHashSet.class) ? LinkedHashSet.newLinkedHashSet(values.size()) : HashSet.newHashSet(values.size()))
                 : new ArrayList<>(values.size());
         for (Object value : values) {
-            converted.add(convert(value, element));
+            converted.add(convert(value, element, depth));
         }
         if (type.isInstance(converted)) {
             return converted;
@@ -122,33 +171,144 @@ final class InputConverter {
         return conversionService.convertRequired(converted, target);
     }
 
-    private <T> T instantiate(Map<?, ?> values, Class<T> type) {
-        BeanIntrospection<T> introspection = BeanIntrospector.SHARED.findIntrospection(type)
-                .orElseThrow(() -> new IllegalStateException("The input type " + type.getName()
-                        + " has no bean introspection. Annotate it with @Introspected or @Serdeable"));
-        Argument<?>[] constructorArguments = introspection.getConstructorArguments();
-        Object[] arguments = new Object[constructorArguments.length];
-        Set<String> constructed = new HashSet<>(constructorArguments.length);
-        for (int i = 0; i < constructorArguments.length; i++) {
-            Argument<?> argument = constructorArguments[i];
-            String name = graphQLName(argument.getAnnotationMetadata(), argument.getName());
-            constructed.add(argument.getName());
-            arguments[i] = convert(values.containsKey(name), values.get(name), argument);
-        }
-        T bean = introspection.instantiate(false, arguments);
-        for (BeanProperty<T, Object> property : introspection.getBeanProperties()) {
-            if (property.isReadOnly() || constructed.contains(property.getName())) {
-                continue;
+    @SuppressWarnings("unchecked")
+    private <T> T instantiate(Map<?, ?> values, Argument<T> target, int depth) {
+        InputPlan<T> plan = (InputPlan<T>) PLANS.get(target.getType());
+        Map<String, Argument<?>> typeVariables = target.getTypeVariables();
+        int argCount = plan.constructorArguments.length;
+        Object[] arguments = new Object[argCount];
+        boolean useDefaults = plan.kotlinDefaultConstructor != null;
+        int maskCount = useDefaults ? ((argCount - 1) / Integer.SIZE) + 1 : 0;
+        int[] masks = useDefaults ? new int[maskCount] : null;
+        boolean hasOmitted = false;
+
+        for (int i = 0; i < argCount; i++) {
+            ConstructorArgPlan argPlan = plan.constructorArguments[i];
+            Argument<?> argType = resolveArgument(argPlan.argument, typeVariables);
+            boolean present = values.containsKey(argPlan.graphQLName);
+            if (!present) {
+                hasOmitted = true;
+                if (useDefaults && masks != null) {
+                    masks[i / Integer.SIZE] |= (1 << (i % Integer.SIZE));
+                }
+                arguments[i] = omittedConstructorValue(argType);
+            } else {
+                Object converted = convert(true, values.get(argPlan.graphQLName), argType, depth);
+                arguments[i] = converted == null && argType.isPrimitive() ? defaultPrimitiveValue(argType.getType()) : converted;
             }
-            String name = graphQLName(property.getAnnotationMetadata(), property.getName());
-            if (values.containsKey(name)) {
-                property.set(bean, convert(true, values.get(name), property.asArgument()));
-            } else if (InputValue.class.equals(property.getType())) {
-                // an omitted field is told apart from an explicit null, as for a constructor parameter
-                property.set(bean, InputValue.omitted());
+        }
+
+        T bean;
+        if (useDefaults && hasOmitted && masks != null && plan.kotlinDefaultConstructor != null) {
+            bean = instantiateKotlinDefaults(plan.kotlinDefaultConstructor, arguments, masks);
+        } else {
+            bean = plan.introspection.instantiate(false, arguments);
+        }
+
+        for (PropertyPlan<T> propPlan : plan.writableProperties) {
+            Argument<?> propType = resolveArgument(propPlan.argument, typeVariables);
+            if (values.containsKey(propPlan.graphQLName)) {
+                propPlan.property.set(bean, convert(true, values.get(propPlan.graphQLName), propType, depth));
+            } else if (InputValue.class.equals(propPlan.property.getType())) {
+                propPlan.property.set(bean, InputValue.omitted());
             }
         }
         return bean;
+    }
+
+    private static <T> T instantiateKotlinDefaults(Constructor<T> ctor, Object[] args, int[] masks) {
+        Object[] full = new Object[args.length + masks.length + 1];
+        System.arraycopy(args, 0, full, 0, args.length);
+        for (int i = 0; i < masks.length; i++) {
+            full[args.length + i] = masks[i];
+        }
+        full[full.length - 1] = null; // DefaultConstructorMarker
+        try {
+            return ctor.newInstance(full);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Failed to instantiate Kotlin input " + ctor.getDeclaringClass().getName() + " with default parameters", e);
+        }
+    }
+
+    private static Argument<?> resolveArgument(Argument<?> argument, Map<String, Argument<?>> typeVariables) {
+        if (typeVariables.isEmpty()) {
+            return argument;
+        }
+        if (argument instanceof GenericPlaceholder<?> placeholder) {
+            Argument<?> bound = typeVariables.get(placeholder.getVariableName());
+            if (bound != null) {
+                return bound;
+            }
+        } else if (argument.isTypeVariable()) {
+            Argument<?> bound = typeVariables.get(argument.getName());
+            if (bound != null) {
+                return bound;
+            }
+        }
+        Argument<?>[] typeArgs = argument.getTypeParameters();
+        if (typeArgs.length == 0) {
+            return argument;
+        }
+        boolean changed = false;
+        Argument<?>[] resolved = new Argument<?>[typeArgs.length];
+        for (int i = 0; i < typeArgs.length; i++) {
+            resolved[i] = resolveArgument(typeArgs[i], typeVariables);
+            if (resolved[i] != typeArgs[i]) {
+                changed = true;
+            }
+        }
+        return changed ? Argument.of(argument.getType(), argument.getName(), argument.getAnnotationMetadata(), resolved) : argument;
+    }
+
+    private static @Nullable Object omittedConstructorValue(Argument<?> argument) {
+        Class<?> type = argument.getType();
+        if (type == InputValue.class) {
+            return InputValue.omitted();
+        }
+        if (type == Optional.class) {
+            return Optional.empty();
+        }
+        if (type == OptionalInt.class) {
+            return OptionalInt.empty();
+        }
+        if (type == OptionalLong.class) {
+            return OptionalLong.empty();
+        }
+        if (type == OptionalDouble.class) {
+            return OptionalDouble.empty();
+        }
+        if (type.isPrimitive()) {
+            return defaultPrimitiveValue(type);
+        }
+        return null;
+    }
+
+    private static Object defaultPrimitiveValue(Class<?> primitive) {
+        if (primitive == boolean.class) {
+            return Boolean.FALSE;
+        }
+        if (primitive == int.class) {
+            return 0;
+        }
+        if (primitive == long.class) {
+            return 0L;
+        }
+        if (primitive == double.class) {
+            return 0.0d;
+        }
+        if (primitive == float.class) {
+            return 0.0f;
+        }
+        if (primitive == short.class) {
+            return (short) 0;
+        }
+        if (primitive == byte.class) {
+            return (byte) 0;
+        }
+        if (primitive == char.class) {
+            return '\0';
+        }
+        return 0;
     }
 
     /**
@@ -157,10 +317,94 @@ final class InputConverter {
      * @return its GraphQL name
      */
     static String graphQLName(AnnotationMetadata annotationMetadata, String name) {
-        return annotationMetadata.stringValue(GraphQLName.class).orElse(name);
+        return annotationMetadata.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(name);
     }
 
     private static Argument<?> typeArgument(Argument<?> argument) {
         return argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
+    }
+
+    private record ConstructorArgPlan(Argument<?> argument, String graphQLName) {
+    }
+
+    private record PropertyPlan<T>(BeanProperty<T, Object> property, Argument<?> argument, String graphQLName) {
+    }
+
+    private static final class InputPlan<T> {
+        private final BeanIntrospection<T> introspection;
+        private final ConstructorArgPlan[] constructorArguments;
+        private final List<PropertyPlan<T>> writableProperties;
+        private final @Nullable Constructor<T> kotlinDefaultConstructor;
+
+        private InputPlan(BeanIntrospection<T> introspection,
+                          ConstructorArgPlan[] constructorArguments,
+                          List<PropertyPlan<T>> writableProperties,
+                          @Nullable Constructor<T> kotlinDefaultConstructor) {
+            this.introspection = introspection;
+            this.constructorArguments = constructorArguments;
+            this.writableProperties = writableProperties;
+            this.kotlinDefaultConstructor = kotlinDefaultConstructor;
+        }
+
+        @SuppressWarnings("unchecked")
+        private static <T> InputPlan<T> of(Class<T> type) {
+            BeanIntrospection<T> introspection = BeanIntrospector.SHARED.findIntrospection(type)
+                    .orElseThrow(() -> new IllegalStateException("The input type " + type.getName()
+                            + " has no bean introspection. Annotate it with @Introspected or @Serdeable"));
+            Argument<?>[] rawArgs = introspection.getConstructorArguments();
+            ConstructorArgPlan[] ctorPlans = new ConstructorArgPlan[rawArgs.length];
+            Set<String> constructed = HashSet.newHashSet(rawArgs.length);
+            for (int i = 0; i < rawArgs.length; i++) {
+                Argument<?> arg = rawArgs[i];
+                constructed.add(arg.getName());
+                ctorPlans[i] = new ConstructorArgPlan(arg, graphQLName(arg.getAnnotationMetadata(), arg.getName()));
+            }
+            List<PropertyPlan<T>> props = new ArrayList<>();
+            for (BeanProperty<T, Object> property : introspection.getBeanProperties()) {
+                if (!property.isReadOnly() && !constructed.contains(property.getName())) {
+                    props.add(new PropertyPlan<>(property, property.asArgument(),
+                            graphQLName(property.getAnnotationMetadata(), property.getName())));
+                }
+            }
+            Constructor<T> kotlinDefaultCtor = rawArgs.length > 0 ? findKotlinDefaultConstructor(type, rawArgs) : null;
+            return new InputPlan<>(introspection, ctorPlans, List.copyOf(props), kotlinDefaultCtor);
+        }
+
+        @SuppressWarnings("unchecked")
+        private static <T> @Nullable Constructor<T> findKotlinDefaultConstructor(Class<T> type, Argument<?>[] rawArgs) {
+            int maskCount = ((rawArgs.length - 1) / Integer.SIZE) + 1;
+            int expectedParams = rawArgs.length + maskCount + 1;
+            for (Constructor<?> ctor : type.getDeclaredConstructors()) {
+                if (!ctor.isSynthetic()) {
+                    continue;
+                }
+                Class<?>[] params = ctor.getParameterTypes();
+                if (params.length != expectedParams) {
+                    continue;
+                }
+                if (!"kotlin.jvm.internal.DefaultConstructorMarker".equals(params[params.length - 1].getName())) {
+                    continue;
+                }
+                boolean matches = true;
+                for (int i = 0; i < rawArgs.length; i++) {
+                    if (!params[i].equals(rawArgs[i].getType())) {
+                        matches = false;
+                        break;
+                    }
+                }
+                for (int i = 0; i < maskCount && matches; i++) {
+                    if (params[rawArgs.length + i] != int.class) {
+                        matches = false;
+                    }
+                }
+                if (matches) {
+                    if (!ctor.trySetAccessible()) {
+                        return null;
+                    }
+                    return (Constructor<T>) ctor;
+                }
+            }
+            return null;
+        }
     }
 }

@@ -20,6 +20,9 @@ import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.MemberElement;
+import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -33,8 +36,15 @@ import java.util.Set;
 final class JavaTypes {
 
     static final String OPTIONAL = "java.util.Optional";
+    static final String OPTIONAL_INT = "java.util.OptionalInt";
+    static final String OPTIONAL_LONG = "java.util.OptionalLong";
+    static final String OPTIONAL_DOUBLE = "java.util.OptionalDouble";
     static final String INPUT_VALUE = "io.micronaut.graphql.binding.InputValue";
     static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
+    static final String CONTINUATION = "kotlin.coroutines.Continuation";
+    static final String NULL_MARKED = "org.jspecify.annotations.NullMarked";
+
+    static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
     /**
      * Types that give one value later.
@@ -71,7 +81,7 @@ final class JavaTypes {
             "java.util.Locale",
             "io.micronaut.graphql.GraphQLRequest",
             "org.dataloader.DataLoader",
-            "kotlin.coroutines.Continuation");
+            CONTINUATION);
 
     /**
      * Parameter types a batch method may take besides its source list.
@@ -80,9 +90,7 @@ final class JavaTypes {
             "io.micronaut.graphql.GraphQLRequest",
             "java.util.Locale",
             "org.dataloader.BatchLoaderEnvironment",
-            "kotlin.coroutines.Continuation");
-
-    static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
+            CONTINUATION);
 
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
 
@@ -99,6 +107,24 @@ final class JavaTypes {
 
     static boolean isMap(ClassElement type) {
         return type.isAssignable("java.util.Map");
+    }
+
+    /**
+     * @param method a method element
+     * @return the declared return type, or for a Kotlin {@code suspend} function, the result type
+     * inside its trailing {@code Continuation} parameter
+     */
+    static ClassElement unwrapSuspendResult(MethodElement method) {
+        if (method.isSuspend()) {
+            ParameterElement[] parameters = method.getParameters();
+            if (parameters.length > 0) {
+                ParameterElement last = parameters[parameters.length - 1];
+                if (last.getGenericType().getName().equals(CONTINUATION)) {
+                    return last.getGenericType().getFirstTypeArgument().orElse(ClassElement.of(Object.class));
+                }
+            }
+        }
+        return method.getGenericReturnType();
     }
 
     /**
@@ -174,6 +200,59 @@ final class JavaTypes {
         return isNullable(type.getTypeAnnotationMetadata());
     }
 
+    /**
+     * @param element an element
+     * @param type    its type
+     * @return whether the element is explicitly non-null or falls under JSpecify {@code @NullMarked}
+     * without a {@code @Nullable} annotation
+     */
+    static boolean isNonNull(Element element, ClassElement type) {
+        if (hasNonNullAnnotation(element.getAnnotationMetadata()) || hasNonNullAnnotation(type.getTypeAnnotationMetadata())) {
+            return true;
+        }
+        if (isNullable(element, type)) {
+            return false;
+        }
+        return isNullMarked(element);
+    }
+
+    static boolean isNullMarked(Element element) {
+        if (element.getAnnotationMetadata().hasAnnotation(NULL_MARKED)) {
+            return true;
+        }
+        ClassElement owner = null;
+        if (element instanceof ClassElement ce) {
+            owner = ce;
+        } else if (element instanceof MemberElement me) {
+            owner = me.getOwningType();
+        } else if (element instanceof ParameterElement pe) {
+            MethodElement method = pe.getMethodElement();
+            if (method.getAnnotationMetadata().hasAnnotation(NULL_MARKED)) {
+                return true;
+            }
+            owner = method.getOwningType();
+        }
+        if (owner != null) {
+            if (owner.getAnnotationMetadata().hasAnnotation(NULL_MARKED)) {
+                return true;
+            }
+            return owner.getPackage().getAnnotationMetadata().hasAnnotation(NULL_MARKED);
+        }
+        return false;
+    }
+
+    private static boolean hasNonNullAnnotation(AnnotationMetadata annotationMetadata) {
+        if (annotationMetadata.hasStereotype(AnnotationUtil.NON_NULL)) {
+            return true;
+        }
+        for (String name : annotationMetadata.getAnnotationNames()) {
+            if (name.endsWith(".NonNull") || name.endsWith(".NotNull") || name.endsWith(".Nonnull")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean isNullable(AnnotationMetadata annotationMetadata) {
         if (annotationMetadata.hasStereotype(AnnotationUtil.NULLABLE)) {
             return true;
@@ -191,7 +270,7 @@ final class JavaTypes {
      * @return the name of the GraphQL type it maps to
      */
     static String graphQLName(ClassElement type) {
-        return type.stringValue(GraphQLName.class).orElseGet(type::getSimpleName);
+        return type.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElseGet(type::getSimpleName);
     }
 
     /**
@@ -200,6 +279,6 @@ final class JavaTypes {
      * @return its GraphQL name
      */
     static String graphQLName(Element element, String name) {
-        return element.stringValue(GraphQLName.class).orElse(name);
+        return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(name);
     }
 }

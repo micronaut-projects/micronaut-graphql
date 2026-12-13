@@ -76,7 +76,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     static final String BINDINGS_INDEX = "micronaut/graphql/bindings";
 
     /**
-     * The index of the enum values whose Java constant has another name, relative to
+     * The index of the enum values and their Java constant names, relative to
      * {@code META-INF}: {@code Enum.VALUE=CONSTANT} lines.
      */
     static final String ENUM_VALUES_INDEX = "micronaut/graphql/enum-values";
@@ -99,6 +99,13 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     @Override
     public Set<String> getSupportedOptions() {
         return Set.of(SCHEMA_DIR_OPTION);
+    }
+
+    @Override
+    public void start(VisitorContext context) {
+        bindings.clear();
+        apis.clear();
+        finished = false;
     }
 
     @Override
@@ -263,10 +270,16 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 return null;
             }
             sourceType = JavaTypes.elementType(sourceType);
-            ClassElement result = unwrapSingle(method.getGenericReturnType());
+            ClassElement rawResult = method.isSuspend() ? JavaTypes.unwrapSuspendResult(method) : method.getGenericReturnType();
+            ClassElement result = unwrapSingle(rawResult);
             if (!JavaTypes.isMap(result) && !JavaTypes.isList(result) && !JavaTypes.isMulti(result)) {
                 context.fail("A @Batched method must return a Map from each object to its value, or a List of values in the"
                         + " order of the objects, directly or in a CompletionStage or Publisher", method);
+                return null;
+            }
+            if (source.getGenericType().isAssignable("java.util.Set") && !JavaTypes.isMap(result)) {
+                context.fail("A @Batched method with a @Source Set must return a Map, because a Set does not preserve"
+                        + " the order of the source objects", source);
                 return null;
             }
             List<ClassElement> entries = JavaTypes.typeArguments(result);

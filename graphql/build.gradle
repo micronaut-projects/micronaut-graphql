@@ -14,7 +14,7 @@ dependencies {
     api(libs.managed.graphql.java)
 
     api(mn.micronaut.http.server)
-    implementation(mn.reactor)
+    api(mn.reactor)
     api(mn.micronaut.websocket)
 
     testImplementation(mnSerde.micronaut.serde.jackson)
