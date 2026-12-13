@@ -314,7 +314,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         List<ResolverBinding.ArgumentBinding> arguments = new ArrayList<>();
         for (ParameterElement parameter : method.getParameters()) {
             if (parameter.hasAnnotation(Source.class) && sourceArgument) {
-                arguments.add(new ResolverBinding.ArgumentBinding(parameter, JavaTypes.graphQLName(parameter, parameter.getName())));
+                // named as any argument is, as the runtime reads it
+                arguments.add(new ResolverBinding.ArgumentBinding(parameter, argumentName(parameter)));
             } else if (parameter.hasAnnotation(Source.class)) {
                 if (kind != ResolverBinding.Kind.FIELD) {
                     context.fail("@Source applies only to parameters of @Field methods", parameter);
@@ -335,9 +336,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 context.fail("Only a @Batched method can take a BatchLoaderEnvironment", parameter);
                 return null;
             } else if (!parameter.hasAnnotation(ContextValue.class) && !JavaTypes.isEnvironment(parameter.getGenericType())) {
-                String name = parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
-                        .orElseGet(() -> parameter.stringValue(GraphQLName.class).orElse(parameter.getName()));
-                arguments.add(new ResolverBinding.ArgumentBinding(parameter, name));
+                arguments.add(new ResolverBinding.ArgumentBinding(parameter, argumentName(parameter)));
             }
         }
         ClassElement owner = method.getOwningType();
@@ -372,6 +371,15 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             method.annotate(Field.class, builder -> builder.member("type", typeName));
         }
         return new ResolverBinding(kind, owner, method, typeName, fieldName, source, sourceType, batched, arguments);
+    }
+
+    /**
+     * @param parameter a parameter that is an argument of a field
+     * @return the name of the argument: that of {@code @Argument}, else of {@code @GraphQLName}, else the parameter's
+     */
+    private static String argumentName(ParameterElement parameter) {
+        return parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
+                .orElseGet(() -> parameter.stringValue(GraphQLName.class).orElse(parameter.getName()));
     }
 
     /**

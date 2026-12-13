@@ -325,6 +325,32 @@ enum Genre {
         sdl.contains('input BookInput {\n  title: String\n}')
     }
 
+    void "the root field of a query that is also a field names its source argument as any argument is named"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Book(String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+
+                @Query("summary")
+                @Field("summary")
+                String summary(@Source @Argument("parent") Book book) { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.contains('summary(parent: BookInput): String')
+    }
+
     void "a class is an object type and an input type, named apart, with properties ignored in one of them"() {
         when:
         String sdl = generate('''

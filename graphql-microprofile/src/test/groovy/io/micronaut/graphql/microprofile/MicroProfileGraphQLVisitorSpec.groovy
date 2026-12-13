@@ -50,6 +50,15 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
             @Query
             public String getLocation(@Source Book book) { return ""; }
+
+            @Query
+            public java.util.List<String> getNames(@Source java.util.List<Book> books) { return null; }
+
+            @Query
+            public String setCount() { return ""; }
+
+            @Mutation
+            public String getToken() { return ""; }
             ''')
 
         then:
@@ -66,6 +75,15 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         and: "a query with a source is both a root field and a field of the source's type"
         method(definition, "getLocation").stringValue(Query).get() == "location"
         method(definition, "getLocation").stringValue(Field).get() == "location"
+
+        and: "with a list of sources, the field of the source's type is batched, and the root field takes the list"
+        method(definition, "getNames").stringValue(Query).get() == "names"
+        method(definition, "getNames").stringValue(Field).get() == "names"
+        method(definition, "getNames").hasAnnotation(Batched)
+
+        and: "a query is named as a getter is, and a mutation as a setter is"
+        method(definition, "setCount").stringValue(Query).get() == "setCount"
+        method(definition, "getToken").stringValue(Mutation).get() == "getToken"
     }
 
     void "a model class is named for output and input apart, and @Ignore applies where it is placed"() {

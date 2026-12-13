@@ -85,6 +85,28 @@ class MicroProfileGraphQLTest {
     }
 
     @Test
+    void aQueryWithAListOfSourcesIsARootFieldAndABatchedFieldOfTheSourceType() {
+        tester.document("{ callSigns(heroes: [{ name: \"Storm\", power: FLIGHT }, { name: \"Jean\", power: TELEPATHY }]) }").execute()
+            .path("callSigns").entityList(String.class).containsExactly("STORM", "JEAN");
+        // another test may add a hero after the first two
+        GraphQLTester.Response heroes = tester.document("{ allHeroes { callSigns } }").execute();
+        heroes.path("allHeroes[0].callSigns").entity(String.class).isEqualTo("IRON MAN");
+        heroes.path("allHeroes[1].callSigns").entity(String.class).isEqualTo("PROFESSOR X");
+    }
+
+    @Test
+    void theRootFieldOfAQueryWithASourceTakesItUnderTheNameOfItsArgument() {
+        tester.document("{ rival(opponent: { name: \"Storm\", power: FLIGHT }) }").execute()
+            .path("rival").entity(String.class).isEqualTo("Storm's rival");
+    }
+
+    @Test
+    void aQueryNamedAsASetterKeepsItsName() {
+        tester.document("{ setCount }").execute()
+            .path("setCount").entity(Integer.class).isEqualTo(2);
+    }
+
+    @Test
     void aClassIsAnObjectTypeAndAnInputTypeNamedApart() {
         GraphQLTester.Response response = tester.document("""
             mutation { saveDraft(draft: { title: "Plan", note: "secret" }) { title owner } }
@@ -125,6 +147,8 @@ class MicroProfileGraphQLTest {
                 "  name: String!\n",
                 "superhero(name: String!): Superhero",
                 "currentLocation(hero: HeroInput): String",
+                "callSigns(heroes: [HeroInput]): [String]",
+                "rival(opponent: HeroInput): String",
                 "saveDraft(draft: SketchDraft): Sketch",
                 "heroesWithPower(power: Superpower = TELEPATHY)",
                 "greet(greeting: String = \"Hello \\\"you\\\"\", times: Int! = 2)")) {

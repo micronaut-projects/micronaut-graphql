@@ -79,7 +79,14 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         "io.smallrye.graphql.api.Subscription", Subscription.class);
 
     private static final String DEFAULT_VALUE = PACKAGE + "DefaultValue";
-    private static final List<String> PREFIXES = List.of("get", "set", "is");
+    /**
+     * The prefixes left out of the names of queries and fields, as of getters.
+     */
+    private static final List<String> GETTER_PREFIXES = List.of("get", "is");
+    /**
+     * The prefix left out of the names of mutations, as of setters.
+     */
+    private static final List<String> SETTER_PREFIXES = List.of("set");
     private static final String TYPE = PACKAGE + "Type";
     private static final String INPUT = PACKAGE + "Input";
     private static final String IGNORE = PACKAGE + "Ignore";
@@ -179,28 +186,34 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
                 return;
             }
         }
-        boolean operation = false;
+        // a query, or a field, is named as a getter is, and a mutation as a setter is
+        List<String> prefixes = GETTER_PREFIXES;
         for (Map.Entry<String, Class<? extends Annotation>> entry : OPERATIONS.entrySet()) {
             if (method.hasAnnotation(entry.getKey())) {
+                if (entry.getValue() == Mutation.class) {
+                    prefixes = SETTER_PREFIXES;
+                }
+                List<String> operationPrefixes = prefixes;
                 String name = method.stringValue(entry.getKey()).filter(s -> !s.isEmpty())
-                    .orElseGet(() -> name(method));
+                    .orElseGet(() -> name(method, operationPrefixes));
                 method.annotate(entry.getValue(), builder -> builder.value(name));
-                operation = entry.getValue() != Subscription.class;
-                if (!operation) {
+                if (entry.getValue() == Subscription.class) {
                     return;
                 }
                 break;
             }
         }
+        List<String> fieldPrefixes = prefixes;
         for (ParameterElement parameter : method.getParameters()) {
             if (parameter.hasAnnotation(SOURCE)) {
                 // a @Query or a @Mutation with a source is a root field too, which takes the source as an argument
                 if (!method.hasAnnotation(Field.class)) {
                     String name = parameter.stringValue(SOURCE, "name").filter(s -> !s.isEmpty())
-                        .orElseGet(() -> name(method));
+                        .orElseGet(() -> name(method, fieldPrefixes));
                     method.annotate(Field.class, builder -> builder.value(name));
-                    if (!operation && parameter.getType().isAssignable(java.util.Collection.class)) {
-                        // the sources of all the objects of the field, at once
+                    if (parameter.getType().isAssignable(java.util.Collection.class)) {
+                        // the sources of all the objects of the field, at once; the root field of a
+                        // query or a mutation takes them as a list argument, and is not batched
                         method.annotate(Batched.class);
                     }
                 }
@@ -256,13 +269,13 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         return quoted.append('"').toString();
     }
 
-    private static String name(MethodElement method) {
+    private static String name(MethodElement method, List<String> prefixes) {
         Optional<String> named = method.stringValue(NAME).filter(s -> !s.isEmpty());
         if (named.isPresent()) {
             return named.get();
         }
         String name = method.getName();
-        for (String prefix : PREFIXES) {
+        for (String prefix : prefixes) {
             if (name.length() > prefix.length() && name.startsWith(prefix) && Character.isUpperCase(name.charAt(prefix.length()))) {
                 return NameUtils.decapitalize(name.substring(prefix.length()));
             }
