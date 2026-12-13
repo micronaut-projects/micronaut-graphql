@@ -82,7 +82,7 @@ public final class NamePrecedenceVisitor implements TypeElementVisitor<Object, O
      * @param element a field, a method or a parameter
      */
     static void preferName(Element element) {
-        element.stringValue(NAME).filter(s -> !s.isEmpty()).ifPresent(name -> {
+        element.findDeclaredAnnotation(NAME).flatMap(AnnotationValue::stringValue).filter(s -> !s.isEmpty()).ifPresent(name -> {
             AnnotationValue<GraphQLName> mapped = element.getAnnotation(GraphQLName.class);
             if (mapped != null && !name.equals(mapped.stringValue().orElse(null))) {
                 // a value is not replaced by annotating the element again

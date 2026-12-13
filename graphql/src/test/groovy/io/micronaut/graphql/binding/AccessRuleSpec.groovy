@@ -46,7 +46,7 @@ class AccessRuleSpec extends Specification {
         rule.decide(["ADMIN"]) == AccessRule.Decision.FORBIDDEN
 
         where:
-        secured << [["USER", "denyAll()"], ["USER"]]
+        secured << [["USER", "denyAll()"], ["denyAll()", "USER"]]
     }
 
     void "@RolesAllowed with a @Secured rule of its own is rejected: #secured"() {
@@ -58,7 +58,8 @@ class AccessRuleSpec extends Specification {
         e.message.startsWith(AccessRule.MIXED_ANNOTATIONS)
 
         where:
-        secured << [["USER", "ADMIN"], ["isAnonymous()"]]
+        // a @Secured with only some of the roles is declared of its own, and would narrow them
+        secured << [["USER", "ADMIN"], ["isAnonymous()"], ["USER"], ["denyAll()"], ["USER", "denyAll()", "ADMIN"]]
     }
 
     private static MutableAnnotationMetadata metadata(List<String> secured) {
@@ -66,5 +67,28 @@ class AccessRuleSpec extends Specification {
         metadata.addDeclaredAnnotation("jakarta.annotation.security.RolesAllowed", [value: ["USER", "denyAll()"] as String[]])
         metadata.addDeclaredAnnotation("io.micronaut.security.annotation.Secured", [value: secured as String[]])
         return metadata
+    }
+
+    void "method-level @Secured overrides class-level @PermitAll and @Secured expression strings are rejected"() {
+        given:
+        def methodWithClassPermitAll = new MutableAnnotationMetadata()
+        methodWithClassPermitAll.addAnnotation("jakarta.annotation.security.PermitAll", [:])
+        methodWithClassPermitAll.addDeclaredAnnotation("io.micronaut.security.annotation.Secured", [value: ["ADMIN"] as String[]])
+
+        when:
+        def rule = AccessRule.of(methodWithClassPermitAll).get()
+
+        then:
+        !rule.permitAll()
+        rule.roles() == Set.of("ADMIN")
+        rule.decide(null) == AccessRule.Decision.UNAUTHORIZED
+
+        when:
+        def withExpr = new MutableAnnotationMetadata()
+        withExpr.addDeclaredAnnotation("io.micronaut.security.annotation.Secured", [value: ["ADMIN", "#{user.admin}"] as String[]])
+        AccessRule.of(withExpr)
+
+        then:
+        thrown(ConfigurationException)
     }
 }

@@ -1,7 +1,14 @@
 {
   "resources":{
   "includes":[
-    {"pattern":"\\Qgraphiql/index.html\\E"}
+    {"pattern":"\\Qgraphiql/index.html\\E"},
+    {"pattern":"\\QMETA-INF/micronaut/graphql/schema-files\\E"},
+    {"pattern":"\\QMETA-INF/micronaut/graphql/enum-values\\E"},
+    {"pattern":"\\QMETA-INF/micronaut/graphql/field-properties\\E"},
+    {"pattern":"\\QMETA-INF/micronaut/graphql/input-properties\\E"},
+    {"pattern":"graphql/.*\\.(graphqls|gqls|graphql)"},
+    {"pattern":"META-INF/graphql/.*\\.(graphqls|gqls|graphql)"},
+    {"pattern":"\\QMETA-INF/graphql/persisted-documents.json\\E"}
   ]},
   "bundles":[]
 }

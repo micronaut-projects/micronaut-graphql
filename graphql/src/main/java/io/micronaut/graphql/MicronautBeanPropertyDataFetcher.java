@@ -45,12 +45,15 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.Supplier;
 
 /**
  * A GraphQL data fetcher that prefers Micronaut bean introspection before
- * falling back to GraphQL Java's reflective property lookup.
+ * falling back to GraphQL Java's reflective property lookup for non-introspected types.
  *
  * <p>In the schema built from the schema and the bindings of the annotation processor, see
  * {@link #factory(ClassLoader)}, a field of a class that the processor bound to a property, in the
@@ -73,17 +76,18 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
 
     private static final MicronautBeanPropertyDataFetcher<Object> UNBOUND = new MicronautBeanPropertyDataFetcher<>(Map.of());
     /**
-     * The introspected properties of each class by the names of their GraphQL fields: empty for a
-     * class without an introspection.
+     * The introspected readable fields of each class, or {@link IntrospectedFields#NONE} if the
+     * class has no bean introspection.
      */
-    private static final ClassValue<Map<String, BeanProperty<Object, Object>>> FIELDS = new ClassValue<>() {
+    private static final ClassValue<IntrospectedFields> FIELDS = new ClassValue<>() {
         @Override
-        protected Map<String, BeanProperty<Object, Object>> computeValue(Class<?> type) {
+        protected IntrospectedFields computeValue(Class<?> type) {
             return BeanIntrospector.SHARED.findIntrospection(type)
                     .map(MicronautBeanPropertyDataFetcher::fields)
-                    .orElse(Map.of());
+                    .orElse(IntrospectedFields.NONE);
         }
     };
+    private static final Object UNRESOLVED = new Object();
 
     /**
      * The property that the annotation processor bound each field to, by field, by the name of
@@ -140,16 +144,20 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public @Nullable T get(GraphQLFieldDefinition fieldDefinition, @Nullable Object source, Supplier<DataFetchingEnvironment> environmentSupplier) throws Exception {
         if (source == null) {
             return null;
         }
         String propertyName = fieldDefinition.getName();
-        PropertyLookup propertyValue = readProperty(propertyName, source);
-        if (propertyValue.resolved()) {
-            return (T) propertyValue.value();
+        if (source instanceof Map<?, ?> map) {
+            return (T) unwrap(map.get(propertyName));
         }
-        return (T) PropertyDataFetcher.fetching(propertyName).get(fieldDefinition, source, environmentSupplier);
+        Object propertyValue = readIntrospectedProperty(propertyName, source);
+        if (propertyValue != UNRESOLVED) {
+            return (T) unwrap(propertyValue);
+        }
+        return (T) unwrap(PropertyDataFetcher.fetching(propertyName).get(fieldDefinition, source, environmentSupplier));
     }
 
     @Override
@@ -157,16 +165,18 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         return get(environment.getFieldDefinition(), environment.getSource(), () -> environment);
     }
 
-    private PropertyLookup readProperty(String propertyName, Object source) {
-        if (source instanceof Map<?, ?> map) {
-            return map.containsKey(propertyName) ? PropertyLookup.resolved(map.get(propertyName)) : PropertyLookup.unresolved();
-        }
+    private @Nullable Object readIntrospectedProperty(String propertyName, Object source) {
         Class<?> type = source.getClass();
-        BeanProperty<Object, Object> property = boundProperties.isEmpty() ? null : bound.get(type).get(propertyName);
-        if (property == null) {
-            property = FIELDS.get(type).get(propertyName);
+        BeanProperty<Object, Object> boundProperty = boundProperties.isEmpty() ? null : bound.get(type).get(propertyName);
+        if (boundProperty != null) {
+            return boundProperty.get(source);
         }
-        return property == null ? PropertyLookup.unresolved() : PropertyLookup.resolved(property.get(source));
+        IntrospectedFields introspected = FIELDS.get(type);
+        BeanProperty<Object, Object> property = introspected.fields().get(propertyName);
+        if (property != null) {
+            return property.get(source);
+        }
+        return introspected.blocked().contains(propertyName) ? null : UNRESOLVED;
     }
 
     /**
@@ -285,11 +295,12 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * generator names them: by the {@code @GraphQLName} of the property, or else of the primary
      * constructor's argument of the same name, which is where Kotlin puts it for a {@code val} of a
      * data class; or else by the property's name, which an empty {@code @GraphQLName} keeps too.
-     * Write-only properties, and those that {@code @GraphQLIgnore} leaves out of the object type,
-     * are not fields.
+     * Write-only properties, those that {@code @GraphQLIgnore} leaves out of the object type, and
+     * the original Java names of renamed properties are recorded as blocked so they never fall back
+     * to reflection.
      */
     @SuppressWarnings("unchecked")
-    private static Map<String, BeanProperty<Object, Object>> fields(BeanIntrospection<?> introspection) {
+    private static IntrospectedFields fields(BeanIntrospection<?> introspection) {
         Map<String, AnnotationMetadata> arguments = new HashMap<>();
         for (Argument<?> argument : introspection.getConstructorArguments()) {
             if (argument.getAnnotationMetadata().hasAnnotation(GraphQLName.class)) {
@@ -297,28 +308,47 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
             }
         }
         Map<String, BeanProperty<Object, Object>> fields = new HashMap<>();
+        Set<String> blocked = new HashSet<>();
         for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
-            if (property.isWriteOnly() || property.hasAnnotation(GraphQLIgnore.class)
-                    && property.booleanValue(GraphQLIgnore.class, "output").orElse(true)) {
-                continue;
-            }
             AnnotationMetadata named = property.hasAnnotation(GraphQLName.class)
                     ? property.getAnnotationMetadata()
                     : arguments.getOrDefault(property.getName(), AnnotationMetadata.EMPTY_METADATA);
             String name = named.stringValue(GraphQLName.class).filter(value -> !value.isEmpty()).orElse(property.getName());
+            if (property.isWriteOnly() || isIgnoredOutput(property)) {
+                blocked.add(property.getName());
+                blocked.add(name);
+                continue;
+            }
+            if (!name.equals(property.getName())) {
+                blocked.add(property.getName());
+            }
             fields.putIfAbsent(name, (BeanProperty<Object, Object>) property);
         }
-        return Map.copyOf(fields);
+        return new IntrospectedFields(Map.copyOf(fields), Set.copyOf(blocked));
     }
 
-    private record PropertyLookup(boolean resolved, @Nullable Object value) {
+    private static boolean isIgnoredOutput(BeanProperty<?, ?> property) {
+        return property.hasAnnotation(GraphQLIgnore.class)
+                && property.booleanValue(GraphQLIgnore.class, "output").orElse(true);
+    }
 
-        private static PropertyLookup resolved(@Nullable Object value) {
-            return new PropertyLookup(true, value);
+    private static @Nullable Object unwrap(@Nullable Object value) {
+        if (value instanceof Optional<?> optional) {
+            return optional.orElse(null);
         }
+        if (value instanceof OptionalInt optionalInt) {
+            return optionalInt.isPresent() ? optionalInt.getAsInt() : null;
+        }
+        if (value instanceof OptionalLong optionalLong) {
+            return optionalLong.isPresent() ? optionalLong.getAsLong() : null;
+        }
+        if (value instanceof OptionalDouble optionalDouble) {
+            return optionalDouble.isPresent() ? optionalDouble.getAsDouble() : null;
+        }
+        return value;
+    }
 
-        private static PropertyLookup unresolved() {
-            return new PropertyLookup(false, null);
-        }
+    private record IntrospectedFields(Map<String, BeanProperty<Object, Object>> fields, Set<String> blocked) {
+        private static final IntrospectedFields NONE = new IntrospectedFields(Map.of(), Set.of());
     }
 }

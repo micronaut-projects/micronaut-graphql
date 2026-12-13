@@ -221,6 +221,24 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         dataFetcher.get(fieldDefinition("hue"), paint, { null }) == "tone"
     }
 
+    void "ignored and renamed introspected properties do not fall back to reflection"() {
+        given:
+        def dataFetcher = dataFetcher()
+
+        expect:
+        dataFetcher.get(fieldDefinition("secret"), new SecureBook("secret-value", "Renamed"), { null }) == null
+        dataFetcher.get(fieldDefinition("title"), new SecureBook("secret-value", "Renamed"), { null }) == null
+        dataFetcher.get(fieldDefinition("displayTitle"), new SecureBook("secret-value", "Renamed"), { null }) == "Renamed"
+    }
+
+    void "self-renamed introspected property still resolves"() {
+        given:
+        def dataFetcher = dataFetcher()
+
+        expect:
+        dataFetcher.get(fieldDefinition("name"), new SelfNamedBook("Micronaut"), { null }) == "Micronaut"
+    }
+
     private static GraphQLFieldDefinition fieldDefinition(String name) {
         GraphQLFieldDefinition.newFieldDefinition()
                 .name(name)
@@ -472,6 +490,41 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
 
         TitleOnlyBook(String title) {
             this.title = title
+        }
+    }
+
+    @Introspected
+    static class SecureBook {
+        private final String secret
+        private final String title
+
+        SecureBook(String secret, String title) {
+            this.secret = secret
+            this.title = title
+        }
+
+        @GraphQLIgnore
+        String getSecret() {
+            return secret
+        }
+
+        @GraphQLName("displayTitle")
+        String getTitle() {
+            return title
+        }
+    }
+
+    @Introspected
+    static class SelfNamedBook {
+        private final String name
+
+        SelfNamedBook(String name) {
+            this.name = name
+        }
+
+        @GraphQLName("name")
+        String getName() {
+            return name
         }
     }
 }

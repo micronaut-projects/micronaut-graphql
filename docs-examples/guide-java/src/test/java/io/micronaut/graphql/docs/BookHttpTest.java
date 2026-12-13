@@ -24,6 +24,8 @@ import io.micronaut.json.JsonMapper;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+
+import java.util.Map;
 // end::imports[]
 
 // tag::clazz[]
@@ -42,5 +44,18 @@ class BookHttpTest {
         GraphQLTester tester = GraphQLTester.create(new HttpGraphQLTransport(client, "/graphql", jsonMapper), jsonMapper);
         tester.document("{ books { title } }").executeAndVerify();
     }
+    // end::clazz[]
+
+    // tag::headers[]
+    @Test
+    void booksWithHeaders() {
+        GraphQLTester tester = GraphQLTester.create(new HttpGraphQLTransport(client, "/graphql", jsonMapper), jsonMapper);
+        tester.document("{ books { title } }")
+            .header("X-Request-Id", "123")
+            .headers(Map.of("Accept-Language", "en"))
+            .executeAndVerify();
+    }
+    // end::headers[]
+// tag::clazz[]
 }
 // end::clazz[]

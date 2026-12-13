@@ -1,0 +1,207 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.microprofile;
+
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.graphql.annotation.GraphQLIgnore;
+import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.visitor.TypeElementVisitor;
+import io.micronaut.inject.visitor.VisitorContext;
+
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * Completes the mapping of the model classes of MicroProfile GraphQL, before their bean
+ * introspections are written, so that the runtime reads the same names as the schema:
+ *
+ * <ul>
+ *     <li>names the object type and the input type of a model class apart: by {@code @Type} and
+ *     {@code @Input}, else by {@code @Name}, else by the class name, with {@code Input}
+ *     appended for the input type;</li>
+ *     <li>names a property with {@code @Name} in the object type if the annotation is on its
+ *     getter, in the input type if it is on its setter, and in both if it is on its field;</li>
+ *     <li>leaves a property with {@code @Ignore} or {@code @JsonbTransient} out of the object type
+ *     if the annotation is on its getter, out of the input type if it is on its setter, and out of
+ *     both if it is on its field;</li>
+ *     <li>fails the build for an annotation that Micronaut GraphQL does not support, rather than
+ *     ignoring what it changes.</li>
+ * </ul>
+ *
+ * @since 6.0.0
+ */
+@Internal
+public final class MicroProfileModelVisitor implements TypeElementVisitor<Object, Object> {
+
+    private static final String PACKAGE = MicroProfileAnnotationMapper.PACKAGE;
+    private static final String GRAPHQL_API = PACKAGE + "GraphQLApi";
+    private static final String NAME = PACKAGE + "Name";
+    private static final String TYPE = PACKAGE + "Type";
+    private static final String INPUT = PACKAGE + "Input";
+    private static final String IGNORE = PACKAGE + "Ignore";
+    private static final String DEFAULT_VALUE = PACKAGE + "DefaultValue";
+    private static final String JSONB_PROPERTY = "jakarta.json.bind.annotation.JsonbProperty";
+    private static final String JSONB_TRANSIENT = "jakarta.json.bind.annotation.JsonbTransient";
+    private static final String KEPT_JSONB_TRANSIENT = JsonbTransientMapper.KEPT;
+
+    @Override
+    public Set<String> getSupportedAnnotationNames() {
+        // the classes of the model, which javac gives the processor for their annotations
+        return Set.of(TYPE, INPUT, NAME, IGNORE, DEFAULT_VALUE, PACKAGE + "DateFormat", PACKAGE + "NumberFormat",
+            JSONB_PROPERTY, JSONB_TRANSIENT, KEPT_JSONB_TRANSIENT);
+    }
+
+    @Override
+    public int getOrder() {
+        // before the bean introspections are written, by a visitor of a lower order: the
+        // visitors with the highest order run first
+        return 0;
+    }
+
+    @Override
+    public VisitorKind getVisitorKind() {
+        // in the isolating processor, which writes the bean introspections
+        return VisitorKind.ISOLATING;
+    }
+
+    @Override
+    public void visitClass(ClassElement element, VisitorContext context) {
+        if (element.hasAnnotation(GRAPHQL_API)) {
+            // MicroProfileGraphQLVisitor maps it
+            return;
+        }
+        if (element.hasAnnotation(TYPE) || element.hasAnnotation(INPUT) || element.hasAnnotation(NAME)) {
+            // @Type takes precedence over @Name for the output type; @Input takes precedence over @Name for the input type.
+            String output = element.stringValue(TYPE).filter(s -> !s.isEmpty())
+                .or(() -> element.stringValue(NAME).filter(s -> !s.isEmpty()))
+                .orElse(null);
+            String named = element.stringValue(NAME).filter(s -> !s.isEmpty()).orElse(null);
+            String simple = simpleName(element);
+            String defaultInput = simple.endsWith("Input") ? simple : simple + "Input";
+            String input = element.stringValue(INPUT).filter(s -> !s.isEmpty())
+                .orElse(named != null ? named : defaultInput);
+            element.removeAnnotation(GraphQLName.class);
+            element.annotate(GraphQLName.class, builder -> {
+                if (output != null) {
+                    builder.value(output);
+                }
+                builder.member("input", input);
+            });
+        }
+        for (PropertyElement property : element.getBeanProperties()) {
+            name(property);
+            ignore(property);
+        }
+        for (Element member : element.getEnclosedElements(ElementQuery.ALL_FIELDS.includeHiddenElements())) {
+            model(member, context);
+        }
+        for (Element member : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
+            model(member, context);
+        }
+    }
+
+    /**
+     * Fails the build for an annotation of a model class that Micronaut GraphQL does not support.
+     */
+    private static void model(Element member, VisitorContext context) {
+        if (MicroProfileGraphQLVisitor.unsupported(member, context)) {
+            return;
+        }
+        if (member.hasAnnotation(DEFAULT_VALUE)) {
+            context.fail("@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only, not on the"
+                + " fields of an input type", member);
+        }
+    }
+
+    /**
+     * Names a property for the types its {@code @Name} names it in: for both if it is on its
+     * field, for the object type if it is on its getter, and for the input type if it is on its
+     * setter. The names are put on one of its elements, as {@code @GraphQLName} for the object
+     * type and {@code @GraphQLName(input = ...)} for the input type, so that the annotations of
+     * its field and accessors are not merged.
+     */
+    private static void name(PropertyElement property) {
+        Optional<? extends Element> field = property.getField();
+        Optional<? extends Element> getter = property.getReadMethod();
+        Optional<? extends Element> setter = property.getWriteMethod();
+        Optional<String> onGetter = getter.flatMap(MicroProfileModelVisitor::declaredName);
+        Optional<String> onSetter = setter.flatMap(MicroProfileModelVisitor::declaredName);
+        if (onGetter.isEmpty() && onSetter.isEmpty()) {
+            // on its field, or nowhere: the property has the same name in both types
+            return;
+        }
+        Optional<String> onField = field.flatMap(MicroProfileModelVisitor::declaredName);
+        String output = onGetter.or(() -> onField).orElse(null);
+        String input = onSetter.or(() -> onField).orElse(property.getName());
+        field.ifPresent(f -> f.removeAnnotation(GraphQLName.class));
+        getter.ifPresent(g -> g.removeAnnotation(GraphQLName.class));
+        setter.ifPresent(s -> s.removeAnnotation(GraphQLName.class));
+        Element at = field.isPresent() ? field.get() : getter.isPresent() ? getter.get() : setter.orElseThrow();
+        at.annotate(GraphQLName.class, builder -> {
+            if (output != null) {
+                builder.value(output);
+            }
+            builder.member("input", input);
+        });
+    }
+
+    private static Optional<String> declaredName(Element element) {
+        return element.findDeclaredAnnotation(NAME).flatMap(name -> name.stringValue()).filter(s -> !s.isEmpty());
+    }
+
+    /**
+     * @param type a class
+     * @return its simple name as {@link Class#getSimpleName()} gives it at runtime: without the
+     * names of the classes that enclose a nested class
+     */
+    private static String simpleName(ClassElement type) {
+        String name = type.getSimpleName();
+        if (type.isInner()) {
+            int nested = name.lastIndexOf('$');
+            if (nested >= 0) {
+                return name.substring(nested + 1);
+            }
+        }
+        return name;
+    }
+
+    /**
+     * Gives a property {@code @GraphQLIgnore} for the types its {@code @Ignore} or
+     * {@code @JsonbTransient} leaves it out of: on one of its elements, so that the annotations of
+     * its field and accessors are not merged.
+     */
+    private static void ignore(PropertyElement property) {
+        Optional<? extends Element> field = property.getField();
+        Optional<? extends Element> getter = property.getReadMethod();
+        Optional<? extends Element> setter = property.getWriteMethod();
+        boolean onField = field.map(MicroProfileModelVisitor::isIgnored).orElse(false);
+        boolean input = onField || setter.map(MicroProfileModelVisitor::isIgnored).orElse(false);
+        boolean output = onField || getter.map(MicroProfileModelVisitor::isIgnored).orElse(false);
+        if (!input && !output) {
+            return;
+        }
+        Element at = field.isPresent() ? field.get() : getter.isPresent() ? getter.get() : setter.orElseThrow();
+        at.annotate(GraphQLIgnore.class, builder -> builder.member("input", input).member("output", output));
+    }
+
+    private static boolean isIgnored(Element element) {
+        return element.hasDeclaredAnnotation(IGNORE) || element.hasDeclaredAnnotation(KEPT_JSONB_TRANSIENT);
+    }
+}

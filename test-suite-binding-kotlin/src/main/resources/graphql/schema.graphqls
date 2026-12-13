@@ -1,14 +1,28 @@
 type Query {
     greeting(name: String!): String!
+    deferredGreeting(name: String!): String!
     shelf: [Book!]!
+    search(filter: SearchFilter!): TaggedItem!
+}
+
+input SearchFilter {
+    query: String
+    limit: Int
+}
+
+type TaggedItem {
+    id: ID!
+    label: String!
 }
 
 type Subscription {
     ticks(count: Int!): Int!
+    suspendTicks(count: Int!): Int!
 }
 
 type Book {
     title: String!
     subtitle: String
     blurb: String!
+    note: String!
 }

@@ -92,7 +92,7 @@ final class SchemaValidator {
     /**
      * For each schema enum, the Java constant each of its values is bound to, with what binds it.
      */
-    private final Map<String, Map<String, EnumBinding>> enumConstants = new HashMap<>();
+    private final Map<String, Map<String, List<EnumBinding>>> enumConstants = new HashMap<>();
     /**
      * The Java property that each field of an object type that no resolver method resolves is
      * read from, by the class it is read from and the name of the field, as {@code class#field}:
@@ -108,13 +108,14 @@ final class SchemaValidator {
     private final Set<String> ambiguousFields = new HashSet<>();
     /**
      * The constructor parameter or writable property that each field of an input object type
-     * sets, by the class it builds and the name of the field, as {@code class#field}: the runtime
-     * sets it from the field of this name rather than of the GraphQL name its introspection
-     * gives it, which the annotation processors of the module that compiled the class decided.
+     * sets, by GraphQL input type, the class it builds, and the name of the field, as
+     * {@code inputType|class#field}: the runtime sets it from the field of this name rather than
+     * of the GraphQL name its introspection gives it.
      */
     private final Map<String, String> inputProperties = new LinkedHashMap<>();
     /**
-     * The input fields of a class that set constructor parameters or properties of different names.
+     * The input fields of an input type and class that set constructor parameters or properties
+     * of different names.
      */
     private final Set<String> ambiguousInputs = new HashSet<>();
     private TypeDefinitionRegistry registry;
@@ -172,7 +173,7 @@ final class SchemaValidator {
     }
 
     /**
-     * @return the enum values whose Java constant has another name, as
+     * @return the enum values and their Java constant names, as
      * {@code Enum.VALUE=CONSTANT} lines
      */
     Set<String> enumValues() {
@@ -196,7 +197,8 @@ final class SchemaValidator {
 
     /**
      * @return the constructor parameter or writable property that each field of an input object
-     * type sets, for each class it builds, as {@code class#field=property} lines
+     * type sets, for each input type and class it builds, as {@code inputType|class#field=property}
+     * lines
      */
     Set<String> inputProperties() {
         Set<String> lines = new LinkedHashSet<>();
@@ -208,8 +210,8 @@ final class SchemaValidator {
         return lines;
     }
 
-    private void setFrom(ClassElement type, String field, String property) {
-        String key = type.getName() + "#" + field;
+    private void setFrom(String inputTypeName, ClassElement type, String field, String property) {
+        String key = inputTypeName + "|" + type.getName() + "#" + field;
         String previous = inputProperties.putIfAbsent(key, property);
         if (previous != null && !previous.equals(property)) {
             ambiguousInputs.add(key);
@@ -337,7 +339,9 @@ final class SchemaValidator {
 
     private void checkResult(ResolverBinding binding, FieldDefinition field, String coordinate) {
         MethodElement method = binding.method();
-        ClassElement type = method.getGenericReturnType();
+        ClassElement type = method.isSuspend()
+                ? JavaTypes.unwrapSuspendResult(method)
+                : method.getGenericReturnType();
         // The Java signature of a suspend function returns a nullable Object, whatever the function returns
         boolean nullable = method.isSuspend() ? JavaTypes.isNullableType(type) : JavaTypes.isNullable(method, type);
         if (binding.kind() == ResolverBinding.Kind.SUBSCRIPTION) {
@@ -360,8 +364,17 @@ final class SchemaValidator {
         if (type.getName().equals(JavaTypes.OPTIONAL)) {
             type = JavaTypes.elementType(type);
             nullable = true;
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
+            type = ClassElement.of(int.class);
+            nullable = true;
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
+            type = ClassElement.of(long.class);
+            nullable = true;
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
+            type = ClassElement.of(double.class);
+            nullable = true;
         }
-        if (type.getName().equals("void") || type.getName().equals("java.lang.Void")) {
+        if (type.getName().equals("void") || type.getName().equals("java.lang.Void") || type.getName().equals("kotlin.Unit")) {
             context.fail("The resolver of " + coordinate + " returns no value", method);
             return;
         }
@@ -481,6 +494,15 @@ final class SchemaValidator {
         if (type.getName().equals(JavaTypes.OPTIONAL)) {
             type = JavaTypes.elementType(type);
             nullable = true;
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
+            type = ClassElement.of(int.class);
+            nullable = true;
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
+            type = ClassElement.of(long.class);
+            nullable = true;
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
+            type = ClassElement.of(double.class);
+            nullable = true;
         }
         checkOutput(field.getType(), type, nullable, element, "The field " + coordinate);
     }
@@ -538,12 +560,21 @@ final class SchemaValidator {
         ClassElement javaType = type;
         if (javaType.getName().equals(JavaTypes.OPTIONAL) || javaType.getName().equals(JavaTypes.INPUT_VALUE)) {
             javaType = JavaTypes.elementType(javaType);
+        } else if (javaType.getName().equals(JavaTypes.OPTIONAL_INT)) {
+            javaType = ClassElement.of(int.class);
+        } else if (javaType.getName().equals(JavaTypes.OPTIONAL_LONG)) {
+            javaType = ClassElement.of(long.class);
+        } else if (javaType.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
+            javaType = ClassElement.of(double.class);
         }
         if (schemaType instanceof NonNullType nonNull) {
             checkInputValue(nonNull.getType(), javaType, at, what);
             return;
         }
-        if (javaType.isPrimitive() && !javaType.isArray()) {
+        if (javaType.isPrimitive() && !javaType.isArray()
+                && !type.getName().equals(JavaTypes.OPTIONAL_INT)
+                && !type.getName().equals(JavaTypes.OPTIONAL_LONG)
+                && !type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
             context.fail(what + " is nullable in the schema, but bound to the primitive type " + javaType.getName()
                     + ". Use " + boxed(javaType.getName()) + ", or make the argument non-null", at);
             return;
@@ -606,7 +637,7 @@ final class SchemaValidator {
                     }
                     continue;
                 }
-                String name = JavaTypes.graphQLName(parameter, parameter.getName());
+                String name = JavaTypes.inputName(parameter, parameter.getName());
                 targets.put(name, parameter);
                 targetTypes.put(name, parameter.getGenericType());
                 if (!fields.containsKey(name)) {
@@ -616,7 +647,7 @@ final class SchemaValidator {
             }
         }
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
-            String name = JavaTypes.graphQLName(property, property.getName());
+            String name = JavaTypes.inputName(property, property.getName());
             // the runtime never sets an ignored property, so an input field cannot bind to it
             if (!property.isReadOnly() && !targets.containsKey(name) && !JavaTypes.isIgnoredInput(property)) {
                 targets.put(name, property);
@@ -632,7 +663,7 @@ final class SchemaValidator {
             }
             if (target instanceof ParameterElement || !parameters.contains(target.getName())) {
                 // the runtime sets a property only if no constructor parameter has its name
-                setFrom(type, field.getName(), target.getName());
+                setFrom(typeName, type, field.getName(), target.getName());
             }
             ClassElement targetType = targetTypes.get(field.getName());
             checkInput(field.getType(), targetType, target,
@@ -660,12 +691,20 @@ final class SchemaValidator {
             String name = JavaTypes.graphQLName(constant, constant.getName());
             javaValues.add(name);
             EnumBinding bound = new EnumBinding(constant.getName(), type.getSimpleName() + "." + constant.getName());
-            EnumBinding previous = enumConstants(enumType.getName()).putIfAbsent(name, bound);
-            if (previous != null && !previous.constant().equals(constant.getName())) {
-                // the runtime converts an enum value to a single constant name for every Java enum
-                context.fail("The value " + name + " of the enum " + enumType.getName() + " is bound to " + previous.boundBy()
-                        + " and to " + bound.boundBy() + ". Java enums bound to the same schema enum must use the same constant"
-                        + " name for each value, in this module and the modules it depends on", constant);
+            List<EnumBinding> bindings = enumConstants(enumType.getName()).computeIfAbsent(name, value -> new ArrayList<>());
+            // every binding is checked, those of all the dependencies included, so that the
+            // order of the classpath does not decide whether a conflict is found
+            for (EnumBinding previous : bindings) {
+                if (!previous.constant().equals(constant.getName())) {
+                    // the runtime converts an enum value to a single constant name for every Java enum
+                    context.fail("The value " + name + " of the enum " + enumType.getName() + " is bound to " + previous.boundBy()
+                            + " and to " + bound.boundBy() + ". Java enums bound to the same schema enum must use the same constant"
+                            + " name for each value, in this module and the modules it depends on", constant);
+                    break;
+                }
+            }
+            if (bindings.stream().noneMatch(previous -> previous.constant().equals(constant.getName()))) {
+                bindings.add(bound);
             }
             enumValues.add(enumType.getName() + "." + name + "=" + constant.getName());
             if (!schemaValues.contains(name)) {
@@ -685,16 +724,19 @@ final class SchemaValidator {
      * The constants that the values of a schema enum are bound to, starting with those of the
      * Java enums of the modules on the classpath.
      */
-    private Map<String, EnumBinding> enumConstants(String enumName) {
+    private Map<String, List<EnumBinding>> enumConstants(String enumName) {
         return enumConstants.computeIfAbsent(enumName, name -> {
-            Map<String, EnumBinding> constants = new HashMap<>();
+            Map<String, List<EnumBinding>> constants = new HashMap<>();
             String prefix = name + ".";
             for (String line : files.externalEnumValues()) {
                 int equals = line.indexOf('=');
                 if (line.startsWith(prefix) && equals > prefix.length()) {
                     String constant = line.substring(equals + 1);
-                    constants.putIfAbsent(line.substring(prefix.length(), equals),
-                            new EnumBinding(constant, "the constant " + constant + " of a Java enum of a dependency"));
+                    List<EnumBinding> bindings = constants.computeIfAbsent(line.substring(prefix.length(), equals), value -> new ArrayList<>());
+                    // each constant that a dependency binds the value to, not only the first found
+                    if (bindings.stream().noneMatch(binding -> binding.constant().equals(constant))) {
+                        bindings.add(new EnumBinding(constant, "the constant " + constant + " of a Java enum of a dependency"));
+                    }
                 }
             }
             return constants;
@@ -724,6 +766,8 @@ final class SchemaValidator {
             object.getFieldDefinitions().forEach(field -> fields.put(field.getName(), field));
         }
         registry.objectTypeExtensions().getOrDefault(typeName, List.of())
+                .forEach(extension -> extension.getFieldDefinitions().forEach(field -> fields.put(field.getName(), field)));
+        registry.interfaceTypeExtensions().getOrDefault(typeName, List.of())
                 .forEach(extension -> extension.getFieldDefinitions().forEach(field -> fields.put(field.getName(), field)));
         return fields;
     }

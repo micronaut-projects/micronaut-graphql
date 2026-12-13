@@ -42,5 +42,18 @@ class BookHttpTest {
         val tester = GraphQLTester.create(HttpGraphQLTransport(client, "/graphql", jsonMapper), jsonMapper)
         tester.document("{ books { title } }").executeAndVerify()
     }
+    // end::clazz[]
+
+    // tag::headers[]
+    @Test
+    fun booksWithHeaders() {
+        val tester = GraphQLTester.create(HttpGraphQLTransport(client, "/graphql", jsonMapper), jsonMapper)
+        tester.document("{ books { title } }")
+            .header("X-Request-Id", "123")
+            .headers(mapOf("Accept-Language" to "en"))
+            .executeAndVerify()
+    }
+    // end::headers[]
+// tag::clazz[]
 }
 // end::clazz[]

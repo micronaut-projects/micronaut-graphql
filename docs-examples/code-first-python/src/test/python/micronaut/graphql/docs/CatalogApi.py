@@ -1,7 +1,7 @@
 # tag::imports[]
 from typing import Annotated
 
-from micronaut.graphql.annotation import Field, GraphQLApi, GraphQLDescription, GraphQLId, Mutation, Query, Source
+from micronaut.graphql.annotation import Argument, ContextValue, Field, GraphQLApi, GraphQLDeprecated, GraphQLDescription, GraphQLId, Mutation, Query, Source
 from micronaut.graphql.pagination import Connection, DataConnections
 from org.jspecify.annotations import NonNull
 
@@ -43,3 +43,15 @@ class CatalogApi:
     def summary(self, book: Annotated[Book, Source]) -> Annotated[str, NonNull]:
         return f"{book.title} ({book.sold} sold)"
 # end::clazz[]
+
+    # tag::features[]
+    @Query("recentBooks")
+    @GraphQLDeprecated("Use books instead")
+    def recent_books(self, limit: Annotated[int, Argument(defaultValue="2")],
+                     tenant: Annotated[str | None, ContextValue]) -> Annotated[list[Annotated[Book, NonNull]], NonNull]:
+        return self._book_repository.find_all()[:limit]
+
+    @Field(type="Book")
+    def label(self, book: Annotated[Book, Source]) -> Annotated[str, NonNull]:
+        return book.title
+    # end::features[]
