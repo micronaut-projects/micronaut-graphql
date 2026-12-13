@@ -317,4 +317,14 @@ final class JavaTypes {
     static String graphQLName(Element element, String name) {
         return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(name);
     }
+
+    /**
+     * @param element a constructor parameter or property of an input class
+     * @param name    its Java name
+     * @return its name as a field of the input type: {@code @GraphQLName(input = ...)}, or else its GraphQL name
+     */
+    static String inputName(Element element, String name) {
+        return element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty())
+                .orElseGet(() -> graphQLName(element, name));
+    }
 }

@@ -654,7 +654,7 @@ final class SchemaGenerator {
                     // the schema validator reports one the input cannot be built without
                     continue;
                 }
-                String fieldName = JavaTypes.graphQLName(parameter, parameter.getName());
+                String fieldName = JavaTypes.inputName(parameter, parameter.getName());
                 String ref = inputRef(parameter.getGenericType(), parameter, "The input field " + name + "." + fieldName);
                 if (ref != null) {
                     fields.put(fieldName, inlineDescription(parameter, type, parameter.getName()) + fieldName + ": " + ref);
@@ -662,7 +662,7 @@ final class SchemaGenerator {
             }
         }
         for (PropertyElement property : type.getBeanProperties()) {
-            String fieldName = JavaTypes.graphQLName(property, property.getName());
+            String fieldName = JavaTypes.inputName(property, property.getName());
             if (property.isReadOnly() || JavaTypes.isIgnoredInput(property) || fields.containsKey(fieldName)) {
                 continue;
             }

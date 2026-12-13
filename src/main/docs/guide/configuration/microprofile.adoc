@@ -60,6 +60,9 @@ The annotations map as follows:
 |The name of `@Input`, or else `@Name`, or else the class name with `Input` appended
 |`@GraphQLName(input = ...)`
 
+|`@Name` on a field, a getter or a setter
+|The name of the property in both the object type and the input type, the object type only (`@GraphQLName`), or the input type only (`@GraphQLName(input = ...)`)
+
 |`@Description`, `@Id`
 |`@GraphQLDescription`, `@GraphQLId`
 

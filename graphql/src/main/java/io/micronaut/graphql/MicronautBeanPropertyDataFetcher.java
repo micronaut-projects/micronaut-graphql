@@ -77,7 +77,8 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
     private <B> PropertyLookup readIntrospectedProperty(BeanIntrospection<B> introspection, Object source, String propertyName) {
         B bean = introspection.getBeanType().cast(source);
         return introspection.getProperty(propertyName)
-                .filter(property -> !property.hasAnnotation(GraphQLName.class))
+                // a property renamed in the object type, not one named for the input type only
+                .filter(property -> property.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isEmpty())
                 .or(() -> introspection.getBeanProperties().stream()
                         .filter(property -> propertyName.equals(property.stringValue(GraphQLName.class).orElse(null)))
                         .findFirst())

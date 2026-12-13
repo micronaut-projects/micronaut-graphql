@@ -86,7 +86,7 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         method(definition, "getToken").stringValue(Mutation).get() == "getToken"
     }
 
-    void "a model class is named for output and input apart, and @Ignore applies where it is placed"() {
+    void "a model class is named for output and input apart, and @Name and @Ignore apply where they are placed"() {
         given: "no schema files, so the schema is generated"
         System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
@@ -111,12 +111,28 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
                 public String getOwner() { return owner; }
                 @Ignore
                 public void setOwner(String owner) { this.owner = owner; }
+                private String label;
+                @Name("caption")
+                public String getLabel() { return label; }
+                public void setLabel(String label) { this.label = label; }
+                private String code;
+                public String getCode() { return code; }
+                @Name("codeIn")
+                public void setCode(String code) { this.code = code; }
+                @Name("tagged")
+                private String tag;
+                @Name("tagOut")
+                public String getTag() { return tag; }
+                public void setTag(String tag) { this.tag = tag; }
             }
 
             @GraphQLApi
             class Api {
                 @Mutation
                 public Draft save(Draft draft) { return draft; }
+
+                @Mutation
+                public String getStatus(@Source Draft draft) { return ""; }
 
                 @Query
                 public String version() { return ""; }
@@ -125,8 +141,11 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
         then:
         sdl.contains("save(draft: DraftInput): Sketch")
-        sdl.contains("type Sketch {\n  owner: String\n}")
-        sdl.contains("input DraftInput {\n  note: String\n}")
+        sdl.contains("type Sketch {\n  owner: String\n  caption: String\n  code: String\n  tagOut: String\n  status: String\n}")
+        sdl.contains("input DraftInput {\n  note: String\n  label: String\n  codeIn: String\n  tagged: String\n}")
+
+        and: "a mutation with a source is named as a setter is, and its field of the source's type as a getter is"
+        sdl.contains("getStatus(draft: DraftInput): String")
 
         cleanup:
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)

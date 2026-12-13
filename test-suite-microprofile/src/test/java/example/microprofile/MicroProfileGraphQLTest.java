@@ -109,15 +109,19 @@ class MicroProfileGraphQLTest {
     @Test
     void aClassIsAnObjectTypeAndAnInputTypeNamedApart() {
         GraphQLTester.Response response = tester.document("""
-            mutation { saveDraft(draft: { title: "Plan", note: "secret" }) { title owner } }
+            mutation { saveDraft(draft: { title: "Plan", note: "secret", label: "draft" }) { title owner caption } }
             """).execute();
 
-        // the note is an input field only, and the owner an output field only
-        response.path("saveDraft").entity(Map.class).isEqualTo(Map.of("title", "Plan (secret)", "owner", "Jarvis"));
+        // the note is an input field only, the owner an output field only, and the label is
+        // renamed in the output type only, by @Name on its getter
+        response.path("saveDraft").entity(Map.class)
+            .isEqualTo(Map.of("title", "Plan (secret)", "owner", "Jarvis", "caption", "draft"));
         tester.document("{ __type(name: \"Sketch\") { fields { name } } }").execute()
-            .path("__type.fields").entityList(Map.class).containsExactly(Map.of("name", "title"), Map.of("name", "owner"));
+            .path("__type.fields").entityList(Map.class)
+            .containsExactly(Map.of("name", "title"), Map.of("name", "owner"), Map.of("name", "caption"));
         tester.document("{ __type(name: \"SketchDraft\") { inputFields { name } } }").execute()
-            .path("__type.inputFields").entityList(Map.class).containsExactly(Map.of("name", "title"), Map.of("name", "note"));
+            .path("__type.inputFields").entityList(Map.class)
+            .containsExactly(Map.of("name", "title"), Map.of("name", "note"), Map.of("name", "label"));
     }
 
     @Test

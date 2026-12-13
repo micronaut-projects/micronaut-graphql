@@ -465,7 +465,7 @@ final class SchemaValidator {
                     }
                     continue;
                 }
-                String name = JavaTypes.graphQLName(parameter, parameter.getName());
+                String name = JavaTypes.inputName(parameter, parameter.getName());
                 targets.put(name, parameter);
                 targetTypes.put(name, parameter.getGenericType());
                 if (!fields.containsKey(name)) {
@@ -475,7 +475,7 @@ final class SchemaValidator {
             }
         }
         for (PropertyElement property : type.getBeanProperties()) {
-            String name = JavaTypes.graphQLName(property, property.getName());
+            String name = JavaTypes.inputName(property, property.getName());
             // the runtime never sets an ignored property, so an input field cannot bind to it
             if (!property.isReadOnly() && !targets.containsKey(name) && !JavaTypes.isIgnoredInput(property)) {
                 targets.put(name, property);

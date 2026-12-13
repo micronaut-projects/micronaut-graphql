@@ -39,8 +39,9 @@ public @interface GraphQLName {
     String value() default "";
 
     /**
-     * @return the name of the input type of a class, or empty for its name with {@code Input}
-     * appended
+     * @return on a class, the name of its input type, or empty for its name with {@code Input}
+     * appended; on a property or a constructor parameter, its name as a field of the input type,
+     * or empty for {@link #value()}
      */
     String input() default "";
 }
