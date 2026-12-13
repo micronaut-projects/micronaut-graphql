@@ -28,6 +28,7 @@ import io.micronaut.inject.ast.PropertyElement;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -48,6 +49,9 @@ final class JavaTypes {
     static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
     static final String CONTINUATION = "kotlin.coroutines.Continuation";
     static final String NULL_MARKED = "org.jspecify.annotations.NullMarked";
+    static final String MICRONAUT_NULL_MARKED = "io.micronaut.core.annotation.NullMarked";
+    static final String NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked";
+    static final String MICRONAUT_NULL_UNMARKED = "io.micronaut.core.annotation.NullUnmarked";
 
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
@@ -155,17 +159,17 @@ final class JavaTypes {
      * classes between them
      */
     static List<ClassElement> concreteSubtypes(ClassElement type) {
-        List<ClassElement> subtypes = new ArrayList<>();
+        Map<String, ClassElement> subtypes = new LinkedHashMap<>();
         concreteSubtypes(type, subtypes);
-        return subtypes;
+        return new ArrayList<>(subtypes.values());
     }
 
-    private static void concreteSubtypes(ClassElement type, List<ClassElement> subtypes) {
+    private static void concreteSubtypes(ClassElement type, Map<String, ClassElement> subtypes) {
         for (ClassElement subtype : type.getPermittedSubclasses()) {
             if (subtype.isInterface() || subtype.isAbstract()) {
                 concreteSubtypes(subtype, subtypes);
             } else {
-                subtypes.add(subtype);
+                subtypes.putIfAbsent(subtype.getName(), subtype);
             }
         }
     }
@@ -257,7 +261,10 @@ final class JavaTypes {
      * @return whether it stands for any value, such as {@code Object} or a type variable
      */
     static boolean isUntyped(ClassElement type) {
-        return type.getName().equals("java.lang.Object") || type.isTypeVariable() || type.isGenericPlaceholder();
+        if (type instanceof GenericPlaceholderElement placeholder) {
+            return placeholder.getResolved().map(JavaTypes::isUntyped).orElse(true);
+        }
+        return type.getName().equals("java.lang.Object") || type.isTypeVariable();
     }
 
     /**
@@ -302,7 +309,10 @@ final class JavaTypes {
     }
 
     static boolean isNullMarked(Element element) {
-        if (element.getAnnotationMetadata().hasAnnotation(NULL_MARKED)) {
+        if (hasNullUnmarked(element.getAnnotationMetadata())) {
+            return false;
+        }
+        if (hasNullMarked(element.getAnnotationMetadata())) {
             return true;
         }
         ClassElement owner = null;
@@ -312,18 +322,33 @@ final class JavaTypes {
             owner = me.getOwningType();
         } else if (element instanceof ParameterElement pe) {
             MethodElement method = pe.getMethodElement();
-            if (method.getAnnotationMetadata().hasAnnotation(NULL_MARKED)) {
+            if (hasNullUnmarked(method.getAnnotationMetadata())) {
+                return false;
+            }
+            if (hasNullMarked(method.getAnnotationMetadata())) {
                 return true;
             }
             owner = method.getOwningType();
         }
         if (owner != null) {
-            if (owner.getAnnotationMetadata().hasAnnotation(NULL_MARKED)) {
+            if (hasNullUnmarked(owner.getAnnotationMetadata())) {
+                return false;
+            }
+            if (hasNullMarked(owner.getAnnotationMetadata())) {
                 return true;
             }
-            return owner.getPackage().getAnnotationMetadata().hasAnnotation(NULL_MARKED);
+            AnnotationMetadata pkgMeta = owner.getPackage().getAnnotationMetadata();
+            return !hasNullUnmarked(pkgMeta) && hasNullMarked(pkgMeta);
         }
         return false;
+    }
+
+    private static boolean hasNullMarked(AnnotationMetadata annotationMetadata) {
+        return annotationMetadata.hasAnnotation(NULL_MARKED) || annotationMetadata.hasAnnotation(MICRONAUT_NULL_MARKED);
+    }
+
+    private static boolean hasNullUnmarked(AnnotationMetadata annotationMetadata) {
+        return annotationMetadata.hasAnnotation(NULL_UNMARKED) || annotationMetadata.hasAnnotation(MICRONAUT_NULL_UNMARKED);
     }
 
     private static boolean hasNonNullAnnotation(AnnotationMetadata annotationMetadata) {

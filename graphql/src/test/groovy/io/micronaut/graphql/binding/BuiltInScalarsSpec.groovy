@@ -119,4 +119,40 @@ class BuiltInScalarsSpec extends Specification {
         BuiltInScalars.SCALARS['Date'].coercing.parseLiteral(
                 new StringValue('2026-12-11'), CoercedVariables.emptyVariables(), CONTEXT, Locale.ROOT) == LocalDate.of(2026, 12, 11)
     }
+
+    void "temporal parseValue accepts already typed instances and truncates invalid strings"() {
+        given:
+        def date = LocalDate.of(2026, 12, 11)
+
+        expect:
+        BuiltInScalars.SCALARS['Date'].coercing.parseValue(date, CONTEXT, Locale.ROOT) === date
+
+        when:
+        BuiltInScalars.SCALARS['Date'].coercing.parseValue('x' * 200, CONTEXT, Locale.ROOT)
+
+        then:
+        def e = thrown(CoercingParseValueException)
+        e.message.length() < 120
+        e.message.endsWith('...')
+    }
+
+    void "Long and BigInteger reject FloatValue literals and fast-path integral numbers"() {
+        when:
+        BuiltInScalars.SCALARS['Long'].coercing.parseLiteral(
+                new FloatValue(new BigDecimal('1.0')), CoercedVariables.emptyVariables(), CONTEXT, Locale.ROOT)
+
+        then:
+        thrown(CoercingParseLiteralException)
+
+        when:
+        BuiltInScalars.SCALARS['BigInteger'].coercing.parseLiteral(
+                new FloatValue(new BigDecimal('1.0')), CoercedVariables.emptyVariables(), CONTEXT, Locale.ROOT)
+
+        then:
+        thrown(CoercingParseLiteralException)
+
+        expect:
+        BuiltInScalars.SCALARS['Long'].coercing.parseValue(99L, CONTEXT, Locale.ROOT) == 99L
+        BuiltInScalars.SCALARS['Long'].coercing.parseValue((byte) 7, CONTEXT, Locale.ROOT) == 7L
+    }
 }

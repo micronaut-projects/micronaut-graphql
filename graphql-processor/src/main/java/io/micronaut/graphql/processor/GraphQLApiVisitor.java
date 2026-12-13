@@ -39,6 +39,7 @@ import java.io.IOException;
 import java.io.Writer;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -71,6 +72,12 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      * schema of the application or of another library.
      */
     public static final String GENERATED_SCHEMA_OPTION = "micronaut.graphql.schema.generated";
+
+    /**
+     * The option, or system property, that maps Java type names to GraphQL scalar names for
+     * code-first schemas as comma-separated {@code fully.qualified.Type=ScalarName} entries.
+     */
+    public static final String SCALARS_OPTION = "micronaut.graphql.schema.scalars";
 
     /**
      * The default path of a generated schema, relative to {@code META-INF}.
@@ -111,7 +118,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
 
     @Override
     public Set<String> getSupportedOptions() {
-        return Set.of(SCHEMA_DIR_OPTION, GENERATED_SCHEMA_OPTION);
+        return Set.of(SCHEMA_DIR_OPTION, GENERATED_SCHEMA_OPTION, SCALARS_OPTION);
     }
 
     @Override
@@ -161,13 +168,11 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     }
 
     private @Nullable SchemaFiles generate(VisitorContext context, SchemaFiles schema, Element fallback, Element... originating) {
-        String option = context.getOptions().get(GENERATED_SCHEMA_OPTION);
-        if (option == null) {
-            option = System.getProperty(GENERATED_SCHEMA_OPTION);
-        }
+        String option = option(context, GENERATED_SCHEMA_OPTION);
         String path = option == null || option.isBlank() ? DEFAULT_GENERATED_SCHEMA : option.strip();
         String classpathPath = "META-INF/" + path;
-        String sdl = new SchemaGenerator(context, bindings, schema, fallback).generate();
+        Map<String, String> configuredScalars = configuredScalars(option(context, SCALARS_OPTION), context, fallback);
+        String sdl = new SchemaGenerator(context, bindings, schema, configuredScalars, fallback).generate();
         if (sdl == null) {
             return null;
         }
@@ -194,6 +199,31 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             return null;
         }
         return schema.withOwnFile(classpathPath, sdl);
+    }
+
+    private static @Nullable String option(VisitorContext context, String name) {
+        String value = context.getOptions().get(name);
+        return value != null ? value : System.getProperty(name);
+    }
+
+    private static Map<String, String> configuredScalars(@Nullable String option, VisitorContext context, Element fallback) {
+        if (option == null || option.isBlank()) {
+            return Map.of();
+        }
+        Map<String, String> scalars = new LinkedHashMap<>();
+        for (String entry : option.split(",")) {
+            String trimmed = entry.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            int equals = trimmed.indexOf('=');
+            if (equals <= 0 || equals == trimmed.length() - 1) {
+                context.fail("Invalid " + SCALARS_OPTION + " entry '" + trimmed + "'. Expected fully.qualified.Type=ScalarName", fallback);
+                continue;
+            }
+            scalars.put(trimmed.substring(0, equals).trim(), trimmed.substring(equals + 1).trim());
+        }
+        return Map.copyOf(scalars);
     }
 
     private Set<String> bindingCoordinates() {
