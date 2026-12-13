@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.binding;
 
+import graphql.GraphQLContext;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.type.Argument;
@@ -32,6 +33,7 @@ import org.dataloader.MappedBatchLoaderWithContext;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -53,7 +55,8 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
     private final ResolverMethod method;
     private final BatchBinder[] binders;
     private final boolean mapped;
-    private final DataLoaderOptions options;
+    private final boolean sourceIsSet;
+    private final DataLoaderOptions baseOptions;
 
     /**
      * @param key    the key of the data loader, the type and field name
@@ -64,12 +67,18 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         this.method = method;
         Argument<?>[] arguments = method.method().getArguments();
         this.binders = new BatchBinder[arguments.length];
+        boolean isSet = false;
         for (int i = 0; i < arguments.length; i++) {
+            if (arguments[i].getAnnotationMetadata().hasAnnotation(Source.class)
+                    && Set.class.isAssignableFrom(arguments[i].getType())) {
+                isSet = true;
+            }
             binders[i] = binder(arguments[i]);
         }
+        this.sourceIsSet = isSet;
         this.mapped = Map.class.isAssignableFrom(valueType(method));
         int maxBatchSize = method.method().intValue(Batched.class, "maxBatchSize").orElse(0);
-        this.options = maxBatchSize > 0
+        this.baseOptions = maxBatchSize > 0
                 ? DataLoaderOptions.newOptions().setMaxBatchSize(maxBatchSize).build()
                 : DataLoaderOptions.newOptions().build();
     }
@@ -77,16 +86,21 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
     @Override
     public CompletableFuture<Object> get(DataFetchingEnvironment environment) {
         DataLoaderRegistry registry = environment.getDataLoaderRegistry();
-        GraphQLRequest request = environment.getGraphQlContext().get(GraphQLRequest.class);
-        DataLoader<Object, Object> loader = registry.computeIfAbsent(key, name -> dataLoader(name, request));
+        GraphQLContext graphQLContext = environment.getGraphQlContext();
+        GraphQLRequest request = graphQLContext.get(GraphQLRequest.class);
+        DataLoader<Object, Object> loader = registry.computeIfAbsent(key, name -> dataLoader(name, request, graphQLContext));
         return loader.load(environment.getSource());
     }
 
     @SuppressWarnings("unchecked")
-    private DataLoader<?, ?> dataLoader(String name, @Nullable GraphQLRequest request) {
+    private DataLoader<?, ?> dataLoader(String name, @Nullable GraphQLRequest request, GraphQLContext graphQLContext) {
+        DataLoaderOptions options = DataLoaderOptions.newOptions(baseOptions)
+                .setBatchLoaderContextProvider(() -> graphQLContext)
+                .build();
         if (mapped) {
             MappedBatchLoaderWithContext<Object, Object> loader = (keys, environment) ->
-                    (CompletionStage<Map<Object, Object>>) (CompletionStage<?>) load(new ArrayList<>(keys), environment, request);
+                    (CompletionStage<Map<Object, Object>>) (CompletionStage<?>) load(
+                            sourceIsSet ? keys : new ArrayList<>(keys), environment, request);
             return DataLoaderFactory.newMappedDataLoader(name, loader, options);
         }
         BatchLoaderWithContext<Object, Object> loader = (keys, environment) ->
@@ -94,16 +108,31 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         return DataLoaderFactory.newDataLoader(name, loader, options);
     }
 
-    private CompletionStage<?> load(List<Object> keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request) {
+    private CompletionStage<?> load(Object keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request) {
+        int size = keys instanceof List<?> list ? list.size() : ((Set<?>) keys).size();
         Object[] arguments = new Object[binders.length];
         for (int i = 0; i < binders.length; i++) {
             arguments[i] = binders[i].bind(keys, environment, request);
         }
         Object result = method.invoke(arguments, ResolverMethod.ResultAdapter.batch(method.singleValued()));
         if (result instanceof CompletionStage<?> stage) {
-            return stage;
+            return mapped
+                    ? stage.thenApply(v -> v == null ? Map.of() : v)
+                    : stage.thenApply(v -> normalizePositional(v, size));
         }
-        return CompletableFuture.completedFuture(result == null ? (mapped ? Map.of() : List.of()) : result);
+        return CompletableFuture.completedFuture(mapped
+                ? (result == null ? Map.of() : result)
+                : normalizePositional(result, size));
+    }
+
+    private static Object normalizePositional(@Nullable Object result, int size) {
+        if (result == null) {
+            return size == 0 ? List.of() : Collections.nCopies(size, null);
+        }
+        if (result instanceof List<?> list && list.isEmpty() && size > 0) {
+            return Collections.nCopies(size, null);
+        }
+        return result;
     }
 
     /**
@@ -111,7 +140,7 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
      * @return the type of the values the method gives, past any async or reactive wrapper
      */
     static Class<?> valueType(ResolverMethod method) {
-        Argument<?> returnType = method.method().getReturnType().asArgument();
+        Argument<?> returnType = ResolverMethod.declaredResultArgument(method.method());
         if (method.singleValued()) {
             // the whole batch, later
             return returnType.getFirstTypeVariable().<Class<?>>map(Argument::getType).orElse(Object.class);
@@ -127,7 +156,12 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         Class<?> type = argument.getType();
         if (argument.getAnnotationMetadata().hasAnnotation(Source.class)) {
             if (Set.class.isAssignableFrom(type)) {
-                return (keys, environment, request) -> new LinkedHashSet<>(keys);
+                return (keys, environment, request) -> {
+                    if (keys instanceof Set<?> set) {
+                        return set instanceof LinkedHashSet<?> ? set : new LinkedHashSet<>(set);
+                    }
+                    return new LinkedHashSet<>((List<?>) keys);
+                };
             }
             return (keys, environment, request) -> keys;
         }
@@ -155,6 +189,6 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
      */
     @FunctionalInterface
     private interface BatchBinder {
-        @Nullable Object bind(List<Object> keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request);
+        @Nullable Object bind(Object keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request);
     }
 }

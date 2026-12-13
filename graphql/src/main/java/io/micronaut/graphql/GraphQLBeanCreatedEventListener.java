@@ -71,7 +71,9 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
                 builder.schema(schema);
             }
             if (cacheDocuments) {
-                builder.preparsedDocumentProvider(new CachingPreparsedDocumentProvider(documentCache.getMaximumSize()));
+                builder.preparsedDocumentProvider(new CachingPreparsedDocumentProvider(
+                        documentCache.getMaximumSize(),
+                        documentCache.getMaximumDocumentLength()));
             }
         });
     }

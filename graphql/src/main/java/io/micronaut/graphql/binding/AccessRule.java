@@ -17,7 +17,9 @@ package io.micronaut.graphql.binding;
 
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.expressions.EvaluatedExpressionReference;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Arrays;
@@ -70,21 +72,28 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
      * @return the rule, if the method or its bean has an access annotation
      */
     static Optional<AccessRule> of(AnnotationMetadata method) {
-        // the method's own annotations take precedence over its bean's
-        AccessRule declared = of(method, true);
-        return Optional.ofNullable(declared != null ? declared : of(method, false));
+        // the method's own annotations take precedence over its bean's; evaluate them separately
+        // so a class-level @PermitAll cannot interfere with a method-level rule
+        AccessRule declared = fromSource(method.getDeclaredMetadata());
+        if (declared != null) {
+            return Optional.of(declared);
+        }
+        return Optional.ofNullable(fromSource(method));
     }
 
-    private static @Nullable AccessRule of(AnnotationMetadata metadata, boolean declared) {
+    private static @Nullable AccessRule fromSource(AnnotationMetadata source) {
         // stereotypes, so that an annotation of the application that carries one counts
-        AnnotationMetadata source = declared ? metadata.getDeclaredMetadata() : metadata;
-        if (has(metadata, DENY_ALL, declared)) {
+        if (source.hasStereotype(DENY_ALL)) {
             return DENY;
         }
-        boolean rolesAllowed = has(metadata, ROLES_ALLOWED, declared);
+        boolean rolesAllowed = source.hasStereotype(ROLES_ALLOWED);
         Set<String> roles = rolesAllowed ? new LinkedHashSet<>(Arrays.asList(source.stringValues(ROLES_ALLOWED))) : Set.of();
         AccessRule secured = null;
-        if (has(metadata, SECURED, declared)) {
+        if (source.hasStereotype(SECURED)) {
+            if (hasExpression(source)) {
+                throw new ConfigurationException("The @Secured rule of a resolver method is an expression, which resolver methods do not support."
+                        + " Use roles, isAuthenticated(), isAnonymous() or denyAll()");
+            }
             Set<String> rules = new LinkedHashSet<>(Arrays.asList(source.stringValues(SECURED)));
             // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are
             // role names, not rules, so a role named denyAll() does not deny everyone. A @Secured
@@ -105,14 +114,41 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
         if (secured != null) {
             return secured;
         }
-        if (has(metadata, PERMIT_ALL, declared)) {
+        if (source.hasStereotype(PERMIT_ALL)) {
             return new AccessRule(true, false, false, Set.of());
         }
         return null;
     }
 
-    private static boolean has(AnnotationMetadata metadata, String annotation, boolean declared) {
-        return declared ? metadata.hasDeclaredStereotype(annotation) : metadata.hasStereotype(annotation);
+    private static boolean hasExpression(AnnotationMetadata source) {
+        AnnotationValue<?> annotation = source.getAnnotation(SECURED);
+        if (annotation != null) {
+            for (Object value : annotation.getValues().values()) {
+                if (containsExpression(value)) {
+                    return true;
+                }
+            }
+        }
+        for (String rule : source.stringValues(SECURED)) {
+            if (rule.contains("#{")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsExpression(@Nullable Object value) {
+        if (value instanceof EvaluatedExpressionReference) {
+            return true;
+        }
+        if (value instanceof Object[] array) {
+            for (Object element : array) {
+                if (containsExpression(element)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

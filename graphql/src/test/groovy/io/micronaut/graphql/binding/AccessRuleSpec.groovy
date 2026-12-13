@@ -68,4 +68,27 @@ class AccessRuleSpec extends Specification {
         metadata.addDeclaredAnnotation("io.micronaut.security.annotation.Secured", [value: secured as String[]])
         return metadata
     }
+
+    void "method-level @Secured overrides class-level @PermitAll and @Secured expression strings are rejected"() {
+        given:
+        def methodWithClassPermitAll = new MutableAnnotationMetadata()
+        methodWithClassPermitAll.addAnnotation("jakarta.annotation.security.PermitAll", [:])
+        methodWithClassPermitAll.addDeclaredAnnotation("io.micronaut.security.annotation.Secured", [value: ["ADMIN"] as String[]])
+
+        when:
+        def rule = AccessRule.of(methodWithClassPermitAll).get()
+
+        then:
+        !rule.permitAll()
+        rule.roles() == Set.of("ADMIN")
+        rule.decide(null) == AccessRule.Decision.UNAUTHORIZED
+
+        when:
+        def withExpr = new MutableAnnotationMetadata()
+        withExpr.addDeclaredAnnotation("io.micronaut.security.annotation.Secured", [value: ["ADMIN", "#{user.admin}"] as String[]])
+        AccessRule.of(withExpr)
+
+        then:
+        thrown(ConfigurationException)
+    }
 }

@@ -1,14 +1,17 @@
 type Query {
     greeting(name: String!): String!
+    deferredGreeting(name: String!): String!
     shelf: [Book!]!
 }
 
 type Subscription {
     ticks(count: Int!): Int!
+    suspendTicks(count: Int!): Int!
 }
 
 type Book {
     title: String!
     subtitle: String
     blurb: String!
+    note: String!
 }
