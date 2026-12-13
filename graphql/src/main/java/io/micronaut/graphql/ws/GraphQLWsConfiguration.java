@@ -133,6 +133,9 @@ public class GraphQLWsConfiguration implements Toggleable {
      * @param connectionInitWaitTimeout the connection initialisation wait timeout
      */
     public void setConnectionInitWaitTimeout(Duration connectionInitWaitTimeout) {
+        if (connectionInitWaitTimeout == null || connectionInitWaitTimeout.isZero() || connectionInitWaitTimeout.isNegative()) {
+            throw new IllegalArgumentException("graphql.graphql-ws.connection-init-wait-timeout must be positive");
+        }
         this.connectionInitWaitTimeout = connectionInitWaitTimeout;
     }
 

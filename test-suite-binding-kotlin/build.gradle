@@ -13,7 +13,9 @@ micronaut {
 
 dependencies {
     kapt(projects.micronautGraphqlProcessor)
+    kapt(mnValidation.micronaut.validation.processor)
     implementation(projects.micronautGraphql)
+    implementation(mnValidation.micronaut.validation)
     implementation(mn.kotlinx.coroutines.core)
     implementation(mn.kotlinx.coroutines.reactive)
     implementation(mnSerde.micronaut.serde.jackson)

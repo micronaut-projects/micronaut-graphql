@@ -47,6 +47,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
     static volatile CountDownLatch PENDING_STARTED = new CountDownLatch(1)
     static volatile CountDownLatch BLOCKING_STARTED = new CountDownLatch(1)
     static volatile CountDownLatch BLOCKING_RELEASE = new CountDownLatch(1)
+    static volatile CountDownLatch ASYNC_EMIT = new CountDownLatch(1)
 
     @AutoCleanup
     ApplicationContext context
@@ -60,6 +61,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
         PENDING_STARTED = new CountDownLatch(1)
         BLOCKING_STARTED = new CountDownLatch(1)
         BLOCKING_RELEASE = new CountDownLatch(1)
+        ASYNC_EMIT = new CountDownLatch(1)
     }
 
     void "a subclass of the default customizer is invoked"() {
@@ -106,11 +108,14 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
         when:
         CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ blocking }").build()).toCompletableFuture()
-        // the boundedElastic thread can take a while to start in a busy build
-        assert BLOCKING_STARTED.await(30, TimeUnit.SECONDS)
+        // the customizer emits only now, once the executor waits on it, so the fetcher runs on the
+        // worker, whose thread can take a while to start in a busy build
+        ASYNC_EMIT.countDown()
+        boolean started = BLOCKING_STARTED.await(30, TimeUnit.SECONDS)
         result.cancel(false)
 
         then: "the input is cancelled while the fetcher is still running"
+        started
         LAST_INPUT.get().cancelled
         BLOCKING_RELEASE.count == 1
 
@@ -188,6 +193,85 @@ class DefaultGraphQLExecutorSpec extends Specification {
         cache.size() == 3
     }
 
+    void "oversized documents are not cached and structurally equal settings share cache entries"() {
+        given:
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(10, 20)
+        AtomicInteger parses = new AtomicInteger()
+        Function<ExecutionInput, PreparsedDocumentEntry> parse = { ExecutionInput input ->
+            parses.incrementAndGet()
+            new PreparsedDocumentEntry(Parser.parse(input.query))
+        }
+        ParserOptions p1 = ParserOptions.newParserOptions().maxTokens(1000).build()
+        ParserOptions p2 = ParserOptions.newParserOptions().maxTokens(1000).build()
+        QueryComplexityLimits l1 = QueryComplexityLimits.newLimits().maxDepth(5).build()
+        QueryComplexityLimits l2 = QueryComplexityLimits.newLimits().maxDepth(5).build()
+
+        when:
+        cache.getDocumentAsync(ExecutionInput.newExecutionInput().query("{ hello }")
+                .graphQLContext([(ParserOptions): p1, (QueryComplexityLimits.KEY): l1]).build(), parse).join()
+        cache.getDocumentAsync(ExecutionInput.newExecutionInput().query("{ hello }")
+                .graphQLContext([(ParserOptions): p2, (QueryComplexityLimits.KEY): l2]).build(), parse).join()
+
+        then:
+        parses.get() == 1
+        cache.size() == 1
+
+        when:
+        cache.getDocumentAsync(ExecutionInput.newExecutionInput().query("{ hello hello hello hello }").build(), parse).join()
+
+        then:
+        parses.get() == 2
+        cache.size() == 1
+    }
+
+    void "default limits allow standard IntrospectionQuery"() {
+        given:
+        start("none")
+
+        when:
+        ExecutionResult result = execute(GraphQLRequest.builder(graphql.introspection.IntrospectionQuery.INTROSPECTION_QUERY).build())
+
+        then:
+        result.errors.isEmpty()
+        result.data != null
+    }
+
+    void "execution and http configurations validate positive limits and timeouts"() {
+        given:
+        GraphQLExecutionConfiguration exec = new GraphQLExecutionConfiguration()
+        GraphQLHttpConfiguration http = new GraphQLHttpConfiguration()
+
+        when:
+        exec.setTimeout(java.time.Duration.ZERO)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        exec.limits.setMaxDepth(0)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        exec.limits.setMaxComplexity(0)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        exec.limits.setMaxTokens(0)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        exec.documentCache.setMaximumDocumentLength(0)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        http.batching.setMaxSize(0)
+        then:
+        thrown(IllegalArgumentException)
+    }
+
     private void start(String customizer) {
         context = ApplicationContext.run(["spec.name": DefaultGraphQLExecutorSpec.simpleName, "spec.customizer": customizer])
     }
@@ -262,8 +346,11 @@ class DefaultGraphQLExecutorSpec extends Specification {
         Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
                                             MutableHttpResponse<String> httpResponse) {
             LAST_INPUT.set(executionInput)
-            // emits on another thread, which then runs the synchronous fetcher
-            return Mono.just(executionInput).publishOn(Schedulers.boundedElastic())
+            // emits on another thread once the test allows it, and that thread then runs the synchronous fetcher
+            return Mono.fromCallable {
+                ASYNC_EMIT.await(5, TimeUnit.SECONDS)
+                executionInput
+            }.subscribeOn(Schedulers.boundedElastic())
         }
     }
 

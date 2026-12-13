@@ -305,6 +305,37 @@ class PersistedDocumentsSpec extends Specification {
         "a non-string"        | ["broken": 1]                          | "must give each document as a string"
     }
 
+    void "manifest documents are validated at startup with the configured token limit: #maxTokens"() {
+        given: "a document of more tokens than the parser allows by default"
+        String large = "{ " + "hello " * 16_000 + "}"
+        Map<String, Object> properties = [
+                "graphql.persisted-documents.manifests": [manifest(["large": large, "hello": HELLO])],
+                "graphql.execution.limits.max-complexity": 20_000
+        ]
+        if (maxTokens != null) {
+            properties["graphql.execution.limits.max-tokens"] = maxTokens
+        }
+
+        when:
+        Exception failure = null
+        try {
+            start(properties)
+        } catch (Exception e) {
+            failure = e
+        }
+
+        then:
+        (failure == null) == starts
+        !starts || post([documentId: "large"]).body.data == [hello: "world"]
+        starts || (messages(failure).contains("Persisted documents do not validate against the schema:") && messages(failure).contains(invalid + ":"))
+
+        where:
+        maxTokens | starts | invalid
+        null      | false  | "large"
+        20_000    | true   | null
+        2         | false  | "hello"
+    }
+
     void "a configured manifest must exist"() {
         when:
         start(["graphql.persisted-documents.manifests": ["file:" + dir.resolve("missing.json")]])

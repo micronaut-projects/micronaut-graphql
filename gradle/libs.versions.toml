@@ -41,6 +41,9 @@ micronaut-tracing = { module = "io.micronaut.tracing:micronaut-tracing-bom", ver
 
 # Other
 graal-svm = { module = "org.graalvm.nativeimage:svm", version.ref = "graal-svm" }
+opentelemetry-api = { module = "io.opentelemetry:opentelemetry-api" }
+opentelemetry-sdk = { module = "io.opentelemetry:opentelemetry-sdk" }
+opentelemetry-sdk-testing = { module = "io.opentelemetry:opentelemetry-sdk-testing" }
 
 # Gradle plugins
 shadow-plugin = { module = "com.gradleup.shadow:com.gradleup.shadow.gradle.plugin", version.ref = "shadow" }

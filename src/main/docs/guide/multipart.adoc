@@ -1,17 +1,12 @@
-GraphQL multipart requests can be sent to the configured GraphQL endpoint using `multipart/form-data`
-following the https://github.com/jaydenseric/graphql-multipart-request-spec[GraphQL multipart request specification],
-once enabled with `graphql.http.multipart.enabled: true`.
+Multipart file uploads are supported following the https://github.com/jaydenseric/graphql-multipart-request-spec[GraphQL multipart request specification] once enabled via `graphql.http.multipart.enabled: true`.
 
-Micronaut GraphQL expects the multipart request to contain:
+Requests must use `multipart/form-data` with:
 
-* an `operations` part with the GraphQL request payload as JSON
-* a `map` part describing which uploaded file part is injected into which GraphQL variables path
-* one or more file parts referenced by the `map`
+* an `operations` part containing the GraphQL JSON payload
+* a `map` part mapping uploaded file keys to GraphQL variable paths
+* one or more file parts referenced by `map`
 
-Uploaded files are exposed to GraphQL as Micronaut
-https://docs.micronaut.io/latest/api/io/micronaut/http/multipart/CompletedFileUpload.html[CompletedFileUpload]
-instances, so your GraphQL schema and runtime wiring must provide a compatible `Upload` scalar that accepts
-`CompletedFileUpload` values.
+Uploaded parts bind to https://docs.micronaut.io/latest/api/io/micronaut/http/multipart/CompletedFileUpload.html[CompletedFileUpload], so define an `Upload` scalar in your schema and wire a matching `Coercing` via `RuntimeWiringConfigurer`:
 
 [source,graphql]
 ----
@@ -26,7 +21,7 @@ type Mutation {
 }
 ----
 
-After registering an `Upload` scalar, a multipart upload can be sent like this. The `GraphQL-Require-Preflight` header is required, see <<multipart-preflight, Preflight header>>:
+Include a preflight header (such as `GraphQL-Require-Preflight: true`) when sending multipart requests:
 
 [source,bash]
 ----
@@ -37,18 +32,14 @@ curl "$MICRONAUT_URL/graphql" \
   -F '0=@upload.txt;type=text/plain'
 ----
 
-The GraphQL data fetcher can then read the injected upload from the variables as a `CompletedFileUpload`.
-
 [[multipart-preflight]]
-=== Preflight header
+== Preflight headers
 
-`multipart/form-data` is a content type that a browser sends to another origin without a CORS preflight. To stop a page on another site from submitting a mutation with the user's cookies, a multipart request must include one of the following headers with a non-empty value, otherwise it is rejected with `400 Bad Request`:
+Because `multipart/form-data` can be submitted cross-origin by browsers without a CORS preflight, multipart requests require one of these headers with a non-empty value (returning `400 Bad Request` otherwise):
 
 * `GraphQL-Require-Preflight`
 * `Apollo-Require-Preflight`
 * `X-Apollo-Operation-Name`
-
-A browser sends a custom header to another origin only after a preflight that your CORS configuration allows. Apollo Client and `apollo-upload-client` can be configured to send `Apollo-Require-Preflight: true`.
 
 .src/main/resources/application.yml
 [configuration]
@@ -56,13 +47,14 @@ A browser sends a custom header to another origin only after a preflight that yo
 graphql:
   http:
     multipart:
-      enabled: true # <1>
-      require-preflight-header: true # <2>
-      preflight-headers: # <3>
+      enabled: true
+      require-preflight-header: true
+      preflight-headers:
         - GraphQL-Require-Preflight
         - Apollo-Require-Preflight
         - X-Apollo-Operation-Name
 ----
-<1> Enables/disables multipart requests. When disabled they are rejected with `415 Unsupported Media Type`. Default `false`.
-<2> Whether a multipart request must carry one of the preflight headers. Only disable this if the endpoint is not reachable with ambient credentials such as cookies. Default `true`.
-<3> The headers, any one of which satisfies the requirement. The list can be narrowed to some of these three headers but not extended: another header might be added to a cross-origin request without a preflight, by the browser, an extension or a proxy, so any other name is rejected at startup.
+
+`preflight-headers` can be narrowed to a subset of these three headers, but arbitrary header names are rejected at startup because browsers or proxies may send unpreflighted headers. Only set `require-preflight-header: false` if your endpoint is unreachable with ambient browser credentials such as cookies.
+
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration$MultipartConfiguration.adoc[]

@@ -1,26 +1,32 @@
-A Micronaut application can expose https://github.com/graphql-java/java-dataloader[java-dataloader] instances to GraphQL
-by defining a request-scoped `org.dataloader.DataLoaderRegistry` bean.
+GraphQL resolvers often fetch related data for lists of parent objects, which can trigger N+1 queries if each child is loaded individually. Micronaut GraphQL integrates with https://github.com/graphql-java/java-dataloader[java-dataloader] so batches of keys are coalesced and loaded once per execution level.
 
-The `todo-java-tools` example in this repository shows the full flow when using
-https://github.com/graphql-java-kickstart/graphql-java-tools[GraphQL Java Tools]:
+== Automatic batching with `@Batched`
 
-* `example.graphql.DataLoaderRegistryFactory` creates a new `DataLoaderRegistry` for each request and registers the
-  `author` loader.
-* `example.graphql.AuthorDataLoader` implements `MappedBatchLoader<String, Author>` and batches the author lookups by
-  delegating to `AuthorRepository#findAllById`.
-* `example.graphql.ToDoResolver` gets the loader from `graphql.schema.DataFetchingEnvironment` and calls
-  `load(todo.getAuthorId())` when the `author` field is resolved.
+For `@GraphQLApi` beans, annotating a `@Field` resolver with `@Batched` is the simplest way to batch field resolution. Micronaut GraphQL creates a per-request `DataLoader` for the field automatically and invokes the method with the full list of `@Source` instances for that selection level:
 
-This pattern matters for two reasons:
+[source,java]
+----
+@Field
+@Batched(maxBatchSize = 50)
+public Map<Book, Author> author(@Source List<Book> books) {
+    ...
+}
+----
 
-* The registry should be `@RequestScope` so every GraphQL request gets a fresh loader cache.
-* GraphQL does not invoke https://github.com/graphql-java/java-dataloader[java-dataloader] ``DataLoader``s automatically.
-  A resolver or `DataFetcher` must obtain the loader from the `DataFetchingEnvironment` and call `load(...)` for the
-  field that should be batched.
+See <<annotated-resolvers, Batched fields>> for full return type and ordering rules.
 
-You can explore the example here:
+== Request-scoped loaders with `DataLoaderRegistrar`
 
-* https://github.com/{githubSlug}/tree/5.2.x/examples/todo-java-tools[`examples/todo-java-tools`]
-* https://github.com/{githubSlug}/blob/5.2.x/examples/todo-java-tools/src/main/java/example/graphql/DataLoaderRegistryFactory.java[`DataLoaderRegistryFactory`]
-* https://github.com/{githubSlug}/blob/5.2.x/examples/todo-java-tools/src/main/java/example/graphql/AuthorDataLoader.java[`AuthorDataLoader`]
-* https://github.com/{githubSlug}/blob/5.2.x/examples/todo-java-tools/src/main/java/example/graphql/ToDoResolver.java[`ToDoResolver`]
+To register custom `org.dataloader.DataLoader` instances that can be looked up by name via `DataFetchingEnvironment#getDataLoader(String)` or injected as a `DataLoader<K, V>` parameter in resolver methods, declare one or more api:graphql.DataLoaderRegistrar[] beans:
+
+snippet::io.micronaut.graphql.docs.AuthorDataLoaderRegistrar[project-base="docs-examples/guide", tags="imports,clazz"]
+
+Every `DataLoaderRegistrar` bean is invoked once before each operation starts, populating a fresh per-request `DataLoaderRegistry` so cached keys are never shared across requests. Any `org.dataloader.instrumentation.DataLoaderInstrumentation` beans (including Micronaut Micrometer metrics and OpenTelemetry tracing) automatically instrument those loaders.
+
+== Supplying a custom `DataLoaderRegistry` bean
+
+If you need full control over registry creation — for instance, using a `ScheduledDataLoaderRegistry` with a custom dispatch predicate — declare a `@Prototype` `DataLoaderRegistry` bean with `@Bean(preDestroy = "close")`:
+
+snippet::io.micronaut.graphql.docs.DataLoaderRegistryFactory[project-base="docs-examples/guide", tags="imports,registry"]
+
+IMPORTANT: Use `@Prototype` rather than `@RequestScope` when providing a `ScheduledDataLoaderRegistry` bean. `ScheduledDataLoaderRegistry` cannot be proxied, and `graphql-ws` WebSocket operations do not run inside an HTTP request scope. Micronaut GraphQL automatically destroys `@Prototype` registry beans at the end of every HTTP or WebSocket operation (and when subscriptions finish), invoking `@Bean(preDestroy = "close")`. See <<observability, Metrics and Tracing>> for full details.
