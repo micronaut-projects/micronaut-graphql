@@ -36,8 +36,8 @@ public class HeroApi {
     }
 }
 ----
-<1> The query `allHeroes`, named as MicroProfile GraphQL names it: by the annotation's value, by `@Name`, or by the method's name without a `get`, `set` or `is` prefix.
-<2> A method with a `@Source` parameter adds a field to the source's type. A list of sources makes it a `@Batched` field, which loads the field of all the objects at once. With `@Query` or `@Mutation` as well, it is also a root field, which takes the source as an argument.
+<1> The query `allHeroes`, named as MicroProfile GraphQL names it: by the annotation's value, by `@Name`, or by the method's name: without a `get` or `is` prefix for a query or a field, and without a `set` prefix for a mutation.
+<2> A method with a `@Source` parameter adds a field to the source's type. A list of sources makes it a `@Batched` field, which loads the field of all the objects at once. With `@Query` or `@Mutation` as well, it is also a root field, which takes the source as an argument, and a list of sources as a list argument.
 <3> The default value of an argument: the value itself for a string, and otherwise a number, a boolean or an enum constant.
 
 The annotations map as follows:
@@ -59,6 +59,9 @@ The annotations map as follows:
 
 |The name of `@Input`, or else `@Name`, or else the class name with `Input` appended
 |`@GraphQLName(input = ...)`
+
+|`@Name` on a field, a getter or a setter
+|The name of the property in both the object type and the input type, the object type only (`@GraphQLName`), or the input type only (`@GraphQLName(input = ...)`)
 
 |`@Description`, `@Id`
 |`@GraphQLDescription`, `@GraphQLId`

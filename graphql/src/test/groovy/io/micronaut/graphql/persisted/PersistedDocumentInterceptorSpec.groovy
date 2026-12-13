@@ -53,9 +53,10 @@ class PersistedDocumentInterceptorSpec extends Specification {
 
         when:
         CompletionStage<ExecutionResult> result = interceptor.intercept(request, chain)
+        result.toCompletableFuture().cancel(false)
 
         then:
-        result.is(execution)
+        execution.isCancelled()
     }
 
     void "cancelling the stage while a store looks up the document cancels the lookup, and the execution never starts"() {
@@ -133,6 +134,67 @@ class PersistedDocumentInterceptorSpec extends Specification {
         lookup.errors[0].message == "PersistedQueryNotFound"
     }
 
+    void "maxSize <= 0 disables APQ caching, oversized APQ is rejected, aborted executions do not register, and PropagatedContext is kept"() {
+        given:
+        def disabledConfig = new PersistedDocumentsConfiguration()
+        disabledConfig.automatic.maxSize = 0
+        def disabledInterceptor = new PersistedDocumentInterceptor([], graphQL(), disabledConfig, new GraphQLExecutionConfiguration())
+        def extensions = [persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]
+        def okChain = { GraphQLRequest req -> CompletableFuture.completedFuture(ExecutionResult.newExecutionResult().data([hello: "world"]).build()) } as GraphQLInterceptor.Chain
+
+        when: "maxSize == 0"
+        disabledInterceptor.intercept(GraphQLRequest.builder(HELLO).extensions(extensions).build(), okChain).toCompletableFuture().join()
+        ExecutionResult miss = disabledInterceptor.intercept(GraphQLRequest.builder("").extensions(extensions).build(), okChain).toCompletableFuture().join()
+
+        then:
+        miss.errors[0].message == "PersistedQueryNotFound"
+
+        when: "oversized APQ document"
+        def smallConfig = new PersistedDocumentsConfiguration()
+        smallConfig.automatic.maxDocumentLength = 4
+        def smallInterceptor = new PersistedDocumentInterceptor([], graphQL(), smallConfig, new GraphQLExecutionConfiguration())
+        ExecutionResult tooLarge = smallInterceptor.intercept(GraphQLRequest.builder(HELLO).extensions(extensions).build(), okChain).toCompletableFuture().join()
+
+        then:
+        tooLarge.errors[0].message.contains("maximum length")
+
+        when: "aborted execution without data does not register"
+        def validatingInterceptor = interceptor([] as List<PersistedDocumentStore>)
+        def abortedChain = { GraphQLRequest req ->
+            CompletableFuture.completedFuture(ExecutionResult.newExecutionResult()
+                    .addError(graphql.GraphqlErrorBuilder.newError().message("validation error").build()).build())
+        } as GraphQLInterceptor.Chain
+        validatingInterceptor.intercept(GraphQLRequest.builder(HELLO).extensions(extensions).build(), abortedChain).toCompletableFuture().join()
+        ExecutionResult afterAbort = validatingInterceptor.intercept(GraphQLRequest.builder("").extensions(extensions).build(), okChain).toCompletableFuture().join()
+
+        then:
+        afterAbort.errors[0].message == "PersistedQueryNotFound"
+
+        when: "long unknown documentId error truncates reflected id"
+        String longId = "z" * 120
+        ExecutionResult notFound = validatingInterceptor.intercept(GraphQLRequest.builder("").documentId(longId).build(), okChain).toCompletableFuture().join()
+
+        then:
+        notFound.errors[0].message.length() < 120
+        notFound.errors[0].message.endsWith("...")
+
+        when: "PropagatedContext is preserved across async store lookup"
+        def ctxInterceptor = interceptor([{ String id -> CompletableFuture.supplyAsync { HELLO } } as PersistedDocumentStore])
+        TestContextElement seen = null
+        def elem = new TestContextElement("val")
+        CompletableFuture<ExecutionResult> ctxFuture = io.micronaut.core.propagation.PropagatedContext.empty().plus(elem).propagate({
+            ctxInterceptor.intercept(GraphQLRequest.builder("").documentId("hello").build(), { GraphQLRequest req ->
+                seen = io.micronaut.core.propagation.PropagatedContext.get().find(TestContextElement).orElse(null)
+                CompletableFuture.completedFuture(ExecutionResult.newExecutionResult().data([hello: "world"]).build())
+            } as GraphQLInterceptor.Chain).toCompletableFuture()
+        } as java.util.function.Supplier<CompletableFuture<ExecutionResult>>)
+        def ctxResult = ctxFuture.join()
+
+        then:
+        ctxResult.data == [hello: "world"]
+        seen?.value == "val"
+    }
+
     void "the first store that has a document gives it"() {
         given:
         def interceptor = interceptor([
@@ -175,5 +237,22 @@ class PersistedDocumentInterceptorSpec extends Specification {
                 .build()
         GraphQL graphQL = GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         return { -> graphQL } as BeanProvider<GraphQL>
+    }
+
+    static final class TestContextElement implements io.micronaut.core.propagation.ThreadPropagatedContextElement<String> {
+        final String value
+
+        TestContextElement(String value) {
+            this.value = value
+        }
+
+        @Override
+        String updateThreadContext() {
+            return value
+        }
+
+        @Override
+        void restoreThreadContext(String oldState) {
+        }
     }
 }

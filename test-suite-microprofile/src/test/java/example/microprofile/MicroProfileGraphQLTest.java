@@ -15,6 +15,13 @@
  */
 package example.microprofile;
 
+import graphql.language.AstPrinter;
+import graphql.language.EnumValue;
+import graphql.language.InputValueDefinition;
+import graphql.language.IntValue;
+import graphql.language.ObjectTypeDefinition;
+import graphql.language.StringValue;
+import graphql.schema.idl.SchemaParser;
 import io.micronaut.graphql.test.GraphQLTester;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
@@ -85,17 +92,43 @@ class MicroProfileGraphQLTest {
     }
 
     @Test
+    void aQueryWithAListOfSourcesIsARootFieldAndABatchedFieldOfTheSourceType() {
+        tester.document("{ callSigns(heroes: [{ name: \"Storm\", power: FLIGHT }, { name: \"Jean\", power: TELEPATHY }]) }").execute()
+            .path("callSigns").entityList(String.class).containsExactly("STORM", "JEAN");
+        // another test may add a hero after the first two
+        GraphQLTester.Response heroes = tester.document("{ allHeroes { callSigns } }").execute();
+        heroes.path("allHeroes[0].callSigns").entity(String.class).isEqualTo("IRON MAN");
+        heroes.path("allHeroes[1].callSigns").entity(String.class).isEqualTo("PROFESSOR X");
+    }
+
+    @Test
+    void theRootFieldOfAQueryWithASourceTakesItUnderTheNameOfItsArgument() {
+        tester.document("{ rival(opponent: { name: \"Storm\", power: FLIGHT }) }").execute()
+            .path("rival").entity(String.class).isEqualTo("Storm's rival");
+    }
+
+    @Test
+    void aQueryNamedAsASetterKeepsItsName() {
+        tester.document("{ setCount }").execute()
+            .path("setCount").entity(Integer.class).isEqualTo(2);
+    }
+
+    @Test
     void aClassIsAnObjectTypeAndAnInputTypeNamedApart() {
         GraphQLTester.Response response = tester.document("""
-            mutation { saveDraft(draft: { title: "Plan", note: "secret" }) { title owner } }
+            mutation { saveDraft(draft: { title: "Plan", note: "secret", label: "draft" }) { title owner caption } }
             """).execute();
 
-        // the note is an input field only, and the owner an output field only
-        response.path("saveDraft").entity(Map.class).isEqualTo(Map.of("title", "Plan (secret)", "owner", "Jarvis"));
+        // the note is an input field only, the owner an output field only, and the label is
+        // renamed in the output type only, by @Name on its getter
+        response.path("saveDraft").entity(Map.class)
+            .isEqualTo(Map.of("title", "Plan (secret)", "owner", "Jarvis", "caption", "draft"));
         tester.document("{ __type(name: \"Sketch\") { fields { name } } }").execute()
-            .path("__type.fields").entityList(Map.class).containsExactly(Map.of("name", "title"), Map.of("name", "owner"));
+            .path("__type.fields").entityList(Map.class)
+            .containsExactly(Map.of("name", "title"), Map.of("name", "owner"), Map.of("name", "caption"));
         tester.document("{ __type(name: \"SketchDraft\") { inputFields { name } } }").execute()
-            .path("__type.inputFields").entityList(Map.class).containsExactly(Map.of("name", "title"), Map.of("name", "note"));
+            .path("__type.inputFields").entityList(Map.class)
+            .containsExactly(Map.of("name", "title"), Map.of("name", "note"), Map.of("name", "label"));
     }
 
     @Test
@@ -125,11 +158,26 @@ class MicroProfileGraphQLTest {
                 "  name: String!\n",
                 "superhero(name: String!): Superhero",
                 "currentLocation(hero: HeroInput): String",
+                "callSigns(heroes: [HeroInput]): [String]",
+                "rival(opponent: HeroInput): String",
                 "saveDraft(draft: SketchDraft): Sketch",
-                "heroesWithPower(power: Superpower = TELEPATHY)",
-                "greet(greeting: String = \"Hello \\\"you\\\"\", times: Int! = 2)")) {
+                "heroesWithPower(power: Superpower",
+                "greet(greeting: String")) {
             assertTrue(schema.contains(expected), () -> expected + " in\n" + schema);
         }
         assertTrue(!schema.contains("secret"), schema);
+
+        ObjectTypeDefinition query = new SchemaParser().parse(schema).getType("Query", ObjectTypeDefinition.class).orElseThrow();
+        assertEquals("TELEPATHY", ((EnumValue) argument(query, "heroesWithPower", "power").getDefaultValue()).getName());
+        assertEquals("Hello \"you\"", ((StringValue) argument(query, "greet", "greeting").getDefaultValue()).getValue());
+        assertEquals(2, ((IntValue) argument(query, "greet", "times").getDefaultValue()).getValue().intValue());
+        assertEquals("Superpower", AstPrinter.printAst(argument(query, "heroesWithPower", "power").getType()));
+        assertEquals("String", AstPrinter.printAst(argument(query, "greet", "greeting").getType()));
+        assertEquals("Int!", AstPrinter.printAst(argument(query, "greet", "times").getType()));
+    }
+
+    private static InputValueDefinition argument(ObjectTypeDefinition type, String field, String name) {
+        return type.getFieldDefinitions().stream().filter(f -> f.getName().equals(field)).findFirst().orElseThrow()
+                .getInputValueDefinitions().stream().filter(a -> a.getName().equals(name)).findFirst().orElseThrow();
     }
 }
