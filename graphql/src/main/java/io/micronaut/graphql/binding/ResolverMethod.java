@@ -16,18 +16,24 @@
 package io.micronaut.graphql.binding;
 
 import io.micronaut.core.annotation.NonBlocking;
+import io.micronaut.core.async.publisher.Publishers;
+import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ReturnType;
 import io.micronaut.core.util.KotlinUtils;
 import io.micronaut.inject.ExecutableMethod;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.FlowAdapters;
-import io.micronaut.core.async.publisher.Publishers;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
@@ -49,9 +55,17 @@ final class ResolverMethod {
         }
     };
 
+    private static final ClassValue<Boolean> KOTLIN_DEFERRED = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            return KotlinUtils.KOTLIN_COROUTINES_SUPPORTED && KotlinSupport.isDeferred(type);
+        }
+    };
+
     private final ExecutableMethod<Object, Object> method;
     private final Supplier<Object> bean;
     private final @Nullable Executor executor;
+    private final boolean singleValued;
 
     /**
      * @param method   the method
@@ -63,6 +77,7 @@ final class ResolverMethod {
         this.method = method;
         this.bean = bean;
         this.executor = executor;
+        this.singleValued = computeSingleValued(method);
     }
 
     ExecutableMethod<Object, Object> method() {
@@ -74,8 +89,24 @@ final class ResolverMethod {
      * {@link CompletionStage} or a {@code Mono}, rather than a stream of values
      */
     boolean singleValued() {
-        Class<?> type = method.getReturnType().getType();
-        return CompletionStage.class.isAssignableFrom(type) || Publishers.isSingle(type);
+        return singleValued;
+    }
+
+    private static boolean computeSingleValued(ExecutableMethod<Object, Object> method) {
+        Class<?> type = declaredResultArgument(method).getType();
+        return CompletionStage.class.isAssignableFrom(type)
+                || Publishers.isSingle(type)
+                || KOTLIN_DEFERRED.get(type);
+    }
+
+    static Argument<?> declaredResultArgument(ExecutableMethod<?, ?> method) {
+        if (method.isSuspend()) {
+            Argument<?>[] arguments = method.getArguments();
+            if (arguments.length > 0 && arguments[arguments.length - 1].getType().getName().equals(KotlinSupport.CONTINUATION)) {
+                return arguments[arguments.length - 1].getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
+            }
+        }
+        return method.getReturnType().asArgument();
     }
 
     /**
@@ -100,13 +131,18 @@ final class ResolverMethod {
      */
     @Nullable Object invoke(Object[] arguments, ResultAdapter adapter) {
         if (executor == null) {
-            return adapter.adapt(call(arguments));
+            return adaptInvocation(call(arguments), adapter);
         }
         CompletableFuture<Object> future = new CompletableFuture<>();
         executor.execute(PropagatedContext.wrapCurrent(() -> {
             try {
-                Object result = adapter.adapt(call(arguments));
+                Object result = adaptInvocation(call(arguments), adapter);
                 if (result instanceof CompletionStage<?> stage) {
+                    future.whenComplete((r, cancelErr) -> {
+                        if (cancelErr instanceof CancellationException) {
+                            stage.toCompletableFuture().cancel(false);
+                        }
+                    });
                     stage.whenComplete((value, error) -> complete(future, value, error));
                 } else {
                     future.complete(result);
@@ -116,6 +152,26 @@ final class ResolverMethod {
             }
         }));
         return future;
+    }
+
+    @SuppressWarnings("unchecked")
+    private @Nullable Object adaptInvocation(@Nullable Object raw, ResultAdapter adapter) {
+        if (method.isSuspend() && raw instanceof CompletionStage<?> suspendStage) {
+            CompletableFuture<Object> adapted = suspendStage.thenCompose(value -> {
+                Object res = adapter.adapt(value);
+                if (res instanceof CompletionStage<?> nextStage) {
+                    return (CompletionStage<Object>) nextStage;
+                }
+                return CompletableFuture.<Object>completedFuture(res);
+            }).toCompletableFuture();
+            adapted.whenComplete((r, e) -> {
+                if (e instanceof CancellationException) {
+                    suspendStage.toCompletableFuture().cancel(false);
+                }
+            });
+            return adapted;
+        }
+        return adapter.adapt(raw);
     }
 
     private @Nullable Object call(Object[] arguments) {
@@ -142,6 +198,18 @@ final class ResolverMethod {
     @FunctionalInterface
     interface ResultAdapter {
 
+        ResultAdapter FIELD_SINGLE = result -> adaptField(result, false);
+        ResultAdapter FIELD_COLLECT = result -> adaptField(result, true);
+        ResultAdapter SUBSCRIPTION = result -> {
+            Publisher<?> publisher = publisher(result);
+            if (publisher == null && result != null) {
+                throw new IllegalStateException("A subscription method must return a Publisher, not " + result.getClass().getName());
+            }
+            return publisher;
+        };
+        ResultAdapter BATCH_SINGLE = result -> adaptBatch(result, true);
+        ResultAdapter BATCH_COLLECT = result -> adaptBatch(result, false);
+
         /**
          * @param result the result
          * @return the adapted result
@@ -156,30 +224,14 @@ final class ResolverMethod {
          * becomes a {@link CompletionStage} of its value; a stream is collected for a list field
          */
         static ResultAdapter field(boolean list, boolean singleValued) {
-            boolean collect = list && !singleValued;
-            return result -> {
-                if (result instanceof Optional<?> optional) {
-                    return optional.orElse(null);
-                }
-                Publisher<?> publisher = publisher(result);
-                if (publisher != null) {
-                    return collect ? Flux.from(publisher).collectList().toFuture() : Mono.from(publisher).toFuture();
-                }
-                return result;
-            };
+            return (list && !singleValued) ? FIELD_COLLECT : FIELD_SINGLE;
         }
 
         /**
          * @return the adapter of a subscription field, which must give a publisher
          */
         static ResultAdapter subscription() {
-            return result -> {
-                Publisher<?> publisher = publisher(result);
-                if (publisher == null && result != null) {
-                    throw new IllegalStateException("A subscription method must return a Publisher, not " + result.getClass().getName());
-                }
-                return publisher;
-            };
+            return SUBSCRIPTION;
         }
 
         /**
@@ -189,24 +241,65 @@ final class ResolverMethod {
          * @return the adapter of a batch method, which gives a map or a list of values
          */
         static ResultAdapter batch(boolean singleValued) {
-            return result -> {
-                Publisher<?> publisher = publisher(result);
-                if (publisher == null) {
-                    return result;
-                }
-                return singleValued ? Mono.from(publisher).toFuture() : Flux.from(publisher).collectList().toFuture();
-            };
+            return singleValued ? BATCH_SINGLE : BATCH_COLLECT;
+        }
+
+        private static @Nullable Object adaptField(@Nullable Object result, boolean collect) {
+            if (result == null) {
+                return null;
+            }
+            if (result instanceof Optional<?> optional) {
+                return optional.orElse(null);
+            }
+            if (result instanceof OptionalInt optionalInt) {
+                return optionalInt.isPresent() ? optionalInt.getAsInt() : null;
+            }
+            if (result instanceof OptionalLong optionalLong) {
+                return optionalLong.isPresent() ? optionalLong.getAsLong() : null;
+            }
+            if (result instanceof OptionalDouble optionalDouble) {
+                return optionalDouble.isPresent() ? optionalDouble.getAsDouble() : null;
+            }
+            if (KOTLIN_DEFERRED.get(result.getClass())) {
+                return KotlinSupport.deferred(result);
+            }
+            Publisher<?> publisher = publisher(result);
+            if (publisher != null) {
+                return collect ? Flux.from(publisher).collectList().toFuture() : Mono.from(publisher).toFuture();
+            }
+            return result;
+        }
+
+        private static @Nullable Object adaptBatch(@Nullable Object result, boolean singleValued) {
+            if (result == null) {
+                return null;
+            }
+            if (KOTLIN_DEFERRED.get(result.getClass())) {
+                return KotlinSupport.deferred(result);
+            }
+            Publisher<?> publisher = publisher(result);
+            if (publisher == null) {
+                return result;
+            }
+            return singleValued ? Mono.from(publisher).toFuture() : Flux.from(publisher).collectList().toFuture();
         }
 
         private static @Nullable Publisher<?> publisher(@Nullable Object result) {
+            if (result == null) {
+                return null;
+            }
             if (result instanceof Publisher<?> publisher) {
                 return publisher;
             }
             if (result instanceof Flow.Publisher<?> publisher) {
                 return FlowAdapters.toPublisher(publisher);
             }
-            if (result != null && KOTLIN_FLOWS.get(result.getClass())) {
+            Class<?> type = result.getClass();
+            if (KOTLIN_FLOWS.get(type)) {
                 return KotlinSupport.publisher(result);
+            }
+            if (Publishers.isConvertibleToPublisher(result)) {
+                return Publishers.convertToPublisher(ConversionService.SHARED, result);
             }
             return null;
         }

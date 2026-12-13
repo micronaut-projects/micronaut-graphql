@@ -21,6 +21,7 @@
  * @since 6.0.0
  */
 @Configuration
+@NullMarked
 @Requires(property = GraphQLConfiguration.ENABLED_CONFIG, notEquals = StringUtils.FALSE)
 @Requires(classes = OpenTelemetry.class)
 @Requires(beans = OpenTelemetry.class)
@@ -32,3 +33,4 @@ import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.opentelemetry.api.OpenTelemetry;
+import org.jspecify.annotations.NullMarked;

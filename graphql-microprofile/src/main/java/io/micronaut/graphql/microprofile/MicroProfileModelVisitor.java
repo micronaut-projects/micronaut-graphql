@@ -24,6 +24,7 @@ import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Optional;
 import java.util.Set;
@@ -84,11 +85,22 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
             return;
         }
         if (element.hasAnnotation(TYPE) || element.hasAnnotation(INPUT) || element.hasAnnotation(NAME)) {
-            // the name of the object type is mapped from @Type or @Name, for the runtime to read too
+            // @Type takes precedence over @Name for the output type; @Input takes precedence over @Name for the input type.
+            String output = element.stringValue(TYPE).filter(s -> !s.isEmpty())
+                .or(() -> element.stringValue(NAME).filter(s -> !s.isEmpty()))
+                .orElse(null);
             String named = element.stringValue(NAME).filter(s -> !s.isEmpty()).orElse(null);
+            String simple = element.getSimpleName();
+            String defaultInput = simple.endsWith("Input") ? simple : simple + "Input";
             String input = element.stringValue(INPUT).filter(s -> !s.isEmpty())
-                .orElse(named != null ? named : element.getSimpleName() + "Input");
-            element.annotate(GraphQLName.class, builder -> builder.member("input", input));
+                .orElse(named != null ? named : defaultInput);
+            element.removeAnnotation(GraphQLName.class);
+            element.annotate(GraphQLName.class, builder -> {
+                if (output != null) {
+                    builder.value(output);
+                }
+                builder.member("input", input);
+            });
         }
         for (PropertyElement property : element.getBeanProperties()) {
             name(property);

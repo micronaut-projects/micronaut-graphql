@@ -17,6 +17,7 @@ package example.binding;
 
 import io.micronaut.core.annotation.Introspected;
 import io.micronaut.graphql.binding.InputValue;
+import jakarta.validation.constraints.Min;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -26,7 +27,7 @@ import org.jspecify.annotations.Nullable;
 public class BookNote {
 
     private @Nullable String text;
-    private InputValue<Integer> rating;
+    private InputValue<@Min(1) Integer> rating;
 
     public @Nullable String getText() {
         return text;
@@ -36,11 +37,11 @@ public class BookNote {
         this.text = text;
     }
 
-    public InputValue<Integer> getRating() {
+    public InputValue<@Min(1) Integer> getRating() {
         return rating;
     }
 
-    public void setRating(InputValue<Integer> rating) {
+    public void setRating(InputValue<@Min(1) Integer> rating) {
         this.rating = rating;
     }
 }

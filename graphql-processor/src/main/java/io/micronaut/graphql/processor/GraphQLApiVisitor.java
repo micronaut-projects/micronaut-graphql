@@ -43,6 +43,7 @@ import java.io.Writer;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -77,6 +78,12 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     public static final String GENERATED_SCHEMA_OPTION = "micronaut.graphql.schema.generated";
 
     /**
+     * The option, or system property, that maps Java type names to GraphQL scalar names for
+     * code-first schemas as comma-separated {@code fully.qualified.Type=ScalarName} entries.
+     */
+    public static final String SCALARS_OPTION = "micronaut.graphql.schema.scalars";
+
+    /**
      * The default path of a generated schema, relative to {@code META-INF}.
      */
     static final String DEFAULT_GENERATED_SCHEMA = "graphql/schema.graphqls";
@@ -93,7 +100,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     static final String BINDINGS_INDEX = "micronaut/graphql/bindings";
 
     /**
-     * The index of the Java constant each schema enum value is bound to, relative to
+     * The index of the enum values and their Java constant names, relative to
      * {@code META-INF}: {@code Enum.VALUE=CONSTANT} lines.
      */
     static final String ENUM_VALUES_INDEX = "micronaut/graphql/enum-values";
@@ -125,7 +132,14 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
 
     @Override
     public Set<String> getSupportedOptions() {
-        return Set.of(SCHEMA_DIR_OPTION, GENERATED_SCHEMA_OPTION);
+        return Set.of(SCHEMA_DIR_OPTION, GENERATED_SCHEMA_OPTION, SCALARS_OPTION);
+    }
+
+    @Override
+    public void start(VisitorContext context) {
+        bindings.clear();
+        apis.clear();
+        finished = false;
     }
 
     @Override
@@ -174,13 +188,11 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     }
 
     private @Nullable SchemaFiles generate(VisitorContext context, SchemaFiles schema, Element fallback, Element... originating) {
-        String option = context.getOptions().get(GENERATED_SCHEMA_OPTION);
-        if (option == null) {
-            option = System.getProperty(GENERATED_SCHEMA_OPTION);
-        }
+        String option = option(context, GENERATED_SCHEMA_OPTION);
         String path = option == null || option.isBlank() ? DEFAULT_GENERATED_SCHEMA : option.strip();
         String classpathPath = "META-INF/" + path;
-        String sdl = new SchemaGenerator(context, bindings, schema, fallback).generate();
+        Map<String, String> configuredScalars = configuredScalars(option(context, SCALARS_OPTION), context, fallback);
+        String sdl = new SchemaGenerator(context, bindings, schema, configuredScalars, fallback).generate();
         if (sdl == null) {
             return null;
         }
@@ -207,6 +219,31 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             return null;
         }
         return schema.withOwnFile(classpathPath, sdl);
+    }
+
+    private static @Nullable String option(VisitorContext context, String name) {
+        String value = context.getOptions().get(name);
+        return value != null ? value : System.getProperty(name);
+    }
+
+    private static Map<String, String> configuredScalars(@Nullable String option, VisitorContext context, Element fallback) {
+        if (option == null || option.isBlank()) {
+            return Map.of();
+        }
+        Map<String, String> scalars = new LinkedHashMap<>();
+        for (String entry : option.split(",")) {
+            String trimmed = entry.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            int equals = trimmed.indexOf('=');
+            if (equals <= 0 || equals == trimmed.length() - 1) {
+                context.fail("Invalid " + SCALARS_OPTION + " entry '" + trimmed + "'. Expected fully.qualified.Type=ScalarName", fallback);
+                continue;
+            }
+            scalars.put(trimmed.substring(0, equals).trim(), trimmed.substring(equals + 1).trim());
+        }
+        return Map.copyOf(scalars);
     }
 
     private Set<String> bindingCoordinates() {
@@ -283,15 +320,15 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             context.fail("A resolver method must be a non-private instance method", method);
             return null;
         }
-        AnnotationValue<Annotation> secured = method.getAnnotation(SECURED);
-        if (secured != null && secured.getValues().values().stream().anyMatch(EvaluatedExpressionReference.class::isInstance)) {
+        if (hasSecuredExpression(method.getDeclaredMetadata()) || hasSecuredExpression(method.getOwningType().getDeclaredMetadata())) {
             // the rules of a resolver are checked for each field, against the roles of the user
             context.fail("The @Secured rule of a resolver method is an expression, which resolver methods do not support."
                     + " Use roles, isAuthenticated(), isAnonymous() or denyAll()", method);
             return null;
         }
         if (mixesAccessAnnotations(method.getDeclaredMetadata()) || mixesAccessAnnotations(method.getOwningType().getDeclaredMetadata())) {
-            // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are not rules of their own
+            // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are not rules of their own.
+            // A @Secured with other values, even only some of the roles, is declared of its own
             context.fail("The resolver method, or its bean, has both @RolesAllowed and @Secured with rules of its own,"
                     + " which cannot be combined. Use one of them", method);
             return null;
@@ -303,8 +340,15 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     + " without blocking. Return a CompletionStage, or the value itself", method);
             return null;
         }
-        // a root field of a method that is also a @Field takes the source as an argument
         boolean sourceArgument = kind != ResolverBinding.Kind.FIELD && method.hasStereotype(Field.class);
+        ClassElement returned = method.getGenericReturnType();
+        ClassElement inner = JavaTypes.isSingle(returned) ? returned.getFirstTypeArgument().orElse(null) : null;
+        if (inner != null && (JavaTypes.isSingle(inner) || JavaTypes.isMulti(inner))) {
+            // the runtime awaits only the outer CompletionStage or Publisher, which would leave GraphQL Java the inner one
+            context.fail("A resolver method cannot return a " + inner.getName() + " inside a " + returned.getName()
+                    + ", as only the outer one is awaited. Return the value in one CompletionStage or Publisher", method);
+            return null;
+        }
         boolean batched = method.hasAnnotation(Batched.class) && !sourceArgument;
         if (batched && kind != ResolverBinding.Kind.FIELD) {
             context.fail("@Batched applies only to @Field methods", method);
@@ -357,11 +401,34 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 context.fail("The @Source parameter of a @Batched method must be a List or a Set of the objects", source);
                 return null;
             }
+            // the objects are given as a LinkedHashSet to a parameter that is a Set, and as a List otherwise
+            String declared = sourceType.getName();
+            String given = sourceType.isAssignable("java.util.Set") ? "java.util.LinkedHashSet" : "java.util.List";
+            if (context.getClassElement(given).filter(collection -> collection.isAssignable(declared)).isEmpty()) {
+                context.fail("The @Source parameter of a @Batched method must be a List or a Set of the objects, or a type that"
+                        + " they are given as: a " + given + ", which " + declared + " is not", source);
+                return null;
+            }
             sourceType = JavaTypes.elementType(sourceType);
-            ClassElement result = unwrapSingle(method.getGenericReturnType());
+            ClassElement rawResult = method.isSuspend() ? JavaTypes.unwrapSuspendResult(method) : method.getGenericReturnType();
+            ClassElement result = unwrapSingle(rawResult);
             if (!JavaTypes.isMap(result) && !JavaTypes.isList(result) && !JavaTypes.isMulti(result)) {
                 context.fail("A @Batched method must return a Map from each object to its value, or a List of values in the"
                         + " order of the objects, directly or in a CompletionStage or Publisher", method);
+                return null;
+            }
+            if (source.getGenericType().isAssignable("java.util.Set") && !JavaTypes.isMap(result)) {
+                context.fail("A @Batched method with a @Source Set must return a Map, because a Set does not preserve"
+                        + " the order of the source objects", source);
+                return null;
+            }
+            List<ClassElement> entries = JavaTypes.typeArguments(result);
+            ClassElement key = JavaTypes.isMap(result) && !entries.isEmpty() ? entries.get(0) : null;
+            // the values are looked up by each object, so a map keyed by anything else finds none of them
+            if (key != null && !JavaTypes.isUntyped(key) && !JavaTypes.isUntyped(sourceType)
+                    && !sourceType.isAssignable(key.getName())) {
+                context.fail("A @Batched method that returns a Map must key it by the objects of its @Source parameter: a "
+                        + sourceType.getName() + " is not a " + key.getName(), method);
                 return null;
             }
         }
@@ -384,14 +451,13 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
 
     /**
      * @param type a return type
-     * @return the type past any single-value async wrapper
+     * @return the type in a single-value async wrapper, which the runtime awaits once, or the type itself
      */
     static ClassElement unwrapSingle(ClassElement type) {
-        ClassElement unwrapped = type;
-        while (JavaTypes.isSingle(unwrapped) && unwrapped.getFirstTypeArgument().isPresent()) {
-            unwrapped = unwrapped.getFirstTypeArgument().get();
+        if (JavaTypes.isSingle(type) && type.getFirstTypeArgument().isPresent()) {
+            return type.getFirstTypeArgument().get();
         }
-        return unwrapped;
+        return type;
     }
 
     private static boolean mixesAccessAnnotations(AnnotationMetadata metadata) {
@@ -399,7 +465,39 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             return false;
         }
         Set<String> rules = new LinkedHashSet<>(Arrays.asList(metadata.stringValues(SECURED)));
-        Arrays.asList(metadata.stringValues(ROLES_ALLOWED)).forEach(rules::remove);
-        return !rules.isEmpty();
+        Set<String> roles = new LinkedHashSet<>(Arrays.asList(metadata.stringValues(ROLES_ALLOWED)));
+        return !rules.equals(roles);
+    }
+
+    private static boolean hasSecuredExpression(AnnotationMetadata metadata) {
+        AnnotationValue<Annotation> secured = metadata.getAnnotation(SECURED);
+        if (secured == null) {
+            return false;
+        }
+        for (Object value : secured.getValues().values()) {
+            if (containsExpression(value)) {
+                return true;
+            }
+        }
+        for (String rule : metadata.stringValues(SECURED)) {
+            if (rule.contains("#{")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsExpression(@Nullable Object value) {
+        if (value instanceof EvaluatedExpressionReference) {
+            return true;
+        }
+        if (value instanceof Object[] array) {
+            for (Object element : array) {
+                if (containsExpression(element)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }

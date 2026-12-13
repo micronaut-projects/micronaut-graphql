@@ -33,6 +33,8 @@ import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Requires
+import io.micronaut.context.annotation.Value
+import io.micronaut.core.order.Ordered
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import org.dataloader.BatchLoader
@@ -98,6 +100,33 @@ class GraphQLInstrumentationBeansSpec extends Specification {
         factory.predicateCalls.get() > 0
     }
 
+    void "an instrumentation bean that a subclass of the chain calls runs once per operation: delegate order #delegateOrder, chain order #chainOrder, built with it #builtWith"() {
+        given:
+        def subclassContext = ApplicationContext.run(["spec.name": "ChainSubclass", "spec.delegate-order": delegateOrder,
+                                                       "spec.chain-order": chainOrder, "spec.built-with-delegate": builtWith])
+        def delegate = subclassContext.getBean(SubclassDelegate)
+        def chain = subclassContext.getBean(LoggingChain)
+
+        when:
+        ExecutionResult result = subclassContext.getBean(GraphQLExecutor).execute(GraphQLRequest.builder("{ hello }").build())
+                .toCompletableFuture().join()
+
+        then: "the subclass is kept, and calls its delegate, which is not added beside it"
+        result.errors.isEmpty()
+        chain.executions.get() == 1
+        delegate.executions.get() == 1
+
+        cleanup:
+        subclassContext.close()
+
+        where:
+        delegateOrder | chainOrder | builtWith
+        1             | 2          | false
+        2             | 1          | false
+        1             | 2          | true
+        2             | 1          | true
+    }
+
     private ExecutionResult execute(String query) {
         context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(query).build()).toCompletableFuture().join()
     }
@@ -141,6 +170,77 @@ class GraphQLInstrumentationBeansSpec extends Specification {
         @Singleton
         SharedInstrumentation shared() {
             return shared
+        }
+    }
+
+    static class SubclassDelegate extends SimplePerformantInstrumentation implements Ordered {
+        final AtomicInteger executions = new AtomicInteger()
+        final int order
+
+        SubclassDelegate(int order) {
+            this.order = order
+        }
+
+        @Override
+        int getOrder() {
+            return order
+        }
+
+        @Override
+        InstrumentationContext<ExecutionResult> beginExecution(InstrumentationExecutionParameters parameters, InstrumentationState state) {
+            executions.incrementAndGet()
+            return null
+        }
+    }
+
+    // a chain that does something of its own, so that it is kept as it is
+    static class LoggingChain extends ChainedInstrumentation implements Ordered {
+        final AtomicInteger executions = new AtomicInteger()
+        final int order
+
+        LoggingChain(List<Instrumentation> instrumentations, int order) {
+            super(instrumentations)
+            this.order = order
+        }
+
+        @Override
+        int getOrder() {
+            return order
+        }
+
+        @Override
+        InstrumentationContext<ExecutionResult> beginExecution(InstrumentationExecutionParameters parameters, InstrumentationState state) {
+            executions.incrementAndGet()
+            return super.beginExecution(parameters, state)
+        }
+    }
+
+    @Factory
+    @Requires(property = "spec.name", value = "ChainSubclass")
+    static class SubclassFactory {
+
+        @Singleton
+        SubclassDelegate delegate(@Value('${spec.delegate-order}') int order) {
+            return new SubclassDelegate(order)
+        }
+
+        @Singleton
+        LoggingChain chain(SubclassDelegate delegate, @Value('${spec.chain-order}') int order) {
+            return new LoggingChain([delegate] as List<Instrumentation>, order)
+        }
+
+        @Bean
+        @Singleton
+        GraphQL graphQL(SubclassDelegate delegate, @Value('${spec.built-with-delegate}') boolean builtWithDelegate) {
+            def registry = new SchemaParser().parse("type Query { hello: String }")
+            def wiring = RuntimeWiring.newRuntimeWiring()
+                    .type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("hello", { "world" } as DataFetcher))
+                    .build()
+            def builder = GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring))
+            if (builtWithDelegate) {
+                builder.instrumentation(delegate)
+            }
+            return builder.build()
         }
     }
 

@@ -45,6 +45,12 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
             @Query
             public boolean isReady() { return true; }
 
+            @Query
+            public String isStatus() { return ""; }
+
+            @Query
+            public Boolean isAvailable() { return Boolean.TRUE; }
+
             @Mutation
             public String setStatus(String status) { return status; }
 
@@ -70,6 +76,8 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         !method(definition, "length").hasAnnotation(Batched)
         method(definition, "titles").hasAnnotation(Batched)
         method(definition, "isReady").stringValue(Query).get() == "ready"
+        method(definition, "isStatus").stringValue(Query).get() == "isStatus"
+        method(definition, "isAvailable").stringValue(Query).get() == "available"
         method(definition, "setStatus").stringValue(Mutation).get() == "status"
 
         and: "a query with a source is both a root field and a field of the source's type"
@@ -163,8 +171,63 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         description                  | resolvers                                                                          | message
         "@DateFormat"                | '@Query public String date(@DateFormat("yyyy") java.time.LocalDate date) { return ""; }' | "@DateFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
         "@NumberFormat"              | '@Query @NumberFormat("#.0") public double number() { return 0; }'                   | "@NumberFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
-        "a JSON default value"       | '@Query public String books(@DefaultValue("{}") Book book) { return ""; }'           | "@DefaultValue of MicroProfile GraphQL is supported for strings, numbers, booleans and enums"
+        "malformed JSON default"     | '@Query public String books(@DefaultValue("{bad") Book book) { return ""; }'        | "@DefaultValue of MicroProfile GraphQL has invalid JSON"
         "a default value on a method" | '@Query @DefaultValue("1") public String one() { return ""; }'                     | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only"
+    }
+
+    void "broadened @DefaultValue types and @Type vs @Name precedence are supported"() {
+        given:
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+
+        when:
+        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+            import java.time.LocalDate;
+            import java.util.*;
+
+            enum Kind { A, B }
+
+            @io.micronaut.core.annotation.Introspected
+            @Type("Primary")
+            @Name("Secondary")
+            class FilterInput {
+                private String title;
+                private Kind kind;
+                public String getTitle() { return title; }
+                public void setTitle(String title) { this.title = title; }
+                public Kind getKind() { return kind; }
+                public void setKind(Kind kind) { this.kind = kind; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                public FilterInput check(
+                        @DefaultValue("2026-01-01") LocalDate date,
+                        @DefaultValue("123e4567-e89b-12d3-a456-426614174000") UUID id,
+                        @DefaultValue("7") Optional<Integer> limit,
+                        @DefaultValue("[1, 2]") List<Integer> ids,
+                        @DefaultValue("[\\"A\\", \\"B\\"]") List<Kind> kinds,
+                        @DefaultValue("{\\"title\\": \\"Hi\\", \\"kind\\": \\"B\\"}") FilterInput filter) {
+                    return filter;
+                }
+            }
+            ''')
+
+        then:
+        sdl.contains("type Primary {")
+        sdl.contains("input Secondary {")
+        sdl.contains('date: Date = "2026-01-01"')
+        sdl.contains('id: ID = "123e4567-e89b-12d3-a456-426614174000"')
+        sdl.contains('limit: Int = 7')
+        sdl.contains('ids: [Int] = [1, 2]')
+        sdl.contains('kinds: [Kind] = [A, B]')
+        sdl.contains('filter: Secondary = {title : "Hi", kind : B}')
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     @spock.lang.Unroll

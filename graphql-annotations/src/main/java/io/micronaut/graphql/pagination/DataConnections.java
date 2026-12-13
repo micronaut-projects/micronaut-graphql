@@ -39,6 +39,12 @@ import java.util.function.Function;
  */
 public final class DataConnections {
 
+    /**
+     * The default upper bound on the page size accepted by {@link #pageable(Integer, String)}.
+     */
+    public static final int DEFAULT_MAX_PAGE_SIZE = 1000;
+
+    private static final int MAX_CURSOR_LENGTH = 64;
     private static final String OFFSET_PREFIX = "offset:";
 
     private DataConnections() {
@@ -58,7 +64,7 @@ public final class DataConnections {
         for (int i = 0; i < content.size(); i++) {
             edges.add(new Edge<>(content.get(i), offsetCursor(offset + i)));
         }
-        return Connection.of(edges, page.hasNext(), offset > 0);
+        return Connection.of(edges, page.hasNext(), !content.isEmpty() && offset > 0);
     }
 
     /**
@@ -83,22 +89,39 @@ public final class DataConnections {
 
     /**
      * Turns the {@code first} and {@code after} arguments of a connection field into the
-     * {@link Pageable} of the page they ask for, for a connection built by {@link #of(Page)}. The
-     * page starts right after the item of the cursor, at any offset, and holds {@code first}
-     * items: a client pages forward by passing the {@code endCursor} of the previous page, and can
-     * change the page size or resume after any edge. The returned {@code Pageable} reports that
-     * offset from {@link Pageable#getOffset()}, which Micronaut Data queries with.
+     * {@link Pageable} of the page they ask for, for a connection built by {@link #of(Page)}.
      *
      * @param first the number of items, or {@code null} for the default of 10
      * @param after the cursor of the item to start after, or {@code null} to start at the first item
      * @return the pageable
-     * @throws IllegalArgumentException if {@code first} is not positive, or the cursor is not an
-     *                                  offset cursor of an item that another item can follow
+     * @throws IllegalArgumentException if {@code first} is not positive, exceeds {@value #DEFAULT_MAX_PAGE_SIZE},
+     *                                  or the cursor is not an offset cursor of an item that another item can follow
      */
     public static Pageable pageable(@Nullable Integer first, @Nullable String after) {
-        int size = first == null ? 10 : first;
+        return pageable(first, after, DEFAULT_MAX_PAGE_SIZE);
+    }
+
+    /**
+     * Turns the {@code first} and {@code after} arguments of a connection field into the
+     * {@link Pageable} of the page they ask for, bounded by {@code maxSize}.
+     *
+     * @param first   the number of items, or {@code null} for the default of 10
+     * @param after   the cursor of the item to start after, or {@code null} to start at the first item
+     * @param maxSize the maximum allowed page size
+     * @return the pageable
+     * @throws IllegalArgumentException if {@code first} is not in {@code 1..maxSize}, {@code maxSize} is not positive,
+     *                                  or the cursor is not an offset cursor of an item that another item can follow
+     */
+    public static Pageable pageable(@Nullable Integer first, @Nullable String after, int maxSize) {
+        if (maxSize <= 0) {
+            throw new IllegalArgumentException("maxSize must be positive, not " + maxSize);
+        }
+        int size = first == null ? Math.min(10, maxSize) : first;
         if (size <= 0) {
             throw new IllegalArgumentException("first must be positive, not " + size);
+        }
+        if (size > maxSize) {
+            throw new IllegalArgumentException("first must not exceed " + maxSize + ", not " + size);
         }
         long start = 0;
         if (after != null) {
@@ -126,6 +149,9 @@ public final class DataConnections {
      * @throws IllegalArgumentException if it is not an offset cursor
      */
     public static long offset(String cursor) {
+        if (cursor.length() > MAX_CURSOR_LENGTH) {
+            throw new IllegalArgumentException("Invalid cursor: " + cursor.substring(0, MAX_CURSOR_LENGTH) + "...");
+        }
         String decoded;
         try {
             decoded = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);

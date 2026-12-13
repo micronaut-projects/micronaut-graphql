@@ -80,7 +80,9 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
                 builder.schema(schema);
             }
             if (cacheDocuments) {
-                builder.preparsedDocumentProvider(new CachingPreparsedDocumentProvider(documentCache.getMaximumSize()));
+                builder.preparsedDocumentProvider(new CachingPreparsedDocumentProvider(
+                        documentCache.getMaximumSize(),
+                        documentCache.getMaximumDocumentLength()));
             }
         });
     }
@@ -95,6 +97,14 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
         // bean was already built with keeps its place, and the beans' other instrumentations,
         // such as metrics and tracing, come first, to see every operation
         Set<Instrumentation> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        // a subclass of the chain is kept whole, and calls its own instrumentations, so they are
+        // not added beside it, whichever of them is found first
+        if (instrumentation != SimplePerformantInstrumentation.INSTANCE) {
+            delegatesOfSubclasses(instrumentation, false, seen);
+        }
+        for (Instrumentation bean : this.instrumentations) {
+            delegatesOfSubclasses(bean, false, seen);
+        }
         List<Instrumentation> chain = new ArrayList<>(4);
         if (instrumentation != SimplePerformantInstrumentation.INSTANCE) {
             flatten(instrumentation, seen, chain);
@@ -125,6 +135,24 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
             }
         } else if (seen.add(instrumentation)) {
             flattened.add(instrumentation);
+        }
+    }
+
+    /**
+     * Marks as seen the instrumentations that a subclass of {@link ChainedInstrumentation} calls,
+     * through any chains in it, but not the subclass itself, which is added once, as it is.
+     *
+     * @param inSubclass whether the instrumentation is called by a subclass of the chain
+     */
+    private static void delegatesOfSubclasses(Instrumentation instrumentation, boolean inSubclass, Set<Instrumentation> seen) {
+        if (inSubclass) {
+            seen.add(instrumentation);
+        }
+        if (instrumentation instanceof ChainedInstrumentation chained) {
+            boolean subclass = inSubclass || chained.getClass() != ChainedInstrumentation.class;
+            for (Instrumentation delegate : chained.getInstrumentations()) {
+                delegatesOfSubclasses(delegate, subclass, seen);
+            }
         }
     }
 
