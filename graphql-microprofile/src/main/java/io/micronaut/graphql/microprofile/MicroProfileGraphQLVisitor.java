@@ -21,17 +21,13 @@ import io.micronaut.core.order.Ordered;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
-import io.micronaut.graphql.annotation.GraphQLIgnore;
-import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Subscription;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
-import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
-import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 
@@ -42,26 +38,22 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Completes the mapping of a MicroProfile GraphQL {@code @GraphQLApi}, and of its model classes,
- * before the annotation processor of Micronaut GraphQL binds them:
+ * Completes the mapping of a MicroProfile GraphQL {@code @GraphQLApi} before the annotation
+ * processor of Micronaut GraphQL binds it:
  *
  * <ul>
  *     <li>names a query, a mutation or a subscription as MicroProfile GraphQL does: by its
- *     annotation, by {@code @Name}, or by the method's name without a {@code get}, {@code set}
- *     or {@code is} prefix;</li>
+ *     annotation, by {@code @Name}, or by the method's name without a {@code get} or {@code is}
+ *     prefix for a query or a field, and without a {@code set} prefix for a mutation;</li>
  *     <li>makes a method with a {@code @Source} parameter a {@link Field} of the source's type,
  *     named the same way or by the name of {@code @Source}, and {@link Batched} if the
  *     parameter is a list of sources, as well as a root field if it is a {@code @Query} or a
  *     {@code @Mutation};</li>
- *     <li>names the object type and the input type of a model class apart: by {@code @Type} and
- *     {@code @Input}, else by {@code @Name}, else by the class name, with {@code Input}
- *     appended for the input type;</li>
- *     <li>leaves a property with {@code @Ignore} out of the object type if the annotation is on
- *     its getter, out of the input type if it is on its setter, and out of both if it is on
- *     its field;</li>
  *     <li>fails the build for an annotation that Micronaut GraphQL does not support, rather than
  *     ignoring what it changes.</li>
  * </ul>
+ *
+ * <p>{@link MicroProfileModelVisitor} maps the model classes.</p>
  *
  * @since 6.0.0
  */
@@ -72,6 +64,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
     private static final String GRAPHQL_API = PACKAGE + "GraphQLApi";
     private static final String NAME = PACKAGE + "Name";
     private static final String SOURCE = PACKAGE + "Source";
+    private static final String IGNORE = PACKAGE + "Ignore";
 
     private static final Map<String, Class<? extends Annotation>> OPERATIONS = Map.of(
         PACKAGE + "Query", Query.class,
@@ -79,10 +72,14 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         "io.smallrye.graphql.api.Subscription", Subscription.class);
 
     private static final String DEFAULT_VALUE = PACKAGE + "DefaultValue";
-    private static final List<String> PREFIXES = List.of("get", "set", "is");
-    private static final String TYPE = PACKAGE + "Type";
-    private static final String INPUT = PACKAGE + "Input";
-    private static final String IGNORE = PACKAGE + "Ignore";
+    /**
+     * The prefixes left out of the names of queries and fields, as of getters.
+     */
+    private static final List<String> GETTER_PREFIXES = List.of("get", "is");
+    /**
+     * The prefix left out of the names of mutations, as of setters.
+     */
+    private static final List<String> SETTER_PREFIXES = List.of("set");
 
     private static final Set<String> UNSUPPORTED = Set.of(
         PACKAGE + "DateFormat",
@@ -90,62 +87,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
 
     @Override
     public Set<String> getSupportedAnnotationNames() {
-        // the classes of the model too, which javac gives the processor for their annotations
-        return Set.of(GRAPHQL_API, TYPE, INPUT, NAME, IGNORE, DEFAULT_VALUE, PACKAGE + "DateFormat", PACKAGE + "NumberFormat");
-    }
-
-    @Override
-    public void visitClass(ClassElement element, VisitorContext context) {
-        if (element.hasAnnotation(GRAPHQL_API)) {
-            return;
-        }
-        if (element.hasAnnotation(TYPE) || element.hasAnnotation(INPUT) || element.hasAnnotation(NAME)) {
-            // the name of the object type is mapped from @Type or @Name, for the runtime to read too
-            String named = element.stringValue(NAME).filter(s -> !s.isEmpty()).orElse(null);
-            String input = element.stringValue(INPUT).filter(s -> !s.isEmpty())
-                .orElse(named != null ? named : element.getSimpleName() + "Input");
-            element.annotate(GraphQLName.class, builder -> builder.member("input", input));
-        }
-        for (PropertyElement property : element.getBeanProperties()) {
-            ignore(property);
-        }
-        for (Element member : element.getEnclosedElements(ElementQuery.ALL_FIELDS.includeHiddenElements())) {
-            model(member, context);
-        }
-        for (Element member : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
-            model(member, context);
-        }
-    }
-
-    /**
-     * Fails the build for an annotation of a model class that Micronaut GraphQL does not support.
-     */
-    private static void model(Element member, VisitorContext context) {
-        if (unsupported(member, context)) {
-            return;
-        }
-        if (member.hasAnnotation(DEFAULT_VALUE)) {
-            context.fail("@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only, not on the"
-                + " fields of an input type", member);
-        }
-    }
-
-    /**
-     * Gives a property {@code @GraphQLIgnore} for the types its {@code @Ignore} leaves it out of: on
-     * one of its elements, so that the annotations of its field and accessors are not merged.
-     */
-    private static void ignore(PropertyElement property) {
-        Optional<? extends Element> field = property.getField();
-        Optional<? extends Element> getter = property.getReadMethod();
-        Optional<? extends Element> setter = property.getWriteMethod();
-        boolean onField = field.map(f -> f.hasDeclaredAnnotation(IGNORE)).orElse(false);
-        boolean input = onField || setter.map(s -> s.hasDeclaredAnnotation(IGNORE)).orElse(false);
-        boolean output = onField || getter.map(g -> g.hasDeclaredAnnotation(IGNORE)).orElse(false);
-        if (!input && !output) {
-            return;
-        }
-        Element at = field.isPresent() ? field.get() : getter.isPresent() ? getter.get() : setter.orElseThrow();
-        at.annotate(GraphQLIgnore.class, builder -> builder.member("input", input).member("output", output));
+        return Set.of(GRAPHQL_API);
     }
 
     @Override
@@ -164,7 +106,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
 
     @Override
     public void visitMethod(MethodElement method, VisitorContext context) {
-        if (!method.getOwningType().hasAnnotation(GRAPHQL_API)) {
+        if (!method.getOwningType().hasAnnotation(GRAPHQL_API) || method.hasAnnotation(IGNORE)) {
             return;
         }
         if (unsupported(method, context)) {
@@ -179,14 +121,14 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
                 return;
             }
         }
-        boolean operation = false;
         for (Map.Entry<String, Class<? extends Annotation>> entry : OPERATIONS.entrySet()) {
             if (method.hasAnnotation(entry.getKey())) {
+                // a query is named as a getter is, and a mutation as a setter is
+                List<String> prefixes = entry.getValue() == Mutation.class ? SETTER_PREFIXES : GETTER_PREFIXES;
                 String name = method.stringValue(entry.getKey()).filter(s -> !s.isEmpty())
-                    .orElseGet(() -> name(method));
+                    .orElseGet(() -> name(method, prefixes));
                 method.annotate(entry.getValue(), builder -> builder.value(name));
-                operation = entry.getValue() != Subscription.class;
-                if (!operation) {
+                if (entry.getValue() == Subscription.class) {
                     return;
                 }
                 break;
@@ -194,13 +136,15 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         }
         for (ParameterElement parameter : method.getParameters()) {
             if (parameter.hasAnnotation(SOURCE)) {
-                // a @Query or a @Mutation with a source is a root field too, which takes the source as an argument
+                // a @Query or a @Mutation with a source is a root field too, which takes the source as an argument;
+                // the field of the source's type is named as a getter is, even for a mutation
                 if (!method.hasAnnotation(Field.class)) {
                     String name = parameter.stringValue(SOURCE, "name").filter(s -> !s.isEmpty())
-                        .orElseGet(() -> name(method));
+                        .orElseGet(() -> name(method, GETTER_PREFIXES));
                     method.annotate(Field.class, builder -> builder.value(name));
-                    if (!operation && parameter.getType().isAssignable(java.util.Collection.class)) {
-                        // the sources of all the objects of the field, at once
+                    if (parameter.getType().isAssignable(java.util.Collection.class)) {
+                        // the sources of all the objects of the field, at once; the root field of a
+                        // query or a mutation takes them as a list argument, and is not batched
                         method.annotate(Batched.class);
                     }
                 }
@@ -220,49 +164,26 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         if (value.isEmpty()) {
             return true;
         }
-        String json = value.get().strip();
-        String literal;
-        ClassElement type = parameter.getType();
-        if (type.isAssignable(CharSequence.class) || type.getName().equals("char") || type.isAssignable(Character.class)) {
-            literal = quoted(value.get());
-        } else if (type.isEnum() || json.matches("-?\\d+(\\.\\d+)?([eE][-+]?\\d+)?|true|false|null")) {
-            literal = json;
-        } else {
-            context.fail("@DefaultValue of MicroProfile GraphQL is supported for strings, numbers, booleans and enums", parameter);
+        String literal = DefaultValueConverter.toGraphQLLiteral(value.get(), parameter, context);
+        if (literal == null) {
             return false;
         }
         parameter.annotate(Argument.class, builder -> builder.member("defaultValue", literal));
         return true;
     }
 
-    private static String quoted(String value) {
-        StringBuilder quoted = new StringBuilder("\"");
-        for (char c : value.toCharArray()) {
-            switch (c) {
-                case '"' -> quoted.append("\\\"");
-                case '\\' -> quoted.append("\\\\");
-                case '\n' -> quoted.append("\\n");
-                case '\r' -> quoted.append("\\r");
-                case '\t' -> quoted.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        quoted.append(String.format("\\u%04x", (int) c));
-                    } else {
-                        quoted.append(c);
-                    }
-                }
-            }
-        }
-        return quoted.append('"').toString();
-    }
-
-    private static String name(MethodElement method) {
+    private static String name(MethodElement method, List<String> prefixes) {
         Optional<String> named = method.stringValue(NAME).filter(s -> !s.isEmpty());
         if (named.isPresent()) {
             return named.get();
         }
         String name = method.getName();
-        for (String prefix : PREFIXES) {
+        ClassElement returnType = method.getReturnType();
+        boolean isBooleanReturn = "boolean".equals(returnType.getName()) || "java.lang.Boolean".equals(returnType.getName());
+        for (String prefix : prefixes) {
+            if ("is".equals(prefix) && !isBooleanReturn) {
+                continue;
+            }
             if (name.length() > prefix.length() && name.startsWith(prefix) && Character.isUpperCase(name.charAt(prefix.length()))) {
                 return NameUtils.decapitalize(name.substring(prefix.length()));
             }
@@ -270,7 +191,12 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         return name;
     }
 
-    private static boolean unsupported(Element element, VisitorContext context) {
+    /**
+     * Fails the build for an annotation of MicroProfile GraphQL that Micronaut GraphQL does not support.
+     *
+     * @return whether the element has one
+     */
+    static boolean unsupported(Element element, VisitorContext context) {
         for (String annotation : UNSUPPORTED) {
             if (element.hasAnnotation(annotation)) {
                 context.fail("@" + NameUtils.getSimpleName(annotation) + " of MicroProfile GraphQL is not supported by Micronaut GraphQL", element);

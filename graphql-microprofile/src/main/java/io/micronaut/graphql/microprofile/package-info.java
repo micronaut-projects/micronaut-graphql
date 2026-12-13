@@ -21,4 +21,7 @@
  *
  * @since 6.0.0
  */
+@NullMarked
 package io.micronaut.graphql.microprofile;
+
+import org.jspecify.annotations.NullMarked;

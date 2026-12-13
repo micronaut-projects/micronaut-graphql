@@ -16,6 +16,8 @@
 package io.micronaut.graphql.tracing;
 
 import graphql.ExecutionResult;
+import graphql.GraphQLContext;
+import graphql.execution.DataFetcherResult;
 import graphql.execution.ResultPath;
 import graphql.execution.instrumentation.FieldFetchingInstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationContext;
@@ -48,9 +50,11 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Starts a server span for each operation, with the attributes of the
+ * Starts a span for each operation, with the attributes of the
  * <a href="https://opentelemetry.io/docs/specs/semconv/graphql/graphql-spans/">GraphQL semantic
  * conventions</a>, as a child of the current span, such as that of the HTTP request, and a child
  * span of it for each field that is not resolved by a trivial property fetcher. The span of a
@@ -63,6 +67,8 @@ import java.util.Map;
 @Internal
 @Singleton
 final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentation {
+
+    static final String TRACE_CONTEXT_KEY = GraphQLTracingInstrumentation.class.getName() + ".context";
 
     private static final AttributeKey<String> OPERATION_TYPE = AttributeKey.stringKey("graphql.operation.type");
     private static final AttributeKey<String> OPERATION_NAME = AttributeKey.stringKey("graphql.operation.name");
@@ -89,22 +95,21 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
             return null;
         }
         Context parent = Context.current();
+        boolean hasParent = Span.fromContext(parent).getSpanContext().isValid();
         Span span = tracer.spanBuilder("GraphQL Operation")
                 .setParent(parent)
-                .setSpanKind(SpanKind.SERVER)
+                .setSpanKind(hasParent ? SpanKind.INTERNAL : SpanKind.SERVER)
                 .startSpan();
+        Context operationContext = parent.with(span);
         requestState.span = span;
-        requestState.context = parent.with(span);
-        return SimpleInstrumentationContext.whenCompleted((result, error) -> {
-            if (error != null) {
-                span.recordException(error);
-                span.setStatus(StatusCode.ERROR);
-            } else if (result != null && !result.getErrors().isEmpty()) {
-                // without a description: the messages of errors can hold data of the request
-                span.setStatus(StatusCode.ERROR);
+        requestState.context = operationContext;
+        if (parameters != null) {
+            GraphQLContext graphQLContext = parameters.getGraphQLContext();
+            if (graphQLContext != null) {
+                graphQLContext.put(TRACE_CONTEXT_KEY, operationContext);
             }
-            span.end();
-        });
+        }
+        return SimpleInstrumentationContext.whenCompleted((result, error) -> finish(requestState, result, error));
     }
 
     @Override
@@ -125,6 +130,17 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
     }
 
     @Override
+    public CompletableFuture<ExecutionResult> instrumentExecutionResult(ExecutionResult executionResult,
+                                                                      InstrumentationExecutionParameters parameters,
+                                                                      @Nullable InstrumentationState state) {
+        if (state instanceof State requestState) {
+            // Aborted executions reach instrumentExecutionResult without completing beginExecution's context.
+            finish(requestState, executionResult, null);
+        }
+        return super.instrumentExecutionResult(executionResult, parameters, state);
+    }
+
+    @Override
     public @Nullable FieldFetchingInstrumentationContext beginFieldFetching(InstrumentationFieldFetchParameters parameters,
                                                                            @Nullable InstrumentationState state) {
         if (!dataFetchers || parameters.isTrivialDataFetcher() || !(state instanceof State requestState) || requestState.context == null) {
@@ -139,41 +155,69 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
                 .setAttribute(FIELD_COORDINATE, coordinate)
                 .setAttribute(FIELD_PATH, path.toString())
                 .startSpan();
-        // GraphQL Java gives the data fetcher of this fetch the same parameters, and the fetches
-        // of a field can overlap, such as those of events of a subscription
-        requestState.fields.put(parameters, span);
-        // completed once the value is fetched, a CompletionStage or a Publisher included
-        return FieldFetchingInstrumentationContext.adapter(SimpleInstrumentationContext.whenCompleted((value, error) -> {
+        try {
+            // GraphQL Java gives the data fetcher of this fetch the same parameters, and the fetches
+            // of a field can overlap, such as those of events of a subscription.
+            requestState.fields.put(parameters, span);
+            // Completed once the value is fetched, a CompletionStage or a Publisher included.
+            return FieldFetchingInstrumentationContext.adapter(SimpleInstrumentationContext.whenCompleted((value, error) -> {
+                requestState.fields.remove(parameters);
+                if (error != null) {
+                    span.recordException(error);
+                    span.setStatus(StatusCode.ERROR);
+                } else if (value instanceof DataFetcherResult<?> dfr && dfr.hasErrors()) {
+                    span.setStatus(StatusCode.ERROR);
+                }
+                span.end();
+            }));
+        } catch (RuntimeException | Error e) {
             requestState.fields.remove(parameters);
-            if (error != null) {
-                span.recordException(error);
-                span.setStatus(StatusCode.ERROR);
-            }
+            span.recordException(e);
+            span.setStatus(StatusCode.ERROR);
             span.end();
-        }));
+            throw e;
+        }
     }
 
     @Override
     public DataFetcher<?> instrumentDataFetcher(DataFetcher<?> dataFetcher, InstrumentationFieldFetchParameters parameters,
                                                 @Nullable InstrumentationState state) {
-        if (!dataFetchers || parameters.isTrivialDataFetcher() || !(state instanceof State requestState) || requestState.context == null) {
+        if (parameters.isTrivialDataFetcher() || !(state instanceof State requestState) || requestState.context == null) {
             return dataFetcher;
         }
         Context operation = requestState.context;
-        // the data fetcher of this fetch only, with the span of this fetch
-        Span span = requestState.fields.remove(parameters);
-        if (span == null) {
-            return dataFetcher;
-        }
+        // Propagate the field span when field tracing is enabled, or the operation context when data-fetchers=false.
+        Span span = dataFetchers ? requestState.fields.remove(parameters) : null;
+        Context field = span != null ? operation.with(span) : operation;
         return environment -> {
-            // in the context of the operation, with its baggage, whatever the thread, and in the
+            // In the context of the operation, with its baggage, whatever the thread, and in the
             // propagated context, which carries it to a resolver method that runs on another
-            // thread, such as a blocking method that is offloaded
-            Context field = operation.with(span);
+            // thread, such as a blocking method that is offloaded.
             try (PropagatedContext.Scope ignored = PropagatedContext.getOrEmpty().plus(new ContextElement(field)).propagate()) {
                 return dataFetcher.get(environment);
             }
         };
+    }
+
+    private static void finish(State requestState, @Nullable ExecutionResult result, @Nullable Throwable error) {
+        if (!requestState.completed.compareAndSet(false, true)) {
+            return;
+        }
+        Span span = requestState.span;
+        if (span != null) {
+            if (error != null) {
+                span.recordException(error);
+                span.setStatus(StatusCode.ERROR);
+            } else if (result != null && !result.getErrors().isEmpty()) {
+                // Without a description: the messages of errors can hold data of the request.
+                span.setStatus(StatusCode.ERROR);
+            }
+            span.end();
+        }
+        synchronized (requestState.fields) {
+            requestState.fields.values().forEach(Span::end);
+            requestState.fields.clear();
+        }
     }
 
     /**
@@ -181,7 +225,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
      *
      * @param context the context
      */
-    private record ContextElement(Context context) implements ThreadPropagatedContextElement<Scope> {
+    record ContextElement(Context context) implements ThreadPropagatedContextElement<Scope> {
 
         @Override
         public Scope updateThreadContext() {
@@ -195,9 +239,10 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
     }
 
     private static final class State implements InstrumentationState {
+        private final AtomicBoolean completed = new AtomicBoolean();
         private volatile @Nullable Span span;
         private volatile @Nullable Context context;
-        // by the identity of the parameters of each fetch
+        // By the identity of the parameters of each fetch.
         private final Map<InstrumentationFieldFetchParameters, Span> fields = Collections.synchronizedMap(new IdentityHashMap<>());
     }
 }

@@ -121,12 +121,13 @@ class GraphQLIntrospectionSpec extends Specification {
         given:
         start(["graphql.execution.introspection.roles": ["ADMIN"], "spec.roles": true, "spec.fresh-input": true])
         HeaderRolesResolver.CALLS.set(0)
+        FreshInputCustomizer.CALLS.set(0)
 
         when:
         ExecutionResult result = execute(SCHEMA_QUERY, roles)
 
         then:
-        FreshInputCustomizer.CALLS.get() > 0
+        FreshInputCustomizer.CALLS.get() == 1
         HeaderRolesResolver.CALLS.get() == 1
         if (allowed) {
             assert result.data == [__schema: [queryType: [name: "Query"]]]
@@ -172,7 +173,6 @@ class GraphQLIntrospectionSpec extends Specification {
      * Roles from a header, as an application without Micronaut Security might find them.
      */
     @Singleton
-    @Requires(property = "spec.name", value = "GraphQLIntrospectionSpec")
     @Requires(property = "spec.roles")
     static class HeaderRolesResolver implements GraphQLRolesResolver {
 
@@ -223,6 +223,123 @@ class GraphQLIntrospectionSpec extends Specification {
         @Query
         String open() {
             return "open"
+        }
+    }
+
+    void "schema printer endpoint enforces introspection policy and @DenyAll works without roles resolver"() {
+        given:
+        def denyCtx = ApplicationContext.run(["spec.deny-api": true])
+
+        expect:
+        denyCtx.getBean(GraphQLExecutor)
+                .execute(GraphQLRequest.builder("{ denied }").build())
+                .toCompletableFuture().join()
+                .errors*.message == ["Unauthorized"]
+
+        cleanup:
+        denyCtx.close()
+    }
+
+    void "SecuredDataFetcher memoizes roles per operation across multiple secured fields"() {
+        given:
+        def memoCtx = ApplicationContext.run(["spec.memo-api": true, "spec.roles": true])
+        HeaderRolesResolver.CALLS.set(0)
+        def httpRequest = HttpRequest.POST("/graphql", "").header("X-Roles", "ADMIN")
+
+        when:
+        def result = memoCtx.getBean(GraphQLExecutor)
+                .execute(GraphQLRequest.builder("{ firstSecret secondSecret }").httpRequest(httpRequest).build())
+                .toCompletableFuture().join()
+
+        then:
+        result.errors.isEmpty()
+        result.getData() == [firstSecret: "one", secondSecret: "two"]
+        HeaderRolesResolver.CALLS.get() == 1
+
+        cleanup:
+        memoCtx.close()
+    }
+
+    void "schema printer endpoint obeys introspection enabled and roles settings"() {
+        when: "introspection is disabled"
+        def disabledServer = ApplicationContext.run(io.micronaut.runtime.server.EmbeddedServer, [
+                "spec.name": "GraphQLIntrospectionSpec",
+                "graphql.schema.printer.enabled": "true",
+                "graphql.execution.introspection.enabled": "false"
+        ])
+        def disabledClient = disabledServer.applicationContext.createBean(io.micronaut.http.client.HttpClient, disabledServer.URL)
+        disabledClient.toBlocking().exchange(HttpRequest.GET("/graphql/schema"), String)
+
+        then:
+        def e = thrown(io.micronaut.http.client.exceptions.HttpClientResponseException)
+        e.status == io.micronaut.http.HttpStatus.FORBIDDEN
+
+        when: "introspection requires roles"
+        def rolesServer = ApplicationContext.run(io.micronaut.runtime.server.EmbeddedServer, [
+                "spec.name": "GraphQLIntrospectionSpec",
+                "spec.roles": "true",
+                "graphql.schema.printer.enabled": "true",
+                "graphql.execution.introspection.roles": "ADMIN"
+        ])
+        def rolesClient = rolesServer.applicationContext.createBean(io.micronaut.http.client.HttpClient, rolesServer.URL)
+
+        then:
+        rolesClient.toBlocking().retrieve(HttpRequest.GET("/graphql/schema").header("X-Roles", "ADMIN"))
+                .contains("type Query")
+
+        when:
+        rolesClient.toBlocking().exchange(HttpRequest.GET("/graphql/schema").header("X-Roles", "USER"), String)
+
+        then:
+        def forbidden = thrown(io.micronaut.http.client.exceptions.HttpClientResponseException)
+        forbidden.status == io.micronaut.http.HttpStatus.FORBIDDEN
+
+        cleanup:
+        rolesServer?.close()
+        disabledServer?.close()
+    }
+
+    @Singleton
+    @Requires(property = "spec.deny-api")
+    static class DenySchema implements io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer {
+        @Override
+        void configure(graphql.schema.idl.TypeDefinitionRegistry registry) {
+            registry.merge(new SchemaParser().parse("type Query { denied: String }"))
+        }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.deny-api")
+    static class DenyApi {
+        @Query
+        @jakarta.annotation.security.DenyAll
+        String denied() {
+            return "never"
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.memo-api")
+    static class MemoSchema implements io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer {
+        @Override
+        void configure(graphql.schema.idl.TypeDefinitionRegistry registry) {
+            registry.merge(new SchemaParser().parse("type Query { firstSecret: String secondSecret: String }"))
+        }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.memo-api")
+    static class MemoApi {
+        @Query
+        @RolesAllowed("ADMIN")
+        String firstSecret() {
+            return "one"
+        }
+
+        @Query
+        @RolesAllowed("ADMIN")
+        String secondSecret() {
+            return "two"
         }
     }
 }

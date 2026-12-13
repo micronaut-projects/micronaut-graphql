@@ -83,6 +83,31 @@ class GraphiQLControllerSpec extends Specification {
         embeddedServer.close()
     }
 
+    void "test page title and paths are escaped in rendered template"() {
+        given:
+        EmbeddedServer embeddedServer = ApplicationContext.run(
+                EmbeddedServer,
+                ["spec.name"                  : GraphiQLControllerSpec.simpleName,
+                 "graphql.graphiql.enabled"   : true,
+                 "graphql.graphiql.page-title": "<script>alert(1)</script>",
+                 "graphql.path"               : "/graphql';alert(1);//"],
+                Environment.TEST)
+        HttpClient client = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.getURL())
+
+        when:
+        String body = client.toBlocking().retrieve(HttpRequest.GET("/graphiql"), String)
+
+        then:
+        body.contains("<title>&lt;script&gt;alert(1)&lt;/script&gt;</title>")
+        !body.contains("<title><script>alert(1)</script></title>")
+        body.contains("/graphql\\';alert(1);//")
+        body.contains("react@18.3.1/umd/react.production.min.js")
+        body.contains("integrity=\"sha384-")
+
+        cleanup:
+        embeddedServer.close()
+    }
+
     @Factory
     static class GraphQLFactory {
 

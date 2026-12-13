@@ -112,13 +112,13 @@ public class GraphiQLController {
 
     private String resolvedTemplate() {
         Map<String, String> parameters = new HashMap<>();
-        parameters.put("graphiqlVersion", graphiQLConfiguration.getVersion());
-        parameters.put("graphiqlExplorerPluginVersion", graphiQLConfiguration.getExplorerPluginVersion());
-        parameters.put("graphqlPath", graphQLConfiguration.getPath());
+        parameters.put("graphiqlVersion", escapeJsString(graphiQLConfiguration.getVersion()));
+        parameters.put("graphiqlExplorerPluginVersion", escapeJsString(graphiQLConfiguration.getExplorerPluginVersion()));
+        parameters.put("graphqlPath", escapeJsString(graphQLConfiguration.getPath()));
         String graphQLWsPath = graphQLWsConfiguration.isEnabled() ? graphQLWsConfiguration.getPath() : "";
-        parameters.put("graphqlWsPath", graphQLWsPath);
-        parameters.put("pageTitle", graphiQLConfiguration.getPageTitle());
-        parameters.put("graphiqlPath", graphiQLConfiguration.getPath());
+        parameters.put("graphqlWsPath", escapeJsString(graphQLWsPath));
+        parameters.put("pageTitle", escapeHtml(graphiQLConfiguration.getPageTitle()));
+        parameters.put("graphiqlPath", escapeJsString(graphiQLConfiguration.getPath()));
         if (graphiQLConfiguration.getTemplateParameters() != null) {
             graphiQLConfiguration.getTemplateParameters().forEach((name, value) ->
                     // De-capitalize and de-hyphenate the parameter names.
@@ -133,6 +133,41 @@ public class GraphiQLController {
         var map = new HashMap<String, Object>(parameters);
         var propertyResolver = new MapPropertyResolver(map);
         var propertyPlaceholderResolver = new DefaultPropertyPlaceholderResolver(propertyResolver, conversionService);
-        return propertyPlaceholderResolver.resolvePlaceholders(str).get();
+        return propertyPlaceholderResolver.resolvePlaceholders(str).orElse(str);
+    }
+
+    private static String escapeHtml(String value) {
+        StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '&' -> sb.append("&amp;");
+                case '<' -> sb.append("&lt;");
+                case '>' -> sb.append("&gt;");
+                case '"' -> sb.append("&quot;");
+                case '\'' -> sb.append("&#39;");
+                default -> sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String escapeJsString(String value) {
+        StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '\\' -> sb.append("\\\\");
+                case '\'' -> sb.append("\\'");
+                case '"' -> sb.append("\\\"");
+                case '<' -> sb.append("\\x3c");
+                case '>' -> sb.append("\\x3e");
+                case '&' -> sb.append("\\x26");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                default -> sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 }

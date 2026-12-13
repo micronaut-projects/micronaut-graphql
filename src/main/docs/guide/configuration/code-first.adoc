@@ -65,7 +65,7 @@ input BookInput {
 ...
 ----
 
-The file is a build output that you can diff in review, publish to a schema registry, or check for breaking changes in CI. It is built as a GraphQL Java syntax tree and printed by GraphQL Java, so every name, description and default value is written as valid SDL. The generated schema is checked by the same <<annotated-resolvers, build-time validation>> as a written one.
+The file is a build output that you can diff in review, publish to a schema registry, or check for breaking changes in CI. It is built as a GraphQL Java syntax tree and printed by GraphQL Java, so descriptions are escaped and default values are written as the values they were parsed to: no text in a description or a default value can end it or change the rest of the schema. Names are written as they are, and the generated schema is checked by the same <<annotated-resolvers, build-time validation>> as a written one, which rejects a name that is not a valid GraphQL name, such as a `@GraphQLName("book-title")`.
 
 ==== Mapping Java types
 
@@ -141,7 +141,7 @@ Each of these fails the build, reported on the element that reaches the type:
 
 ==== Names, descriptions and deprecation
 
-* `@GraphQLName` renames a type, a field, an argument or an enum value. Renamed enum values are converted to and from their Java constants at runtime, in schema-first modules too. On a class, `input` names its input type, which is otherwise its name with `Input` appended.
+* `@GraphQLName` renames a type, a field, an argument or an enum value. Renamed enum values are converted to and from their Java constants at runtime, in schema-first modules too. On a class, `input` names its input type, which is otherwise its name with `Input` appended. On a property or a constructor parameter, `input` names its field of the input type, which otherwise has the same name as its field of the object type.
 * `@GraphQLIgnore` leaves a property out of the schema: out of both the object type and the input type of its class, unless `@GraphQLIgnore(input = false)` keeps it in the input type or `@GraphQLIgnore(output = false)` keeps it in the object type. On a record component of an input type, it also leaves the constructor parameter unset, which fails the build unless the parameter is nullable, or an `InputValue`, which gets `InputValue.omitted()`. The same holds in schema-first modules, where an input field of the SDL cannot bind to an ignored property either.
 * `@GraphQLDescription` gives a type, field, argument or enum value its description.
 * `@Deprecated` marks a field or enum value with the `@deprecated` directive.
