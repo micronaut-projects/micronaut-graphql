@@ -505,6 +505,44 @@ class GraphQLOverHttpSpec extends Specification {
         answer.body[3] == [data: [bump: 1]]
     }
 
+    void "BAD_REQUEST error type maps to HTTP 400"() {
+        when:
+        Answer answer = send(HttpRequest.POST("/graphql", [query: "{ hello }"]).header("X-Bad-Request", "true"))
+
+        then:
+        answer.status == 400
+        answer.body.errors[0].extensions.classification == "BAD_REQUEST"
+    }
+
+    void "multipart request executes off the Netty event loop and rejects duplicate parts"() {
+        given:
+        start(["graphql.http.multipart.enabled": true])
+
+        when:
+        Answer ok = send(HttpRequest.POST("/graphql", io.micronaut.http.client.multipart.MultipartBody.builder()
+                .addPart("operations", '{"query":"{ threadName }"}')
+                .addPart("map", "{}")
+                .build())
+                .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true"))
+
+        then:
+        ok.status == 200
+        !ok.body.data.threadName.toString().contains("EventLoop")
+
+        when:
+        Answer dup = send(HttpRequest.POST("/graphql", io.micronaut.http.client.multipart.MultipartBody.builder()
+                .addPart("operations", '{"query":"{ hello }"}')
+                .addPart("operations", '{"query":"{ hello }"}')
+                .addPart("map", "{}")
+                .build())
+                .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true"))
+
+        then:
+        dup.status == 400
+    }
+
     private Answer get(Map<String, Object> parameters, String accept = null) {
         UriBuilder uri = UriBuilder.of("/graphql")
         parameters.each { k, v -> uri.queryParam(k, v) }
@@ -595,6 +633,7 @@ class GraphQLOverHttpSpec extends Specification {
                     slowSync: String
                     tenant: String
                     locale: String
+                    threadName: String
                     node: Node
                 }
                 type Node { name: String, child: Node }
@@ -616,6 +655,7 @@ class GraphQLOverHttpSpec extends Specification {
                             .dataFetcher("slowSync", { env -> sleep(1000); "late" } as DataFetcher)
                             .dataFetcher("tenant", { env -> env.graphQlContext.get("tenant") } as DataFetcher)
                             .dataFetcher("locale", { env -> env.locale.toLanguageTag() } as DataFetcher)
+                            .dataFetcher("threadName", { env -> Thread.currentThread().name } as DataFetcher)
                             .dataFetcher("node", { [name: "root", child: [name: "child", child: [name: "leaf"]]] } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Mutation")
                             .dataFetcher("bump", counting({ bumps.incrementAndGet() } as DataFetcher)))
@@ -656,6 +696,11 @@ class GraphQLOverHttpSpec extends Specification {
             String vary = request.httpRequest?.headers?.get("X-Vary")
             if (vary) {
                 request.httpResponse.header(HttpHeaders.VARY, vary)
+            }
+            if (request.httpRequest?.headers?.get("X-Bad-Request")) {
+                return CompletableFuture.completedFuture(ExecutionResult.newExecutionResult()
+                        .addError(graphql.GraphqlErrorBuilder.newError().message("Bad request").errorType(GraphQLErrorType.BAD_REQUEST).build())
+                        .build())
             }
             if (request.httpRequest?.headers?.get("X-Cached")) {
                 request.httpResponse.header("X-Cache", "hit")
