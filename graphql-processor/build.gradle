@@ -28,7 +28,7 @@ tasks.withType(Test).configureEach {
 
 micronautBuild {
     resolutionStrategy {
-        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java}"
+        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java.get()}"
     }
 }
 

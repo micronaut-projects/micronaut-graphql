@@ -53,7 +53,7 @@ class KotlinApiTest {
     @Test
     fun suspendFunctionsResolveFields() {
         val response = client.toBlocking().retrieve(
-            HttpRequest.POST("/graphql", mapOf("query" to "{ greeting(name: \"Kotlin\") shelf { title subtitle blurb } }")),
+            HttpRequest.POST("/graphql", mapOf("query" to "{ greeting(name: \"Kotlin\") deferredGreeting(name: \"Async\") shelf { title subtitle blurb note } }")),
             Argument.mapOf(String::class.java, Any::class.java)
         )
 
@@ -61,9 +61,10 @@ class KotlinApiTest {
         assertEquals(
             mapOf(
                 "greeting" to "Hello Kotlin",
+                "deferredGreeting" to "Deferred Async",
                 "shelf" to listOf(
-                    mapOf("title" to "Dune", "subtitle" to null, "blurb" to "Dune is a classic"),
-                    mapOf("title" to "Dune Messiah", "subtitle" to "Book two", "blurb" to "Dune Messiah is a classic")
+                    mapOf("title" to "Dune", "subtitle" to null, "blurb" to "Dune is a classic", "note" to "Dune note"),
+                    mapOf("title" to "Dune Messiah", "subtitle" to "Book two", "blurb" to "Dune Messiah is a classic", "note" to "Dune Messiah note")
                 )
             ),
             response["data"]
@@ -82,5 +83,16 @@ class KotlinApiTest {
             .block()
 
         assertEquals(listOf(1, 2, 3), ticks)
+
+        val suspendResult = executor.execute(GraphQLRequest.builder("subscription { suspendTicks(count: 2) }").build())
+            .toCompletableFuture().join()
+
+        val suspendEvents: Publisher<ExecutionResult> = suspendResult.getData<Publisher<ExecutionResult>>()!!
+        val suspendTicks = Flux.from(suspendEvents)
+            .map { event: ExecutionResult -> event.getData<Map<String, Any?>>()!!["suspendTicks"] as Int }
+            .collectList()
+            .block()
+
+        assertEquals(listOf(1, 2), suspendTicks)
     }
 }

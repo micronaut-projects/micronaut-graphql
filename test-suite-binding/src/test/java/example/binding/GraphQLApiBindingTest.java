@@ -186,6 +186,8 @@ class GraphQLApiBindingTest {
         assertEquals(Map.of("rate", "omitted"), data("mutation { rate(note: {text: \"Good\"}) }"));
         assertEquals(Map.of("rate", "null"), data("mutation { rate(note: {rating: null}) }"));
         assertEquals(Map.of("rate", "4"), data("mutation { rate(note: {rating: 4}) }"));
+        Map<String, Object> invalid = execute("mutation { rate(note: {rating: 0}) }");
+        assertTrue(invalid.get("errors") instanceof List<?> errors && !errors.isEmpty(), String.valueOf(invalid));
     }
 
     @Test

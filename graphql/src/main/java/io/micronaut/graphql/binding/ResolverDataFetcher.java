@@ -25,13 +25,13 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.annotation.ContextValue;
+import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.annotation.Source;
 import io.micronaut.http.HttpRequest;
 import org.dataloader.DataLoader;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Locale;
-import java.util.Optional;
 
 /**
  * The data fetcher of a field that a resolver method resolves, one object at a time.
@@ -40,9 +40,12 @@ import java.util.Optional;
  */
 final class ResolverDataFetcher implements DataFetcher<Object> {
 
+    private static final Object[] EMPTY_ARGS = new Object[0];
+
     private final ResolverMethod method;
     private final ParameterBinder[] binders;
     private final boolean subscription;
+    private final boolean singleValued;
 
     /**
      * @param method       the resolver method
@@ -52,6 +55,7 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
     ResolverDataFetcher(ResolverMethod method, InputConverter converter, boolean subscription) {
         this.method = method;
         this.subscription = subscription;
+        this.singleValued = method.singleValued();
         Argument<?>[] arguments = method.method().getArguments();
         this.binders = new ParameterBinder[arguments.length];
         for (int i = 0; i < arguments.length; i++) {
@@ -61,14 +65,20 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
 
     @Override
     public @Nullable Object get(DataFetchingEnvironment environment) {
-        Object[] arguments = new Object[binders.length];
-        for (int i = 0; i < binders.length; i++) {
-            arguments[i] = binders[i].bind(environment);
+        Object[] arguments;
+        if (binders.length == 0) {
+            arguments = EMPTY_ARGS;
+        } else {
+            arguments = new Object[binders.length];
+            for (int i = 0; i < binders.length; i++) {
+                arguments[i] = binders[i].bind(environment);
+            }
         }
         ResolverMethod.ResultAdapter adapter = subscription
                 ? ResolverMethod.ResultAdapter.subscription()
-                : ResolverMethod.ResultAdapter.field(GraphQLTypeUtil.unwrapNonNull(environment.getFieldType()) instanceof GraphQLList,
-                        method.singleValued());
+                : ResolverMethod.ResultAdapter.field(
+                        GraphQLTypeUtil.unwrapNonNull(environment.getFieldType()) instanceof GraphQLList,
+                        singleValued);
         return method.invoke(arguments, adapter);
     }
 
@@ -80,13 +90,16 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         }
         if (annotationMetadata.hasAnnotation(ContextValue.class)) {
             String key = annotationMetadata.stringValue(ContextValue.class).filter(s -> !s.isEmpty()).orElse(argument.getName());
-            boolean optional = type == Optional.class;
             return environment -> {
                 Object value = environment.getGraphQlContext().get(key);
-                return optional ? Optional.ofNullable(value) : value;
+                Object converted = converter.convert(value, argument);
+                if (converted == null && type.isPrimitive()) {
+                    throw new IllegalStateException("Missing required @ContextValue('" + key + "') for primitive parameter " + argument.getName());
+                }
+                return converted;
             };
         }
-        ParameterBinder binder = environmentBinder(type, argument.getName());
+        ParameterBinder binder = environmentBinder(annotationMetadata, type, argument.getName());
         if (binder != null) {
             return binder;
         }
@@ -96,7 +109,7 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         return environment -> converter.convert(environment.containsArgument(name), environment.getArgument(name), argument);
     }
 
-    private static @Nullable ParameterBinder environmentBinder(Class<?> type, String name) {
+    private static @Nullable ParameterBinder environmentBinder(AnnotationMetadata annotationMetadata, Class<?> type, String name) {
         if (type == DataFetchingEnvironment.class) {
             return environment -> environment;
         }
@@ -119,7 +132,11 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
             return environment -> null;
         }
         if (type == DataLoader.class) {
-            return environment -> environment.getDataLoader(name);
+            String loaderName = annotationMetadata.stringValue(io.micronaut.graphql.annotation.Argument.class)
+                    .filter(s -> !s.isEmpty())
+                    .or(() -> annotationMetadata.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()))
+                    .orElse(name);
+            return environment -> environment.getDataLoader(loaderName);
         }
         return null;
     }

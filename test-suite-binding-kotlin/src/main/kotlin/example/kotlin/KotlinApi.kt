@@ -16,6 +16,7 @@
 package example.kotlin
 
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Mutation
@@ -23,6 +24,8 @@ import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Source
 import io.micronaut.graphql.annotation.Subscription
 import io.micronaut.runtime.Micronaut
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -44,12 +47,22 @@ open class KotlinApi {
     }
 
     @Query
+    open fun deferredGreeting(name: String): Deferred<String> = CompletableDeferred("Deferred $name")
+
+    @Query
     open fun shelf(): List<Book> = listOf(Book("Dune", null), Book("Dune Messiah", "Book two"))
 
     @Field
     open suspend fun blurb(@Source book: Book): String {
         delay(1)
         return "${book.title} is a classic"
+    }
+
+    @Field
+    @Batched
+    open suspend fun note(@Source books: List<Book>): Map<Book, String> {
+        delay(1)
+        return books.associateWith { "${it.title} note" }
     }
 
     @Mutation
@@ -60,5 +73,11 @@ open class KotlinApi {
         for (i in 1..count) {
             emit(i)
         }
+    }
+
+    @Subscription
+    open suspend fun suspendTicks(count: Int): Flow<Int> {
+        delay(1)
+        return ticks(count)
     }
 }

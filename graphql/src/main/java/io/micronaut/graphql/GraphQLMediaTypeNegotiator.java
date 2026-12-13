@@ -1,0 +1,124 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql;
+
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.http.HttpHeaders;
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpStatus;
+import io.micronaut.http.MediaType;
+import io.micronaut.http.MutableHttpResponse;
+import org.jspecify.annotations.Nullable;
+
+import java.math.BigDecimal;
+import java.util.Collection;
+
+import static io.micronaut.graphql.GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE;
+import static io.micronaut.http.MediaType.APPLICATION_JSON_TYPE;
+
+/**
+ * Negotiates GraphQL over HTTP response media types and sets {@code Vary: Accept}.
+ *
+ * @since 6.0.0
+ */
+@Internal
+final class GraphQLMediaTypeNegotiator {
+
+    private GraphQLMediaTypeNegotiator() {
+    }
+
+    /**
+     * Picks the response media type from the {@code Accept} header: the one the client prefers,
+     * {@code application/graphql-response+json} on a tie or without the header, and {@code null}
+     * when the client accepts neither.
+     */
+    static @Nullable MediaType negotiate(HttpRequest<?> httpRequest) {
+        Collection<MediaType> accept;
+        try {
+            accept = httpRequest.accept();
+        } catch (IllegalArgumentException e) {
+            throw new GraphQLRequestException(HttpStatus.BAD_REQUEST, "Invalid Accept header");
+        }
+        if (accept.isEmpty()) {
+            return APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE;
+        }
+        BigDecimal graphQLResponse = quality(accept, APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE);
+        BigDecimal json = quality(accept, APPLICATION_JSON_TYPE);
+        if (graphQLResponse.signum() <= 0 && json.signum() <= 0) {
+            return null;
+        }
+        return json.compareTo(graphQLResponse) > 0 ? APPLICATION_JSON_TYPE : APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE;
+    }
+
+    /**
+     * The quality the client gives a media type: that of the most specific range that matches it.
+     */
+    static BigDecimal quality(Collection<MediaType> accept, MediaType type) {
+        BigDecimal quality = BigDecimal.ZERO;
+        int specificity = -1;
+        for (MediaType range : accept) {
+            int rangeSpecificity = specificity(range, type);
+            if (rangeSpecificity < 0) {
+                continue;
+            }
+            BigDecimal rangeQuality = parseQuality(range);
+            if (rangeSpecificity > specificity || (rangeSpecificity == specificity && rangeQuality.compareTo(quality) > 0)) {
+                specificity = rangeSpecificity;
+                quality = rangeQuality;
+            }
+        }
+        return quality;
+    }
+
+    static int specificity(MediaType range, MediaType type) {
+        if (range.getName().equalsIgnoreCase(type.getName())) {
+            return 2;
+        }
+        if (range.getType().equalsIgnoreCase(type.getType()) && "*".equals(range.getSubtype())) {
+            return 1;
+        }
+        if ("*".equals(range.getType()) && "*".equals(range.getSubtype())) {
+            return 0;
+        }
+        return -1;
+    }
+
+    static BigDecimal parseQuality(MediaType range) {
+        try {
+            return range.getQualityAsNumber();
+        } catch (NumberFormatException e) {
+            throw new GraphQLRequestException(HttpStatus.BAD_REQUEST, "Invalid Accept header quality parameter");
+        }
+    }
+
+    /**
+     * Declares that the response depends on the {@code Accept} header, which picks its media type,
+     * so that a cache does not serve one representation to a client that asked for the other. The
+     * {@code Vary} values already on the response are kept.
+     */
+    static MutableHttpResponse<byte[]> varyByAccept(MutableHttpResponse<byte[]> httpResponse) {
+        for (String value : httpResponse.getHeaders().getAll(HttpHeaders.VARY)) {
+            for (String field : value.split(",")) {
+                String name = field.trim();
+                if (name.equals("*") || name.equalsIgnoreCase(HttpHeaders.ACCEPT)) {
+                    return httpResponse;
+                }
+            }
+        }
+        httpResponse.getHeaders().add(HttpHeaders.VARY, HttpHeaders.ACCEPT);
+        return httpResponse;
+    }
+}
