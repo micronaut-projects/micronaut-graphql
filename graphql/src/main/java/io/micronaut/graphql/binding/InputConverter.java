@@ -144,7 +144,7 @@ final class InputConverter {
         Set<String> constructed = new HashSet<>(constructorArguments.length);
         for (int i = 0; i < constructorArguments.length; i++) {
             Argument<?> argument = constructorArguments[i];
-            String name = graphQLName(argument.getAnnotationMetadata(), argument.getName());
+            String name = inputName(argument.getAnnotationMetadata(), argument.getName());
             constructed.add(argument.getName());
             if (introspection.getProperty(argument.getName()).map(property -> isIgnored(property.getAnnotationMetadata())).orElse(false)) {
                 // not an input field: a record component the schema ignores
@@ -158,7 +158,7 @@ final class InputConverter {
             if (property.isReadOnly() || constructed.contains(property.getName()) || isIgnored(property.getAnnotationMetadata())) {
                 continue;
             }
-            String name = graphQLName(property.getAnnotationMetadata(), property.getName());
+            String name = inputName(property.getAnnotationMetadata(), property.getName());
             if (values.containsKey(name)) {
                 property.set(bean, convert(true, values.get(name), property.asArgument()));
             } else if (InputValue.class.equals(property.getType())) {
@@ -176,6 +176,16 @@ final class InputConverter {
      */
     static String graphQLName(AnnotationMetadata annotationMetadata, String name) {
         return annotationMetadata.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(name);
+    }
+
+    /**
+     * @param annotationMetadata the annotation metadata of a property or constructor parameter of an input class
+     * @param name               its Java name
+     * @return its name as a field of the input type: {@code @GraphQLName(input = ...)}, or else its GraphQL name
+     */
+    static String inputName(AnnotationMetadata annotationMetadata, String name) {
+        return annotationMetadata.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty())
+                .orElseGet(() -> graphQLName(annotationMetadata, name));
     }
 
     /**

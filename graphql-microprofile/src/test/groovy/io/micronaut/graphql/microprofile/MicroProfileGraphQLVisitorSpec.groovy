@@ -50,6 +50,15 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
             @Query
             public String getLocation(@Source Book book) { return ""; }
+
+            @Query
+            public java.util.List<String> getNames(@Source java.util.List<Book> books) { return null; }
+
+            @Query
+            public String setCount() { return ""; }
+
+            @Mutation
+            public String getToken() { return ""; }
             ''')
 
         then:
@@ -66,9 +75,18 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         and: "a query with a source is both a root field and a field of the source's type"
         method(definition, "getLocation").stringValue(Query).get() == "location"
         method(definition, "getLocation").stringValue(Field).get() == "location"
+
+        and: "with a list of sources, the field of the source's type is batched, and the root field takes the list"
+        method(definition, "getNames").stringValue(Query).get() == "names"
+        method(definition, "getNames").stringValue(Field).get() == "names"
+        method(definition, "getNames").hasAnnotation(Batched)
+
+        and: "a query is named as a getter is, and a mutation as a setter is"
+        method(definition, "setCount").stringValue(Query).get() == "setCount"
+        method(definition, "getToken").stringValue(Mutation).get() == "getToken"
     }
 
-    void "a model class is named for output and input apart, and @Ignore applies where it is placed"() {
+    void "a model class is named for output and input apart, and @Name and @Ignore apply where they are placed"() {
         given: "no schema files, so the schema is generated"
         System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
@@ -93,12 +111,28 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
                 public String getOwner() { return owner; }
                 @Ignore
                 public void setOwner(String owner) { this.owner = owner; }
+                private String label;
+                @Name("caption")
+                public String getLabel() { return label; }
+                public void setLabel(String label) { this.label = label; }
+                private String code;
+                public String getCode() { return code; }
+                @Name("codeIn")
+                public void setCode(String code) { this.code = code; }
+                @Name("tagged")
+                private String tag;
+                @Name("tagOut")
+                public String getTag() { return tag; }
+                public void setTag(String tag) { this.tag = tag; }
             }
 
             @GraphQLApi
             class Api {
                 @Mutation
                 public Draft save(Draft draft) { return draft; }
+
+                @Mutation
+                public String getStatus(@Source Draft draft) { return ""; }
 
                 @Query
                 public String version() { return ""; }
@@ -107,8 +141,11 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
         then:
         sdl.contains("save(draft: DraftInput): Sketch")
-        sdl.contains("type Sketch {\n  owner: String\n}")
-        sdl.contains("input DraftInput {\n  note: String\n}")
+        sdl.contains("type Sketch {\n  owner: String\n  caption: String\n  code: String\n  tagOut: String\n  status: String\n}")
+        sdl.contains("input DraftInput {\n  note: String\n  label: String\n  codeIn: String\n  tagged: String\n}")
+
+        and: "a mutation with a source is named as a setter is, and its field of the source's type as a getter is"
+        sdl.contains("getStatus(draft: DraftInput): String")
 
         cleanup:
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
