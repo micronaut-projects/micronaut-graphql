@@ -104,6 +104,36 @@ class GraphQLWsHandlerSendSpec extends Specification {
         closeReasons.isEmpty()
     }
 
+    void "rejects server-only messages from client, echoes ping payload, and caps 4409 close reason"() {
+        given:
+        handler.onOpen(session, HttpRequest.GET("/graphql-ws"))
+        Mono.from(handler.onMessage(new ConnectionInitMessage(), session)).block()
+
+        when: "client sends a ping with a payload"
+        def ping = new PingMessage([token: "abc"])
+        Mono.from(handler.onMessage(ping, session)).block()
+
+        then: "pong echoes the payload"
+        sent.last() instanceof PongMessage
+        ((PongMessage) sent.last()).payload == [token: "abc"]
+
+        when: "client subscribes with a very long operation id twice"
+        String longId = "x" * 200
+        Mono.from(handler.onMessage(subscribe(longId), session)).block()
+        Mono.from(handler.onMessage(subscribe(longId), session)).block()
+
+        then: "4409 close reason stays within 123 UTF-8 bytes"
+        closeReasons.last().code == 4409
+        closeReasons.last().reason.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 123
+
+        when: "client sends a server-only ConnectionAckMessage"
+        closeReasons.clear()
+        Mono.from(handler.onMessage(new ConnectionAckMessage(), session)).block()
+
+        then:
+        closeReasons*.code == [4400]
+    }
+
     private GraphQLWsHandler.SessionState state() {
         return attributes[GraphQLWsHandler.STATE_KEY] as GraphQLWsHandler.SessionState
     }

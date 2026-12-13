@@ -634,7 +634,7 @@ enum Genre {
         ClassLoader loader = withDependency('''
                 type Query { book(id: ID!): Book }
                 type Book { title: String! }
-                ''', [], GENERATED.substring("META-INF/".length())) {
+                ''', [], GENERATED) {
             buildClassLoader('test.Api', '''
                 package test;
 
@@ -689,6 +689,94 @@ enum Genre {
         e.message.contains("or use a subclass of the generic class for each type argument")
     }
 
+    void "two uses of a generic class with deeply nested, different type arguments fail the build"() {
+        when:
+        generate('''
+            package test;
+
+            import java.util.List;
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Box<T>(T value) {}
+
+            @Introspected
+            record Book(String title) {}
+
+            @Introspected
+            record Author(String name) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Box<List<List<List<List<Book>>>>> book() { return null; }
+
+                @Query
+                Box<List<List<List<List<Author>>>>> author() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("maps the class test.Box<java.util.List<java.util.List<java.util.List<java.util.List<test.Author>>>>>"
+                + " to the GraphQL type Box, which the class test.Box<java.util.List<java.util.List<java.util.List<java.util.List<test.Book>>>>> already maps to")
+    }
+
+    void "two uses of a generic class with an array and a plain type argument fail the build"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Box<T>(T value) {}
+
+            @Introspected
+            record Book(String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Box<Book> book() { return null; }
+
+                @Query
+                Box<Book[]> books() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("maps the class test.Box<test.Book[]> to the GraphQL type Box, which the class test.Box<test.Book> already maps to")
+    }
+
+    void "a generic class with a recursive bound maps to one GraphQL type"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Ranked<T extends Comparable<T>>(T value) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Ranked<String> first() { return null; }
+
+                @Query
+                Ranked<String> second() { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type Ranked {')
+    }
+
     void "an ignored InputValue component need not be nullable"() {
         when:
         String sdl = generate('''
@@ -713,6 +801,210 @@ enum Genre {
         sdl.contains('input FilterInput {\n  text: String\n}')
     }
 
+    void "NullMarked makes return types, arguments, fields, and list elements non-null unless @Nullable"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+            import java.util.List;
+
+            @NullMarked
+            @Introspected
+            record Book(String title, @Nullable String subtitle, List<String> tags, List<@Nullable String> notes) {}
+
+            @NullMarked
+            @GraphQLApi
+            class Api {
+                @Query
+                List<Book> books(List<String> ids, @Nullable String filter) { return List.of(); }
+            }
+            ''')
+
+        then:
+        sdl.contains('books(ids: [String!]!, filter: String): [Book!]!')
+        sdl.contains('title: String!')
+        sdl.contains('subtitle: String')
+        sdl.contains('tags: [String!]!')
+        sdl.contains('notes: [String]!')
+    }
+
+    void "supports TYPE_USE GraphQLId, rejects @GraphQLId on Map or Object, and maps OptionalInt/Long/Double"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+            import java.util.OptionalDouble;
+            import java.util.OptionalInt;
+            import java.util.OptionalLong;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                List<@GraphQLId String> ids() { return List.of(); }
+
+                @Query
+                OptionalInt count() { return OptionalInt.empty(); }
+
+                @Query
+                OptionalLong bigCount() { return OptionalLong.empty(); }
+
+                @Query
+                OptionalDouble ratio(OptionalInt limit) { return OptionalDouble.empty(); }
+            }
+            ''')
+
+        then:
+        sdl.contains('ids: [ID]')
+        sdl.contains('count: Int')
+        sdl.contains('bigCount: Long')
+        sdl.contains('ratio(limit: Int): Float')
+
+        when:
+        generate('''
+            package test;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.Map;
+            @GraphQLApi
+            class BadIdApi {
+                @Query @GraphQLId Map<String, Object> bad() { return Map.of(); }
+            }
+            ''')
+
+        then:
+        thrown(RuntimeException)
+    }
+
+    void "supports sealed diamonds, rejects non-sealed intermediate subtypes, and adds @Field on generated Connection"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+
+            sealed interface Media permits SubMedia, OtherMedia {}
+            sealed interface SubMedia extends Media permits Book {}
+            sealed interface OtherMedia extends Media permits Book {}
+            @Introspected record Book(String title) implements SubMedia, OtherMedia {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Media item() { return null; }
+
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Field(type = "BookConnection")
+                int totalCount(@Source Connection<Book> connection) { return 0; }
+            }
+            ''')
+
+        then:
+        sdl.contains('union Media = Book\n')
+        sdl.contains('type BookConnection {\n  edges: [BookEdge!]!\n  pageInfo: PageInfo!\n  totalCount: Int!\n}')
+
+        when:
+        generate('''
+            package test;
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            sealed interface Media permits NonSealedSub {}
+            non-sealed interface NonSealedSub extends Media {}
+            @GraphQLApi
+            class BadSealedApi {
+                @Query Media item() { return null; }
+            }
+            ''')
+
+        then:
+        thrown(RuntimeException)
+    }
+
+    void "deduplicates renamed constructor parameter and property in inputObject"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            class ItemInput {
+                private String name;
+                ItemInput(@GraphQLName("displayName") String name) { this.name = name; }
+                public String getName() { return name; }
+                public void setName(String name) { this.name = name; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String save(ItemInput input) { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.contains('input ItemInput {\n  displayName: String\n}')
+        !sdl.contains('\n  name:')
+    }
+
+    void "supports @GraphQLScalar, scalar options, @GraphQLDeprecated reasons, and @GraphQLDirective"() {
+        given:
+        System.setProperty(GraphQLApiVisitor.SCALARS_OPTION, "java.time.Duration=Duration")
+
+        when:
+        String sdl = withDependency('''
+            directive @key(fields: String!) on OBJECT
+            directive @tag(name: String!) on FIELD_DEFINITION
+            ''', []) {
+            generate('''
+                package test;
+
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.graphql.annotation.*;
+                import java.time.Duration;
+
+                @GraphQLScalar
+                @Introspected
+                record Money(String amount) {}
+
+                @GraphQLDirective("@key(fields: \\"id\\")")
+                @Introspected
+                record Product(@GraphQLId String id,
+                               Money price,
+                               Duration ttl,
+                               @GraphQLDeprecated("Use displayName instead") String legacyName) {}
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    @GraphQLDirective("tag(name: \\"catalog\\")")
+                    Product product() { return null; }
+                }
+                ''')
+        }
+
+        then:
+        sdl.contains('scalar Duration\n')
+        sdl.contains('scalar Money\n')
+        sdl.contains('type Product @key(fields: "id") {')
+        sdl.contains('  price: Money\n')
+        sdl.contains('  ttl: Duration\n')
+        sdl.contains('  legacyName: String @deprecated(reason: "Use displayName instead")\n')
+        sdl.contains('  product: Product @tag(name: "catalog")\n')
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCALARS_OPTION)
+    }
+
     /**
      * Compiles with a dependency on the classpath that has the given SDL and resolver bindings,
      * as a library built with the processor has.
@@ -724,10 +1016,10 @@ enum Genre {
     private <T> T withDependency(String sdl, List<String> bindings, String sdlPath, Closure<T> build) {
         Path library = Files.createTempDirectory("graphql-library")
         Files.createDirectories(library.resolve("META-INF/micronaut/graphql"))
-        String classpathPath = sdlPath.startsWith("graphql/") ? sdlPath : "META-INF/" + sdlPath
-        Files.createDirectories(library.resolve(classpathPath).parent)
-        Files.writeString(library.resolve(classpathPath), sdl)
-        Files.writeString(library.resolve("META-INF/micronaut/graphql/schema-files"), classpathPath + "\n")
+        // the SDL is written, and indexed, at exactly the classpath path given
+        Files.createDirectories(library.resolve(sdlPath).parent)
+        Files.writeString(library.resolve(sdlPath), sdl)
+        Files.writeString(library.resolve("META-INF/micronaut/graphql/schema-files"), sdlPath + "\n")
         Files.writeString(library.resolve("META-INF/micronaut/graphql/bindings"), bindings.join("\n") + "\n")
         String classPath = System.getProperty("java.class.path")
         // the test compiler has no -classpath option, so javac reads this property

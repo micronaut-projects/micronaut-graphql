@@ -64,6 +64,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
     private static final String GRAPHQL_API = PACKAGE + "GraphQLApi";
     private static final String NAME = PACKAGE + "Name";
     private static final String SOURCE = PACKAGE + "Source";
+    private static final String IGNORE = PACKAGE + "Ignore";
 
     private static final Map<String, Class<? extends Annotation>> OPERATIONS = Map.of(
         PACKAGE + "Query", Query.class,
@@ -105,7 +106,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
 
     @Override
     public void visitMethod(MethodElement method, VisitorContext context) {
-        if (!method.getOwningType().hasAnnotation(GRAPHQL_API)) {
+        if (!method.getOwningType().hasAnnotation(GRAPHQL_API) || method.hasAnnotation(IGNORE)) {
             return;
         }
         if (unsupported(method, context)) {
@@ -163,40 +164,12 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         if (value.isEmpty()) {
             return true;
         }
-        String json = value.get().strip();
-        String literal;
-        ClassElement type = parameter.getType();
-        if (type.isAssignable(CharSequence.class) || type.getName().equals("char") || type.isAssignable(Character.class)) {
-            literal = quoted(value.get());
-        } else if (type.isEnum() || json.matches("-?\\d+(\\.\\d+)?([eE][-+]?\\d+)?|true|false|null")) {
-            literal = json;
-        } else {
-            context.fail("@DefaultValue of MicroProfile GraphQL is supported for strings, numbers, booleans and enums", parameter);
+        String literal = DefaultValueConverter.toGraphQLLiteral(value.get(), parameter, context);
+        if (literal == null) {
             return false;
         }
         parameter.annotate(Argument.class, builder -> builder.member("defaultValue", literal));
         return true;
-    }
-
-    private static String quoted(String value) {
-        StringBuilder quoted = new StringBuilder("\"");
-        for (char c : value.toCharArray()) {
-            switch (c) {
-                case '"' -> quoted.append("\\\"");
-                case '\\' -> quoted.append("\\\\");
-                case '\n' -> quoted.append("\\n");
-                case '\r' -> quoted.append("\\r");
-                case '\t' -> quoted.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        quoted.append(String.format("\\u%04x", (int) c));
-                    } else {
-                        quoted.append(c);
-                    }
-                }
-            }
-        }
-        return quoted.append('"').toString();
     }
 
     private static String name(MethodElement method, List<String> prefixes) {
@@ -205,7 +178,12 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
             return named.get();
         }
         String name = method.getName();
+        ClassElement returnType = method.getReturnType();
+        boolean isBooleanReturn = "boolean".equals(returnType.getName()) || "java.lang.Boolean".equals(returnType.getName());
         for (String prefix : prefixes) {
+            if ("is".equals(prefix) && !isBooleanReturn) {
+                continue;
+            }
             if (name.length() > prefix.length() && name.startsWith(prefix) && Character.isUpperCase(name.charAt(prefix.length()))) {
                 return NameUtils.decapitalize(name.substring(prefix.length()));
             }
