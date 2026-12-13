@@ -22,6 +22,7 @@ import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.json.JsonMapper;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
+import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 
 import java.io.IOException;
@@ -40,6 +41,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -76,6 +78,9 @@ final class DefaultGraphQLTester implements GraphQLTester {
     @Override
     public Request documentName(String name) {
         ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
+        if (classLoader == null) {
+            classLoader = DefaultGraphQLTester.class.getClassLoader();
+        }
         for (String extension : List.of(".graphql", ".gql")) {
             try (InputStream in = classLoader.getResourceAsStream(DOCUMENTS_FOLDER + name + extension)) {
                 if (in != null) {
@@ -103,6 +108,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
         private @Nullable String operationName;
         private final Map<String, Object> variables = new LinkedHashMap<>();
         private final Map<String, Object> extensions = new LinkedHashMap<>();
+        private final Map<String, String> headers = new LinkedHashMap<>();
 
         DefaultRequest(String document) {
             this.document = document;
@@ -133,8 +139,21 @@ final class DefaultGraphQLTester implements GraphQLTester {
         }
 
         @Override
+        public Request header(String name, String value) {
+            headers.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
+            return this;
+        }
+
+        @Override
+        public Request headers(Map<String, String> headers) {
+            Objects.requireNonNull(headers, "headers").forEach(this::header);
+            return this;
+        }
+
+        @Override
         public Response execute() {
             GraphQLRequest request = request();
+            Map<String, String> headersSnapshot = headers.isEmpty() ? Map.of() : Map.copyOf(headers);
             CompletableFuture<Map<String, Object>> response = new CompletableFuture<>();
             // the transport's stage, or CANCELLED once the request has timed out, so that a stage
             // the transport returns after the timeout is cancelled too
@@ -144,9 +163,11 @@ final class DefaultGraphQLTester implements GraphQLTester {
             // thread runs in the caller's propagated context, as the fetchers would otherwise
             Thread dispatch = Thread.ofVirtual().name("graphql-tester").unstarted(PropagatedContext.wrapCurrent(() -> {
                 try {
-                    CompletionStage<Map<String, Object>> stage = transport.execute(request);
+                    CompletionStage<Map<String, Object>> stage = headersSnapshot.isEmpty()
+                        ? transport.execute(request)
+                        : transport.execute(request, headersSnapshot);
                     if (!dispatched.compareAndSet(null, stage)) {
-                        stage.toCompletableFuture().cancel(true);
+                        cancel(stage);
                         return;
                     }
                     stage.whenComplete((result, error) -> {
@@ -183,7 +204,19 @@ final class DefaultGraphQLTester implements GraphQLTester {
         private static void stop(Thread dispatch, AtomicReference<Object> dispatched) {
             dispatch.interrupt();
             if (dispatched.getAndSet(CANCELLED) instanceof CompletionStage<?> stage) {
-                stage.toCompletableFuture().cancel(true);
+                cancel(stage);
+            }
+        }
+
+        private static void cancel(CompletionStage<?> stage) {
+            if (stage instanceof Future<?> future) {
+                future.cancel(true);
+            } else {
+                try {
+                    stage.toCompletableFuture().cancel(true);
+                } catch (UnsupportedOperationException ignored) {
+                    // Some CompletionStage implementations do not support toCompletableFuture().
+                }
             }
         }
 
@@ -194,7 +227,11 @@ final class DefaultGraphQLTester implements GraphQLTester {
 
         @Override
         public Subscription executeSubscription() {
-            Publisher<Map<String, Object>> responses = transport.executeSubscription(request());
+            GraphQLRequest request = request();
+            Map<String, String> headersSnapshot = headers.isEmpty() ? Map.of() : Map.copyOf(headers);
+            Publisher<Map<String, Object>> responses = headersSnapshot.isEmpty()
+                ? transport.executeSubscription(request)
+                : transport.executeSubscription(request, headersSnapshot);
             return new Subscription() {
                 @Override
                 public Publisher<Response> toPublisher() {
@@ -203,10 +240,61 @@ final class DefaultGraphQLTester implements GraphQLTester {
 
                 @Override
                 public List<Response> take(int count) {
-                    List<Response> taken = Flux.from(toPublisher()).take(count).collectList().block(timeout);
-                    return taken == null ? List.of() : taken;
+                    if (count < 0) {
+                        throw new IllegalArgumentException("count must be >= 0");
+                    }
+                    if (count == 0) {
+                        return List.of();
+                    }
+                    CompletableFuture<List<Response>> result = new CompletableFuture<>();
+                    AtomicReference<Object> subscriptionRef = new AtomicReference<>();
+                    Thread runner = Thread.ofVirtual().name("graphql-tester-subscription").unstarted(PropagatedContext.wrapCurrent(() -> {
+                        try {
+                            Disposable disposable = Flux.from(toPublisher())
+                                .take(count)
+                                .collectList()
+                                .subscribe(
+                                    result::complete,
+                                    result::completeExceptionally,
+                                    () -> result.complete(List.of())
+                                );
+                            if (!subscriptionRef.compareAndSet(null, disposable)) {
+                                disposable.dispose();
+                            }
+                        } catch (Throwable e) {
+                            result.completeExceptionally(e);
+                        }
+                    }));
+                    runner.start();
+                    try {
+                        List<Response> taken = result.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+                        return taken == null ? List.of() : taken;
+                    } catch (TimeoutException e) {
+                        stopSubscription(runner, subscriptionRef);
+                        throw fail("No response within " + timeout);
+                    } catch (InterruptedException e) {
+                        stopSubscription(runner, subscriptionRef);
+                        Thread.currentThread().interrupt();
+                        throw fail("Interrupted while waiting for a response");
+                    } catch (ExecutionException e) {
+                        Throwable cause = e.getCause();
+                        if (cause instanceof RuntimeException runtime) {
+                            throw runtime;
+                        }
+                        if (cause instanceof Error error) {
+                            throw error;
+                        }
+                        throw new IllegalStateException("The subscription failed: " + cause.getMessage(), cause);
+                    }
                 }
             };
+        }
+
+        private static void stopSubscription(Thread runner, AtomicReference<Object> subscriptionRef) {
+            runner.interrupt();
+            if (subscriptionRef.getAndSet(CANCELLED) instanceof Disposable disposable) {
+                disposable.dispose();
+            }
         }
 
         private GraphQLRequest request() {
@@ -307,7 +395,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
                 Object extensions = error.get("extensions");
                 result.add(new ResponseError(
                     String.valueOf(error.get("message")),
-                    path instanceof List<?> segments ? List.copyOf((List<Object>) segments) : null,
+                    path instanceof List<?> segments ? (List<@Nullable Object>) segments : null,
                     locations instanceof List<?> l ? (List<Map<String, Object>>) l : List.of(),
                     extensions instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of()));
             }
@@ -327,6 +415,9 @@ final class DefaultGraphQLTester implements GraphQLTester {
 
         @Override
         public Path path(String relative) {
+            if (relative == null) {
+                throw invalidPath("null");
+            }
             String current = path;
             Object at = value;
             for (String segment : segments(relative)) {
@@ -337,8 +428,11 @@ final class DefaultGraphQLTester implements GraphQLTester {
                     } catch (NumberFormatException e) {
                         throw new IllegalArgumentException("Invalid index " + segment + " in the path: " + relative);
                     }
+                    if (index < 0) {
+                        throw new IllegalArgumentException("Invalid index " + segment + " in the path: " + relative);
+                    }
                     current = current + segment;
-                    at = at instanceof List<?> list && index >= 0 && index < list.size() ? list.get(index) : MISSING;
+                    at = at instanceof List<?> list && index < list.size() ? list.get(index) : MISSING;
                 } else {
                     current = current.isEmpty() ? segment : current + "." + segment;
                     at = at instanceof Map<?, ?> map && map.containsKey(segment) ? map.get(segment) : MISSING;

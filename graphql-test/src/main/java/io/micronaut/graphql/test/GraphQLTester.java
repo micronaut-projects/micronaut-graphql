@@ -130,6 +130,25 @@ public interface GraphQLTester {
         Request extension(String name, @Nullable Object value);
 
         /**
+         * Adds a transport header to send with the request when supported by the transport.
+         *
+         * @param name  the header name
+         * @param value the header value
+         * @return this request
+         * @since 6.0.0
+         */
+        Request header(String name, String value);
+
+        /**
+         * Adds transport headers to send with the request when supported by the transport.
+         *
+         * @param headers the headers to add
+         * @return this request
+         * @since 6.0.0
+         */
+        Request headers(Map<String, String> headers);
+
+        /**
          * Runs the request and waits for its response.
          *
          * @return the response

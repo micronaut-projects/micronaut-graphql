@@ -23,6 +23,7 @@ import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.CloseableAvailableByteBody;
@@ -83,9 +84,15 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
 
     @Override
     public CompletionStage<Map<String, Object>> execute(GraphQLRequest request) {
-        HttpRequest<?> httpRequest = HttpRequest.POST(path, body(request))
+        return execute(request, Map.of());
+    }
+
+    @Override
+    public CompletionStage<Map<String, Object>> execute(GraphQLRequest request, Map<String, String> headers) {
+        MutableHttpRequest<?> httpRequest = HttpRequest.POST(path, body(request))
             .contentType(MediaType.APPLICATION_JSON_TYPE)
             .accept(GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE, MediaType.APPLICATION_JSON_TYPE);
+        headers.forEach(httpRequest::header);
         return Mono.from(client.exchange(httpRequest, RESPONSE, RESPONSE))
             .flatMap(response -> response.getBody(RESPONSE)
                 .filter(HttpGraphQLTransport::isResult)
@@ -100,9 +107,15 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
 
     @Override
     public Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request) {
+        return executeSubscription(request, Map.of());
+    }
+
+    @Override
+    public Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request, Map<String, String> headers) {
         if (!(client instanceof RawHttpClient rawClient)) {
             return Flux.error(new UnsupportedOperationException("The HTTP client cannot stream a response: " + client));
         }
+        Map<String, String> headerCopy = Map.copyOf(headers);
         return Flux.defer(() -> {
             byte[] json;
             try {
@@ -110,9 +123,10 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
             } catch (IOException e) {
                 return Flux.error(new UncheckedIOException(e));
             }
-            HttpRequest<?> httpRequest = HttpRequest.POST(path, null)
+            MutableHttpRequest<?> httpRequest = HttpRequest.POST(path, null)
                 .contentType(MediaType.APPLICATION_JSON_TYPE)
                 .accept(MediaType.TEXT_EVENT_STREAM_TYPE, GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE);
+            headerCopy.forEach(httpRequest::header);
             // a raw exchange gives the response whatever its status, so that the body of an error
             // response is read from the one request that was sent
             return Flux.from(rawClient.exchange(httpRequest, BODIES.adapt(json), null))
