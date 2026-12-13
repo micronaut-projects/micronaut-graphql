@@ -9,7 +9,7 @@ dependencies {
     api(libs.managed.graphql.java)
 
     api(mn.micronaut.http.server)
-    api(mn.reactor)
+    implementation(mn.reactor)
     api(mn.micronaut.websocket)
 
     testImplementation(mnSerde.micronaut.serde.jackson)
@@ -23,6 +23,6 @@ dependencies {
 
 micronautBuild {
     resolutionStrategy {
-        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java}"
+        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java.get()}"
     }
 }
