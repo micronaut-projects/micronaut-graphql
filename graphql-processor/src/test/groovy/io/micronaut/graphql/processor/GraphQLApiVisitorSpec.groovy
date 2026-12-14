@@ -468,6 +468,146 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition != null
     }
 
+    void "an object type that a field reaches through #description is validated: #message"() {
+        given:
+        schema(sdl)
+
+        when:
+        buildBeanDefinition('test.Api', """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            ${java}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                java.util.List<${returnType}> search() { return java.util.List.of(); }
+            }
+            """)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                   | returnType     | message
+        "a sealed type's union"       | "SearchResult" | "No resolver method or property resolves the field Author.name: test.Author has no property name"
+        "a non-sealed interface"      | "Node"         | "No resolver method or property resolves the field Book.title: test.Book has no property title"
+        "a sealed interface"          | "Node"         | "No resolver method or property resolves the field Author.name: test.Author has no property name"
+        "a union, to a non-member"    | "SearchResult" | "The field Query.search element has the union type SearchResult, but test.Shelf, which its values can be, maps to the type Shelf, which is not a member of the union SearchResult"
+        "an interface, to a type that does not implement it" | "Node" | "The field Query.search element has the interface type Node, but test.Shelf, which its values can be, maps to the type Shelf, which does not implement the interface Node"
+        "a type named after none"     | "SearchResult" | "The field Query.search element has the union type SearchResult, but test.Magazine, which its values can be, maps to no object type of the schema"
+
+        sdl << [
+                '''
+                type Query { search: [SearchResult!]! }
+                union SearchResult = Book | Author
+                type Book { title: String! }
+                type Author { name: String! }
+                ''',
+                '''
+                type Query { search: [Node!]! }
+                interface Node { id: ID! }
+                type Book implements Node { id: ID! title: String! }
+                ''',
+                '''
+                type Query { search: [Node!]! }
+                interface Node { id: ID! }
+                type Book implements Node { id: ID! }
+                type Author implements Node { id: ID! name: String! }
+                ''',
+                '''
+                type Query { search: [SearchResult!]! }
+                union SearchResult = Book
+                type Book { title: String! }
+                type Shelf { size: Int! }
+                ''',
+                '''
+                type Query { search: [Node!]! }
+                interface Node { id: ID! }
+                type Book implements Node { id: ID! }
+                type Shelf { id: ID! }
+                ''',
+                '''
+                type Query { search: [SearchResult!]! }
+                union SearchResult = Book
+                type Book { title: String! }
+                '''
+        ]
+        java << [
+                """
+                sealed interface SearchResult permits Book, Author {}
+                @Introspected record Book(String title) implements SearchResult {}
+                @Introspected record Author(String fullName) implements SearchResult {}
+                """,
+                """
+                interface Node { String id(); }
+                @Introspected record Book(String id) implements Node {}
+                """,
+                """
+                sealed interface Node permits Book, Author { String id(); }
+                @Introspected record Book(String id) implements Node {}
+                @Introspected record Author(String id) implements Node {}
+                """,
+                """
+                sealed interface SearchResult permits Book, Shelf {}
+                @Introspected record Book(String title) implements SearchResult {}
+                @Introspected record Shelf(int size) implements SearchResult {}
+                """,
+                """
+                sealed interface Node permits Book, Shelf { String id(); }
+                @Introspected record Book(String id) implements Node {}
+                @Introspected record Shelf(String id) implements Node {}
+                """,
+                """
+                sealed interface SearchResult permits Book, Magazine {}
+                @Introspected record Book(String title) implements SearchResult {}
+                @Introspected record Magazine(String title) implements SearchResult {}
+                """
+        ]
+    }
+
+    void "an object type that a field reaches through an interface, which its Java types resolve, is valid"() {
+        given:
+        schema('''
+            type Query { search: [Node!]! }
+            interface Node { id: ID! }
+            type Book implements Node { id: ID! title: String! }
+            type Author implements Node { id: ID! name: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            interface Node { String id(); }
+
+            @Introspected
+            record Book(String id, String title) implements Node {}
+
+            @Introspected
+            record Author(String id) implements Node {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                java.util.List<Node> search() { return java.util.List.of(); }
+
+                @Field
+                String name(@Source Author author) { return author.id(); }
+            }
+            ''')
+
+        then: "the resolver of Author.name counts"
+        definition != null
+    }
+
     void "the GraphQLQuery alias binds to the query type"() {
         given:
         schema('type Query { greeting: String! }')

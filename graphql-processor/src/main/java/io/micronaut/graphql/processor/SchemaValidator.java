@@ -49,6 +49,7 @@ import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -488,8 +489,8 @@ final class SchemaValidator {
             checkEnum(enumType, type, at, what);
         } else if (definition instanceof ObjectTypeDefinition) {
             checkObject(name, type);
-        } else if (definition instanceof UnionTypeDefinition union && type.isSealed()) {
-            checkUnion(union, type);
+        } else if (definition instanceof UnionTypeDefinition || definition instanceof InterfaceTypeDefinition) {
+            checkAbstract(definition, type, at, what);
         }
     }
 
@@ -528,21 +529,116 @@ final class SchemaValidator {
         }
     }
 
-    private void checkUnion(UnionTypeDefinition union, ClassElement type) {
-        Set<String> members = new HashSet<>();
-        List<Type> memberTypes = new ArrayList<>(union.getMemberTypes());
-        registry.unionTypeExtensions().getOrDefault(union.getName(), List.of())
-                .forEach(extension -> memberTypes.addAll(extension.getMemberTypes()));
-        for (Type<?> member : memberTypes) {
-            members.add(((TypeName) member).getName());
+    /**
+     * Checks the Java types that the values of a field of an interface or union type can have:
+     * each maps to an object type of the schema, as the runtime resolves it, which is a possible
+     * type of the field's type, and resolves the fields of that object type. They are the type
+     * itself if it is concrete, the permitted subtypes of a sealed type, and the classes of the
+     * type's package named after its possible types.
+     */
+    private void checkAbstract(TypeDefinition<?> abstractType, ClassElement type, Element at, String what) {
+        if (JavaTypes.isMap(type) || !checkedOutputs.add(abstractType.getName() + "|" + type.getName())) {
+            return;
         }
-        for (ClassElement subtype : type.getPermittedSubclasses()) {
-            String name = JavaTypes.graphQLName(subtype);
-            if (!members.contains(name)) {
-                fail("The permitted subtype " + subtype.getName() + " of " + type.getName() + " maps to the type " + name
-                        + ", which is not a member of the union " + union.getName(), type);
+        Set<String> possibleTypes = possibleTypes(abstractType);
+        String kind = abstractType instanceof UnionTypeDefinition ? "union" : "interface";
+        Map<String, ClassElement> implementations = new LinkedHashMap<>();
+        implementations(type, implementations);
+        if (!type.isSealed() && (type.isInterface() || type.isAbstract())) {
+            for (String possibleType : possibleTypes) {
+                context.getClassElement(type.getPackageName() + "." + possibleType)
+                        .filter(candidate -> candidate.isAssignable(type))
+                        .ifPresent(candidate -> implementations(candidate, implementations));
             }
         }
+        for (ClassElement implementation : implementations.values()) {
+            String objectType = objectType(implementation);
+            if (objectType == null) {
+                fail(what + " has the " + kind + " type " + abstractType.getName() + ", but " + implementation.getName()
+                        + ", which its values can be, maps to no object type of the schema, so GraphQL cannot tell the type of"
+                        + " such a value. Name it after one of " + String.join(", ", new TreeSet<>(possibleTypes))
+                        + ", or with @GraphQLName", at);
+            } else if (!possibleTypes.contains(objectType)) {
+                fail(what + " has the " + kind + " type " + abstractType.getName() + ", but " + implementation.getName()
+                        + ", which its values can be, maps to the type " + objectType + ", which "
+                        + (abstractType instanceof UnionTypeDefinition ? "is not a member of the union " : "does not implement the interface ")
+                        + abstractType.getName(), at);
+            } else {
+                checkObject(objectType, implementation);
+            }
+        }
+    }
+
+    /**
+     * Adds a type, if it is concrete, and the permitted subtypes of a sealed type.
+     */
+    private static void implementations(ClassElement type, Map<String, ClassElement> implementations) {
+        if (type.isSealed()) {
+            for (ClassElement subtype : type.getPermittedSubclasses()) {
+                implementations(subtype, implementations);
+            }
+        }
+        if (!type.isInterface() && !type.isAbstract()) {
+            implementations.putIfAbsent(type.getName(), type);
+        }
+    }
+
+    /**
+     * @return the object type that the runtime resolves a value of the type to: the first object
+     * type that the type, its superclasses or their interfaces are named after
+     */
+    private @Nullable String objectType(ClassElement type) {
+        for (ClassElement current = type; current != null && !current.getName().equals(Object.class.getName());
+             current = current.getSuperType().orElse(null)) {
+            String name = JavaTypes.graphQLName(current);
+            if (registry.getTypeOrNull(name) instanceof ObjectTypeDefinition) {
+                return name;
+            }
+            String fromInterfaces = objectType(current.getInterfaces());
+            if (fromInterfaces != null) {
+                return fromInterfaces;
+            }
+        }
+        return null;
+    }
+
+    private @Nullable String objectType(Collection<ClassElement> interfaces) {
+        for (ClassElement iface : interfaces) {
+            String name = JavaTypes.graphQLName(iface);
+            if (registry.getTypeOrNull(name) instanceof ObjectTypeDefinition) {
+                return name;
+            }
+            String nested = objectType(iface.getInterfaces());
+            if (nested != null) {
+                return nested;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return the object types that a value of an interface or union type can have
+     */
+    private Set<String> possibleTypes(TypeDefinition<?> abstractType) {
+        Set<String> types = new HashSet<>();
+        if (abstractType instanceof UnionTypeDefinition union) {
+            List<Type> members = new ArrayList<>(union.getMemberTypes());
+            registry.unionTypeExtensions().getOrDefault(union.getName(), List.of())
+                    .forEach(extension -> members.addAll(extension.getMemberTypes()));
+            for (Type<?> member : members) {
+                types.add(((TypeName) member).getName());
+            }
+            return types;
+        }
+        for (ObjectTypeDefinition object : registry.getTypes(ObjectTypeDefinition.class)) {
+            List<Type> interfaces = new ArrayList<>(object.getImplements());
+            registry.objectTypeExtensions().getOrDefault(object.getName(), List.of())
+                    .forEach(extension -> interfaces.addAll(extension.getImplements()));
+            if (interfaces.stream().anyMatch(iface -> ((TypeName) iface).getName().equals(abstractType.getName()))) {
+                types.add(object.getName());
+            }
+        }
+        return types;
     }
 
     private void checkInput(Type<?> schemaType, ClassElement type, Element at, String what) {
