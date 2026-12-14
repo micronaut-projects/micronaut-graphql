@@ -316,7 +316,10 @@ public class GraphQLController {
     }
 
     private CompletionStage<byte[]> readBody(HttpRequest<?> httpRequest) {
-        if (httpRequest instanceof ServerHttpRequest<?> serverRequest && !setsBody(httpRequest)) {
+        // a filter may continue with a wrapper of the request received, which is not a server
+        // request itself: unless it sets a body, the bytes received are still the body
+        ServerHttpRequest<?> serverRequest = setsBody(httpRequest) ? null : serverRequest(httpRequest);
+        if (serverRequest != null) {
             // the body is decoded from the buffer it arrived in, without converting it to a String
             CompletableFuture<byte[]> bytes = new CompletableFuture<>();
             serverRequest.byteBody().buffer().whenComplete((body, e) -> {
@@ -366,6 +369,23 @@ public class GraphQLController {
     private static boolean setsBody(HttpRequest<?> httpRequest) {
         return (httpRequest instanceof MutableHttpRequest<?> || httpRequest instanceof HttpRequestWrapper<?>)
                 && httpRequest.getBody().isPresent();
+    }
+
+    /**
+     * @return the server request that the request is, or wraps, e.g. as a request that a filter
+     * continued with, or {@code null} if it is none
+     */
+    private static @Nullable ServerHttpRequest<?> serverRequest(HttpRequest<?> httpRequest) {
+        HttpRequest<?> current = httpRequest;
+        while (true) {
+            if (current instanceof ServerHttpRequest<?> serverRequest) {
+                return serverRequest;
+            }
+            if (!(current instanceof HttpRequestWrapper<?> wrapper)) {
+                return null;
+            }
+            current = wrapper.getDelegate();
+        }
     }
 
     /**
@@ -427,23 +447,6 @@ public class GraphQLController {
             future.whenComplete((r, e) -> remove.run());
         }
         return response;
-    }
-
-    /**
-     * @return the server request that the request is, or wraps, e.g. as a request that a filter
-     * continued with, or {@code null} if it is none
-     */
-    private static @Nullable ServerHttpRequest<?> serverRequest(HttpRequest<?> httpRequest) {
-        HttpRequest<?> current = httpRequest;
-        while (true) {
-            if (current instanceof ServerHttpRequest<?> serverRequest) {
-                return serverRequest;
-            }
-            if (!(current instanceof HttpRequestWrapper<?> wrapper)) {
-                return null;
-            }
-            current = wrapper.getDelegate();
-        }
     }
 
     /**
