@@ -36,6 +36,7 @@ import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.client.multipart.MultipartBody
 import io.micronaut.http.uri.UriBuilder
 import io.micronaut.runtime.server.EmbeddedServer
+import io.micronaut.graphql.persisted.PersistedDocumentStore
 import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Specification
@@ -48,6 +49,7 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 class PersistedDocumentsSpec extends Specification {
@@ -398,6 +400,22 @@ class PersistedDocumentsSpec extends Specification {
         "max-complexity" | "{ hello echo(n: 1) }"   | "maximum query complexity exceeded 2 > 1"
     }
 
+    void "a store lookup that runs past graphql.execution.timeout is answered with 503, and cancelled"() {
+        given:
+        HangingStore.LOOKUPS.clear()
+        start(["spec.hanging-store": true, "graphql.execution.timeout": "200ms"])
+
+        when:
+        def answer = post([documentId: "hanging"])
+
+        then:
+        answer.status == 503
+        answer.body.errors*.extensions.classification == ["TIMEOUT"]
+        !answer.body.containsKey("data")
+        HangingStore.LOOKUPS.size() == 1
+        HangingStore.LOOKUPS[0].isCancelled()
+    }
+
     void "a configured manifest must exist"() {
         when:
         start(["graphql.persisted-documents.manifests": ["file:" + dir.resolve("missing.json")]])
@@ -492,6 +510,26 @@ class PersistedDocumentsSpec extends Specification {
                     .type(TypeRuntimeWiring.newTypeWiring("Mutation").dataFetcher("bump", { BUMPS.incrementAndGet() } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+        }
+    }
+
+    /**
+     * A store, such as a remote cache, whose lookup of the document "hanging" never completes.
+     */
+    @Singleton
+    @Requires(property = "spec.name", value = "PersistedDocumentsSpec")
+    @Requires(property = "spec.hanging-store")
+    static class HangingStore implements PersistedDocumentStore {
+        static final List<CompletableFuture<String>> LOOKUPS = new CopyOnWriteArrayList<>()
+
+        @Override
+        CompletionStage<String> find(String id) {
+            if (id != "hanging") {
+                return CompletableFuture.completedFuture(null)
+            }
+            CompletableFuture<String> lookup = new CompletableFuture<>()
+            LOOKUPS << lookup
+            return lookup
         }
     }
 
