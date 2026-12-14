@@ -95,11 +95,29 @@ class GraphQLClientSpec extends Specification {
             new CannedClient.Counts(OptionalInt.empty(), Optional.of("t")), [a: OptionalInt.of(2), b: OptionalInt.empty()])
 
         then: "numbers are written as numbers, and an empty value as null, not as strings"
-        variables == [kind: "variables", counts: [1, null], titles: ["t", null], input: [title: "t"], map: [a: 2, b: null]]
+        variables == [kind: "variables", counts: [1, null], titles: ["t", null], input: [count: null, title: "t"], map: [a: 2, b: null]]
+        variables.input.containsKey("count")
         variables.counts[0] instanceof Number
         variables.map.a instanceof Number
         variables.counts.size() == 2 && variables.counts[1] == null
         variables.map.containsKey("b") && variables.map.b == null
+    }
+
+    void "the properties of an input object keep their nulls, empty strings and empty lists, sent with #method"() {
+        given:
+        CannedClient canned = server.applicationContext.getBean(CannedClient)
+
+        when:
+        Map<String, Object> variables = send(canned)
+
+        then: "an input meant to clear a list, a string and a field sends them"
+        variables == [kind: "variables", input: [note: "", tags: [], subtitle: null], tags: []]
+        variables.input.containsKey("subtitle")
+
+        where:
+        method | send
+        "POST" | { CannedClient c -> c.clearing("variables", new CannedClient.Clearing("", [], null), []) }
+        "GET"  | { CannedClient c -> c.clearingViaGet("variables", new CannedClient.Clearing("", [], null), []) }
     }
 
     void "a null argument leaves out a variable with a default value"() {

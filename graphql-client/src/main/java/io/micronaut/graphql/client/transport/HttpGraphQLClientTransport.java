@@ -79,7 +79,7 @@ public final class HttpGraphQLClientTransport {
     /**
      * @param client     the client
      * @param path       the path of the GraphQL endpoint, such as {@code /graphql}
-     * @param jsonMapper writes the requests and reads the events of subscriptions
+     * @param jsonMapper writes the requests and reads the responses
      */
     public HttpGraphQLClientTransport(HttpClient client, String path, JsonMapper jsonMapper) {
         this(client, path, jsonMapper, GraphQLClientConfiguration.DEFAULT_MAX_EVENT_SIZE);
@@ -88,7 +88,7 @@ public final class HttpGraphQLClientTransport {
     /**
      * @param client       the client
      * @param path         the path of the GraphQL endpoint, such as {@code /graphql}
-     * @param jsonMapper   writes the requests and reads the events of subscriptions
+     * @param jsonMapper   writes the requests and reads the responses
      * @param maxEventSize the most bytes of a server-sent event of a subscription
      */
     public HttpGraphQLClientTransport(HttpClient client, String path, JsonMapper jsonMapper, int maxEventSize) {
@@ -129,9 +129,11 @@ public final class HttpGraphQLClientTransport {
      */
     public Mono<JsonNode> execute(GraphQLClientRequest request, Consumer<MutableHttpRequest<?>> customize, boolean useGet) {
         return Mono.defer(() -> {
+            // the body is written with the transport's mapper, not the HTTP client's, so that the
+            // variables are written as the mapper writes them
             MutableHttpRequest<?> httpRequest = useGet
                 ? HttpRequest.GET(getUri(request))
-                : HttpRequest.POST(path, request.toBody()).contentType(MediaType.APPLICATION_JSON_TYPE);
+                : HttpRequest.POST(path, write(request)).contentType(MediaType.APPLICATION_JSON_TYPE);
             httpRequest.accept(GRAPHQL_RESPONSE, MediaType.APPLICATION_JSON_TYPE);
             customize.accept(httpRequest);
             // the body is read as bytes, which any HTTP client reads whatever the media type, and
@@ -188,6 +190,14 @@ public final class HttpGraphQLClientTransport {
             return Flux.from(rawClient.exchange(httpRequest, bodyPayload, null))
                 .concatMap(response -> incrementalResults(response, accumulated));
         });
+    }
+
+    private byte[] write(GraphQLClientRequest request) {
+        try {
+            return jsonMapper.writeValueAsBytes(request.toBody());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private URI getUri(GraphQLClientRequest request) {

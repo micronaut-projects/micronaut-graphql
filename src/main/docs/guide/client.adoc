@@ -96,6 +96,8 @@ snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/cli
 
 Passing `null` sends `null` as the variable value, unless the operation defines a GraphQL default value — in which case the variable is omitted so the server applies its default. `Optional`, `OptionalInt`, `OptionalLong`, and `OptionalDouble` parameters follow the same rule when empty.
 
+Variables are sent exactly as given. With Micronaut Serialization, whose default inclusion (`NON_EMPTY`) would leave out the properties of an input object that are null, empty strings, or empty collections, the client writes its requests with every property included, so an input meant to clear a list or set a field to `null` sends `[]` or `null`; an empty `Optional` property is sent as `null`. An inclusion declared on a property itself, such as `@JsonInclude(NON_NULL)`, still applies. With Jackson Databind, the inclusion configured with `jackson.serialization-inclusion` applies.
+
 == Request customization and HTTP GET
 
 Static and dynamic HTTP headers are supported through standard `@Header` annotations on the client interface, operation methods, or method parameters (`@Header("X-Tenant") String tenant`), as well as api:graphql.client.GraphQLClientHeaderProvider[] beans applied to both HTTP requests and WebSocket handshakes. Parameter-level `@Header` arguments are automatically excluded from GraphQL variable binding.
