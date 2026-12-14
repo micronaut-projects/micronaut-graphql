@@ -336,6 +336,47 @@ enum Genre {
         sdl.contains('union Result = Hit | Team | Club')
     }
 
+    void "the synthetic nullability kapt gives the Java signature of a suspend function is not its result's: #description"() {
+        when: "the stubs kapt writes for suspend functions, which return a nullable Object"
+        String sdl = generate("""
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import kotlin.coroutines.Continuation;
+
+            ${nullMarked ? '@org.jspecify.annotations.NullMarked' : ''}
+            @GraphQLApi
+            final class Greetings {
+                // suspend fun greeting(name: String): String
+                @Query
+                @org.jetbrains.annotations.Nullable
+                public Object greeting(@org.jetbrains.annotations.NotNull String name,
+                                       @org.jetbrains.annotations.NotNull Continuation<? super String> \$completion) { return null; }
+
+                // suspend fun maybe(): String?, whose nullability kapt does not keep
+                @Query
+                @org.jetbrains.annotations.Nullable
+                public Object maybe(@org.jetbrains.annotations.NotNull Continuation<? super String> \$completion) { return null; }
+
+                // @NullUnmarked suspend fun marked(): String?
+                @Query
+                @org.jspecify.annotations.NullUnmarked
+                @org.jetbrains.annotations.Nullable
+                public Object marked(@org.jetbrains.annotations.NotNull Continuation<? super String> \$completion) { return null; }
+            }
+            """)
+
+        then:
+        sdl.contains("  greeting(name: String!): ${result}\n")
+        sdl.contains("  maybe: ${result}\n")
+        sdl.contains('  marked: String\n')
+
+        where:
+        description                                     | nullMarked | result
+        "under @NullMarked, a result is non-null"       | true       | 'String!'
+        "without @NullMarked, a result is nullable"     | false      | 'String'
+    }
+
     void "a non-null stage of a nullable value gives a nullable field"() {
         when:
         String sdl = generate('''

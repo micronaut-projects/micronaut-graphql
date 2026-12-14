@@ -84,6 +84,21 @@ class CodeFirstTest {
     }
 
     @Test
+    void aCollectionMappedToAScalarIsTheValueItsCoercerGives() throws IOException {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/graphql/schema.graphqls")) {
+            assertNotNull(in);
+            String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(sdl.contains("spanLength(span: Span!): String!"), sdl);
+            assertTrue(sdl.contains("longest(spans: [Span!]!): Span!"), sdl);
+        }
+
+        // the unit is not an element of the span, so a copy of its elements would lose it
+        assertEquals(Map.of("spanLength", "3.0 km"), data("{ spanLength(span: \"1..4 km\") }"));
+        // a list of spans: each element is the Span its coercer gives
+        assertEquals(Map.of("longest", "10.0..15.0 mi"), data("{ longest(spans: [\"1..4 km\", \"10..15 mi\"]) }"));
+    }
+
+    @Test
     void aResolverAnswersTheGeneratedPageInfoField() throws IOException {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/graphql/schema.graphqls")) {
             assertNotNull(in);

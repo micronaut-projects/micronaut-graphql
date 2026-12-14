@@ -35,6 +35,7 @@ import reactor.core.publisher.Flux;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -111,6 +112,16 @@ public class CatalogApi {
     @Query
     public @NonNull Coordinates midpoint(@NonNull Coordinates from, @NonNull Coordinates to) {
         return new Coordinates((from.latitude() + to.latitude()) / 2, (from.longitude() + to.longitude()) / 2);
+    }
+
+    @Query
+    public @NonNull String spanLength(@NonNull Span span) {
+        return span.length() + " " + span.unit();
+    }
+
+    @Query
+    public @NonNull Span longest(@NonNull List<@NonNull Span> spans) {
+        return spans.stream().max(Comparator.comparingDouble(Span::length)).orElseThrow();
     }
 
     @Field(type = "BookConnection", value = "pageInfo")

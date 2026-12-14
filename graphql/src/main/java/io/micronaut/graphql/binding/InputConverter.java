@@ -137,6 +137,12 @@ final class InputConverter {
             return instantiate(map, target, depth + 1);
         }
         if (value instanceof Collection<?> collection && isCollection(type)) {
+            if (type.isInstance(value) && !isBuiltCollection(type)) {
+                // a custom scalar's coercer gave a collection class of its own, such as a Point that
+                // is a list of coordinates: it is one value, kept as it is. A GraphQL list arrives as
+                // a plain list, never an instance of such a class
+                return value;
+            }
             return convertCollection(collection, target, depth + 1);
         }
         Class<?> wrapper = target.getWrapperType();
@@ -157,6 +163,17 @@ final class InputConverter {
 
     private static boolean isCollection(Class<?> type) {
         return type.isArray() || Iterable.class.isAssignableFrom(type);
+    }
+
+    /**
+     * @return whether the type is one that a GraphQL list is converted to, whose elements are
+     * converted one by one: an array, or a collection type that a list or set built here is
+     */
+    private static boolean isBuiltCollection(Class<?> type) {
+        return type.isArray()
+                || type.isAssignableFrom(ArrayList.class)
+                || type.isAssignableFrom(LinkedHashSet.class)
+                || type.isAssignableFrom(HashSet.class);
     }
 
     private Object convertCollection(Collection<?> values, Argument<?> target, int depth) {

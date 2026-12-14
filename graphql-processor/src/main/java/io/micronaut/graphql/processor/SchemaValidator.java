@@ -153,12 +153,25 @@ final class SchemaValidator {
      * {@code Enum.VALUE=CONSTANT} lines
      */
     /**
-     * @return the classes of the input types that are built through a constructor with
+     * @return the Kotlin classes of the input types that are built through a constructor with
      * parameters, whose constructors a native image must register: the runtime looks up the
-     * synthetic constructor of a Kotlin class that applies default arguments
+     * synthetic constructor of a Kotlin class that applies default arguments. Other classes are
+     * built through bean introspection alone
      */
     Set<String> constructedInputs() {
         return constructedInputs;
+    }
+
+    /**
+     * @return whether the class is compiled from Kotlin: by KSP, or by kapt, whose stubs javac
+     * compiles
+     */
+    private boolean isKotlin(ClassElement type) {
+        return switch (context.getLanguage()) {
+            case KOTLIN -> true;
+            case JAVA -> KaptStubs.isKotlin(type.getNativeType());
+            default -> false;
+        };
     }
 
     Set<String> enumValues() {
@@ -278,7 +291,7 @@ final class SchemaValidator {
                 ? JavaTypes.unwrapSuspendResult(method)
                 : method.getGenericReturnType();
         // The Java signature of a suspend function returns a nullable Object, whatever the function returns
-        boolean nullable = method.isSuspend() ? JavaTypes.isNullableType(type) : JavaTypes.isNullable(method, type);
+        boolean nullable = method.isSuspend() ? JavaTypes.isNullableSuspendResult(method, type) : JavaTypes.isNullable(method, type);
         if (binding.kind() == ResolverBinding.Kind.SUBSCRIPTION) {
             type = JavaTypes.elementType(type);
             nullable = false;
@@ -493,7 +506,7 @@ final class SchemaValidator {
         Set<String> constructedJavaNames = new HashSet<>();
         MethodElement constructor = type.getPrimaryConstructor().orElse(null);
         if (constructor != null) {
-            if (constructor.getParameters().length > 0) {
+            if (constructor.getParameters().length > 0 && isKotlin(type)) {
                 constructedInputs.add(type.getName());
             }
             for (ParameterElement parameter : constructor.getParameters()) {
