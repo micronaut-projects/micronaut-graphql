@@ -20,13 +20,18 @@ import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.json.JsonMapper;
+import io.micronaut.runtime.server.EmbeddedServer;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
+import io.micronaut.websocket.WebSocketClient;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Mono;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -38,6 +43,12 @@ class SecurityTest {
     @Inject
     @Client("/")
     HttpClient client;
+
+    @Inject
+    EmbeddedServer server;
+
+    @Inject
+    JsonMapper json;
 
     @Test
     void anAnonymousRequestGetsTheFieldsItMayAndAnErrorForEachOther() {
@@ -117,6 +128,94 @@ class SecurityTest {
 
         // __typename stays available
         assertEquals(Map.of("__typename", "Query"), data(execute(null, "{ __typename }")));
+    }
+
+    @Test
+    void theAccessAnnotationsOfAPropertyOrOfItsTypeAreChecked() {
+        String query = "{ account { owner balance } profile { name email } }";
+
+        Map<String, Object> anonymous = execute(null, query);
+        assertEquals(Map.of("account", map("owner", "alice", "balance", null), "profile", map("name", "alice", "email", null)),
+                data(anonymous));
+        assertEquals(Map.of("account.balance", "UNAUTHORIZED", "profile.email", "UNAUTHORIZED"), errorsByPath(anonymous));
+
+        Map<String, Object> alice = execute("alice", query);
+        assertEquals(Map.of("account", map("owner", "alice", "balance", null), "profile", map("name", "alice", "email", "alice@example.com")),
+                data(alice));
+        assertEquals(Map.of("account.balance", "FORBIDDEN"), errorsByPath(alice));
+
+        Map<String, Object> root = execute("root", query);
+        assertEquals(Map.of("account", map("owner", "alice", "balance", 100), "profile", map("name", "alice", "email", "alice@example.com")),
+                data(root));
+        assertEquals(Map.of(), errorsByPath(root));
+    }
+
+    @Test
+    void anAuthenticationParameterIsBoundFromTheRequest() {
+        String query = "{ whoami maybe optional principal }";
+
+        Map<String, Object> alice = execute("alice", query);
+        assertEquals(Map.of("whoami", "alice", "maybe", "alice", "optional", "alice", "principal", "alice"), data(alice));
+        assertEquals(Map.of(), errors(alice));
+
+        Map<String, Object> anonymous = execute(null, query);
+        assertEquals(Map.of("maybe", "anonymous", "optional", "anonymous", "principal", "anonymous"), withoutNulls(data(anonymous)));
+        assertEquals(Map.of("whoami", "UNAUTHORIZED"), errors(anonymous));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void anAuthenticationParameterIsBoundFromTheRequestThatOpenedAGraphQLWsConnection() throws Exception {
+        String query = "{ whoami maybe optional principal }";
+        assertEquals(Map.of("data", Map.of("whoami", "alice", "maybe", "alice", "optional", "alice", "principal", "alice")),
+                webSocketOperation("alice", query));
+
+        Map<?, ?> anonymous = webSocketOperation(null, query);
+        assertTrue(anonymous.get("errors").toString().contains("UNAUTHORIZED"), anonymous::toString);
+        Map<String, Object> data = new HashMap<>((Map<String, Object>) anonymous.get("data"));
+        assertEquals(Map.of("maybe", "anonymous", "optional", "anonymous", "principal", "anonymous"), withoutNulls(data));
+    }
+
+    /**
+     * Executes an operation on a new graphql-ws connection, opened by the given user.
+     *
+     * @return the payload of the result
+     */
+    private Map<?, ?> webSocketOperation(String user, String query) throws Exception {
+        MutableHttpRequest<?> upgrade = HttpRequest.GET("/graphql-ws");
+        if (user != null) {
+            upgrade.basicAuth(user, "secret");
+        }
+        try (WebSocketClient webSocketClient = server.getApplicationContext().createBean(WebSocketClient.class, server.getURI());
+             GraphQLWsTestClient ws = Mono.from(webSocketClient.connect(GraphQLWsTestClient.class, upgrade)).block()) {
+            ws.send(json.writeValueAsString(Map.of("type", "connection_init")));
+            assertTrue(ws.next().contains("connection_ack"));
+            ws.send(json.writeValueAsString(Map.of("id", "1", "type", "subscribe", "payload", Map.of("query", query))));
+            Map<?, ?> next = json.readValue(ws.next(), Map.class);
+            assertEquals("next", next.get("type"), next::toString);
+            return (Map<?, ?>) next.get("payload");
+        }
+    }
+
+    private static Map<String, Object> map(String key1, Object value1, String key2, Object value2) {
+        Map<String, Object> map = new HashMap<>();
+        map.put(key1, value1);
+        map.put(key2, value2);
+        return map;
+    }
+
+    /**
+     * The classification of each error, by the path of its field.
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> errorsByPath(Map<String, Object> response) {
+        Map<String, Object> errors = new HashMap<>();
+        for (Map<String, Object> error : (List<Map<String, Object>>) response.getOrDefault("errors", List.of())) {
+            List<Object> path = (List<Object>) error.get("path");
+            Map<String, Object> extensions = (Map<String, Object>) error.get("extensions");
+            errors.put(path.stream().map(String::valueOf).collect(Collectors.joining(".")), extensions.get("classification"));
+        }
+        return errors;
     }
 
     private Map<String, Object> execute(String user, String query) {
