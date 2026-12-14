@@ -60,8 +60,9 @@ import java.util.stream.Collectors;
  *
  * <p>The schema and the documents are in the directory of the GraphQL client files,
  * {@code src/main/resources/graphql-client}, or the directory that the
- * {@value #CLIENT_DIR_OPTION} option or system property names, absolute or relative to the
- * project directory.</p>
+ * {@value #CLIENT_DIR_OPTION} annotation processor option names, absolute or relative to the
+ * project directory. Groovy, which has no processor options, reads it from the system property
+ * of the compiler's JVM.</p>
  *
  * @since 6.0.0
  */
@@ -69,8 +70,9 @@ import java.util.stream.Collectors;
 public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Object> {
 
     /**
-     * The option, or system property, that sets the directory of the GraphQL client files: the
-     * schemas and documents. Default {@code src/main/resources/graphql-client}.
+     * The annotation processor option that sets the directory of the GraphQL client files: the
+     * schemas and documents. Default {@code src/main/resources/graphql-client}. Javac and KSP
+     * read only the options passed to them; Groovy, which has none, reads the system property.
      */
     public static final String CLIENT_DIR_OPTION = "micronaut.graphql.client.dir";
 
@@ -193,7 +195,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         Path directory = files.directory();
         if (directory == null) {
             context.fail("The directory of the GraphQL client files is unknown, as the compiler gives no project directory. Set the "
-                + CLIENT_DIR_OPTION + " processor option, or system property, to the directory", element);
+                + CLIENT_DIR_OPTION + " annotation processor option to the directory", element);
         }
         return directory;
     }

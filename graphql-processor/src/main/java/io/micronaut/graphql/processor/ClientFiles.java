@@ -62,10 +62,9 @@ final class ClientFiles {
      * directory and no option names one
      */
     @Nullable Path directory() {
-        String option = context.getOptions().get(GraphQLClientVisitor.CLIENT_DIR_OPTION);
-        if (option == null) {
-            option = System.getProperty(GraphQLClientVisitor.CLIENT_DIR_OPTION);
-        }
+        // javac reads only the options passed to it, not a system property of the build that
+        // another compilation of the same JVM may have set
+        String option = ProcessorOptions.get(context, GraphQLClientVisitor.CLIENT_DIR_OPTION);
         if (option != null && Paths.get(option).isAbsolute()) {
             return Paths.get(option);
         }

@@ -99,12 +99,26 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
     // the parser of the last compilation, whose diagnostics have the warnings
     JavaParser lastParser
 
+    // whether the compiler is passed the option of the client directory
+    boolean clientDirOption = true
+
     void setup() {
-        System.setProperty(GraphQLClientVisitor.CLIENT_DIR_OPTION, clientDir.toString())
         Files.writeString(clientDir.resolve("schema.graphqls"), SCHEMA)
     }
 
-    void cleanup() {
+    void "javac reads the client directory from its processor option, not from a system property"() {
+        given: "a system property, as another compilation of the build's JVM may set, but no option"
+        clientDirOption = false
+        System.setProperty(GraphQLClientVisitor.CLIENT_DIR_OPTION, clientDir.toString())
+
+        when:
+        build(METHODS)
+
+        then: "the directory is the default one of the project, which has no schema"
+        RuntimeException e = thrown()
+        !e.message.contains(clientDir.toString())
+
+        cleanup:
         System.clearProperty(GraphQLClientVisitor.CLIENT_DIR_OPTION)
     }
 
@@ -434,7 +448,16 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
     @Override
     protected JavaParser newJavaParser() {
-        lastParser = super.newJavaParser()
+        lastParser = new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                Set<String> options = new LinkedHashSet<>(super.getCompilerOptions())
+                if (clientDirOption) {
+                    options << "-A" + GraphQLClientVisitor.CLIENT_DIR_OPTION + "=" + clientDir
+                }
+                return options
+            }
+        }
         return lastParser
     }
 
