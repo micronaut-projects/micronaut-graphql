@@ -62,7 +62,7 @@ class CodeFirstTest {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
             assertNotNull(in);
             String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-            assertTrue(sdl.contains("books(\n  genre: Genre): [Book!]!"), sdl);
+            assertTrue(sdl.contains("books(\n    genre: Genre\n  ): [Book!]!"), sdl);
         assertTrue(sdl.contains("bookPage(first: Int, after: String): BookConnection!"), sdl);
             assertTrue(sdl.contains("union Media = Book | Podcast"), sdl);
         }

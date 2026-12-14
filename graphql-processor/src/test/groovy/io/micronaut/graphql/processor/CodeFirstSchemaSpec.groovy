@@ -127,8 +127,9 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
   bookPage(first: Int!, after: String): BookConnection!
   "Lists the books"
   books(
-  first: Int
-  genre: Genre): [Book!]!
+    first: Int
+    genre: Genre
+  ): [Book!]!
   search(text: String!): [SearchResult]
 }''')
         sdl.contains('''type Mutation {
@@ -344,6 +345,46 @@ enum Genre {
         filter.description.content == 'a """ type'
         filter.inputValueDefinitions[0].description.content == 'a """ field'
         registry.getType("Kind").get().enumValueDefinitions[0].description.content == 'a """ value'
+    }
+
+    void "the arguments of a field are each on a line of their own when the field or one of them has a description"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Nullable;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String day(@GraphQLDescription("The date") @Nullable String date, @Nullable @GraphQLDescription("Line one\\nline two") String zone) { return null; }
+
+                @Query
+                @GraphQLDescription("The week")
+                @Deprecated
+                String week(@Nullable String date) { return null; }
+
+                @Query
+                String year(@Nullable String date, int offset) { return null; }
+            }
+            ''')
+
+        then: "each argument is indented below the field, and a field without described arguments keeps them on its line"
+        sdl.contains('''type Query {
+  day(
+    "The date"
+    date: String
+    "Line one\\nline two"
+    zone: String
+  ): String
+  "The week"
+  week(
+    date: String
+  ): String @deprecated
+  year(date: String, offset: Int!): String
+}''')
+        new SchemaParser().parse(sdl).getType("Query").get().fieldDefinitions*.name == ["day", "week", "year"]
     }
 
     void "a default value of a field that a dependency declares fails the build"() {

@@ -16,7 +16,6 @@
 package io.micronaut.graphql.processor;
 
 import graphql.Directives;
-import graphql.language.AstPrinter;
 import graphql.language.Definition;
 import graphql.language.Description;
 import graphql.language.Directive;
@@ -302,7 +301,7 @@ final class SchemaGenerator {
         }
         Document.Builder printed = Document.newDocument();
         document.forEach(printed::definition);
-        return HEADER + AstPrinter.printAst(printed.build()).stripTrailing() + "\n";
+        return HEADER + SchemaPrinter.print(printed.build()).stripTrailing() + "\n";
     }
 
     /**
