@@ -1,7 +1,7 @@
 from typing import Annotated
 
 from jakarta.inject import Inject
-from java.lang import String
+from java.lang import Object, String
 from micronaut.core.io import ResourceResolver
 from micronaut.graphql.test import GraphQLTester
 from micronaut.test.extensions.junit5.annotation import MicronautTest
@@ -23,13 +23,18 @@ class CatalogApiTest:
             stream.close()
         assert "book(id: ID!): Book" in sdl, sdl
         assert "bookPage(first: Int, after: String): BookConnection!" in sdl, sdl
+        assert 'recentBooks(limit: Int! = 2): [Book!]! @deprecated(reason: "Use books instead")' in sdl, sdl
         assert "\"A published book\"\ntype Book {" in sdl, sdl
 
     @Test
     def test_the_methods_resolve_the_schema(self) -> None:
-        (self.tester.document("{ books(genre: SCIENCE_FICTION) { title summary } }")
+        (self.tester.document("{ books(genre: SCIENCE_FICTION) { title summary label } }")
             .execute()
             .path("books[1].summary").entity(String).isEqualTo("Ancillary Justice (300000 sold)"))
+
+        (self.tester.document("{ recentBooks { title } }")
+            .execute()
+            .path("recentBooks").entityList(Object).hasSize(2))
 
         (self.tester.document("{ bookPage(first: 1) { edges { node { title } cursor } pageInfo { hasNextPage endCursor } } }")
             .execute()

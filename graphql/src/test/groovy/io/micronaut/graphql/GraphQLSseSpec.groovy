@@ -214,6 +214,18 @@ class GraphQLSseSpec extends Specification {
         e.response.getBody(String).get().contains("subscription")
     }
 
+    void "a non-JSON SSE POST request is rejected with 415 Unsupported Media Type"() {
+        when:
+        start(["graphql.http.legacy-content-types": true])
+        httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", "{ hello }")
+                .contentType(io.micronaut.http.MediaType.APPLICATION_GRAPHQL_TYPE)
+                .accept("text/event-stream"), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status.code == 415
+    }
+
     private void start(Map<String, Object> properties) {
         embeddedServer = ApplicationContext.run(EmbeddedServer, ["spec.name": "GraphQLSseSpec"] + properties)
         httpClient = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.URL)

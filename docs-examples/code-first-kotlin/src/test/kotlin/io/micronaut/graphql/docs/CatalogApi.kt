@@ -16,8 +16,11 @@
 package io.micronaut.graphql.docs
 
 // tag::imports[]
+import io.micronaut.graphql.annotation.Argument
+import io.micronaut.graphql.annotation.ContextValue
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.GraphQLDeprecated
 import io.micronaut.graphql.annotation.GraphQLDescription
 import io.micronaut.graphql.annotation.GraphQLId
 import io.micronaut.graphql.annotation.Mutation
@@ -52,5 +55,18 @@ class CatalogApi(private val bookRepository: BookRepository) {
 
     @Field
     fun summary(@Source book: Book): String = "${book.title} (${book.sold} sold)"
+    // end::clazz[]
+
+    // tag::features[]
+    @Query
+    @GraphQLDeprecated("Use books instead")
+    fun recentBooks(@Argument(defaultValue = "2") limit: Int,
+                    @ContextValue tenant: String?): List<Book> =
+        bookRepository.findAll().take(limit)
+
+    @Field(type = "Book")
+    fun label(@Source book: Book): String = book.title
+    // end::features[]
+// tag::clazz[]
 }
 // end::clazz[]

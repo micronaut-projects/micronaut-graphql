@@ -16,6 +16,7 @@
 package io.micronaut.graphql.micrometer;
 
 import io.micronaut.context.annotation.ConfigurationProperties;
+import io.micronaut.core.util.Toggleable;
 import io.micronaut.graphql.GraphQLConfiguration;
 
 /**
@@ -25,7 +26,7 @@ import io.micronaut.graphql.GraphQLConfiguration;
  * @since 6.0.0
  */
 @ConfigurationProperties(GraphQLMetricsConfiguration.PREFIX)
-public class GraphQLMetricsConfiguration {
+public class GraphQLMetricsConfiguration implements Toggleable {
 
     /**
      * The prefix of the metrics configuration properties.

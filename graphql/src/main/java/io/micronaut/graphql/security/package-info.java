@@ -19,6 +19,7 @@
  * @since 6.0.0
  */
 @Configuration
+@NullMarked
 @Requires(property = GraphQLConfiguration.ENABLED_CONFIG, notEquals = StringUtils.FALSE)
 package io.micronaut.graphql.security;
 
@@ -26,3 +27,4 @@ import io.micronaut.context.annotation.Configuration;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.graphql.GraphQLConfiguration;
+import org.jspecify.annotations.NullMarked;

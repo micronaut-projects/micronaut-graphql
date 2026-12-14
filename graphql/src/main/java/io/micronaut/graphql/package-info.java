@@ -19,8 +19,10 @@
  * @author Marcel Overdijk
  * @since 1.0
  */
+@NullMarked
 @Configuration
 @RequiresGraphQL
 package io.micronaut.graphql;
 
 import io.micronaut.context.annotation.Configuration;
+import org.jspecify.annotations.NullMarked;

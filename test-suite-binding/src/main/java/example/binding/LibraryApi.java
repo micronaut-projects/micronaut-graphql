@@ -94,7 +94,7 @@ public class LibraryApi {
     }
 
     @Mutation
-    public String rate(BookNote note) {
+    public String rate(@Valid BookNote note) {
         return note.getRating().isOmitted() ? "omitted" : String.valueOf(note.getRating().get());
     }
 
