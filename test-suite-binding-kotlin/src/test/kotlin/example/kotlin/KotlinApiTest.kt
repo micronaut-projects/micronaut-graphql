@@ -26,6 +26,8 @@ import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import jakarta.inject.Inject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
+import java.util.concurrent.TimeUnit
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 
@@ -69,6 +71,66 @@ class KotlinApiTest {
             ),
             response["data"]
         )
+    }
+
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    fun aLazyDeferredIsStarted() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ lazyGreeting(name: \"Kotlin\") }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(mapOf("lazyGreeting" to "Lazy Kotlin"), response["data"])
+    }
+
+    @Test
+    fun aBatchedResolverReturnsADeferredMap() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ shelf { title tagline } }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(
+            mapOf("shelf" to listOf(
+                mapOf("title" to "Dune", "tagline" to "Dune tagline"),
+                mapOf("title" to "Dune Messiah", "tagline" to "Dune Messiah tagline")
+            )),
+            response["data"]
+        )
+    }
+
+    @Test
+    fun anOmittedInputFieldTakesItsKotlinDefault() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ a: filtered(filter: {prefix: \"Dune\"}) b: filtered(filter: {prefix: \"Dune\", limit: 2}) }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(mapOf("a" to "Dune (default) x10", "b" to "Dune (default) x2"), response["data"])
+    }
+
+    @Test
+    fun aKotlinInputClassIsRegisteredForReflectionOnItsConstructors() {
+        val config = javaClass.classLoader.getResource("META-INF/native-image/io.micronaut.graphql/inputs/reflect-config.json")
+            ?.readText()
+
+        // the runtime looks up the synthetic constructor that applies the default arguments
+        assertEquals(true, config?.contains("\"name\": \"example.kotlin.ShelfFilter\""), config)
+    }
+
+    @Test
+    fun anExplicitNullInputFieldIsNullAndNotItsKotlinDefault() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ a: filtered(filter: {prefix: \"Dune\", suffix: null}) b: filtered(filter: {prefix: \"Dune\", suffix: null, limit: null}) }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(mapOf("a" to "Dune (null) x10", "b" to "Dune (null) xnull"), response["data"])
     }
 
     @Test

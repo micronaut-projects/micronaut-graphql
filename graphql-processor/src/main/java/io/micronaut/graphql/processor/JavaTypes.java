@@ -306,6 +306,22 @@ final class JavaTypes {
     }
 
     /**
+     * Whether a nullable annotation marks the result of a Kotlin {@code suspend} function. Its Java
+     * signature returns {@code Object}, which Kotlin annotates {@code @Nullable} whatever the
+     * result, so the annotations of the function say nothing of its result, and kapt keeps no
+     * nullability in the type argument of its {@code Continuation}: a result is then nullable
+     * unless it falls under {@code @NullMarked}, whether the function declares {@code String} or
+     * {@code String?}.
+     *
+     * @param method a suspend function
+     * @param result its result type
+     * @return whether a nullable annotation marks its result
+     */
+    static boolean isNullableSuspendResult(MethodElement method, ClassElement result) {
+        return isNullableType(result);
+    }
+
+    /**
      * @param type a type
      * @return whether a nullable annotation marks the type
      */

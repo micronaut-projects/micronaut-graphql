@@ -64,7 +64,9 @@ class TokenRolesResolver implements GraphQLRolesResolver {
 ----
 <1> `null` for an unknown token: the request is not authenticated.
 
-The application fails to start if a resolver method has an access annotation and no `GraphQLRolesResolver` bean exists, unless the annotation permits everyone, such as `@PermitAll`.
+The resolver sees the context entries of the request, such as the graphql-ws session and init payload, even when a `GraphQLExecutionInputCustomizer` gives the input a context of its own. The roles are found once for the fields of a query or mutation, and again for each event of a subscription, so that a role revoked while a subscription runs takes effect at its next event.
+
+The application fails to start if a resolver method has an access annotation and no `GraphQLRolesResolver` bean exists, unless its access decision does not depend on the user. `@PermitAll` and `@Secured("isAnonymous()")` allow every request, and `@DenyAll` and `@Secured("denyAll()")` refuse every request, so these work without a roles resolver.
 
 ==== Introspection
 
@@ -82,4 +84,8 @@ graphql:
 
 A request that may not introspect the schema gets an error with the classification `IntrospectionDisabled` for those fields. `__typename` stays available. GraphiQL needs introspection to read the schema. Roles need a `GraphQLRolesResolver` bean, see above: without one, the application fails at startup.
 
-NOTE: These settings do not cover the endpoint that prints the schema, which is off by default and turned on with `graphql.schema.printer.enabled`.
+The same settings guard the endpoint that prints the schema, `/graphql/schema`, which is off by default and turned on with `graphql.schema.printer.enabled`. It answers:
+
+* `403 Forbidden` when introspection is turned off;
+* the schema as SDL when introspection is on and no roles are set;
+* with roles set, `401 Unauthorized` when the roles resolver finds no user for the request, `403 Forbidden` when the user has none of the roles, and the SDL when the user has one of them.

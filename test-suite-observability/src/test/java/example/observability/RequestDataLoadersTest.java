@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @MicronautTest
 @Property(name = "example.scheduled-registry", value = "true")
+@Property(name = "example.batched", value = "false")
 class RequestDataLoadersTest {
 
     @Inject

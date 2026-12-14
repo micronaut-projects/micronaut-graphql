@@ -28,21 +28,26 @@ import io.micronaut.graphql.annotation.Source;
 import io.micronaut.graphql.annotation.Subscription;
 import io.micronaut.graphql.pagination.Connection;
 import io.micronaut.graphql.pagination.DataConnections;
+import io.micronaut.graphql.pagination.PageInfo;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * A code-first API: the schema is generated from these methods and the types they reach.
  */
 @GraphQLApi
 public class CatalogApi {
+
+    private final AtomicInteger pageInfoResolved = new AtomicInteger();
 
     private final List<Book> books = new CopyOnWriteArrayList<>(List.of(
             new Book("1", "Dune", Genre.SCIFI, LocalDate.of(1965, 8, 1), 20_000_000_000L, List.of("classic", "desert")),
@@ -102,6 +107,34 @@ public class CatalogApi {
     @Subscription
     public Publisher<@NonNull Book> bookFeed(int count) {
         return Flux.fromIterable(books).take(count);
+    }
+
+    @Query
+    public @NonNull Coordinates midpoint(@NonNull Coordinates from, @NonNull Coordinates to) {
+        return new Coordinates((from.latitude() + to.latitude()) / 2, (from.longitude() + to.longitude()) / 2);
+    }
+
+    @Query
+    public @NonNull String spanLength(@NonNull Span span) {
+        return span.length() + " " + span.unit();
+    }
+
+    @Query
+    public @NonNull Span longest(@NonNull List<@NonNull Span> spans) {
+        return spans.stream().max(Comparator.comparingDouble(Span::length)).orElseThrow();
+    }
+
+    @Field(type = "BookConnection", value = "pageInfo")
+    public @NonNull PageInfo pageInfo(@Source Connection<Book> connection) {
+        pageInfoResolved.incrementAndGet();
+        return connection.pageInfo();
+    }
+
+    /**
+     * @return how many times the pageInfo resolver ran
+     */
+    public int pageInfoResolved() {
+        return pageInfoResolved.get();
     }
 
     @Field

@@ -41,6 +41,7 @@ import io.micronaut.http.client.HttpClient
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
 import org.reactivestreams.Publisher
+import org.reactivestreams.Subscriber
 import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
 import spock.lang.Shared
@@ -490,6 +491,105 @@ class GraphQLTesterSpec extends Specification {
         copied.path() == ["a"]
         copied.locations() == [[line: 1, column: 1]]
         copied.classification() == "Test"
+    }
+
+    void "the maps and lists nested in the extensions of an error are copied and cannot be changed"() {
+        given:
+        def detail = [field: "title", codes: ["A"]]
+        def errors = [detail]
+        def error = new ResponseError("m", null, [], [classification: "Test", errors: errors])
+
+        when: "the caller changes what it passed"
+        detail.put("field", "changed")
+        detail.codes.add("B")
+        errors.add([field: "other"])
+
+        then:
+        error.extensions() == [classification: "Test", errors: [[field: "title", codes: ["A"]]]]
+
+        when:
+        ((Map) ((List) error.extensions().errors)[0]).put("field", "changed")
+
+        then:
+        thrown(UnsupportedOperationException)
+
+        when:
+        ((List) ((Map) ((List) error.extensions().errors)[0]).codes).add("B")
+
+        then:
+        thrown(UnsupportedOperationException)
+    }
+
+    void "a stage that cannot be cancelled, such as a minimal stage, still fails the request in time"() {
+        given:
+        def pending = new CompletableFuture<Map<String, Object>>()
+        def tester = GraphQLTester.create(new GraphQLTransport() {
+            @Override CompletionStage<Map<String, Object>> execute(GraphQLRequest request) { pending.minimalCompletionStage() }
+            @Override Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request) { Flux.never() }
+        }, jsonMapper).withTimeout(Duration.ofMillis(50))
+
+        when:
+        tester.document("{ books { title } }").execute()
+
+        then:
+        AssertionError timedOut = thrown()
+        timedOut.message == "No response within PT0.05S"
+
+        when: "the caller is interrupted while it waits"
+        def failure = new AtomicReference<Throwable>()
+        def stillInterrupted = new AtomicReference<Boolean>()
+        def caller = Thread.start {
+            Thread.currentThread().interrupt()
+            try {
+                tester.withTimeout(Duration.ofSeconds(30)).document("{ books { title } }").execute()
+            } catch (Throwable e) {
+                failure.set(e)
+            } finally {
+                stillInterrupted.set(Thread.currentThread().isInterrupted())
+            }
+        }
+        caller.join(5000)
+
+        then:
+        !caller.alive
+        failure.get() instanceof AssertionError
+        failure.get().message == "Interrupted while waiting for a response"
+        stillInterrupted.get()
+    }
+
+    void "a publisher that waits in subscribe() until it is cancelled, whatever interrupts it, is cancelled when no response comes in time"() {
+        given:
+        def cancelled = new CountDownLatch(1)
+        def returned = new CountDownLatch(1)
+        Publisher<Map<String, Object>> waiting = { Subscriber<? super Map<String, Object>> subscriber ->
+            subscriber.onSubscribe(new org.reactivestreams.Subscription() {
+                @Override void request(long n) {}
+                @Override void cancel() { cancelled.countDown() }
+            })
+            // waits for the cancellation, even when it is interrupted
+            while (true) {
+                try {
+                    if (cancelled.await(10, TimeUnit.SECONDS)) {
+                        break
+                    }
+                } catch (InterruptedException ignored) {
+                }
+            }
+            returned.countDown()
+        } as Publisher<Map<String, Object>>
+        def tester = GraphQLTester.create(new GraphQLTransport() {
+            @Override CompletionStage<Map<String, Object>> execute(GraphQLRequest request) { new CompletableFuture<>() }
+            @Override Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request) { waiting }
+        }, jsonMapper).withTimeout(Duration.ofMillis(100))
+
+        when:
+        tester.document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        AssertionError timedOut = thrown()
+        timedOut.message == "No response within PT0.1S"
+        cancelled.await(5, TimeUnit.SECONDS)
+        returned.await(5, TimeUnit.SECONDS)
     }
 
     void "custom transport stages without toCompletableFuture support do not fail cancellation"() {

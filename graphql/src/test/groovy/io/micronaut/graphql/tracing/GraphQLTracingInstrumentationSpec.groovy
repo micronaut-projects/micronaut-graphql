@@ -32,6 +32,7 @@ import io.opentelemetry.api.baggage.Baggage
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanKind
 import io.opentelemetry.api.trace.StatusCode
+import io.micronaut.core.propagation.PropagatedContext
 import io.opentelemetry.context.Context
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
@@ -167,6 +168,58 @@ class GraphQLTracingInstrumentationSpec extends Specification {
         batchSpan != null
         batchSpan.spanId == parentId
         batchSpan.parentSpanId == parentSpan.spanContext.spanId
+    }
+
+    void "a batch whose data loader gives no GraphQL context is a child of the operation that loaded its keys, wherever it is dispatched"() {
+        given:
+        def openTelemetry = openTelemetry(spans)
+        def loaderTracing = new GraphQLDataLoaderTracing(openTelemetry, new GraphQLTracingConfiguration())
+        def operationSpan = openTelemetry.getTracer("test").spanBuilder("op").startSpan()
+        def operation = Context.root().with(operationSpan)
+        def fieldSpan = openTelemetry.getTracer("test").spanBuilder("field").setParent(operation).startSpan()
+        def unrelated = openTelemetry.getTracer("test").spanBuilder("unrelated").startSpan()
+        def loader = Stub(DataLoader) { getName() >> "authors" }
+        def env = BatchLoaderEnvironment.newBatchLoaderEnvironment().build()
+
+        when: "a data fetcher loads a key, in the propagated context of its field"
+        PropagatedContext.empty().plus(new GraphQLTracingInstrumentation.ContextElement(operation.with(fieldSpan), operation)).propagate({
+            loaderTracing.beginLoad(loader, "k1", null)
+        } as java.util.function.Supplier)
+
+        and: "the batch is dispatched later, with another span current"
+        def scope = unrelated.makeCurrent()
+        def ctx = loaderTracing.beginBatchLoader(loader, ["k1"], env)
+        ctx.onDispatched()
+        ctx.onCompleted(["v1"], null)
+        scope.close()
+        [fieldSpan, unrelated, operationSpan]*.end()
+
+        then:
+        def batchSpan = spans.finishedSpanItems.find { it.name == "dataloader authors" }
+        batchSpan.parentSpanId == operationSpan.spanContext.spanId
+        batchSpan.traceId == operationSpan.spanContext.traceId
+    }
+
+    void "the context of a batch is restored once, on the thread that dispatched it"() {
+        given:
+        def loaderTracing = new GraphQLDataLoaderTracing(openTelemetry(spans), new GraphQLTracingConfiguration())
+        def loader = Stub(DataLoader) { getName() >> "authors" }
+        def before = PropagatedContext.getOrEmpty()
+
+        when:
+        def ctx = loaderTracing.beginBatchLoader(loader, ["k1"], BatchLoaderEnvironment.newBatchLoaderEnvironment().build())
+        boolean during = PropagatedContext.find().isPresent()
+        Thread other = Thread.start { ctx.onDispatched() }
+        other.join()
+        boolean afterOtherThread = PropagatedContext.find().isPresent()
+        ctx.onDispatched()
+        ctx.onDispatched()
+
+        then:
+        during
+        afterOtherThread
+        PropagatedContext.getOrEmpty() == before
+        !PropagatedContext.find().isPresent()
     }
 
     @CompileStatic
