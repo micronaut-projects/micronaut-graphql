@@ -30,19 +30,20 @@ public final class GraphQLMetrics {
     public static final String ENABLED_CONFIG = GraphQLConfiguration.PREFIX + ".metrics.enabled";
 
     /**
-     * The timer of operations, tagged with {@value #OPERATION_TAG} and {@value #OUTCOME_TAG}.
+     * The timer of requests, tagged with {@value #OPERATION_TAG} and {@value #OUTCOME_TAG}.
      */
     public static final String REQUEST = "graphql.request";
 
     /**
-     * The timer of the data fetchers of fields, tagged with {@value #FIELD_TAG} and
-     * {@value #OUTCOME_TAG}. Fields resolved by trivial property fetchers are not timed.
+     * The timer of the data fetchers of fields, tagged with {@value #FIELD_TAG},
+     * {@value #FIELD_COORDINATE_TAG}, {@value #OUTCOME_TAG} and {@value #ERROR_TYPE_TAG}. Fields
+     * resolved by trivial property fetchers are not timed.
      */
     public static final String DATA_FETCHER = "graphql.datafetcher";
 
     /**
-     * The timer of the batch loads of data loaders, tagged with {@value #LOADER_TAG} and
-     * {@value #OUTCOME_TAG}.
+     * The timer of the batch loads of data loaders, tagged with {@value #LOADER_TAG},
+     * {@value #OUTCOME_TAG} and {@value #ERROR_TYPE_TAG}.
      */
     public static final String DATA_LOADER = "graphql.dataloader";
 
@@ -53,25 +54,50 @@ public final class GraphQLMetrics {
 
     /**
      * The operation type: {@code query}, {@code mutation}, {@code subscription}, or
-     * {@code unknown} for a document that does not parse or validate.
+     * {@value #UNKNOWN_OPERATION} for a request whose operation was not chosen, as Spring for
+     * GraphQL tags it.
      */
-    public static final String OPERATION_TAG = "operation";
+    public static final String OPERATION_TAG = "graphql.operation.type";
+
+    /**
+     * The name of a field, such as {@code books}, as Spring for GraphQL tags it.
+     */
+    public static final String FIELD_TAG = "graphql.field.name";
 
     /**
      * The schema coordinate of a field, such as {@code Query.books}.
      */
-    public static final String FIELD_TAG = "field";
+    public static final String FIELD_COORDINATE_TAG = "graphql.field.coordinate";
 
     /**
-     * The name of a data loader.
+     * The name of a data loader, or {@value #UNKNOWN_LOADER}.
      */
-    public static final String LOADER_TAG = "loader";
+    public static final String LOADER_TAG = "graphql.loader.name";
 
     /**
-     * The outcome: {@value #SUCCESS}, {@value #PARTIAL}, {@value #REQUEST_ERROR},
-     * {@value #INTERNAL_ERROR} or {@value #ERROR}.
+     * The outcome of a request: {@value #SUCCESS}, {@value #REQUEST_ERROR},
+     * {@value #INTERNAL_ERROR}, {@value #TIMEOUT}, {@value #CANCELLED} or {@value #REJECTED}; of
+     * a data fetcher or a batch load: {@value #SUCCESS} or {@value #ERROR}.
      */
-    public static final String OUTCOME_TAG = "outcome";
+    public static final String OUTCOME_TAG = "graphql.outcome";
+
+    /**
+     * The simple name of the class of the exception a data fetcher or a batch load failed with,
+     * the classification of the error of a data fetcher that returned errors without failing,
+     * or {@value #NONE}.
+     */
+    public static final String ERROR_TYPE_TAG = "graphql.error.type";
+
+    /**
+     * The operation type of a request whose operation was not chosen, such as one whose document
+     * does not parse or validate.
+     */
+    public static final String UNKNOWN_OPERATION = "operation";
+
+    /**
+     * The name of a data loader that has none.
+     */
+    public static final String UNKNOWN_LOADER = "unknown";
 
     /**
      * No error.
@@ -79,24 +105,41 @@ public final class GraphQLMetrics {
     public static final String SUCCESS = "SUCCESS";
 
     /**
-     * An operation with data and errors.
-     */
-    public static final String PARTIAL = "PARTIAL";
-
-    /**
-     * An operation without data, such as one whose document does not validate.
+     * A request whose result has errors, such as those of a document that does not parse or
+     * validate, or of fields that failed.
      */
     public static final String REQUEST_ERROR = "REQUEST_ERROR";
 
     /**
-     * An operation that failed with an exception.
+     * A request that failed with an exception, or whose result has an error that hides the message
+     * of one.
      */
     public static final String INTERNAL_ERROR = "INTERNAL_ERROR";
+
+    /**
+     * A request that did not complete within {@code graphql.execution.timeout}.
+     */
+    public static final String TIMEOUT = "TIMEOUT";
+
+    /**
+     * A request whose result was cancelled, for example because the client went away.
+     */
+    public static final String CANCELLED = "CANCELLED";
+
+    /**
+     * A request that was refused without being executed.
+     */
+    public static final String REJECTED = "REJECTED";
 
     /**
      * A data fetcher or a batch load that failed.
      */
     public static final String ERROR = "ERROR";
+
+    /**
+     * The error type of a data fetcher or a batch load that did not fail.
+     */
+    public static final String NONE = "NONE";
 
     private GraphQLMetrics() {
     }

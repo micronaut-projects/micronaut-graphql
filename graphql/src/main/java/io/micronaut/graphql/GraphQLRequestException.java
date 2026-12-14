@@ -27,13 +27,33 @@ import io.micronaut.http.HttpStatus;
 final class GraphQLRequestException extends RuntimeException {
 
     private final HttpStatus status;
+    private final boolean executedBefore6;
 
     GraphQLRequestException(HttpStatus status, String message) {
+        this(status, message, false);
+    }
+
+    /**
+     * @param status          the status of the response
+     * @param message         the message of the error
+     * @param executedBefore6 whether versions before 6.0 executed the request, answering the GraphQL
+     *                        error with {@code 200}, as legacy status codes still do
+     */
+    GraphQLRequestException(HttpStatus status, String message, boolean executedBefore6) {
         super(message, null, false, false);
         this.status = status;
+        this.executedBefore6 = executedBefore6;
     }
 
     HttpStatus getStatus() {
         return status;
+    }
+
+    /**
+     * @return whether versions before 6.0 executed the request, e.g. one without a query as an
+     * empty document, and answered the GraphQL error with {@code 200}
+     */
+    boolean isExecutedBefore6() {
+        return executedBefore6;
     }
 }
