@@ -22,6 +22,16 @@ configurations.configureEach {
     }
 }
 
+// src/portable/java holds the classes that use no Micronaut GraphQL type: the HTTP benchmark, its
+// GraphQL bean and the documents. benchmarks/v5 compiles the same directory against 5.x.
+sourceSets {
+    jmh {
+        java {
+            srcDir("src/portable/java")
+        }
+    }
+}
+
 dependencies {
     // the APIs are in modules of their own: whether a module is schema first or code first
     // depends on whether it has SDL files, so each style needs its own compilation
