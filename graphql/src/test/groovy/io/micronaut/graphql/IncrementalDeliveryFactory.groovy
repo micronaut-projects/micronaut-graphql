@@ -19,7 +19,9 @@ import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.GraphQLContext
+import graphql.incremental.IncrementalExecutionResult
 import graphql.incremental.IncrementalExecutionResultImpl
+import reactor.core.publisher.Flux
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import graphql.schema.Coercing
 import graphql.schema.GraphQLScalarType
@@ -164,6 +166,23 @@ class IncrementalDeliveryFactory {
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
             chain.proceed(request).thenApply { result ->
                 (ExecutionResult) IncrementalExecutionResultImpl.newIncrementalExecutionResult().data([replaced: true]).build()
+            }
+        }
+    }
+
+    /**
+     * Replaces the payloads of each result it intercepts with payloads of its own, which never
+     * subscribe to those of the execution.
+     */
+    @Singleton
+    @Requires(property = "spec.incremental-replacing-independent", value = "true")
+    static class IndependentPayloadsInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
+            chain.proceed(request).thenApply { result ->
+                (ExecutionResult) IncrementalExecutionResultImpl.fromIncrementalExecutionResult((IncrementalExecutionResult) result)
+                        .incrementalItemPublisher(Flux.empty())
+                        .build()
             }
         }
     }

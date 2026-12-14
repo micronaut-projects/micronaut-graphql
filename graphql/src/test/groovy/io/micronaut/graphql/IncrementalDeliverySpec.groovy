@@ -721,6 +721,51 @@ class IncrementalDeliverySpec extends Specification {
         state?.release?.countDown()
     }
 
+    void "a payload ready when the payloads are subscribed after the deadline is not delivered"() {
+        given:
+        start(true, ["graphql.execution.timeout": "300ms"])
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+        String document = '{ book(id: "1") { title ... @defer { a: delayed(ms: 10) } } }'
+
+        when: "the deferred fragment is ready long before the caller subscribes, after the deadline"
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(document).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        Thread.sleep(500)
+        List<Map> payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(5))*.toSpecification()
+
+        then: "only the timeout is delivered, the execution is cancelled and its registry released"
+        payloads.size() == 1
+        payloads[0].hasNext == false
+        payloads[0].incremental[0].errors[0].message == "The operation did not complete within PT0.3S"
+        state.inputs[0].isCancelled()
+        eventually { state.registries[0].closed }
+    }
+
+    void "payloads of an interceptor's own, which never subscribe to the execution's, discard them once they end"() {
+        given:
+        start(true, ["spec.incremental-replacing-independent": "true"])
+        state.release = new CountDownLatch(1)
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+
+        when:
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+
+        then: "the execution's payloads are kept while the interceptor's may still subscribe to them"
+        !state.inputs[0].isCancelled()
+
+        when:
+        List<Object> payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(5))
+
+        then: "once the interceptor's payloads end, the execution is cancelled and its registry released"
+        payloads.isEmpty()
+        state.inputs[0].isCancelled()
+        eventually { state.registries[0].closed && executor.inFlight.isEmpty() }
+
+        cleanup:
+        state?.release?.countDown()
+    }
+
     void "closing the executor cancels active incremental operations"() {
         given:
         start()
