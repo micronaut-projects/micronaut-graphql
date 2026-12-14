@@ -1299,6 +1299,29 @@ enum Genre {
         System.clearProperty(GraphQLApiVisitor.SCALARS_OPTION)
     }
 
+    void "a @GraphQLDirective whose text has definitions after its directives fails the build: #text"() {
+        when:
+        generate("""
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                @GraphQLDirective("${text}")
+                String hello() { return ""; }
+            }
+            """)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("Invalid @GraphQLDirective '" + text + "': it may contain only directives")
+
+        where:
+        text << ["tag scalar Extra", "@tag type Extra { id: ID }"]
+    }
+
     void "a primitive optional inside a list, an Optional or an InputValue has the type of its value"() {
         when:
         String sdl = generate('''
