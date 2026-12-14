@@ -113,7 +113,11 @@ final class SchemaGenerator {
             entry("java.time.LocalDateTime", "LocalDateTime"),
             entry("java.time.OffsetDateTime", "DateTime"),
             entry("java.time.ZonedDateTime", "DateTime"),
-            entry("java.time.Instant", "DateTime"));
+            entry("java.time.Instant", "DateTime"),
+            // where a primitive optional is not unwrapped, such as the element of a list
+            entry(JavaTypes.OPTIONAL_INT, "Int"),
+            entry(JavaTypes.OPTIONAL_LONG, "Long"),
+            entry(JavaTypes.OPTIONAL_DOUBLE, "Float"));
 
     private static final Set<String> BUILT_IN_SCALARS = Set.of("String", "Int", "Float", "Boolean", "ID");
 
@@ -265,7 +269,8 @@ final class SchemaGenerator {
             String typeName = ext.getKey();
             SDLDefinition<?> existing = definitions.get(typeName);
             if (existing instanceof ObjectTypeExtensionDefinition objectExt) {
-                definitions.put(typeName, objectExt.transform(b -> ext.getValue().forEach(i -> b.implementz(new TypeName(i)))));
+                // an extension stays one: transform would make it a definition of the dependency's type
+                definitions.put(typeName, objectExt.transformExtension(b -> ext.getValue().forEach(i -> b.implementz(new TypeName(i)))));
             } else {
                 ObjectTypeExtensionDefinition.Builder builder = ObjectTypeExtensionDefinition.newObjectTypeExtensionDefinition().name(typeName);
                 ext.getValue().forEach(i -> builder.implementz(new TypeName(i)));
@@ -442,7 +447,9 @@ final class SchemaGenerator {
             if (scalarOverride == null) {
                 scalarOverride = customScalarName(null, type);
             }
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
+        }
+        // also inside an Optional or an InputValue
+        if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
             type = PrimitiveElement.INT;
             required = false;
         } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
@@ -505,7 +512,7 @@ final class SchemaGenerator {
             if (claim(scalar, "the scalar " + scalar, at, what) == Claim.CONFLICT) {
                 return null;
             }
-            customScalars.putIfAbsent(scalar, SchemaFormatting.directives(type, context));
+            customScalars.putIfAbsent(scalar, SchemaFormatting.typeDirectives(type, context));
         }
         return scalar;
     }
@@ -532,7 +539,7 @@ final class SchemaGenerator {
                     + " but it is not annotated with @Introspected or @Serdeable", at);
             return null;
         }
-        ObjectType object = new ObjectType(name, SchemaFormatting.description(type), SchemaFormatting.directives(type, context));
+        ObjectType object = new ObjectType(name, SchemaFormatting.description(type), SchemaFormatting.typeDirectives(type, context));
         objects.put(name, object);
         object.fields.addAll(outputFields(name, type, true));
         if (object.fields.isEmpty()) {
@@ -620,14 +627,14 @@ final class SchemaGenerator {
             UnionTypeDefinition.Builder union = UnionTypeDefinition.newUnionTypeDefinition()
                     .name(name)
                     .description(SchemaFormatting.description(type))
-                    .directives(SchemaFormatting.directives(type, context));
+                    .directives(SchemaFormatting.typeDirectives(type, context));
             memberNames.forEach(member -> union.memberType(new TypeName(member)));
             definitions.put(name, union.build());
         } else {
             definitions.put(name, InterfaceTypeDefinition.newInterfaceTypeDefinition()
                     .name(name)
                     .description(SchemaFormatting.description(type))
-                    .directives(SchemaFormatting.directives(type, context))
+                    .directives(SchemaFormatting.typeDirectives(type, context))
                     .definitions(fields)
                     .build());
         }
@@ -670,7 +677,7 @@ final class SchemaGenerator {
         EnumTypeDefinition.Builder enumType = EnumTypeDefinition.newEnumTypeDefinition()
                 .name(name)
                 .description(SchemaFormatting.description(type))
-                .directives(SchemaFormatting.directives(type, context));
+                .directives(SchemaFormatting.typeDirectives(type, context));
         if (type instanceof EnumElement enumElement) {
             for (EnumConstantElement constant : enumElement.elements()) {
                 EnumValueDefinition.Builder value = EnumValueDefinition.newEnumValueDefinition()
@@ -740,7 +747,9 @@ final class SchemaGenerator {
             if (scalarOverride == null) {
                 scalarOverride = customScalarName(null, type);
             }
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
+        }
+        // also inside an Optional or an InputValue
+        if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
             type = PrimitiveElement.INT;
             required = false;
         } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
@@ -840,7 +849,7 @@ final class SchemaGenerator {
         definitions.put(name, InputObjectTypeDefinition.newInputObjectDefinition()
                 .name(name)
                 .description(SchemaFormatting.description(type))
-                .directives(SchemaFormatting.directives(type, context))
+                .directives(SchemaFormatting.typeDirectives(type, context))
                 .inputValueDefinitions(new ArrayList<>(fields.values()))
                 .build());
         return name;

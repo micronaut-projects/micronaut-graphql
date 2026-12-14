@@ -1099,6 +1099,126 @@ enum Genre {
         System.clearProperty(GraphQLApiVisitor.SCALARS_OPTION)
     }
 
+    void "a primitive optional inside a list, an Optional or an InputValue has the type of its value"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.binding.InputValue;
+            import java.util.List;
+            import java.util.Optional;
+            import java.util.OptionalDouble;
+            import java.util.OptionalInt;
+            import java.util.OptionalLong;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(List<OptionalInt> pages, InputValue<OptionalLong> after, Optional<OptionalDouble> score) { return ""; }
+
+                @Query
+                List<OptionalLong> totals() { return List.of(); }
+            }
+            ''')
+
+        then:
+        sdl.contains('search(pages: [Int], after: Long, score: Float): String')
+        sdl.contains('totals: [Long]')
+        !sdl.contains('input OptionalInt')
+        !sdl.contains('input OptionalLong')
+    }
+
+    void "a deprecated Java type gives no @deprecated, which a type cannot have, while its deprecated members do"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Deprecated
+            @Introspected
+            record Book(String title, @Deprecated String isbn) {}
+
+            @Deprecated
+            @Introspected
+            record BookInput(String title) {}
+
+            @Deprecated
+            enum Genre { FICTION, @Deprecated POETRY }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book(Genre genre) { return null; }
+
+                @Mutation
+                Book addBook(BookInput book) { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type Book {')
+        sdl.contains('input BookInput {')
+        sdl.contains('enum Genre {')
+        sdl.contains('isbn: String @deprecated')
+        sdl.contains('POETRY @deprecated')
+        !sdl.contains('title: String @deprecated')
+
+        and: "the schema is valid"
+        new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(sdl), RuntimeWiring.MOCKED_WIRING)
+                .getObjectType('Book') != null
+    }
+
+    void "a dependency's type that gains a local field and a local interface is extended once, and keeps its own fields"() {
+        given:
+        String library = '''
+                type Query { book: Book }
+                type Book { title: String! }
+                '''
+
+        when:
+        String sdl = withDependency(library, ['@query.book']) {
+            generate('''
+                package test;
+
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.graphql.annotation.*;
+
+                sealed interface Item permits Book {
+                    String getTitle();
+                }
+
+                @Introspected
+                record Book(String title) implements Item {
+                    public String getTitle() { return title; }
+                }
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    Item item() { return null; }
+
+                    @Field
+                    String summary(@Source Book book) { return ""; }
+                }
+                ''')
+        }
+
+        then: "the dependency's type is extended, not declared again"
+        !sdl.contains('\ntype Book')
+        sdl.contains('extend type Book implements Item {\n  summary: String\n}')
+
+        and: "merged with the dependency's schema, it keeps its field, and has the new field and the interface"
+        TypeDefinitionRegistry registry = new SchemaParser().parse(library)
+        registry.merge(new SchemaParser().parse(sdl))
+        def book = new SchemaGenerator().makeExecutableSchema(registry, RuntimeWiring.MOCKED_WIRING).getObjectType('Book')
+        book.getFieldDefinition('title') != null
+        book.getFieldDefinition('summary') != null
+        book.interfaces*.name == ['Item']
+    }
+
     /**
      * Compiles with a dependency on the classpath that has the given SDL and resolver bindings,
      * as a library built with the processor has.
