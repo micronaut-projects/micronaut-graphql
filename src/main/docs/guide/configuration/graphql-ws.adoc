@@ -56,7 +56,7 @@ class TokenInterceptor implements GraphQLWsConnectionInterceptor {
 
 The `WebSocketSession` and the payload of the `connection_init` message are in the `GraphQLContext` of every operation of the connection. They are under the keys `GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY` and `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY`, so a resolver can read them with `@ContextValue`.
 
-The connection reads no further message until it is acknowledged. A `subscribe` message on a connection that has not been acknowledged closes it with `4401`, and a second `connection_init` message closes it with `4429`.
+A `subscribe` message sent before any `connection_init` message closes the connection with `4401`. Once the client has sent `connection_init`, the connection reads no further message until the interceptors have finished. A `subscribe` message the client sends meanwhile waits, and its operation runs after the `connection_ack`. If an interceptor rejects the connection, it is closed with `4403` and the waiting messages are never run. A second `connection_init` message closes the connection with `4429`.
 
 === Operations
 
