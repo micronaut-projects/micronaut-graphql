@@ -81,6 +81,12 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      */
     static final String ENUM_VALUES_INDEX = "micronaut/graphql/enum-values";
 
+    /**
+     * The native image configuration that registers the constructors of input types, relative to
+     * {@code META-INF}.
+     */
+    static final String INPUTS_REFLECT_CONFIG = "native-image/io.micronaut.graphql/inputs/reflect-config.json";
+
     private static final Map<Class<? extends Annotation>, ResolverBinding.Kind> KINDS = Map.of(
             Query.class, ResolverBinding.Kind.QUERY,
             Mutation.class, ResolverBinding.Kind.MUTATION,
@@ -138,6 +144,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             SchemaValidator validator = new SchemaValidator(context, schema, bindings, apis.iterator().next());
             validator.validate();
             writeIndex(context, ENUM_VALUES_INDEX, validator.enumValues(), originating);
+            writeReflectConfig(context, validator.constructedInputs(), originating);
         }
     }
 
@@ -149,6 +156,37 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     : "@" + binding.typeName() + "." + binding.fieldName());
         }
         return coordinates;
+    }
+
+    /**
+     * Registers the constructors of the given classes for native images. Native Image reads the
+     * file of each module on the class path, so modules do not clash.
+     */
+    private static void writeReflectConfig(VisitorContext context, Set<String> classes, Element... originating) {
+        if (classes.isEmpty()) {
+            return;
+        }
+        StringBuilder json = new StringBuilder("[\n");
+        for (String type : classes) {
+            if (json.length() > 2) {
+                json.append(",\n");
+            }
+            json.append("  {\n    \"name\": \"").append(type).append("\",\n")
+                    .append("    \"queryAllDeclaredConstructors\": true,\n")
+                    .append("    \"allDeclaredConstructors\": true\n  }");
+        }
+        json.append("\n]\n");
+        String content = json.toString();
+        String path = INPUTS_REFLECT_CONFIG;
+        GeneratedFile file = context.visitMetaInfFile(path, originating).orElse(null);
+        if (file == null) {
+            return;
+        }
+        try (Writer writer = file.openWriter()) {
+            writer.write(content);
+        } catch (IOException e) {
+            context.fail("Unable to write META-INF/" + path + ": " + e.getMessage(), originating.length > 0 ? originating[0] : null);
+        }
     }
 
     private static void writeIndex(VisitorContext context, String path, Set<String> lines, Element... originating) {
