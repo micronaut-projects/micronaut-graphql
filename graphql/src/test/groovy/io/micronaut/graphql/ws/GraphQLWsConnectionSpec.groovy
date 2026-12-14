@@ -15,7 +15,19 @@
  */
 package io.micronaut.graphql.ws
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
+import graphql.ExecutionResult
 import io.micronaut.context.ApplicationContext
+import io.micronaut.graphql.GraphQLInterceptor
+import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.http.HttpStatus
+import io.micronaut.http.exceptions.HttpStatusException
+import org.slf4j.LoggerFactory
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import io.micronaut.context.annotation.Requires
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.client.HttpClient
@@ -105,6 +117,33 @@ class GraphQLWsConnectionSpec extends Specification {
         eventually { client.closed }
         client.closeReason.code == 4403
         client.closeReason.reason == "Forbidden."
+    }
+
+    void "an operation that an interceptor refuses with an HTTP status tells the client why, without logging an error"() {
+        given:
+        Logger handlerLog = (Logger) LoggerFactory.getLogger(GraphQLWsHandler)
+        ListAppender<ILoggingEvent> logged = new ListAppender<>()
+        logged.start()
+        handlerLog.addAppender(logged)
+        GraphQLWsClient client = start(["spec.interceptor": "refuse-operation"])
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when:
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload("{ foo }")))
+        Message response = client.nextResponse()
+
+        then: "the message of the refusal, as over HTTP"
+        response instanceof ErrorMessage
+        response.id == "1"
+        ((ErrorMessage) response).payload == [[message: "Not for you"]]
+        !client.closed
+
+        and: "a refusal is not an error of the server"
+        !new ArrayList<>(logged.list).any { it.level == Level.ERROR }
+
+        cleanup:
+        handlerLog.detachAppender(logged)
     }
 
     void "the server pings an acknowledged connection to keep it alive"() {
@@ -227,6 +266,15 @@ class GraphQLWsConnectionSpec extends Specification {
                 session.put("user", "alice")
                 return [user: "alice"] as Map<String, Object>
             })
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "refuse-operation")
+    static class RefusingOperationInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            return CompletableFuture.failedFuture(new HttpStatusException(HttpStatus.FORBIDDEN, "Not for you"))
         }
     }
 

@@ -25,6 +25,7 @@ import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.codec.CodecException;
+import io.micronaut.http.exceptions.HttpStatusException;
 import io.micronaut.scheduling.ScheduledExecutorTaskScheduler;
 import io.micronaut.websocket.CloseReason;
 import io.micronaut.websocket.WebSocketSession;
@@ -54,6 +55,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledFuture;
@@ -347,10 +349,7 @@ public class GraphQLWsHandler {
         Flux<Message> messages = Mono.fromCompletionStage(() -> executor.execute(graphQLRequest))
             .flatMapMany(GraphQLWsHandler::results)
             .map(executionResult -> toMessage(id, executionResult))
-            .onErrorResume(e -> {
-                LOG.error("Error executing graphql-ws operation {} for session id {}: {}", id, session.getId(), e.getMessage(), e);
-                return Mono.just(new ErrorMessage(id, List.of(Map.of("message", defaultErrorMessage))));
-            })
+            .onErrorResume(e -> Mono.just(failed(id, session, e)))
             // an error message ends the operation, without a complete message
             .takeUntil(ErrorMessage.class::isInstance)
             .doOnNext(m -> {
@@ -375,6 +374,28 @@ public class GraphQLWsHandler {
                 m -> { },
                 e -> LOG.debug("graphql-ws operation {} for session id {} failed: {}", id, session.getId(), e.getMessage())));
         return Mono.empty();
+    }
+
+    /**
+     * The {@code error} message of an operation that failed. A refusal, an
+     * {@link HttpStatusException} that an interceptor throws, for example for an unauthenticated
+     * request, tells the client its message, as it does over HTTP, and is not an error of the
+     * server. Any other failure is logged, and the client is told the default message.
+     */
+    private ErrorMessage failed(String id, WebSocketSession session, Throwable e) {
+        Throwable cause = e;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        if (cause instanceof HttpStatusException refusal) {
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("Refused graphql-ws operation {} for session id {}: {}", id, session.getId(), refusal.getMessage());
+            }
+            String message = refusal.getMessage();
+            return new ErrorMessage(id, List.of(Map.of("message", message != null ? message : defaultErrorMessage)));
+        }
+        LOG.error("Error executing graphql-ws operation {} for session id {}: {}", id, session.getId(), cause.getMessage(), cause);
+        return new ErrorMessage(id, List.of(Map.of("message", defaultErrorMessage)));
     }
 
     /**
