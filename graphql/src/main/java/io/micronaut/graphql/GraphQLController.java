@@ -32,7 +32,6 @@ import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.QueryValue;
-import io.micronaut.http.body.AvailableByteBody;
 import io.micronaut.http.multipart.CompletedPart;
 import io.micronaut.http.server.multipart.MultipartBody;
 import io.micronaut.scheduling.TaskExecutors;
@@ -55,10 +54,13 @@ import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 
 import static io.micronaut.graphql.GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON;
 import static io.micronaut.http.HttpStatus.BAD_REQUEST;
@@ -279,7 +281,8 @@ public class GraphQLController {
                     ? "GraphQL POST requests must use the " + APPLICATION_JSON + " or " + MediaType.APPLICATION_GRAPHQL + " content type"
                     : "GraphQL POST requests must use the " + APPLICATION_JSON + " content type"));
         }
-        return readBody(httpRequest).<MutableHttpResponse<?>>thenCompose(body -> {
+        // cancelling the response cancels the reading of the body, or the execution once it has started
+        return GraphQLController.<byte[], MutableHttpResponse<?>>composeCancellable(readBody(httpRequest), body -> {
             try {
                 if (json) {
                     return executeJson(body, httpRequest, responseType);
@@ -293,7 +296,7 @@ public class GraphQLController {
             } catch (GraphQLRequestException e) {
                 return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
             }
-        });
+        }, null);
     }
 
     /**
@@ -401,7 +404,25 @@ public class GraphQLController {
     private static CompletionStage<byte[]> readBody(HttpRequest<?> httpRequest) {
         if (httpRequest instanceof ServerHttpRequest<?> serverRequest) {
             // the body is decoded from the buffer it arrived in, without converting it to a String
-            return serverRequest.byteBody().buffer().thenApply(AvailableByteBody::toByteArray);
+            CompletableFuture<byte[]> bytes = new CompletableFuture<>();
+            serverRequest.byteBody().buffer().whenComplete((body, e) -> {
+                if (e != null) {
+                    bytes.completeExceptionally(e);
+                } else if (bytes.isDone()) {
+                    // the response was cancelled while the body was buffered: release it unread
+                    body.close();
+                } else {
+                    byte[] data;
+                    try {
+                        data = body.toByteArray();
+                    } catch (RuntimeException ex) {
+                        bytes.completeExceptionally(ex);
+                        return;
+                    }
+                    bytes.complete(data);
+                }
+            });
+            return bytes;
         }
         return CompletableFuture.completedFuture(httpRequest.getBody(byte[].class).orElse(new byte[0]));
     }
@@ -426,16 +447,74 @@ public class GraphQLController {
         } catch (GraphQLRequestException e) {
             return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
         }
-        CompletableFuture<Map<String, CompletedPart>> partsFuture = GraphQLMultipartParser.collectParts(body);
-        CompletableFuture<MutableHttpResponse<?>> response = partsFuture.thenComposeAsync(parts -> {
+        // cancelling the response cancels the collection of the parts, an operation that has not
+        // started on the blocking executor yet, or the execution once it has started
+        CompletableFuture<MutableHttpResponse<?>> execution = GraphQLController.<Map<String, CompletedPart>, MutableHttpResponse<?>>composeCancellable(
+                GraphQLMultipartParser.collectParts(body), parts -> {
             try {
                 return executeMultipartRequest(parts, httpRequest, responseType);
             } catch (GraphQLRequestException e) {
                 return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
             }
-        }, blockingExecutor).exceptionally(e -> statusMapper.failed(HttpResponse.ok(), e));
-        propagateCancellation(response, partsFuture);
+        }, blockingExecutor);
+        CompletableFuture<MutableHttpResponse<?>> response = execution.exceptionally(e -> statusMapper.failed(HttpResponse.ok(), e));
+        propagateCancellation(response, execution);
         return response;
+    }
+
+    /**
+     * Composes a stage with the stage a function returns from its value, as
+     * {@link CompletionStage#thenCompose} does, but so that cancelling the result cancels the stage that
+     * is active: the first, or else the one the function returned. A result cancelled before the first
+     * stage completes, or before the function runs on the executor, never runs the function.
+     */
+    private static <T, U> CompletableFuture<U> composeCancellable(CompletionStage<T> first,
+                                                                Function<T, CompletionStage<U>> then,
+                                                                @Nullable Executor executor) {
+        CompletableFuture<U> result = new CompletableFuture<>();
+        AtomicReference<CompletionStage<?>> active = new AtomicReference<>(first);
+        BiConsumer<T, @Nullable Throwable> next = (value, error) -> {
+            if (error != null) {
+                result.completeExceptionally(error);
+                return;
+            }
+            if (result.isDone()) {
+                // cancelled before the function ran
+                return;
+            }
+            CompletionStage<U> stage;
+            try {
+                stage = then.apply(value);
+            } catch (RuntimeException e) {
+                result.completeExceptionally(e);
+                return;
+            }
+            active.set(stage);
+            if (result.isCancelled()) {
+                // cancelled while the function ran, before the stage was active
+                cancelQuietly(stage);
+                return;
+            }
+            stage.whenComplete((r, e) -> {
+                if (e != null) {
+                    result.completeExceptionally(e);
+                } else {
+                    result.complete(r);
+                }
+            });
+        };
+        if (executor == null) {
+            first.whenComplete(next);
+        } else {
+            // an executor that rejects the task fails the stage it returns, and never runs it
+            first.whenCompleteAsync(next, executor).whenComplete((r, e) -> {
+                if (e != null && !result.isDone()) {
+                    result.completeExceptionally(e);
+                }
+            });
+        }
+        propagateCancellation(result, active);
+        return result;
     }
 
     private CompletionStage<MutableHttpResponse<?>> executeJson(byte[] body, HttpRequest<?> httpRequest, MediaType responseType) {
@@ -512,12 +591,7 @@ public class GraphQLController {
                 if (cancelled.get()) {
                     return CompletableFuture.failedFuture(new CancellationException());
                 }
-                CompletionStage<Map<String, Object>> itemStage = executeBatchItem(item, httpRequest, httpResponse);
-                currentItem.set(itemStage);
-                if (cancelled.get()) {
-                    cancelQuietly(itemStage);
-                }
-                return itemStage;
+                return executeBatchItem(item, httpRequest, httpResponse, currentItem, cancelled);
             }).thenAccept(results::add);
         }
         CompletableFuture<MutableHttpResponse<?>> response = chain.<MutableHttpResponse<?>>handle((ignored, e) -> {
@@ -538,14 +612,28 @@ public class GraphQLController {
         return response;
     }
 
-    private CompletionStage<Map<String, Object>> executeBatchItem(Object item, HttpRequest<?> httpRequest, MutableHttpResponse<byte[]> httpResponse) {
+    /**
+     * Executes an operation of a batch, and makes its execution the current item: the stage that
+     * cancelling the batch cancels, rather than the stage that converts its result, which cancelling
+     * would leave the operation running.
+     */
+    private CompletionStage<Map<String, Object>> executeBatchItem(Object item,
+                                                                 HttpRequest<?> httpRequest,
+                                                                 MutableHttpResponse<byte[]> httpResponse,
+                                                                 AtomicReference<@Nullable CompletionStage<?>> currentItem,
+                                                                 AtomicBoolean cancelled) {
         try {
             if (!(item instanceof Map<?, ?> map)) {
                 throw new GraphQLRequestException(BAD_REQUEST, "Each batched GraphQL request must be a JSON object");
             }
             // the results of a batch are written together, so none is delivered incrementally
             GraphQLRequest request = fromJson(map, httpRequest, httpResponse).mutate().incrementalDelivery(false).build();
-            return executeSafely(request).thenApply(ExecutionResult::toSpecification);
+            CompletionStage<ExecutionResult> execution = executeSafely(request);
+            currentItem.set(execution);
+            if (cancelled.get()) {
+                cancelQuietly(execution);
+            }
+            return execution.thenApply(ExecutionResult::toSpecification);
         } catch (GraphQLRequestException e) {
             return CompletableFuture.completedFuture(GraphQLHttpStatusMapper.errors(e.getMessage()));
         }
@@ -555,6 +643,14 @@ public class GraphQLController {
         downstream.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
                 cancelQuietly(upstream);
+            }
+        });
+    }
+
+    private static void propagateCancellation(CompletableFuture<?> downstream, AtomicReference<CompletionStage<?>> upstream) {
+        downstream.whenComplete((r, e) -> {
+            if (e instanceof CancellationException) {
+                cancelQuietly(upstream.get());
             }
         });
     }
@@ -583,8 +679,8 @@ public class GraphQLController {
         Map<String, Object> extensions = objectParameter(EXTENSIONS, operationsMap.get(EXTENSIONS));
         String documentId = emptyToNull(stringParameter(DOCUMENT_ID, operationsMap.get(DOCUMENT_ID)));
         String query = document(operationsMap.get(QUERY), documentId, extensions);
-        Map<String, Object> variables = objectParameter(VARIABLES, operationsMap.get(VARIABLES));
-        Map<String, Object> requestVariables = variables == null ? new LinkedHashMap<>() : new LinkedHashMap<>(variables);
+        Map<String, @Nullable Object> variables = objectParameter(VARIABLES, operationsMap.get(VARIABLES));
+        Map<String, @Nullable Object> requestVariables = variables == null ? new LinkedHashMap<>() : new LinkedHashMap<>(variables);
         Map<String, Object> multipartMapping = decodeObject("map",
                 GraphQLMultipartParser.partToBytes(GraphQLMultipartParser.getRequiredPart(parts, "map")));
         GraphQLMultipartParser.applyMapping(multipartMapping, parts, requestVariables);
@@ -633,7 +729,7 @@ public class GraphQLController {
 
     private static GraphQLRequest graphQLRequest(String query,
                                                  @Nullable String operationName,
-                                                 @Nullable Map<String, Object> variables,
+                                                 @Nullable Map<String, @Nullable Object> variables,
                                                  @Nullable Map<String, Object> extensions,
                                                  Set<OperationDefinition.Operation> allowedOperations,
                                                  HttpRequest<?> httpRequest,
@@ -684,7 +780,7 @@ public class GraphQLController {
     }
 
     @SuppressWarnings("unchecked")
-    private static @Nullable Map<String, Object> objectParameter(String name, @Nullable Object value) {
+    private static @Nullable Map<String, @Nullable Object> objectParameter(String name, @Nullable Object value) {
         if (value == null) {
             return null;
         }

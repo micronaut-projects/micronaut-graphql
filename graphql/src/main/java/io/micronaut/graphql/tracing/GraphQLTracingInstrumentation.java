@@ -219,7 +219,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
             // In the context of the operation, with its baggage, whatever the thread, and in the
             // propagated context, which carries it to a resolver method that runs on another
             // thread, such as a blocking method that is offloaded.
-            try (PropagatedContext.Scope ignored = PropagatedContext.getOrEmpty().plus(new ContextElement(field)).propagate()) {
+            try (PropagatedContext.Scope ignored = PropagatedContext.getOrEmpty().plus(new ContextElement(field, operation)).propagate()) {
                 return dataFetcher.get(environment);
             }
         };
@@ -250,8 +250,9 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
      * Makes an OpenTelemetry context current on the thread of the propagated context.
      *
      * @param context the context
+     * @param operation the context of the operation it is part of
      */
-    record ContextElement(Context context) implements ThreadPropagatedContextElement<Scope> {
+    record ContextElement(Context context, Context operation) implements ThreadPropagatedContextElement<Scope> {
 
         @Override
         public Scope updateThreadContext() {

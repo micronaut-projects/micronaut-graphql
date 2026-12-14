@@ -332,11 +332,14 @@ public class GraphQLWsHandler {
         String query = payload.getQuery();
         String documentId = payload.getDocumentId();
         if (query != null && documentId != null) {
-            if (state.removeOperation(id, operation)) {
-                armIdleTimer(session, state);
-            }
-            return Mono.from(session.send(new ErrorMessage(id, List.of(Map.of("message",
-                "A request cannot have both a query and a documentId")))));
+            // the id stays reserved until the client has been told, as for an operation that fails
+            return Mono.<Message>from(session.send(new ErrorMessage(id, List.of(Map.of("message",
+                "A request cannot have both a query and a documentId")))))
+                .doFinally(signal -> {
+                    if (state.removeOperation(id, operation)) {
+                        armIdleTimer(session, state);
+                    }
+                });
         }
         GraphQLRequest graphQLRequest = GraphQLRequest.builder(query == null ? "" : query)
             .documentId(documentId)

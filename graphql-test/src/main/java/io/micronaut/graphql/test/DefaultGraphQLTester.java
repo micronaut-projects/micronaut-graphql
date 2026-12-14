@@ -23,6 +23,7 @@ import io.micronaut.json.JsonMapper;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import reactor.core.Disposable;
+import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
 
 import java.io.IOException;
@@ -189,8 +190,8 @@ final class DefaultGraphQLTester implements GraphQLTester {
                 throw fail("No response within " + timeout);
             } catch (InterruptedException e) {
                 // the test runner stopped the test: what the request still runs is stopped too
-                stop(dispatch, dispatched);
                 Thread.currentThread().interrupt();
+                stop(dispatch, dispatched);
                 throw fail("Interrupted while waiting for a response");
             } catch (ExecutionException e) {
                 throw new IllegalStateException("The request failed: " + e.getCause().getMessage(), e.getCause());
@@ -209,14 +210,15 @@ final class DefaultGraphQLTester implements GraphQLTester {
         }
 
         private static void cancel(CompletionStage<?> stage) {
-            if (stage instanceof Future<?> future) {
-                future.cancel(true);
-            } else {
-                try {
+            try {
+                if (stage instanceof Future<?> future) {
+                    future.cancel(true);
+                } else {
                     stage.toCompletableFuture().cancel(true);
-                } catch (UnsupportedOperationException ignored) {
-                    // Some CompletionStage implementations do not support toCompletableFuture().
                 }
+            } catch (UnsupportedOperationException ignored) {
+                // a stage that cannot be cancelled, such as a minimal stage, or that does not
+                // support toCompletableFuture(): the request is not answered in time all the same
             }
         }
 
@@ -261,20 +263,30 @@ final class DefaultGraphQLTester implements GraphQLTester {
                         return List.of();
                     }
                     CompletableFuture<List<Response>> result = new CompletableFuture<>();
-                    AtomicReference<Object> subscriptionRef = new AtomicReference<>();
+                    // can be cancelled before the publisher returns from subscribe(), or even
+                    // before it calls onSubscribe, which a publisher may do and then wait
+                    BaseSubscriber<List<Response>> subscriber = new BaseSubscriber<>() {
+                        @Override
+                        protected void hookOnNext(List<Response> value) {
+                            result.complete(value);
+                        }
+
+                        @Override
+                        protected void hookOnError(Throwable throwable) {
+                            result.completeExceptionally(throwable);
+                        }
+
+                        @Override
+                        protected void hookOnComplete() {
+                            result.complete(List.of());
+                        }
+                    };
                     Thread runner = Thread.ofVirtual().name("graphql-tester-subscription").unstarted(PropagatedContext.wrapCurrent(() -> {
                         try {
-                            Disposable disposable = Flux.from(toPublisher())
+                            Flux.from(toPublisher())
                                 .take(count)
                                 .collectList()
-                                .subscribe(
-                                    result::complete,
-                                    result::completeExceptionally,
-                                    () -> result.complete(List.of())
-                                );
-                            if (!subscriptionRef.compareAndSet(null, disposable)) {
-                                disposable.dispose();
-                            }
+                                .subscribe(subscriber);
                         } catch (Throwable e) {
                             result.completeExceptionally(e);
                         }
@@ -284,11 +296,11 @@ final class DefaultGraphQLTester implements GraphQLTester {
                         List<Response> taken = result.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
                         return taken == null ? List.of() : taken;
                     } catch (TimeoutException e) {
-                        stopSubscription(runner, subscriptionRef);
+                        stopSubscription(runner, subscriber);
                         throw fail("No response within " + timeout);
                     } catch (InterruptedException e) {
-                        stopSubscription(runner, subscriptionRef);
                         Thread.currentThread().interrupt();
+                        stopSubscription(runner, subscriber);
                         throw fail("Interrupted while waiting for a response");
                     } catch (ExecutionException e) {
                         Throwable cause = e.getCause();
@@ -304,11 +316,9 @@ final class DefaultGraphQLTester implements GraphQLTester {
             };
         }
 
-        private static void stopSubscription(Thread runner, AtomicReference<Object> subscriptionRef) {
+        private static void stopSubscription(Thread runner, Disposable subscriber) {
+            subscriber.dispose();
             runner.interrupt();
-            if (subscriptionRef.getAndSet(CANCELLED) instanceof Disposable disposable) {
-                disposable.dispose();
-            }
         }
 
         private GraphQLRequest request() {

@@ -30,6 +30,8 @@ User roles are resolved by the api:graphql.security.GraphQLRolesResolver[] bean.
 snippet::io.micronaut.graphql.docs.TokenRolesResolver[project-base="docs-examples/security", tags="clazz"]
 <1> Return `null` when the request is unauthenticated.
 
+The resolver sees the request's context entries, such as the `graphql-ws` session and init payload, even when a `GraphQLExecutionInputCustomizer` gives the input a context of its own. Roles are resolved once for the fields of a query or mutation, and again for each event of a subscription, so a role revoked while a subscription runs takes effect at its next event.
+
 If a resolver declares restricted rules (`@Secured`/`@RolesAllowed`) with no `GraphQLRolesResolver` bean present, startup fails.
 
 IMPORTANT: Over `graphql-ws`, authentication runs on connection establishment/upgrade. Long-lived subscriptions do not automatically revalidate expired JWTs; enforce token expiration in a `GraphQLInterceptor`, resolver, or connection lifecycle hook if required.
