@@ -52,7 +52,7 @@ snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprof
 |`@Ignore` on field, getter, or setter
 |`@GraphQLIgnore`
 
-|The `@JsonbProperty` and `@JsonbTransient` of JSON-B, which MicroProfile GraphQL reads as `@Name` and `@Ignore`
+|The `@JsonbProperty` and `@JsonbTransient` of JSON-B, which MicroProfile GraphQL reads as `@Name` and `@Ignore`; with Micronaut Serialization, the `@JsonIgnore` of Jackson too
 |`@GraphQLName`, `@GraphQLIgnore`
 
 |`@NonNull`
@@ -64,13 +64,15 @@ snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprof
 |`@DateFormat`, `@NumberFormat` on a method, parameter, field, getter, setter or its parameter, or on their types or element types
 |A `String` described by the format, formatted and parsed by Micronaut's `@Format` in the locale of `@GraphQLFormatLocale`
 
-|The `@JsonbDateFormat` and `@JsonbNumberFormat` of JSON-B on a method, parameter, field, getter, setter or its parameter, which MicroProfile GraphQL reads as `@DateFormat` and `@NumberFormat`
+|The `@JsonbDateFormat` and `@JsonbNumberFormat` of JSON-B on a method, parameter, field, getter, setter or its parameter, which MicroProfile GraphQL reads as `@DateFormat` and `@NumberFormat`; with Micronaut Serialization, the `@JsonFormat` of Jackson too
 |The same, unless `@DateFormat` or `@NumberFormat` formats the value, which takes precedence
 |===
 
 A value with `@DateFormat` or `@NumberFormat` is a `String` in the schema, whose description is followed by the format's pattern and locale, as in MicroProfile GraphQL: `@DateFormat(value = "dd MMM yyyy", locale = "en-GB")` on a `LocalDate` gives `"16 Aug 2016"`, and parses an argument or input field from that format. `@DateFormat` formats a `LocalDate`, `LocalTime`, `LocalDateTime`, `OffsetDateTime`, `OffsetTime`, `ZonedDateTime` or `Date` with a pattern; `@NumberFormat` formats a number with a `java.text.DecimalFormat` pattern, or with its locale's number format when it has no pattern. The format of a list applies to each element. `@JsonbDateFormat` and `@JsonbNumberFormat` format a value the same way, unless it has `@DateFormat` or `@NumberFormat` too; a `@JsonbDateFormat` without a pattern, or in milliseconds, leaves the value as it is.
 
-`@Id` on another type, a date or number format of MicroProfile GraphQL or JSON-B on a type it does not format, a JSON `@DefaultValue` that is not valid JSON (including an unescaped control character in a string), and `@DefaultValue` placed outside resolver arguments (such as on input object fields) fail compilation, since ignoring them would change the schema. Other CDI parts of MicroProfile, such as `javax` `@Inject`, are not mapped: use Jakarta Inject (`jakarta.inject.*`). The MicroProfile GraphQL API has no `@Subscription`: SmallRye GraphQL's is mapped, for a method that returns a `Publisher`.
+When Micronaut Serialization's annotation processor (`micronaut-serde-processor`) is on the annotation processor path, its mapping of these annotations is read, so a value is formatted in GraphQL as in JSON: the pattern and locale it maps from `@JsonbDateFormat`, `@JsonbNumberFormat` and the `@JsonFormat` of Jackson format a date or a number by the value's type, and the properties it ignores for `@JsonbTransient` and `@JsonIgnore` are left out. It gives a number format of JSON-B without a locale the `en-US` locale, which then follows the pattern in the description. Without it, as in an application that uses Jackson Databind, the annotations of JSON-B are read themselves, and those of Jackson are not.
+
+`@Id` on another type, a date or number format of MicroProfile GraphQL, JSON-B or Jackson on a type it does not format, a JSON `@DefaultValue` that is not valid JSON (including an unescaped control character in a string), and `@DefaultValue` placed outside resolver arguments (such as on input object fields) fail compilation, since ignoring them would change the schema. Other CDI parts of MicroProfile, such as `javax` `@Inject`, are not mapped: use Jakarta Inject (`jakarta.inject.*`). The MicroProfile GraphQL API has no `@Subscription`: SmallRye GraphQL's is mapped, for a method that returns a `Publisher`.
 
 == Feature support matrix
 

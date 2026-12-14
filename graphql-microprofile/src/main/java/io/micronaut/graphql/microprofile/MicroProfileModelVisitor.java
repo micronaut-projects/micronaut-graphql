@@ -42,11 +42,13 @@ import java.util.Set;
  *     getter, in the input type if it is on its setter, and in both if it is on its field;</li>
  *     <li>leaves a property with {@code @Ignore} or {@code @JsonbTransient} out of the object type
  *     if the annotation is on its getter, out of the input type if it is on its setter, and out of
- *     both if it is on its field;</li>
+ *     both if it is on its field; with Micronaut Serialization, which maps them, so does the
+ *     {@code @JsonIgnore} of Jackson;</li>
  *     <li>makes a property with {@code @DateFormat} or {@code @NumberFormat}, on its field, its
- *     accessors or their types, or else with {@code @JsonbDateFormat} or {@code @JsonbNumberFormat}
- *     on its field or its accessors, a {@code String}, formatted and parsed with the pattern and
- *     the locale of the annotation;</li>
+ *     accessors or their types, or else with {@code @JsonbDateFormat} or {@code @JsonbNumberFormat},
+ *     or with Micronaut Serialization the {@code @JsonFormat} of Jackson, on its field or its
+ *     accessors, a {@code String}, formatted and parsed with the pattern and the locale of the
+ *     annotation;</li>
  *     <li>fails the build for an annotation where MicroProfile GraphQL does not allow it, rather than
  *     ignoring what it changes.</li>
  * </ul>
@@ -65,14 +67,14 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
     private static final String DEFAULT_VALUE = PACKAGE + "DefaultValue";
     private static final String JSONB_PROPERTY = "jakarta.json.bind.annotation.JsonbProperty";
     private static final String JSONB_TRANSIENT = "jakarta.json.bind.annotation.JsonbTransient";
-    private static final String KEPT_JSONB_TRANSIENT = JsonbTransientMapper.KEPT;
+    private static final String JSON_FORMAT = "com.fasterxml.jackson.annotation.JsonFormat";
+    private static final String JSON_IGNORE = "com.fasterxml.jackson.annotation.JsonIgnore";
 
     @Override
     public Set<String> getSupportedAnnotationNames() {
         // the classes of the model, which javac gives the processor for their annotations
         return Set.of(TYPE, INPUT, NAME, IGNORE, DEFAULT_VALUE, IdTypes.ID, PACKAGE + "DateFormat", PACKAGE + "NumberFormat",
-            JSONB_PROPERTY, JSONB_TRANSIENT, KEPT_JSONB_TRANSIENT, "jakarta.json.bind.annotation.JsonbDateFormat",
-            "jakarta.json.bind.annotation.JsonbNumberFormat", FormatMapping.JSONB_DATE_FORMAT, FormatMapping.JSONB_NUMBER_FORMAT);
+            JSONB_PROPERTY, JSONB_TRANSIENT, FormatMapping.JSONB_DATE_FORMAT, FormatMapping.JSONB_NUMBER_FORMAT, JSON_FORMAT, JSON_IGNORE);
     }
 
     @Override
@@ -206,9 +208,10 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
     }
 
     /**
-     * Gives a property {@code @GraphQLIgnore} for the types its {@code @Ignore} or
-     * {@code @JsonbTransient} leaves it out of: on one of its elements, so that the annotations of
-     * its field and accessors are not merged.
+     * Gives a property {@code @GraphQLIgnore} for the types its {@code @Ignore}, its
+     * {@code @JsonbTransient}, or with Micronaut Serialization its {@code @JsonIgnore}, leaves it
+     * out of: on one of its elements, so that the annotations of its field and accessors are not
+     * merged.
      */
     private static void ignore(PropertyElement property) {
         Optional<? extends Element> field = property.getField();
@@ -225,6 +228,8 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
     }
 
     private static boolean isIgnored(Element element) {
-        return element.hasDeclaredAnnotation(IGNORE) || element.hasDeclaredAnnotation(KEPT_JSONB_TRANSIENT);
+        // @JsonbTransient, which Micronaut Serialization maps, as it does the @JsonIgnore of Jackson, if it is there
+        return element.hasDeclaredAnnotation(IGNORE) || element.hasDeclaredAnnotation(JSONB_TRANSIENT)
+            || element.findDeclaredAnnotation(FormatMapping.SERDE_CONFIG).flatMap(config -> config.booleanValue("ignored")).orElse(false);
     }
 }

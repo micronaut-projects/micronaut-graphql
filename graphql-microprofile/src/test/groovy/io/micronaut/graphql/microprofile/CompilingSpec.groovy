@@ -58,11 +58,20 @@ abstract class CompilingSpec extends AbstractTypeElementSpec {
      * from the classpath of the tests without the classes of this module.
      */
     protected static Path compileWithoutMappers(String className, String source) {
+        return compileWithout(className, source) { String entry ->
+            entry.contains("graphql-microprofile" + File.separator + "build") || new File(entry).name.startsWith("micronaut-graphql-microprofile")
+        }
+    }
+
+    /**
+     * Compiles a class as {@link #compile} does, but without the entries of the classpath of the
+     * tests that are left out, such as an annotation processor: with the processors loaded apart,
+     * from the other entries.
+     */
+    protected static Path compileWithout(String className, String source, Closure<Boolean> leftOut) {
         Path output = Files.createTempDirectory("classes")
         String classPath = System.getProperty("java.class.path")
-        List<String> entries = classPath.split(File.pathSeparator).findAll { String entry ->
-            !entry.contains("graphql-microprofile" + File.separator + "build") && !new File(entry).name.startsWith("micronaut-graphql-microprofile")
-        }
+        List<String> entries = classPath.split(File.pathSeparator).findAll { String entry -> !leftOut.call(entry) }
         URLClassLoader processors = new URLClassLoader(entries.collect { new File(it).toURI().toURL() } as URL[], ClassLoader.platformClassLoader)
         Thread thread = Thread.currentThread()
         ClassLoader contextClassLoader = thread.contextClassLoader

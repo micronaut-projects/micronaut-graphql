@@ -29,7 +29,8 @@ import java.nio.file.Path
 /**
  * The {@code @JsonbDateFormat} and {@code @JsonbNumberFormat} of JSON-B, which MicroProfile
  * GraphQL applies as it does {@code @DateFormat} and {@code @NumberFormat}, unless one of those
- * formats the same value.
+ * formats the same value: as Micronaut Serialization, which the tests have on their annotation
+ * processor path, maps them, as it does the {@code @JsonFormat} of Jackson, and without it.
  */
 class MicroProfileJsonbFormatSpec extends CompilingSpec {
 
@@ -127,7 +128,7 @@ class MicroProfileJsonbFormatSpec extends CompilingSpec {
         then:
         description(registry, "Query", "battle") == "The last battle (HH:mm:ss dd-MM-yyyy en-GB)"
         type(registry, "Query", "battle") == "String"
-        argument(registry, "id", "id").description.content == "ID-00000000"
+        argument(registry, "id", "id").description.content == "ID-00000000 en-US"
         AstPrinter.printAst(argument(registry, "id", "id").type) == "String"
         argument(registry, "coordinates", "coordinates").description.content == "00.0000000 longlat en-GB"
         AstPrinter.printAst(argument(registry, "coordinates", "coordinates").type) == "[String]"
@@ -139,7 +140,7 @@ class MicroProfileJsonbFormatSpec extends CompilingSpec {
         and: "on the properties of a model class, for both types"
         ["Hero", "HeroInput"].every { name ->
             description(registry, name, "checkin") == "The last check-in (MM/dd/yyyy)" && type(registry, name, "checkin") == "String"
-                    && description(registry, name, "idNumber") == "ID-00000000" && type(registry, name, "idNumber") == "String"
+                    && description(registry, name, "idNumber") == "ID-00000000 en-US" && type(registry, name, "idNumber") == "String"
                     && description(registry, name, "fans") == "en-US" && type(registry, name, "fans") == "String"
                     && description(registry, name, "founded") == "dd.MM.yyyy" && type(registry, name, "founded") == "String"
                     && description(registry, name, "unformatted") == null && type(registry, name, "unformatted") == "Date"
@@ -186,7 +187,99 @@ class MicroProfileJsonbFormatSpec extends CompilingSpec {
 
         then:
         RuntimeException e = thrown()
-        e.message.contains("@JsonbNumberFormat of JSON-B formats a number")
+        e.message.contains("The pattern of @JsonbDateFormat, @JsonbNumberFormat or the @JsonFormat of Jackson formats a LocalDate")
+        e.message.contains("not java.lang.String")
+    }
+
+    void "without Micronaut Serialization, the formats of JSON-B and @JsonbTransient are read themselves"() {
+        when: "the annotations of JSON-B are not replaced by the processor of Micronaut Serialization"
+        Path api = compileWithout("test.Api", API.replace('private LocalDate unformatted;', 'private LocalDate unformatted;\n            @JsonbTransient private String secret;\n'
+                        + '            public String getSecret() { return secret; }\n            public void setSecret(String secret) { this.secret = secret; }')
+                .replace('import jakarta.json.bind.annotation.JsonbNumberFormat;', 'import jakarta.json.bind.annotation.JsonbNumberFormat;\n        import jakarta.json.bind.annotation.JsonbTransient;')) { String entry ->
+            new File(entry).name.startsWith("micronaut-serde-processor")
+        }
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then: "a number format without a locale is described without one, where Micronaut Serialization gives it en-US"
+        description(registry, "Query", "battle") == "The last battle (HH:mm:ss dd-MM-yyyy en-GB)"
+        argument(registry, "id", "id").description.content == "ID-00000000"
+        argument(registry, "coordinates", "coordinates").description.content == "00.0000000 longlat en-GB"
+        argument(registry, "checkin", "date").description.content == "MM/dd/yyyy"
+        ["Hero", "HeroInput"].every { name ->
+            description(registry, name, "checkin") == "The last check-in (MM/dd/yyyy)" && type(registry, name, "idNumber") == "String"
+                    && description(registry, name, "fans") == "en-US" && description(registry, name, "founded") == "dd.MM.yyyy"
+                    && type(registry, name, "unformatted") == "Date" && field(registry, name, "secret") == null
+        }
+
+        and:
+        query('{ battle id(id: "ID-00000042") hero { checkin idNumber fans unformatted } }', api) ==
+            [battle: "10:00:00 12-01-2020", id: "42", hero: [checkin: "09/09/2019", idNumber: "ID-12345678", fans: "123,456,789", unformatted: "2000-01-01"]]
+    }
+
+    void "the @JsonFormat and @JsonIgnore of Jackson, which Micronaut Serialization maps, format and leave out a property"() {
+        when:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import com.fasterxml.jackson.annotation.JsonFormat;
+            import com.fasterxml.jackson.annotation.JsonIgnore;
+            import java.math.BigDecimal;
+            import java.time.LocalDate;
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Hero {
+                @JsonFormat(pattern = "dd MMMM yyyy", locale = "en-GB")
+                private LocalDate born;
+                @JsonFormat(pattern = "#,##0.00", locale = "de-DE")
+                private BigDecimal balance;
+                @JsonIgnore
+                private String secret;
+                @JsonFormat(shape = JsonFormat.Shape.STRING)
+                private LocalDate plain;
+
+                public LocalDate getBorn() { return born; }
+                public void setBorn(LocalDate born) { this.born = born; }
+                public BigDecimal getBalance() { return balance; }
+                public void setBalance(BigDecimal balance) { this.balance = balance; }
+                public String getSecret() { return secret; }
+                public void setSecret(String secret) { this.secret = secret; }
+                public LocalDate getPlain() { return plain; }
+                public void setPlain(LocalDate plain) { this.plain = plain; }
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public Hero hero() {
+                    Hero hero = new Hero();
+                    hero.setBorn(LocalDate.parse("1963-03-01"));
+                    hero.setBalance(new BigDecimal("1234567.5"));
+                    hero.setSecret("secret");
+                    hero.setPlain(LocalDate.parse("2000-01-01"));
+                    return hero;
+                }
+
+                @Mutation
+                public Hero update(Hero hero) {
+                    return hero;
+                }
+            }
+            ''')
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then:
+        ["Hero", "HeroInput"].every { name ->
+            description(registry, name, "born") == "dd MMMM yyyy en-GB" && type(registry, name, "born") == "String"
+                    && description(registry, name, "balance") == "#,##0.00 de-DE" && type(registry, name, "balance") == "String"
+                    && field(registry, name, "secret") == null
+                    && description(registry, name, "plain") == null && type(registry, name, "plain") == "Date"
+        }
+
+        and:
+        query('{ hero { born balance plain } }', api) == [hero: [born: "01 March 1963", balance: "1.234.567,50", plain: "2000-01-01"]]
+        query('mutation { update(hero: {born: "24 December 2023", balance: "7,25"}) { born balance } }', api) ==
+            [update: [born: "24 December 2023", balance: "7,25"]]
     }
 
     private static Node field(TypeDefinitionRegistry registry, String type, String name) {
