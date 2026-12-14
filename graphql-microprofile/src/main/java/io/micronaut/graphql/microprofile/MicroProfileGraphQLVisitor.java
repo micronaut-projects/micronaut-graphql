@@ -221,7 +221,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         // the declaration of the class: the annotations added to a use of it, such as the type of a
         // parameter, would be annotations of that type use only
         ClassElement declaration = context.getClassElement(name).orElse(type);
-        MicroProfileModelVisitor.map(declaration, context);
+        MicroProfileModelVisitor.map(declaration, true, context);
         for (PropertyElement property : declaration.getBeanProperties()) {
             mapModel(property.getGenericType(), seen, context);
         }

@@ -24,6 +24,7 @@ import graphql.language.ObjectTypeDefinition
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 
+import java.nio.file.Files
 import java.nio.file.Path
 
 /**
@@ -167,13 +168,26 @@ class MicroProfileJsonbFormatSpec extends CompilingSpec {
             [update: [checkin: "12/31/1999", idNumber: "ID-00000007", fans: "1,000", founded: "02.03.2004"]]
     }
 
-    void "a JSON-B format on a value it does not format fails the build"() {
+    void "a format of JSON-B or Jackson on a value that GraphQL does not format is left to Micronaut Serialization, with a warning"() {
+        given:
+        List<String> warnings = []
+
         when:
-        compile("test.Api", '''
+        Path api = compile("test.Api", '''
             package test;
 
+            import com.fasterxml.jackson.annotation.JsonFormat;
             import jakarta.json.bind.annotation.JsonbNumberFormat;
+            import java.time.Instant;
             import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Patrol {
+                @JsonFormat(pattern = "yyyy-MM-dd HH:mm", timezone = "UTC")
+                private Instant start;
+                public Instant getStart() { return start; }
+                public void setStart(Instant start) { this.start = start; }
+            }
 
             @GraphQLApi
             public class Api {
@@ -182,13 +196,60 @@ class MicroProfileJsonbFormatSpec extends CompilingSpec {
                 public String name() {
                     return "name";
                 }
+
+                @Query
+                public Patrol patrol() {
+                    Patrol patrol = new Patrol();
+                    patrol.setStart(Instant.parse("2020-01-12T10:00:00Z"));
+                    return patrol;
+                }
             }
-            ''')
+            ''', warnings)
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then: "the values keep their GraphQL types"
+        description(registry, "Query", "name") == null
+        type(registry, "Query", "name") == "String"
+        description(registry, "Patrol", "start") == null
+        type(registry, "Patrol", "start") == "DateTime"
+        and: "the DateTime scalar serializes the Instant, not the pattern"
+        query('{ name patrol { start } }', api) == [name: "name", patrol: [start: "2020-01-12T10:00Z"]]
+
+        and: "the compiler warns of the formats that are not applied"
+        warnings.findAll { it.contains("is not applied in GraphQL") }.size() == 2
+        warnings.any { it.contains("The format of JSON-B or Jackson of a java.lang.String is not applied in GraphQL") }
+        warnings.any { it.contains("The format of JSON-B or Jackson of a java.time.Instant is not applied in GraphQL") }
+    }
+
+    void "a class that is not a model of GraphQL, with a format of JSON-B or Jackson on a value that GraphQL does not format, compiles without a warning"() {
+        given:
+        List<String> warnings = []
+
+        when:
+        Path classes = compile("test.Dto", '''
+            package test;
+
+            import com.fasterxml.jackson.annotation.JsonFormat;
+            import jakarta.json.bind.annotation.JsonbDateFormat;
+            import java.time.Instant;
+            import java.time.YearMonth;
+
+            @io.micronaut.serde.annotation.Serdeable
+            public class Dto {
+                @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ssX", timezone = "UTC")
+                private Instant at;
+                @JsonbDateFormat("yyyy-MM")
+                private YearMonth month;
+                public Instant getAt() { return at; }
+                public void setAt(Instant at) { this.at = at; }
+                public YearMonth getMonth() { return month; }
+                public void setMonth(YearMonth month) { this.month = month; }
+            }
+            ''', warnings)
 
         then:
-        RuntimeException e = thrown()
-        e.message.contains("The pattern of @JsonbDateFormat, @JsonbNumberFormat or the @JsonFormat of Jackson formats a LocalDate")
-        e.message.contains("not java.lang.String")
+        Files.exists(classes.resolve("test/Dto.class"))
+        !warnings.any { it.contains("GraphQL") }
     }
 
     void "without Micronaut Serialization, the formats of JSON-B and @JsonbTransient are read themselves"() {

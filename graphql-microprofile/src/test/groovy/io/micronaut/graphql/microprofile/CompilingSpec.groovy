@@ -21,6 +21,7 @@ import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.context.ApplicationContext
 import io.micronaut.graphql.processor.GraphQLApiVisitor
 
+import javax.tools.Diagnostic
 import javax.tools.JavaFileObject
 import java.nio.file.Files
 import java.nio.file.Path
@@ -42,12 +43,15 @@ abstract class CompilingSpec extends AbstractTypeElementSpec {
 
     /**
      * Compiles a class with the annotation processors, and writes what the compilation generates
-     * to a directory, as the classes of a module.
+     * to a directory, as the classes of a module, and its warnings to a list.
      */
-    protected Path compile(String className, String source) {
+    protected Path compile(String className, String source, List<String> warnings = []) {
         Path output = Files.createTempDirectory("classes")
         newJavaParser().withCloseable { parser ->
             write(parser.generate(className, source), output)
+            warnings.addAll(parser.diagnosticCollector.diagnostics
+                .findAll { it.kind == Diagnostic.Kind.WARNING || it.kind == Diagnostic.Kind.MANDATORY_WARNING }
+                .collect { it.getMessage(Locale.ROOT) })
         }
         return output
     }

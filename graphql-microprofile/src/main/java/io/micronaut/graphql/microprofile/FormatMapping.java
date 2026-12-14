@@ -56,7 +56,10 @@ import java.util.stream.Stream;
  * of its {@code @SerdeConfig}, and so the {@code @JsonFormat} of Jackson too, and formats the value
  * as a date or a number by its type; without Micronaut Serialization, it reads the annotations of
  * JSON-B themselves. A {@code @JsonbDateFormat} without a pattern, or in milliseconds, leaves the
- * value as it is.</p>
+ * value as it is, and so does a format of JSON-B or Jackson on a type that Micronaut does not
+ * format with a pattern, such as an {@code Instant}: that is left to Micronaut Serialization, with
+ * a warning if the value is one of a {@code @GraphQLApi}. A format of MicroProfile GraphQL on such
+ * a type fails the build.</p>
  *
  * @since 6.0.0
  */
@@ -138,7 +141,7 @@ final class FormatMapping {
     static boolean map(Element element, VisitorContext context) {
         ClassElement type = element instanceof MethodElement method ? method.getGenericReturnType()
             : ((ParameterElement) element).getGenericType();
-        return map(List.of(element), type, List.of(element), element, context);
+        return map(List.of(element), type, List.of(element), element, true, context);
     }
 
     /**
@@ -149,10 +152,12 @@ final class FormatMapping {
      *
      * @param property    the property
      * @param constructor the parameters of the constructor of the class
+     * @param graphQL     whether the class is a model of a {@code @GraphQLApi} of the compilation,
+     *                    which is warned of a format of JSON-B or Jackson that is not applied
      * @param context     the visitor context
      * @return whether the format, if any, is supported
      */
-    static boolean map(PropertyElement property, ParameterElement[] constructor, VisitorContext context) {
+    static boolean map(PropertyElement property, ParameterElement[] constructor, boolean graphQL, VisitorContext context) {
         List<Element> sources = new ArrayList<>();
         property.getField().ifPresent(sources::add);
         property.getReadMethod().ifPresent(sources::add);
@@ -172,11 +177,11 @@ final class FormatMapping {
                 targets.add(parameter);
             }
         }
-        return map(sources, property.getGenericType(), targets, property, context);
+        return map(sources, property.getGenericType(), targets, property, graphQL, context);
     }
 
     private static boolean map(List<Element> sources, ClassElement type, List<Element> targets, Element describes,
-                               VisitorContext context) {
+                               boolean graphQL, VisitorContext context) {
         if (targets.stream().anyMatch(target -> target.hasDeclaredAnnotation(Format.class))) {
             // mapped already, as the classes of a module are, in each of its annotation processors
             return true;
@@ -202,9 +207,12 @@ final class FormatMapping {
             formats.add(format);
             date = DATE_TYPES.contains(leaf.getName());
             if (!date && !NUMBER_TYPES.contains(leaf.getName())) {
-                context.fail("The pattern of @JsonbDateFormat, @JsonbNumberFormat or the @JsonFormat of Jackson formats "
-                    + DATES + ", or " + NUMBERS + ", or an array, a collection or an Optional of them, not " + leaf.getName(), failAt);
-                return false;
+                // a type that Micronaut Serialization may format, such as an Instant: left to it, as it is in GraphQL
+                if (graphQL) {
+                    context.warn("The format of JSON-B or Jackson of a " + leaf.getName() + " is not applied in GraphQL, which"
+                        + " formats " + DATES + ", or " + NUMBERS + ", with a pattern: the value keeps its GraphQL type", failAt);
+                }
+                return true;
             }
         } else {
             if (formats.stream().map(AnnotationValue::getAnnotationName).distinct().count() > 1) {

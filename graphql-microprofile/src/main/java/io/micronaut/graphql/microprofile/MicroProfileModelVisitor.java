@@ -96,7 +96,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
             // MicroProfileGraphQLVisitor maps it
             return;
         }
-        map(element, context);
+        map(element, false, context);
         for (Element member : element.getEnclosedElements(ElementQuery.ALL_FIELDS.includeHiddenElements())) {
             model(member, context);
         }
@@ -112,9 +112,10 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
      * does not see, so that the schema reads them as their own module's introspections do.
      *
      * @param element a class of the model
+     * @param graphQL whether it is a model of a {@code @GraphQLApi} of the compilation
      * @param context the visitor context
      */
-    static void map(ClassElement element, VisitorContext context) {
+    static void map(ClassElement element, boolean graphQL, VisitorContext context) {
         if (element.hasAnnotation(TYPE) || element.hasAnnotation(INPUT) || element.hasAnnotation(NAME)) {
             // @Type takes precedence over @Name for the output type; @Input takes precedence over @Name for the input type.
             String output = element.stringValue(TYPE).filter(s -> !s.isEmpty())
@@ -138,7 +139,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
         for (PropertyElement property : element.getBeanProperties()) {
             name(property);
             ignore(property);
-            FormatMapping.map(property, constructor, context);
+            FormatMapping.map(property, constructor, graphQL, context);
         }
     }
 
