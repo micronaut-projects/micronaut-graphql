@@ -122,6 +122,33 @@ class GraphQLWsHandlerSendSpec extends Specification {
         closeReasons.isEmpty()
     }
 
+    void "the id of a subscribe message with both a query and a documentId is held until the client has been told"() {
+        given:
+        handler.onOpen(session, HttpRequest.GET("/graphql-ws"))
+        Mono.from(handler.onMessage(new ConnectionInitMessage(), session)).block()
+        def both = new SubscribeMessage("op", new SubscribeMessage.SubscribePayload("{ foo }", "doc", null, null, null))
+
+        when: "the error message is still being sent"
+        Mono.from(handler.onMessage(both, session)).subscribe()
+
+        then:
+        sent.last() instanceof ErrorMessage
+        state().operations.containsKey("op")
+
+        when: "the client reuses the id meanwhile"
+        Mono.from(handler.onMessage(subscribe("op"), session)).block()
+
+        then: "it is refused"
+        closeReasons*.code == [4409]
+
+        when: "the error message has been sent"
+        closeReasons.clear()
+        pendingErrorSend.tryEmitValue(sent.last())
+
+        then: "the id is released"
+        !state().operations.containsKey("op")
+    }
+
     void "cancelling an operation whose error message is being sent releases its id"() {
         given:
         handler.onOpen(session, HttpRequest.GET("/graphql-ws"))
