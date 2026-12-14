@@ -25,6 +25,8 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -219,11 +221,11 @@ public final class GraphQLResponses {
                 Map<String, Object> parent = (Map<String, Object>) map;
                 current = parent.computeIfAbsent(key, ignored -> new LinkedHashMap<>());
             } else if (segment instanceof Number index && current instanceof List<?> list) {
-                int idx = index.intValue();
+                long idx = exactIndex(index);
                 if (idx < 0 || idx >= list.size()) {
                     return null;
                 }
-                current = list.get(idx);
+                current = list.get((int) idx);
             } else {
                 return null;
             }
@@ -241,18 +243,19 @@ public final class GraphQLResponses {
     private static void applyItems(Map<String, Object> data, List<?> path, List<?> items) {
         if (!path.isEmpty() && path.get(path.size() - 1) instanceof Number index) {
             List<Object> list = navigateToList(data, path.subList(0, path.size() - 1));
-            int start = index.intValue();
+            // checked before it is narrowed, so that a large index cannot wrap to one in the list
+            long start = exactIndex(index);
             if (list == null || start < 0) {
                 return;
             }
             if (start > list.size()) {
                 // the items of a stream follow the items already delivered: an index past the end
                 // of the list would leave a gap, which a service could make as large as it likes
-                throw new IllegalStateException("The GraphQL service streamed items at index " + start
+                throw new IllegalStateException("The GraphQL service streamed items at index " + index
                     + " of a list of " + list.size() + " items, which would leave a gap in it");
             }
             for (int i = 0; i < items.size(); i++) {
-                int position = start + i;
+                int position = (int) start + i;
                 if (position < list.size()) {
                     list.set(position, items.get(i));
                 } else {
@@ -267,6 +270,41 @@ public final class GraphQLResponses {
         }
     }
 
+    /**
+     * The index a number of a path gives, checked before it is narrowed to an {@code int}.
+     *
+     * @return the index; {@link Long#MAX_VALUE} for an integer too large for any list; or -1 for
+     * a negative number or one that is not an integer
+     */
+    static long exactIndex(Number index) {
+        if (index instanceof Integer || index instanceof Long || index instanceof Short || index instanceof Byte) {
+            long value = index.longValue();
+            return value < 0 ? -1 : Math.min(value, Integer.MAX_VALUE + 1L);
+        }
+        BigDecimal decimal;
+        if (index instanceof BigInteger integer) {
+            decimal = new BigDecimal(integer);
+        } else if (index instanceof BigDecimal value) {
+            decimal = value;
+        } else {
+            double value = index.doubleValue();
+            if (!Double.isFinite(value)) {
+                return -1;
+            }
+            decimal = BigDecimal.valueOf(value);
+        }
+        if (decimal.signum() < 0) {
+            return -1;
+        }
+        try {
+            BigInteger integer = decimal.toBigIntegerExact();
+            return integer.bitLength() < Integer.SIZE ? integer.longValue() : Integer.MAX_VALUE + 1L;
+        } catch (ArithmeticException e) {
+            // not an integer
+            return -1;
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static @Nullable List<Object> navigateToList(Map<String, Object> root, List<?> path) {
         Object current = root;
@@ -277,11 +315,11 @@ public final class GraphQLResponses {
                 Map<String, Object> parent = (Map<String, Object>) map;
                 current = last ? parent.computeIfAbsent(key, ignored -> new ArrayList<>()) : parent.get(key);
             } else if (segment instanceof Number index && current instanceof List<?> list) {
-                int idx = index.intValue();
+                long idx = exactIndex(index);
                 if (idx < 0 || idx >= list.size()) {
                     return null;
                 }
-                current = list.get(idx);
+                current = list.get((int) idx);
             } else {
                 return null;
             }

@@ -67,9 +67,8 @@ final class MultipartMixedParser {
             }
             int headerStart = skipDelimiterLineEnd(afterMarker);
             if (headerStart == WAIT) {
-                // the rest of the boundary line is still to come: it counts toward the part, so a
-                // line that never ends cannot grow the buffer without bound
-                checkSize(length - afterMarker);
+                // the rest of the boundary line is still to come: its padding is held to the
+                // limit, so a line that never ends cannot grow the buffer without bound
                 discard(firstBoundary);
                 break;
             }
@@ -153,13 +152,17 @@ final class MultipartMixedParser {
      * break.
      *
      * @return the index after the line break, or {@link #WAIT} if the line has not ended yet
-     * @throws IllegalStateException if the line has anything else after the boundary
+     * @throws IllegalStateException if the line has anything else after the boundary, or more
+     * padding than the limit of a part
      */
     private int skipDelimiterLineEnd(int afterMarker) {
         int pos = afterMarker;
         while (pos < length && (buffer[pos] == ' ' || buffer[pos] == '\t')) {
             pos++;
         }
+        // the padding, without the line break, is held to the limit of a part, however the
+        // chunks split the line
+        checkSize(pos - afterMarker);
         if (pos >= length) {
             return WAIT;
         }

@@ -422,7 +422,10 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
 
         private void sendSubscribe(ActiveSubscription subscription) {
             synchronized (subscription.sendLock) {
-                if (subscription.done.get() || subscription.sentOn == this) {
+                // a connection that the subscription has left, for one that replaced it once this
+                // one dropped, never sends it: the replacement owns it, and completes it there
+                if (subscription.done.get() || subscription.sentOn == this
+                        || subscription.connection != this || connectionClosed.get()) {
                     return;
                 }
                 Map<String, Object> msg = new LinkedHashMap<>();
@@ -432,7 +435,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 String json = write(msg);
                 // checked again once the message is written: a cancellation on this thread, while
                 // it was written, finds it not yet sent
-                if (json == null || subscription.done.get()) {
+                if (json == null || subscription.done.get() || subscription.connection != this) {
                     return;
                 }
                 subscription.sentOn = this;

@@ -26,6 +26,7 @@ import reactor.core.publisher.Mono
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
 
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
@@ -230,6 +231,34 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
         def frames = endpoint.sent.findAll { it.id == victimId }*.type
         frames == [] || frames == ["subscribe", "complete"]
         transport.operations.size() == 1
+
+        cleanup:
+        transport.close()
+    }
+
+    void "a subscription cancelled after a reconnect is completed on the replacement, though the dropped connection sends it late"() {
+        given: "a long subscription keeps the replacement connection open"
+        def transport = new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10),
+                { Mono.empty() }, null, 1, Duration.ofMillis(10))
+        subscriptions << transport.executeSubscription(request("long"), [:]).subscribe()
+        def victim = transport.executeSubscription(request("victim"), [:]).subscribe()
+        endpoints[0].acknowledge()
+        def dropped = transport.connections.values().first()
+        def active = transport.operations.values().find { it.request.document() == "subscription { victim }" }
+
+        when: "the connection drops, and the replacement subscribes both again"
+        endpoints[0].listener.onClose(CloseReason.GOING_AWAY)
+        new PollingConditions(timeout: 5).eventually { assert endpoints.size() == 2 }
+        endpoints[1].acknowledge()
+
+        and: "the dropped connection sends the subscription late, then the subscription is cancelled"
+        dropped.sendSubscribe(active)
+        victim.dispose()
+
+        then: "the replacement completes it, so the service ends the operation"
+        String victimId = active.id
+        endpoints[1].sent.findAll { it.id == victimId }*.type == ["subscribe", "complete"]
+        endpoints[0].sent.findAll { it.id == victimId }*.type == ["subscribe"]
 
         cleanup:
         transport.close()

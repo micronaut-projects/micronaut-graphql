@@ -107,6 +107,32 @@ class MultipartMixedParserSpec extends Specification {
         parser.feed(BODY.replace('--graphql\r\nContent', '--graphql \t\r\nContent').getBytes(StandardCharsets.UTF_8)).size() == 2
     }
 
+    void "padding at the limit is read, and padding over it fails, whether the line break is split or not: #padding bytes, #layout"() {
+        given:
+        byte[] bytes = BODY.replace('--graphql\r\nContent', '--graphql' + (" " * padding) + '\r\nContent').getBytes(StandardCharsets.UTF_8)
+        List<byte[]> chunks = layout == "one chunk" ? [bytes] : split(bytes, indexOf(bytes, '--graphql') + '--graphql'.length() + padding + 1)
+        def parser = new MultipartMixedParser("graphql", 1024)
+
+        when:
+        int read
+        String failure = null
+        try {
+            read = chunks.collectMany { parser.feed(it) }.size()
+        } catch (IllegalStateException e) {
+            failure = e.message
+        }
+
+        then:
+        accepted ? read == 2 && failure == null : failure.contains("exceeds 1024 bytes")
+
+        where:
+        padding | layout                         | accepted
+        1024    | "one chunk"                    | true
+        1024    | "split between CR and LF"      | true
+        1025    | "one chunk"                    | false
+        1025    | "split between CR and LF"      | false
+    }
+
     void "a boundary line that does not end is held to the limit"() {
         given:
         def parser = new MultipartMixedParser("graphql", 16)

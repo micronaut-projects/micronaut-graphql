@@ -74,6 +74,35 @@ class GraphQLResponsesSpec extends Specification {
         accumulated.data.shelf.books == ["a"]
     }
 
+    @Unroll
+    void "a @stream payload whose index is not an index of the list leaves it unchanged: #index"() {
+        given:
+        Map<String, Object> accumulated = [:]
+        GraphQLResponses.mergeIncremental(jsonMapper, accumulated, node('{"data":{"shelf":{"books":["a","b"]}},"hasNext":true}'))
+
+        when:
+        String failure = null
+        try {
+            GraphQLResponses.mergeIncremental(jsonMapper, accumulated,
+                node('{"incremental":[{"items":["x"],"path":["shelf","books",' + index + ']}],"hasNext":true}'))
+        } catch (IllegalStateException e) {
+            failure = e.message
+        }
+
+        then: "no item of the list is overwritten, and an index past its end fails"
+        accumulated.data.shelf.books == ["a", "b"]
+        pastEnd ? failure.contains("which would leave a gap") : failure == null
+
+        where:
+        index                    | pastEnd
+        "4294967296"             | true
+        "4294967297"             | true
+        "18446744073709551616"   | true
+        "1.5"                    | false
+        "-1"                     | false
+        "-4294967295"            | false
+    }
+
     void "a @stream payload for a list in a list resolves the parent list"() {
         given:
         Map<String, Object> accumulated = [:]
