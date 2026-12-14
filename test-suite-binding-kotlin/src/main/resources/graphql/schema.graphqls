@@ -6,7 +6,7 @@ type Query {
 }
 
 input SearchFilter {
-    query: String
+    query: String! = "all"
     limit: Int
 }
 

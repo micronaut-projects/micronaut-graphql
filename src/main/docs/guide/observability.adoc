@@ -49,7 +49,7 @@ Every `graphql.execution.instrumentation.Instrumentation` bean is registered in 
 
 NOTE: When no `@Batched` methods exist and no `DataLoaderRegistrar` beans are present, any user-supplied `DataLoaderRegistry` bean is passed through directly without wrapping — so a custom `ScheduledDataLoaderRegistry` retains its own dispatch strategy and instrumentation.
 
-Declare custom registries such as `ScheduledDataLoaderRegistry` with `@Prototype` and `@Bean(preDestroy = "close")` rather than `@RequestScope`: `ScheduledDataLoaderRegistry` cannot be proxied, and `graphql-ws` operations run outside HTTP request scope. Micronaut GraphQL automatically destroys non-singleton, non-proxy registry beans when an operation (or subscription stream) finishes:
+Declare custom registries such as `ScheduledDataLoaderRegistry` with `@Prototype` and `@Bean(preDestroy = "close")` rather than `@RequestScope`: `ScheduledDataLoaderRegistry` cannot be proxied, and `graphql-ws` operations run outside HTTP request scope. When an operation (or subscription stream) finishes, Micronaut GraphQL destroys the registry it created for that operation: a `@Prototype` registry bean, together with the prototype beans it depends on. A registry that a singleton or another scope holds, such as a custom scope that keeps it across operations, or one that a provider of your own gives, belongs to its owner and stays open:
 
 snippet::io.micronaut.graphql.docs.DataLoaderRegistryFactory[project-base="docs-examples/guide", tags="registry"]
 <1> Resolved once per HTTP or `graphql-ws` operation so per-request DataLoader caches never leak across callers.
