@@ -83,6 +83,8 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         .orElse(null);
     private static final Argument<Map<String, Object>> MAP = Argument.mapOf(String.class, Object.class);
     private static final String PERSISTED_QUERY_NOT_FOUND = "PersistedQueryNotFound";
+    // the codes of a document that the service does not have: that of this repository's server, and Apollo's
+    private static final Set<String> PERSISTED_QUERY_NOT_FOUND_CODES = Set.of("PERSISTED_QUERY_NOT_FOUND", PERSISTED_QUERY_NOT_FOUND);
 
     private final HttpClientRegistry<?> clientRegistry;
     private final JsonMapper jsonMapper;
@@ -175,7 +177,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             .flatMapMany(resolvedHeaders -> {
                 Consumer<MutableHttpRequest<?>> customizer = httpReq -> resolvedHeaders.forEach(httpReq::header);
                 if (operation.subscription()) {
-                    return operation.transports().subscribe(request, customizer);
+                    return operation.transports().subscribe(request, resolvedHeaders, customizer);
                 }
                 boolean useGet = "query".equals(operation.type())
                     && (operation.useGet() || configuration.isUseGetForQueries());
@@ -251,7 +253,8 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             JsonNode ext = error.get("extensions");
             if (ext != null && ext.isObject()) {
                 JsonNode code = ext.get("code");
-                if (code != null && code.isString() && PERSISTED_QUERY_NOT_FOUND.equals(code.getStringValue())) {
+                // the code decides, whatever the message says
+                if (code != null && code.isString() && PERSISTED_QUERY_NOT_FOUND_CODES.contains(code.getStringValue())) {
                     return true;
                 }
             }
@@ -555,7 +558,9 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         private final Endpoint endpoint;
         private final HttpClient client;
         private final HttpGraphQLClientTransport http;
+        private final Object webSocketLock = new Object();
         private volatile @Nullable Object webSocket;
+        private boolean closed;
 
         Transports(Endpoint endpoint, HttpClient client, HttpGraphQLClientTransport http) {
             this.endpoint = endpoint;
@@ -583,7 +588,8 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             return http.executeIncremental(request, customize, useGet);
         }
 
-        Publisher<JsonNode> subscribe(GraphQLClientRequest request, Consumer<MutableHttpRequest<?>> customize) {
+        Publisher<JsonNode> subscribe(GraphQLClientRequest request, Map<String, String> headers,
+                                      Consumer<MutableHttpRequest<?>> customize) {
             if (endpoint.subscriptionTransport() == GraphQLClient.SubscriptionTransport.SSE) {
                 return http.executeSubscription(request, customize);
             }
@@ -593,24 +599,37 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
                     return Flux.error(new ConfigurationException("Subscriptions over a WebSocket need the WebSocket client of the"
                         + " Netty HTTP client, micronaut-http-client. Add it, or set @GraphQLClient(subscriptionTransport = SSE)"));
                 }
-                transport = WebSockets.transport(client, endpoint.id(), endpoint.webSocketPath(), jsonMapper, configuration,
-                    connectionParams);
-                if (transport == null) {
-                    return Flux.error(new ConfigurationException("The HTTP client of " + endpoint.id() + " cannot open WebSocket"
-                        + " connections. Use the Netty HTTP client, micronaut-http-client, or set"
-                        + " @GraphQLClient(subscriptionTransport = SSE)"));
+                // the first subscriptions create one transport, which they all share and close() reaches
+                synchronized (webSocketLock) {
+                    transport = webSocket;
+                    if (transport == null) {
+                        if (closed) {
+                            return Flux.error(new IllegalStateException("The GraphQL client of " + endpoint.id() + " has been closed"));
+                        }
+                        transport = WebSockets.transport(client, endpoint.id(), endpoint.webSocketPath(), jsonMapper,
+                            configuration, connectionParams);
+                        if (transport == null) {
+                            return Flux.error(new ConfigurationException("The HTTP client of " + endpoint.id() + " cannot open"
+                                + " WebSocket connections. Use the Netty HTTP client, micronaut-http-client, or set"
+                                + " @GraphQLClient(subscriptionTransport = SSE)"));
+                        }
+                        webSocket = transport;
+                    }
                 }
-                webSocket = transport;
             }
-            return WebSockets.subscribe(transport, request, customize);
+            return WebSockets.subscribe(transport, request, headers);
         }
 
         @Override
         public void close() {
-            Object transport = webSocket;
+            Object transport;
+            synchronized (webSocketLock) {
+                closed = true;
+                transport = webSocket;
+                webSocket = null;
+            }
             if (transport != null) {
                 WebSockets.close(transport);
-                webSocket = null;
             }
         }
     }

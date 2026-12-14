@@ -35,14 +35,16 @@ import reactor.core.scheduler.Schedulers;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -77,11 +79,12 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
     private final int reconnectAttempts;
     private final Duration reconnectDelay;
     private final AtomicLong operationIds = new AtomicLong(1);
+    // the subscriptions of all the connections, by their ids, which are unique to this transport
     private final ConcurrentHashMap<String, ActiveSubscription> operations = new ConcurrentHashMap<>();
     private final Object connectionLock = new Object();
-    private @Nullable SessionConnection activeConnection;
-    private @Nullable Disposable reconnectTask;
-    private int consecutiveReconnects;
+    // a connection is only shared by subscriptions that open it the same way, with the same
+    // headers and connection_init payload, so that no subscription runs as another caller
+    private final Map<ConnectionKey, SessionConnection> connections = new HashMap<>();
     private volatile boolean closed;
 
     /**
@@ -89,7 +92,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      * @param path             the path of the WebSocket endpoint, such as {@code /graphql-ws}
      * @param jsonMapper       writes and reads the messages
      * @param ackTimeout       how long to wait for {@code connection_ack}
-     * @param connectionParams gives the payload of {@code connection_init} for each connection
+     * @param connectionParams gives the payload of {@code connection_init} for each subscription
      */
     public WebSocketGraphQLClientTransport(WebSocketClient client, String path, JsonMapper jsonMapper, Duration ackTimeout,
                                            Supplier<Publisher<Map<String, Object>>> connectionParams) {
@@ -102,7 +105,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      * @param path              the path of the WebSocket endpoint, such as {@code /graphql-ws}
      * @param jsonMapper        writes and reads the messages
      * @param ackTimeout        how long to wait for {@code connection_ack}
-     * @param connectionParams  gives the payload of {@code connection_init} for each connection
+     * @param connectionParams  gives the payload of {@code connection_init} for each subscription
      * @param keepAlive         client ping interval, or null / zero to disable
      * @param reconnectAttempts max reconnect attempts after unexpected disconnect
      * @param reconnectDelay    delay before attempting reconnect
@@ -121,41 +124,44 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
     }
 
     /**
-     * Runs a subscription over the multiplexed WebSocket transport.
+     * Runs a subscription over a multiplexed WebSocket connection: one that was opened with the
+     * same headers and {@code connection_init} payload, or else a new one.
      *
-     * @param request   the request
-     * @param customize customizes the HTTP request that opens the connection, such as with headers
+     * @param request the request
+     * @param headers the headers of the HTTP request that opens the connection
      * @return the payload of each {@code next} message, a GraphQL response; an {@code error}
      * message is given as a response with its errors, which ends that subscription
      */
-    public Flux<JsonNode> executeSubscription(GraphQLClientRequest request, Consumer<MutableHttpRequest<?>> customize) {
+    public Flux<JsonNode> executeSubscription(GraphQLClientRequest request, Map<String, String> headers) {
         if (closed) {
             return Flux.error(new IllegalStateException("The GraphQL WebSocket transport has been closed"));
         }
-        return Flux.create(sink -> {
-            String opId = String.valueOf(operationIds.getAndIncrement());
-            ActiveSubscription subscription = new ActiveSubscription(opId, request, sink);
-            operations.put(opId, subscription);
-            sink.onDispose(() -> cancelOperation(opId));
-            ensureConnectedAndSubscribe(subscription, customize);
-        });
+        Map<String, String> connectionHeaders = Collections.unmodifiableMap(new LinkedHashMap<>(headers));
+        // the payload is resolved for each subscription, in its context, and decides the
+        // connection it may share
+        return Mono.from(connectionParams.get())
+            .defaultIfEmpty(Map.of())
+            .flatMapMany(params -> {
+                ConnectionKey key = new ConnectionKey(connectionHeaders, Collections.unmodifiableMap(new LinkedHashMap<>(params)));
+                return Flux.<JsonNode>create(sink -> {
+                    String opId = String.valueOf(operationIds.getAndIncrement());
+                    ActiveSubscription subscription = new ActiveSubscription(opId, request, sink);
+                    operations.put(opId, subscription);
+                    sink.onDispose(() -> cancelOperation(opId));
+                    attach(subscription, key);
+                });
+            });
     }
 
     @Override
     public void close() {
         closed = true;
-        SessionConnection connectionToClose;
-        Disposable pendingReconnect;
-        List<ActiveSubscription> remaining = new ArrayList<>();
+        List<SessionConnection> toClose;
         synchronized (connectionLock) {
-            connectionToClose = activeConnection;
-            activeConnection = null;
-            pendingReconnect = reconnectTask;
-            reconnectTask = null;
+            toClose = new ArrayList<>(connections.values());
+            connections.clear();
         }
-        if (pendingReconnect != null) {
-            pendingReconnect.dispose();
-        }
+        List<ActiveSubscription> remaining = new ArrayList<>();
         for (String key : new ArrayList<>(operations.keySet())) {
             ActiveSubscription removed = operations.remove(key);
             if (removed != null) {
@@ -167,33 +173,35 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 sub.sink.error(new IllegalStateException("The GraphQL WebSocket client transport was closed"));
             }
         }
-        if (connectionToClose != null) {
-            connectionToClose.shutdown(CloseReason.NORMAL);
+        for (SessionConnection connection : toClose) {
+            connection.shutdown(CloseReason.NORMAL);
         }
     }
 
-    private void ensureConnectedAndSubscribe(ActiveSubscription subscription, Consumer<MutableHttpRequest<?>> customize) {
-        SessionConnection current;
+    private void attach(ActiveSubscription subscription, ConnectionKey key) {
+        SessionConnection connection;
         boolean needNew = false;
         synchronized (connectionLock) {
-            if (closed) {
+            if (closed || subscription.done.get()) {
+                operations.remove(subscription.id);
                 if (subscription.done.compareAndSet(false, true)) {
                     subscription.sink.error(new IllegalStateException("The GraphQL WebSocket transport has been closed"));
                 }
-                operations.remove(subscription.id);
                 return;
             }
-            current = activeConnection;
-            if (current == null || current.isClosed()) {
-                current = new SessionConnection(customize);
-                activeConnection = current;
+            connection = connections.get(key);
+            if (connection == null || connection.isClosed()) {
+                connection = new SessionConnection(key, 0);
+                connections.put(key, connection);
                 needNew = true;
             }
+            subscription.connection = connection;
+            connection.operations.put(subscription.id, subscription);
         }
         if (needNew) {
-            current.connect();
+            connection.connect();
         } else {
-            current.subscribe(subscription);
+            connection.subscribe(subscription);
         }
     }
 
@@ -203,74 +211,88 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
             return;
         }
         subscription.done.set(true);
-        SessionConnection closeCandidate = null;
-        synchronized (connectionLock) {
-            SessionConnection current = activeConnection;
-            if (current != null) {
-                current.sendComplete(opId);
-                if (operations.isEmpty()) {
-                    activeConnection = null;
-                    closeCandidate = current;
-                }
+        SessionConnection connection = subscription.connection;
+        if (connection != null) {
+            connection.operations.remove(opId);
+            connection.sendComplete(opId);
+            maybeCloseIdleConnection(connection);
+        }
+    }
+
+    private void completeOperation(SessionConnection connection, String opId) {
+        ActiveSubscription subscription = connection.operations.remove(opId);
+        if (subscription != null) {
+            operations.remove(opId);
+            if (subscription.done.compareAndSet(false, true)) {
+                subscription.sink.complete();
             }
         }
-        if (closeCandidate != null) {
-            closeCandidate.shutdown(CloseReason.NORMAL);
-        }
+        maybeCloseIdleConnection(connection);
     }
 
-    private void completeOperation(String opId) {
-        ActiveSubscription subscription = operations.remove(opId);
-        if (subscription != null && subscription.done.compareAndSet(false, true)) {
-            subscription.sink.complete();
+    private void deliverOperationError(SessionConnection connection, String opId, JsonNode errorResponse) {
+        ActiveSubscription subscription = connection.operations.remove(opId);
+        if (subscription != null) {
+            operations.remove(opId);
+            if (subscription.done.compareAndSet(false, true)) {
+                subscription.sink.next(errorResponse);
+                subscription.sink.complete();
+            }
         }
-        maybeCloseIdleConnection();
+        maybeCloseIdleConnection(connection);
     }
 
-    private void deliverOperationError(String opId, JsonNode errorResponse) {
-        ActiveSubscription subscription = operations.remove(opId);
-        if (subscription != null && subscription.done.compareAndSet(false, true)) {
-            subscription.sink.next(errorResponse);
-            subscription.sink.complete();
-        }
-        maybeCloseIdleConnection();
-    }
-
-    private void maybeCloseIdleConnection() {
-        if (!operations.isEmpty()) {
+    private void maybeCloseIdleConnection(SessionConnection connection) {
+        if (!connection.operations.isEmpty()) {
             return;
         }
-        SessionConnection closeCandidate = null;
+        boolean close = false;
         synchronized (connectionLock) {
-            if (operations.isEmpty() && activeConnection != null) {
-                closeCandidate = activeConnection;
-                activeConnection = null;
+            if (connection.operations.isEmpty() && connections.get(connection.key) == connection) {
+                connections.remove(connection.key);
+                close = true;
             }
         }
-        if (closeCandidate != null) {
-            closeCandidate.shutdown(CloseReason.NORMAL);
+        if (close) {
+            connection.shutdown(CloseReason.NORMAL);
         }
     }
 
     private void onConnectionDropped(SessionConnection failedConnection, Throwable error, boolean reconnectable) {
         List<ActiveSubscription> toFail;
-        Consumer<MutableHttpRequest<?>> customize = failedConnection.customize;
+        SessionConnection replacement;
+        List<ActiveSubscription> moved = new ArrayList<>();
         synchronized (connectionLock) {
-            if (activeConnection != failedConnection) {
-                return;
+            if (connections.get(failedConnection.key) == failedConnection) {
+                connections.remove(failedConnection.key);
             }
-            activeConnection = null;
-            if (!closed && reconnectable && !operations.isEmpty() && consecutiveReconnects < reconnectAttempts) {
-                consecutiveReconnects++;
-                int attempt = consecutiveReconnects;
-                SessionConnection reconnecting = new SessionConnection(customize);
-                activeConnection = reconnecting;
+            replacement = connections.get(failedConnection.key);
+            if (!closed && reconnectable && replacement != null && !replacement.isClosed()) {
+                // a subscription opened another connection the same way, once this one was closing
+                for (ActiveSubscription subscription : failedConnection.operations.values()) {
+                    subscription.connection = replacement;
+                    replacement.operations.put(subscription.id, subscription);
+                    moved.add(subscription);
+                }
+                failedConnection.operations.clear();
+                toFail = List.of();
+            } else if (!closed && reconnectable && !failedConnection.operations.isEmpty()
+                    && failedConnection.reconnects < reconnectAttempts) {
+                int attempt = failedConnection.reconnects + 1;
+                SessionConnection reconnecting = new SessionConnection(failedConnection.key, attempt);
+                // the subscriptions of the connection move to the new one, which subscribes them again
+                for (ActiveSubscription subscription : failedConnection.operations.values()) {
+                    subscription.connection = reconnecting;
+                    reconnecting.operations.put(subscription.id, subscription);
+                }
+                failedConnection.operations.clear();
+                connections.put(reconnecting.key, reconnecting);
                 long delayMs = reconnectDelay.toMillis() * attempt;
-                reconnectTask = Schedulers.parallel().schedule(() -> {
+                reconnecting.reconnectTask = Schedulers.parallel().schedule(() -> {
                     synchronized (connectionLock) {
-                        if (closed || operations.isEmpty() || activeConnection != reconnecting) {
-                            if (activeConnection == reconnecting) {
-                                activeConnection = null;
+                        if (closed || reconnecting.operations.isEmpty() || connections.get(reconnecting.key) != reconnecting) {
+                            if (connections.get(reconnecting.key) == reconnecting) {
+                                connections.remove(reconnecting.key);
                             }
                             return;
                         }
@@ -278,20 +300,32 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                     reconnecting.connect();
                 }, delayMs, TimeUnit.MILLISECONDS);
                 return;
+            } else {
+                toFail = new ArrayList<>(failedConnection.operations.values());
+                failedConnection.operations.clear();
             }
-            toFail = new ArrayList<>();
-            for (String key : new ArrayList<>(operations.keySet())) {
-                ActiveSubscription sub = operations.remove(key);
-                if (sub != null) {
-                    toFail.add(sub);
-                }
+        }
+        if (replacement != null) {
+            for (ActiveSubscription subscription : moved) {
+                replacement.subscribe(subscription);
             }
         }
         for (ActiveSubscription sub : toFail) {
+            operations.remove(sub.id);
             if (sub.done.compareAndSet(false, true)) {
                 sub.sink.error(error);
             }
         }
+    }
+
+    /**
+     * What opens a connection: the headers of its HTTP request and its {@code connection_init}
+     * payload.
+     *
+     * @param headers the headers
+     * @param params  the payload
+     */
+    private record ConnectionKey(Map<String, String> headers, Map<String, Object> params) {
     }
 
     private static final class ActiveSubscription {
@@ -300,6 +334,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         final GraphQLClientRequest request;
         final FluxSink<JsonNode> sink;
         final AtomicBoolean done = new AtomicBoolean();
+        volatile @Nullable SessionConnection connection;
 
         ActiveSubscription(String id, GraphQLClientRequest request, FluxSink<JsonNode> sink) {
             this.id = id;
@@ -310,7 +345,13 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
 
     private final class SessionConnection implements GraphQLWsClientEndpoint.Listener {
 
-        private final Consumer<MutableHttpRequest<?>> customize;
+        private final ConnectionKey key;
+        // the reconnections that led to this connection since the last acknowledged one
+        private volatile int reconnects;
+        private final ConcurrentHashMap<String, ActiveSubscription> operations = new ConcurrentHashMap<>();
+        // the subscriptions sent on this connection: each is sent once, whether by the
+        // acknowledgement or by its registration, which can happen at the same time
+        private final Set<String> sent = ConcurrentHashMap.newKeySet();
         private final AtomicBoolean acknowledged = new AtomicBoolean();
         private final AtomicBoolean connectionClosed = new AtomicBoolean();
         private final AtomicBoolean awaitingPong = new AtomicBoolean();
@@ -318,9 +359,11 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         private volatile @Nullable Disposable ackTimeoutTask;
         private volatile @Nullable Disposable keepAliveTask;
         private volatile @Nullable Disposable connectDisposable;
+        private volatile @Nullable Disposable reconnectTask;
 
-        SessionConnection(Consumer<MutableHttpRequest<?>> customize) {
-            this.customize = customize;
+        SessionConnection(ConnectionKey key, int reconnects) {
+            this.key = key;
+            this.reconnects = reconnects;
         }
 
         boolean isClosed() {
@@ -328,14 +371,10 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         }
 
         void connect() {
-            connectDisposable = Mono.from(connectionParams.get())
-                .defaultIfEmpty(Map.of())
-                .flatMap(params -> {
-                    MutableHttpRequest<?> upgrade = HttpRequest.GET(path);
-                    customize.accept(upgrade);
-                    return Mono.from(client.connect(GraphQLWsClientEndpoint.class, upgrade))
-                        .doOnNext(ep -> openWith(ep, params));
-                })
+            MutableHttpRequest<?> upgrade = HttpRequest.GET(path);
+            key.headers().forEach(upgrade::header);
+            connectDisposable = Mono.from(client.connect(GraphQLWsClientEndpoint.class, upgrade))
+                .doOnNext(ep -> openWith(ep, key.params()))
                 .subscribe(
                     ignored -> { },
                     err -> handleDrop(err, CloseReason.INTERNAL_ERROR, true)
@@ -365,13 +404,14 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         }
 
         void sendComplete(String opId) {
-            if (acknowledged.get() && !connectionClosed.get()) {
+            // only a subscription the service was sent
+            if (sent.contains(opId) && acknowledged.get() && !connectionClosed.get()) {
                 send(Map.of("id", opId, "type", "complete"));
             }
         }
 
         private void sendSubscribe(ActiveSubscription subscription) {
-            if (subscription.done.get()) {
+            if (subscription.done.get() || !sent.add(subscription.id)) {
                 return;
             }
             Map<String, Object> msg = new LinkedHashMap<>();
@@ -431,11 +471,9 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 case "connection_ack" -> {
                     if (acknowledged.compareAndSet(false, true)) {
                         cancelAckTimeout();
-                        synchronized (connectionLock) {
-                            consecutiveReconnects = 0;
-                        }
+                        reconnects = 0;
                         scheduleKeepAlive();
-                        for (ActiveSubscription sub : operations.values()) {
+                        for (ActiveSubscription sub : this.operations.values()) {
                             sendSubscribe(sub);
                         }
                     }
@@ -449,7 +487,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                         handleDrop(new IllegalStateException("The GraphQL service sent a next message whose payload is not a GraphQL"
                             + " response: " + GraphQLResponses.REQUIREMENTS), new CloseReason(4400, "Invalid message"), false);
                     } else if (id != null && payload != null) {
-                        ActiveSubscription sub = operations.get(id);
+                        ActiveSubscription sub = this.operations.get(id);
                         if (sub != null && !sub.done.get()) {
                             sub.sink.next(payload);
                         }
@@ -464,13 +502,13 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                             + " error list: it needs a non-empty list of errors with messages"),
                             new CloseReason(4400, "Invalid message"), false);
                     } else if (id != null) {
-                        deliverOperationError(id, response);
+                        deliverOperationError(this, id, response);
                     }
                 }
                 case "complete" -> {
                     String id = messageId(message);
                     if (id != null) {
-                        completeOperation(id);
+                        completeOperation(this, id);
                     }
                 }
                 default -> handleDrop(new IllegalStateException("The GraphQL service sent an unexpected message: " + text),
@@ -548,6 +586,10 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
             Disposable connecting = connectDisposable;
             if (connecting != null) {
                 connecting.dispose();
+            }
+            Disposable reconnecting = reconnectTask;
+            if (reconnecting != null) {
+                reconnecting.dispose();
             }
         }
     }

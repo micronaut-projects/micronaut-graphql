@@ -22,8 +22,9 @@ import java.util.Map;
 /**
  * Gives the payload of the {@code connection_init} message of the {@code graphql-transport-ws}
  * connections of the GraphQL clients, such as a token that the service authenticates the
- * connection with. A bean of this type is called for each connection; without one, the payload
- * is empty.
+ * connection with. A bean of this type is called for each subscription, in its context; the
+ * subscriptions share a connection only when their payloads, and the headers that open the
+ * connection, are the same. Without one, the payload is empty.
  *
  * @since 6.0.0
  */

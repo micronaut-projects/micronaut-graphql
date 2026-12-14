@@ -1,0 +1,90 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.client.transport
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.json.JsonMapper
+import io.micronaut.json.tree.JsonNode
+import spock.lang.AutoCleanup
+import spock.lang.Shared
+import spock.lang.Specification
+import spock.lang.Unroll
+
+class GraphQLResponsesSpec extends Specification {
+
+    @Shared
+    @AutoCleanup
+    ApplicationContext context = ApplicationContext.run()
+
+    @Shared
+    JsonMapper jsonMapper = context.getBean(JsonMapper)
+
+    JsonNode node(String json) {
+        jsonMapper.readValue(json, JsonNode)
+    }
+
+    Map<String, Object> map(JsonNode node) {
+        jsonMapper.readValueFromTree(node, Map)
+    }
+
+    @Unroll
+    void "a @stream payload puts its items at the index its path ends with: #description"() {
+        given:
+        Map<String, Object> accumulated = [:]
+        GraphQLResponses.mergeIncremental(jsonMapper, accumulated, node('{"data":{"shelf":{"books":["a"]}},"hasNext":true}'))
+
+        when:
+        JsonNode merged = GraphQLResponses.mergeIncremental(jsonMapper, accumulated, node(patch))
+
+        then:
+        map(merged).data.shelf.books == books
+
+        where:
+        description              | patch                                                                              | books
+        "after the first item"   | '{"incremental":[{"items":["b","c"],"path":["shelf","books",1]}],"hasNext":true}' | ["a", "b", "c"]
+        "an item delivered again" | '{"incremental":[{"items":["a2","b"],"path":["shelf","books",0]}],"hasNext":true}' | ["a2", "b"]
+        "a path to the list"     | '{"incremental":[{"items":["b"],"path":["shelf","books"]}],"hasNext":true}'       | ["a", "b"]
+    }
+
+    void "a @stream payload for a list in a list resolves the parent list"() {
+        given:
+        Map<String, Object> accumulated = [:]
+        GraphQLResponses.mergeIncremental(jsonMapper, accumulated, node('{"data":{"shelves":[{"books":["a"]},{"books":[]}]},"hasNext":true}'))
+
+        when:
+        JsonNode merged = GraphQLResponses.mergeIncremental(jsonMapper, accumulated,
+            node('{"incremental":[{"items":["x"],"path":["shelves",1,"books",0]},{"items":["b"],"path":["shelves",0,"books",1]}],"hasNext":false}'))
+
+        then:
+        map(merged).data.shelves == [[books: ["a", "b"]], [books: ["x"]]]
+    }
+
+    @Unroll
+    void "an incremental envelope is only a payload of incremental delivery: #json"() {
+        expect:
+        GraphQLResponses.isResponse(node(json)) == response
+        GraphQLResponses.isIncrementalPayload(node(json)) == incremental
+
+        where:
+        json                                                                  | response | incremental
+        '{"hasNext":false}'                                                   | false    | true
+        '{"incremental":[],"hasNext":true}'                                   | false    | true
+        '{"data":{"a":1},"hasNext":true}'                                     | true     | true
+        '{"hasNext":false,"errors":[]}'                                       | false    | false
+        '{"hasNext":false,"data":1}'                                          | false    | false
+        '{"data":{"a":1}}'                                                    | true     | true
+    }
+}

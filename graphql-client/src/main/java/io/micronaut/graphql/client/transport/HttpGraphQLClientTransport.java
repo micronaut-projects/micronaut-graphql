@@ -258,7 +258,7 @@ public final class HttpGraphQLClientTransport {
                 .concatMapIterable(parser::feed)
                 .takeWhile(event -> !"complete".equals(event.name()))
                 .filter(event -> "next".equals(event.name()))
-                .map(event -> read(event.data()))
+                .map(event -> read(event.data(), false))
                 .doFinally(signal -> bodyResponse.close());
         }
         return singleJsonResult(response, bodyResponse, body, false);
@@ -320,22 +320,23 @@ public final class HttpGraphQLClientTransport {
     }
 
     private JsonNode readAndMerge(String json, Map<String, Object> accumulated) {
-        JsonNode chunk = read(json);
+        JsonNode chunk = read(json, true);
         if (!GraphQLResponses.isIncrementalResponse(chunk) && accumulated.isEmpty()) {
             return chunk;
         }
         return GraphQLResponses.mergeIncremental(jsonMapper, accumulated, chunk);
     }
 
-    private JsonNode read(String json) {
+    private JsonNode read(String json, boolean incremental) {
         JsonNode response;
         try {
             response = jsonMapper.readValue(json, RESPONSE);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        if (!GraphQLResponses.isResponse(response)) {
-            throw new IllegalStateException("An event of the GraphQL subscription is not a GraphQL response: "
+        if (incremental ? !GraphQLResponses.isIncrementalPayload(response) : !GraphQLResponses.isResponse(response)) {
+            throw new IllegalStateException((incremental ? "A payload of the incremental GraphQL response" : "An event of the GraphQL subscription")
+                + " is not a GraphQL response: "
                 + GraphQLResponses.REQUIREMENTS);
         }
         return response;

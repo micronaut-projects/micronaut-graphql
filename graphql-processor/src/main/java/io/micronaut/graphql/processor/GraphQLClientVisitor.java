@@ -44,7 +44,6 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -86,7 +85,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
     static final String SERDE_IMPORT = "io.micronaut.serde.annotation.SerdeImport";
     static final String SERDE_IMPORT_REPEATED = "io.micronaut.serde.annotation.SerdeImport$Repeated";
 
-    private final Set<String> serdeImports = new HashSet<>();
+    private final SerdeImports serdeImports = new SerdeImports();
     private @Nullable ClientFiles files;
 
     @Override
@@ -141,6 +140,12 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         for (AnnotationValue<Annotation> av : element.getAnnotationMetadata().getAnnotationValuesByName(SERDE_IMPORT)) {
             av.get("value", AnnotationClassValue.class).ifPresent(cls -> serdeImports.add(cls.getName()));
         }
+    }
+
+    @Override
+    public void finish(VisitorContext context) {
+        // the clients are checked against the imports of every class, whatever the order of the classes
+        serdeImports.check(context);
     }
 
     private static List<String> collectHeaders(io.micronaut.inject.ast.Element element) {

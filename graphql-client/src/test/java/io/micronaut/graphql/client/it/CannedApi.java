@@ -29,9 +29,11 @@ import io.micronaut.json.JsonMapper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -43,6 +45,7 @@ public class CannedApi {
     private final JsonMapper jsonMapper;
     private final Set<String> registeredHashes = ConcurrentHashMap.newKeySet();
     private final AtomicInteger apqRequests = new AtomicInteger();
+    private final List<String> apqLog = new CopyOnWriteArrayList<>();
 
     CannedApi(JsonMapper jsonMapper) {
         this.jsonMapper = jsonMapper;
@@ -79,14 +82,26 @@ public class CannedApi {
         return apqRequests.get();
     }
 
+    /**
+     * @return each request with a persisted query: its method, and whether it had the document
+     */
+    List<String> getApqLog() {
+        return apqLog;
+    }
+
     private HttpResponse<String> handle(Map<String, Object> body, HttpHeaders headers, String httpMethod) {
         if (body.get("extensions") instanceof Map<?, ?> ext
             && ext.get("persistedQuery") instanceof Map<?, ?> pq) {
             apqRequests.incrementAndGet();
             String hash = String.valueOf(pq.get("sha256Hash"));
             Object query = body.get("query");
+            apqLog.add(httpMethod + (query != null ? " with document" : " hash only"));
             if (query != null) {
                 registeredHashes.add(hash);
+            } else if (!registeredHashes.contains(hash) && isKind(body, "apq-code-only")) {
+                // a service that only the code identifies, with a message of its own
+                return json("{\"errors\":[{\"message\":\"The persisted document was not found\","
+                    + "\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}");
             } else if (!registeredHashes.contains(hash)) {
                 return json("{\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PersistedQueryNotFound\"}}]}");
             }
@@ -95,6 +110,7 @@ public class CannedApi {
         return switch (String.valueOf(kind)) {
             case "extensions" -> json("{\"data\":{\"value\":\"v\"},\"extensions\":{\"trace\":null}}");
             case "empty" -> json("{}");
+            case "has-next-only" -> json("{\"hasNext\":false}");
             case "empty-errors" -> json("{\"errors\":[]}");
             case "errors-not-a-list" -> json("{\"errors\":{\"message\":\"m\"}}");
             case "error-without-message" -> json("{\"errors\":[{\"path\":[\"value\"]}]}");
@@ -103,6 +119,7 @@ public class CannedApi {
             case "null-value" -> json("{\"data\":{\"value\":null}}");
             // the variables as they were sent, as JSON, so that their types are kept
             case "variables" -> json("{\"data\":{\"value\":" + write(body.get("variables")) + "}}");
+            case "apq-code-only" -> json("{\"data\":{\"value\":\"registered\"}}");
             case "method" -> json("{\"data\":{\"value\":\"" + httpMethod + "\"}}");
             case "headers" -> {
                 Map<String, String> echoed = new LinkedHashMap<>();
@@ -130,6 +147,10 @@ public class CannedApi {
             case "oversized-event" -> events("event: next\ndata: " + "x".repeat(200_000));
             default -> HttpResponse.badRequest();
         };
+    }
+
+    private static boolean isKind(Map<String, Object> body, String kind) {
+        return body.get("variables") instanceof Map<?, ?> variables && kind.equals(variables.get("kind"));
     }
 
     @SuppressWarnings("unchecked")

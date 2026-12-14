@@ -54,9 +54,9 @@ public final class GraphQLResponses {
     }
 
     /**
-     * A GraphQL response is an object with data, an object or null, or errors, or both,
-     * or an incremental delivery payload with {@code hasNext} / {@code incremental}.
-     * Its errors, if any, are a non-empty list of errors, each with a message.
+     * A GraphQL response is an object with data, an object or null, or errors, or both.
+     * Its errors, if any, are a non-empty list of errors, each with a message. An incremental
+     * delivery payload is not one: see {@link #isIncrementalPayload(JsonNode)}.
      *
      * @param response the body of a response
      * @return whether it is a GraphQL response
@@ -65,18 +65,34 @@ public final class GraphQLResponses {
         if (response == null || !response.isObject()) {
             return false;
         }
-        if (response.get("errors") != null && !isValidErrors(response.get("errors"))) {
-            return false;
-        }
-        if (isIncrementalResponse(response)) {
-            JsonNode data = response.get("data");
-            return data == null || data.isNull() || data.isObject();
-        }
         if (response.get("errors") != null) {
             return isErrorResponse(response);
         }
         JsonNode data = response.get("data");
         return data != null && (data.isNull() || data.isObject());
+    }
+
+    /**
+     * What a response of incremental delivery may hold: a GraphQL response, or a later payload
+     * with {@code hasNext} or {@code incremental}, whose errors, if any, are a non-empty list of
+     * errors with messages, and whose data, if any, is an object or null. Only the responses to an
+     * operation with {@code @defer} or {@code @stream} are read this way.
+     *
+     * @param response a payload of the response
+     * @return whether it is a payload of incremental delivery
+     */
+    public static boolean isIncrementalPayload(@Nullable JsonNode response) {
+        if (isResponse(response)) {
+            return true;
+        }
+        if (!isIncrementalResponse(response)) {
+            return false;
+        }
+        if (response.get("errors") != null && !isValidErrors(response.get("errors"))) {
+            return false;
+        }
+        JsonNode data = response.get("data");
+        return data == null || data.isNull() || data.isObject();
     }
 
     /**
@@ -163,10 +179,7 @@ public final class GraphQLResponses {
                         deepMergeMaps(target, (Map<String, Object>) patchMap);
                     }
                 } else if (item.get("items") instanceof List<?> items) {
-                    List<Object> targetList = navigateToList(ensureDataMap(accumulated), path);
-                    if (targetList != null) {
-                        targetList.addAll(items);
-                    }
+                    applyItems(ensureDataMap(accumulated), path, items);
                 }
                 appendErrors(accumulated, item.get("errors"));
                 mergeExtensions(accumulated, item.get("extensions"));
@@ -216,6 +229,37 @@ public final class GraphQLResponses {
             }
         }
         return current instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
+    }
+
+    /**
+     * Applies the items of a {@code @stream} payload. Its path ends with the index of the first
+     * item in the list, which is the length of the list when no item was delivered twice; a path
+     * without the index, of an older form, appends the items.
+     */
+    private static void applyItems(Map<String, Object> data, List<?> path, List<?> items) {
+        if (!path.isEmpty() && path.get(path.size() - 1) instanceof Number index) {
+            List<Object> list = navigateToList(data, path.subList(0, path.size() - 1));
+            int start = index.intValue();
+            if (list == null || start < 0) {
+                return;
+            }
+            for (int i = 0; i < items.size(); i++) {
+                int position = start + i;
+                while (list.size() < position) {
+                    list.add(null);
+                }
+                if (position < list.size()) {
+                    list.set(position, items.get(i));
+                } else {
+                    list.add(items.get(i));
+                }
+            }
+            return;
+        }
+        List<Object> list = navigateToList(data, path);
+        if (list != null) {
+            list.addAll(items);
+        }
     }
 
     @SuppressWarnings("unchecked")

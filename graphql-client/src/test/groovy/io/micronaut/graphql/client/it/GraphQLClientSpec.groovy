@@ -380,7 +380,7 @@ class GraphQLClientSpec extends Specification {
         e.message == "The response is not a GraphQL response: 200 OK"
 
         where:
-        kind << ["empty-errors", "errors-not-a-list", "error-without-message", "data-not-an-object", "empty"]
+        kind << ["empty-errors", "errors-not-a-list", "error-without-message", "data-not-an-object", "empty", "has-next-only"]
     }
 
     void "a response with partial data and errors is a GraphQL response"() {
@@ -462,9 +462,28 @@ class GraphQLClientSpec extends Specification {
         when: "second call hits registered hash without resending document"
         String second = apqClient.valueViaGet("method")
 
-        then:
+        then: "the hash alone is sent, and found: three requests across the two calls"
         second == "GET"
-        api.apqRequests == 4 || api.apqRequests >= 3 // hash hit on GET or POST
+        api.apqRequests == 3
+        api.apqLog == ["POST hash only", "POST with document", "GET hash only"]
+
+        cleanup:
+        apqServer?.close()
+    }
+
+    void "automatic persisted queries register on the code of a missing document, whatever its message"() {
+        given:
+        EmbeddedServer apqServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.automatic-persisted-queries": true
+        ])
+        CannedApi api = apqServer.applicationContext.getBean(CannedApi)
+
+        when:
+        String value = apqServer.applicationContext.getBean(CannedClient).value("apq-code-only")
+
+        then:
+        value == "registered"
+        api.apqLog == ["POST hash only", "POST with document"]
 
         cleanup:
         apqServer?.close()

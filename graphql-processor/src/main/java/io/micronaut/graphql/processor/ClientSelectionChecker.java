@@ -27,6 +27,7 @@ import graphql.language.FragmentSpread;
 import graphql.language.InlineFragment;
 import graphql.language.OperationDefinition;
 import graphql.language.SelectionSet;
+import graphql.language.SourceLocation;
 import graphql.language.TypeName;
 import graphql.language.Value;
 import graphql.language.VariableReference;
@@ -319,9 +320,8 @@ final class ClientSelectionChecker {
             return;
         }
         if (!parent.isDeserializable(type)) {
-            parent.fail(what + " has the type " + schemaType.getName() + ", whose values the client reads into " + type.getName()
-                + " with Micronaut Serialization, but it is not annotated with @Serdeable");
-            return;
+            parent.requireImport(type, what + " has the type " + schemaType.getName() + ", whose values the client reads into "
+                + type.getName() + " with Micronaut Serialization, but it is not annotated with @Serdeable");
         }
         Map<String, Selection> selected = collect(schemaType, selections);
         for (Map.Entry<String, Element> property : readProperties(type).entrySet()) {
@@ -343,7 +343,7 @@ final class ClientSelectionChecker {
             String propertyWhat = "the property " + element.getName() + " of " + type.getSimpleName();
             if (selection.conditional() && fieldType instanceof GraphQLNonNull nonNullType) {
                 // a field of a fragment on another type, or under @skip, @include, or @defer, can be missing
-                String missing = fieldWhat + " may be left out of the response, as it is selected under @skip or @include, or in a"
+                String missing = fieldWhat + " may be left out of the response, as it is selected under @skip, @include, or @defer, or in a"
                     + " fragment on another type, but " + propertyWhat;
                 if (propertyType.isPrimitive() && !propertyType.isArray()) {
                     parent.fail(missing + " is the primitive type " + propertyType.getName() + ", which cannot be null. Use its wrapper type");
@@ -502,7 +502,9 @@ final class ClientSelectionChecker {
                         continue;
                     }
                     here = here == conditions ? new HashSet<>(conditions) : here;
-                    here.add(new Atom("@defer"));
+                    // each deferred fragment arrives on its own, so each is a condition of its own: a
+                    // fragment deferred in another one is not there when the outer one arrives
+                    here.add(new Atom("@defer " + location(selection)));
                     continue;
                 }
                 boolean include = directive.getName().equals("include");
@@ -524,6 +526,12 @@ final class ClientSelectionChecker {
             }
         }
         return here;
+    }
+
+    private static String location(graphql.language.Selection<?> selection) {
+        SourceLocation location = selection.getSourceLocation();
+        return location == null ? "#" + System.identityHashCode(selection)
+            : "at " + location.getLine() + ":" + location.getColumn() + (location.getSourceName() == null ? "" : " of " + location.getSourceName());
     }
 
     private static Set<Condition> withTypeCondition(Set<Condition> conditions, GraphQLCompositeType fragmentType,

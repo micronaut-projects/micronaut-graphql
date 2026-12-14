@@ -358,8 +358,8 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         "a nullable @JsonValue, defaulted" | METHODS + '@GraphQLOperation("subscription ($count: Int! = 10) { ticks(count: $count) }") org.reactivestreams.Publisher<Integer> maybeTicks(MaybeCount count);' | "The variable \$count is non-null in the schema, but the @JsonValue value of the parameter count of LibraryClient.maybeTicks is declared nullable"
         "a nullable @JsonValue"           | METHODS.replace("ticks(int count)", "ticks(MaybeCount count)")                                                | "The variable \$count is non-null in the schema, but the @JsonValue value of the parameter count of LibraryClient.ticks is declared nullable"
         "a @JsonValue of another scalar"  | METHODS.replace("ticks(int count)", "ticks(Label count)")                                                     | "The variable \$count has the type Int in the schema, but the @JsonValue label of the parameter count of LibraryClient.ticks is java.lang.String, which the client writes as a JSON string. An Int takes an integral number within 32 bits"
-        "fields under two variables"      | METHODS + '@GraphQLOperation("query ($a: Boolean!, $b: Boolean!) { book(id: 1) { year @include(if: $a) year @skip(if: $b) } }") @GraphQLPath("book") @Nullable Year year(boolean a, boolean b);' | "The field Book.year may be left out of the response, as it is selected under @skip or @include, or in a fragment on another type, but the property year of Year is the primitive type int"
-        "a field only under @include"     | METHODS + '@GraphQLOperation("query ($all: Boolean!) { book(id: 1) { title } book(id: 1) @include(if: $all) { year } }") @GraphQLPath("book") @Nullable Year year(boolean all);' | "The field Book.year may be left out of the response, as it is selected under @skip or @include, or in a fragment on another type, but the property year of Year is the primitive type int"
+        "fields under two variables"      | METHODS + '@GraphQLOperation("query ($a: Boolean!, $b: Boolean!) { book(id: 1) { year @include(if: $a) year @skip(if: $b) } }") @GraphQLPath("book") @Nullable Year year(boolean a, boolean b);' | "The field Book.year may be left out of the response, as it is selected under @skip, @include, or @defer, or in a fragment on another type, but the property year of Year is the primitive type int"
+        "a field only under @include"     | METHODS + '@GraphQLOperation("query ($all: Boolean!) { book(id: 1) { title } book(id: 1) @include(if: $all) { year } }") @GraphQLPath("book") @Nullable Year year(boolean all);' | "The field Book.year may be left out of the response, as it is selected under @skip, @include, or @defer, or in a fragment on another type, but the property year of Year is the primitive type int"
     }
 
     void "a missing schema fails the build"() {
@@ -506,6 +506,73 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         beanDef != null
     }
 
+    @Unroll
+    void "@SerdeImport on a configuration class imports a client's DTO, whatever the order of the classes: #order"() {
+        given:
+        String config = """
+            @SerdeImport(ExternalTitle.class)
+            class SerdeConfig {}
+            """
+        String client = """
+            @GraphQLClient("https://example.com")
+            interface OrderedClient {
+                @GraphQLOperation("{ books { title } }")
+                java.util.List<ExternalTitle> books();
+            }
+            """
+
+        when:
+        def beanDef = buildBeanDefinition('test.OrderedClient$Intercepted', """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.SerdeImport;
+
+            @Introspected
+            record ExternalTitle(String title) {}
+            ${configFirst ? config + client : client + config}
+            """)
+
+        then:
+        beanDef != null
+
+        where:
+        order                     | configFirst
+        "the import first"        | true
+        "the client first"        | false
+    }
+
+    void "a DTO that no @SerdeImport imports fails once every class has been visited"() {
+        when:
+        buildBeanDefinition('test.UnimportedClient$Intercepted', """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.SerdeImport;
+
+            @Introspected
+            record External(String title) {}
+
+            @Introspected
+            record Other(String title) {}
+
+            @GraphQLClient("https://example.com")
+            interface UnimportedClient {
+                @GraphQLOperation("{ books { title } }")
+                java.util.List<External> books();
+            }
+
+            @SerdeImport(Other.class)
+            class SerdeConfig {}
+            """)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("whose values the client reads into test.External with Micronaut Serialization, but it is not annotated with @Serdeable")
+    }
+
     void "@Header parameters skip GraphQL variable binding and static headers are recorded"() {
         when:
         def beanDef = buildBeanDefinition('test.HeaderClient$Intercepted', '''
@@ -580,5 +647,48 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
         then:
         prepared.booleanValue("defer").orElse(false)
+    }
+
+    void "a field of a fragment deferred in a deferred fragment is not there when the outer one arrives"() {
+        given:
+        Files.writeString(clientDir.resolve("nested-defer.graphqls"), SCHEMA + "\ndirective @defer(if: Boolean = true, label: String) on FRAGMENT_SPREAD | INLINE_FRAGMENT\n")
+
+        when: 'the inner fragment alone selects a field that the DTO requires'
+        buildBeanDefinition('test.NestedDeferClient$Intercepted', nestedDefer("@NonNull"))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Author.name may be left out of the response, as it is selected under @skip, @include, or @defer," +
+            " or in a fragment on another type, but the property name of NestedAuthor is declared non-null")
+
+        when: 'the DTO lets it be missing'
+        def beanDef = buildBeanDefinition('test.NestedDeferClient$Intercepted', nestedDefer("@Nullable"))
+
+        then:
+        beanDef.getRequiredMethod("book", String).getAnnotation(PreparedOperation).booleanValue("defer").orElse(false)
+    }
+
+    static String nestedDefer(String nameAnnotation) {
+        """
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.Nullable;
+            import reactor.core.publisher.Flux;
+
+            @Serdeable
+            record NestedAuthor($nameAnnotation String name) {}
+
+            @Serdeable
+            record NestedBook(String id, @Nullable NestedAuthor author) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "nested-defer.graphqls")
+            interface NestedDeferClient {
+                @GraphQLOperation("query (\$id: ID!) { book(id: \$id) { id ... @defer { author { ... @defer { name } } } } }")
+                Flux<NestedBook> book(String id);
+            }
+            """
     }
 }

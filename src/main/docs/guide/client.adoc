@@ -102,7 +102,7 @@ Query operations can also be sent over HTTP `GET` — useful for CDN or HTTP cac
 
 == Automatic Persisted Queries
 
-Enable Automatic Persisted Queries (APQ) across client operations with `graphql.client.automatic-persisted-queries: true`. The processor precomputes the SHA-256 hash of each operation at compile time. At runtime, the client sends only the hash extension first; if the server replies with `PersistedQueryNotFound`, the client automatically registers the full document in a single retry and uses hash-only requests thereafter. APQ works with both HTTP `POST` and HTTP `GET` queries.
+Enable Automatic Persisted Queries (APQ) across client operations with `graphql.client.automatic-persisted-queries: true`. The processor precomputes the SHA-256 hash of each operation at compile time. At runtime, the client sends only the hash extension first; if the server replies with an error whose `extensions.code` is `PERSISTED_QUERY_NOT_FOUND` (that of this module's server) or `PersistedQueryNotFound`, or whose message is `PersistedQueryNotFound`, the client automatically registers the full document in a single retry and uses hash-only requests thereafter. APQ works with both HTTP `POST` and HTTP `GET` queries.
 
 == Results and `@defer` incremental delivery
 
@@ -148,11 +148,11 @@ snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples
 
 By default, subscriptions run over WebSockets using the `graphql-transport-ws` protocol at `webSocketPath` (`/graphql-ws` by default):
 
-* **Multiplexing**: Concurrent subscriptions targeting the same endpoint share a single `graphql-transport-ws` connection, correlated by unique operation IDs. When no active operations remain, the idle connection closes cleanly.
-* **Authentication**: Register a api:graphql.client.GraphQLWsConnectionParams[] bean to supply the `connection_init` payload.
+* **Multiplexing**: Concurrent subscriptions to the same endpoint share a `graphql-transport-ws` connection, correlated by unique operation IDs, when they open it the same way: with the same headers and the same `connection_init` payload. Subscriptions with other headers or another payload, such as those of another user, get a connection of their own, so that no subscription runs with another caller's credentials. When no active operations remain, the idle connection closes cleanly.
+* **Authentication**: Register a api:graphql.client.GraphQLWsConnectionParams[] bean to supply the `connection_init` payload. It is called for each subscription, in its context, and the payload it gives decides the connection that the subscription may share.
 * **Keep-alive & Reconnect**: Configure `graphql.client.web-socket-keep-alive` to send periodic client `ping` frames and `graphql.client.web-socket-reconnect-attempts` / `graphql.client.web-socket-reconnect-delay` to automatically re-establish and re-subscribe after unexpected disconnects.
 * **Server-Sent Events**: Set `@GraphQLClient(subscriptionTransport = SSE)` to stream subscriptions over HTTP SSE (`distinct connections` mode) instead of WebSockets.
 
-Incoming WebSocket events are bounded by `graphql.client.max-buffered-events` (1024 by default), and SSE events are bounded by `graphql.client.max-event-size` (16 MiB by default).
+Incoming WebSocket events are bounded by `graphql.client.max-buffered-events` (1024 by default), and SSE events, and each part of a `multipart/mixed` incremental response, are bounded by `graphql.client.max-event-size` (16 MiB by default).
 
 include::{includedir}configurationProperties/io.micronaut.graphql.client.GraphQLClientConfiguration.adoc[]

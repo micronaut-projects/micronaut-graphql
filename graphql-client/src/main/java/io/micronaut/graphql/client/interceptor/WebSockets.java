@@ -20,7 +20,6 @@ import io.micronaut.graphql.client.GraphQLClientConfiguration;
 import io.micronaut.graphql.client.GraphQLWsConnectionParams;
 import io.micronaut.graphql.client.transport.GraphQLClientRequest;
 import io.micronaut.graphql.client.transport.WebSocketGraphQLClientTransport;
-import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
@@ -29,7 +28,7 @@ import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Mono;
 
-import java.util.function.Consumer;
+import java.util.Map;
 
 /**
  * The WebSocket transport, in a class of its own, which is only loaded when the WebSocket client
@@ -60,9 +59,8 @@ final class WebSockets {
         );
     }
 
-    static Publisher<JsonNode> subscribe(Object transport, GraphQLClientRequest request,
-                                         Consumer<MutableHttpRequest<?>> customize) {
-        return ((WebSocketGraphQLClientTransport) transport).executeSubscription(request, customize);
+    static Publisher<JsonNode> subscribe(Object transport, GraphQLClientRequest request, Map<String, String> headers) {
+        return ((WebSocketGraphQLClientTransport) transport).executeSubscription(request, headers);
     }
 
     static void close(Object transport) {

@@ -17,22 +17,26 @@ package io.micronaut.graphql.client.transport;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
  * Parses {@code multipart/mixed} incremental GraphQL responses framed by a MIME boundary.
+ *
+ * <p>The bytes are buffered until a part is complete, and only then decoded, so a character
+ * that spans two network chunks is decoded whole. The size limit applies to each part, however
+ * the parts are split into chunks.</p>
  */
 final class MultipartMixedParser {
 
-    private final String boundaryMarker;
-    private final String closingMarker;
+    private final byte[] boundaryMarker;
     private final int maxPartSize;
-    private final StringBuilder buffer = new StringBuilder();
+    private byte[] buffer = new byte[256];
+    private int length;
     private boolean finished;
 
     MultipartMixedParser(String boundary, int maxPartSize) {
-        this.boundaryMarker = "--" + boundary;
-        this.closingMarker = this.boundaryMarker + "--";
+        this.boundaryMarker = ("--" + boundary).getBytes(StandardCharsets.UTF_8);
         this.maxPartSize = maxPartSize;
     }
 
@@ -43,38 +47,37 @@ final class MultipartMixedParser {
         if (finished || chunk.length == 0) {
             return List.of();
         }
-        String decoded = new String(chunk, StandardCharsets.UTF_8);
-        if (buffer.length() + decoded.length() > maxPartSize) {
-            throw new IllegalStateException("An incremental GraphQL multipart chunk exceeds " + maxPartSize
-                + " bytes, the maximum that graphql.client.max-event-size sets");
-        }
-        buffer.append(decoded);
+        append(chunk);
 
         List<String> payloads = new ArrayList<>();
         while (true) {
             int firstBoundary = indexOfBoundary(0);
             if (firstBoundary < 0) {
+                // nothing but the preamble or the start of a boundary so far
+                checkSize(length);
                 break;
             }
-            if (buffer.indexOf(closingMarker, firstBoundary) == firstBoundary) {
-                buffer.setLength(0);
+            int afterMarker = firstBoundary + boundaryMarker.length;
+            if (afterMarker + 1 < length && buffer[afterMarker] == '-' && buffer[afterMarker + 1] == '-') {
+                length = 0;
                 finished = true;
                 break;
             }
-            int headerStart = skipLineBreak(firstBoundary + boundaryMarker.length());
+            int headerStart = skipLineBreak(afterMarker);
             if (headerStart < 0) {
+                discard(firstBoundary);
                 break;
             }
             int nextBoundary = indexOfBoundary(headerStart);
             if (nextBoundary < 0) {
-                // Keep buffer from the current boundary onward until the next boundary arrives
-                if (firstBoundary > 0) {
-                    buffer.delete(0, firstBoundary);
-                }
+                // keep the part from its boundary on, until the next boundary arrives
+                checkSize(length - headerStart);
+                discard(firstBoundary);
                 break;
             }
-            String part = buffer.substring(headerStart, nextBoundary);
-            buffer.delete(0, nextBoundary);
+            checkSize(nextBoundary - headerStart);
+            String part = new String(buffer, headerStart, nextBoundary - headerStart, StandardCharsets.UTF_8);
+            discard(nextBoundary);
             String body = extractBody(part);
             if (!body.isEmpty()) {
                 payloads.add(body);
@@ -83,29 +86,59 @@ final class MultipartMixedParser {
         return payloads;
     }
 
+    private void checkSize(int partSize) {
+        if (partSize > maxPartSize) {
+            throw new IllegalStateException("An incremental GraphQL multipart part exceeds " + maxPartSize
+                + " bytes, the maximum that graphql.client.max-event-size sets");
+        }
+    }
+
+    private void append(byte[] chunk) {
+        if (length + chunk.length > buffer.length) {
+            buffer = Arrays.copyOf(buffer, Math.max(buffer.length * 2, length + chunk.length));
+        }
+        System.arraycopy(chunk, 0, buffer, length, chunk.length);
+        length += chunk.length;
+    }
+
+    private void discard(int count) {
+        if (count > 0) {
+            System.arraycopy(buffer, count, buffer, 0, length - count);
+            length -= count;
+        }
+    }
+
     private int indexOfBoundary(int fromIndex) {
-        int pos = fromIndex;
-        while (pos < buffer.length()) {
-            int idx = buffer.indexOf(boundaryMarker, pos);
-            if (idx < 0) {
-                return -1;
-            }
-            if (idx == 0 || buffer.charAt(idx - 1) == '\n' || buffer.charAt(idx - 1) == '\r') {
+        int last = length - boundaryMarker.length;
+        for (int idx = fromIndex; idx <= last; idx++) {
+            if ((idx == 0 || buffer[idx - 1] == '\n' || buffer[idx - 1] == '\r') && startsWithMarker(idx)) {
                 return idx;
             }
-            pos = idx + boundaryMarker.length();
         }
         return -1;
     }
 
+    private boolean startsWithMarker(int idx) {
+        for (int i = 0; i < boundaryMarker.length; i++) {
+            if (buffer[idx + i] != boundaryMarker[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private int skipLineBreak(int pos) {
-        if (pos >= buffer.length()) {
+        if (pos >= length) {
             return -1;
         }
-        if (buffer.charAt(pos) == '\r') {
-            return pos + 1 < buffer.length() && buffer.charAt(pos + 1) == '\n' ? pos + 2 : pos + 1;
+        if (buffer[pos] == '\r') {
+            if (pos + 1 >= length) {
+                // the line feed may be in the next chunk
+                return -1;
+            }
+            return buffer[pos + 1] == '\n' ? pos + 2 : pos + 1;
         }
-        if (buffer.charAt(pos) == '\n') {
+        if (buffer[pos] == '\n') {
             return pos + 1;
         }
         return -1;

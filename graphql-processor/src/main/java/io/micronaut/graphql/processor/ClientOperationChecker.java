@@ -80,14 +80,14 @@ final class ClientOperationChecker {
     private final @Nullable GraphQLSchema schema;
     private final OperationDefinition operation;
     private final MethodElement method;
-    private final Set<String> serdeImports;
+    private final SerdeImports serdeImports;
     private final boolean serde;
     private final Set<String> checkedInputs = new HashSet<>();
     private final ClientSelectionChecker selectionChecker;
     private boolean failed;
 
     ClientOperationChecker(VisitorContext context, @Nullable GraphQLSchema schema, Document document, OperationDefinition operation,
-                           MethodElement method, Set<String> serdeImports) {
+                           MethodElement method, SerdeImports serdeImports) {
         this.context = context;
         this.schema = schema;
         this.operation = operation;
@@ -224,8 +224,10 @@ final class ClientOperationChecker {
             if (present != null) {
                 type = present;
                 nullable = true;
-            } else if ((isBean(type) || type.isEnum() && !type.isArray()) && seen.add(type.getName())
-                && (member = jsonValue(type)) != null) {
+                continue;
+            }
+            member = (isBean(type) || type.isEnum() && !type.isArray()) && seen.add(type.getName()) ? jsonValue(type) : null;
+            if (member != null) {
                 javaWhat = "the @JsonValue " + member.getName() + " of " + javaWhat;
                 type = member instanceof MethodElement methodElement ? methodElement.getGenericReturnType()
                     : ((FieldElement) member).getGenericType();
@@ -296,9 +298,8 @@ final class ClientOperationChecker {
             return;
         }
         if (!isSerializable(type)) {
-            fail(what + " has the input type " + inputType.getName() + ", whose value " + type.getName() + " the client writes with"
-                + " Micronaut Serialization, but it is not annotated with @Serdeable");
-            return;
+            requireImport(type, what + " has the input type " + inputType.getName() + ", whose value " + type.getName()
+                + " the client writes with Micronaut Serialization, but it is not annotated with @Serdeable");
         }
         Set<String> written = new HashSet<>();
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
@@ -335,11 +336,23 @@ final class ClientOperationChecker {
     }
 
     boolean isSerializable(ClassElement type) {
-        return !serde || type.hasStereotype(SERDEABLE) || type.hasStereotype(SERIALIZABLE) || serdeImports.contains(type.getName());
+        return !serde || type.hasStereotype(SERDEABLE) || type.hasStereotype(SERIALIZABLE);
     }
 
     boolean isDeserializable(ClassElement type) {
-        return !serde || type.hasStereotype(SERDEABLE) || type.hasStereotype(DESERIALIZABLE) || serdeImports.contains(type.getName());
+        return !serde || type.hasStereotype(SERDEABLE) || type.hasStereotype(DESERIALIZABLE);
+    }
+
+    /**
+     * A type that is not annotated for Micronaut Serialization needs a {@code @SerdeImport}, which
+     * may be on a class visited later: the check of the type goes on, and the import is checked
+     * once every class has been visited.
+     *
+     * @param type    the type
+     * @param message the failure if no {@code @SerdeImport} imports it
+     */
+    void requireImport(ClassElement type, String message) {
+        serdeImports.require(type.getName(), message, method);
     }
 
     void checkScalar(GraphQLScalarType scalar, ClassElement type, String what, String javaWhat) {

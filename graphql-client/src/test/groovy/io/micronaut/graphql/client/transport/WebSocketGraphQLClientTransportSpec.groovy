@@ -1,0 +1,199 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.client.transport
+
+import io.micronaut.http.MutableHttpRequest
+import io.micronaut.json.JsonMapper
+import io.micronaut.websocket.CloseReason
+import io.micronaut.websocket.WebSocketClient
+import org.reactivestreams.Publisher
+import reactor.core.Disposable
+import reactor.core.publisher.Mono
+import spock.lang.AutoCleanup
+import spock.lang.Shared
+import spock.lang.Specification
+
+import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.function.Supplier
+
+class WebSocketGraphQLClientTransportSpec extends Specification {
+
+    @Shared
+    @AutoCleanup
+    io.micronaut.context.ApplicationContext context = io.micronaut.context.ApplicationContext.run()
+
+    JsonMapper jsonMapper = context.getBean(JsonMapper)
+    List<FakeEndpoint> endpoints = new CopyOnWriteArrayList<>()
+    List<Map<String, String>> upgradeHeaders = new CopyOnWriteArrayList<>()
+    List<Disposable> subscriptions = []
+
+    def cleanup() {
+        subscriptions*.dispose()
+    }
+
+    WebSocketClient client() {
+        Stub(WebSocketClient) {
+            connect(GraphQLWsClientEndpoint, _ as MutableHttpRequest) >> { Class type, MutableHttpRequest request ->
+                upgradeHeaders << [Authorization: request.headers.get("Authorization")]
+                FakeEndpoint endpoint = new FakeEndpoint(jsonMapper)
+                endpoints << endpoint
+                (Publisher) Mono.just(endpoint)
+            }
+        }
+    }
+
+    WebSocketGraphQLClientTransport transport(Supplier<Publisher<Map<String, Object>>> params = { Mono.empty() }) {
+        new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10), params)
+    }
+
+    static GraphQLClientRequest request(String name) {
+        new GraphQLClientRequest("subscription { " + name + " }", null, Map.of(), Map.of())
+    }
+
+    void "subscriptions share a connection only when they open it with the same headers"() {
+        given:
+        def transport = transport()
+
+        when:
+        subscriptions << transport.executeSubscription(request("a"), ["Authorization": "Bearer alice"]).subscribe()
+        subscriptions << transport.executeSubscription(request("b"), ["Authorization": "Bearer bob"]).subscribe()
+        subscriptions << transport.executeSubscription(request("c"), ["Authorization": "Bearer alice"]).subscribe()
+        endpoints*.acknowledge()
+
+        then: 'one connection for each caller'
+        endpoints.size() == 2
+        upgradeHeaders*.get("Authorization") == ["Bearer alice", "Bearer bob"]
+
+        and: "each caller's subscriptions are sent on its own connection"
+        endpoints[0].subscribed().collect { it.payload.query } == ["subscription { a }", "subscription { c }"]
+        endpoints[1].subscribed().collect { it.payload.query } == ["subscription { b }"]
+
+        cleanup:
+        transport.close()
+    }
+
+    void "subscriptions share a connection only when their connection_init payloads are the same"() {
+        given:
+        def tokens = ["alice", "bob", "alice"].iterator()
+        def transport = transport({ Mono.just([token: tokens.next()] as Map<String, Object>) })
+
+        when:
+        3.times { subscriptions << transport.executeSubscription(request("s" + it), [:]).subscribe() }
+        endpoints*.acknowledge()
+
+        then:
+        endpoints.size() == 2
+        endpoints*.init().collect { it.payload.token } == ["alice", "bob"]
+        endpoints[0].subscribed().size() == 2
+        endpoints[1].subscribed().size() == 1
+
+        cleanup:
+        transport.close()
+    }
+
+    void "a subscription registered while the acknowledgement is processed is sent once"() {
+        given:
+        def transport = transport()
+        subscriptions << transport.executeSubscription(request("first"), [:]).subscribe()
+        subscriptions << transport.executeSubscription(request("second"), [:]).subscribe()
+        FakeEndpoint endpoint = endpoints[0]
+        // the third subscription registers while the acknowledgement sends the first, so that the
+        // acknowledgement, which goes on to the others, finds it registered too
+        endpoint.onFirstSubscribe = {
+            subscriptions << transport.executeSubscription(request("third"), [:]).subscribe()
+        }
+
+        when:
+        endpoint.acknowledge()
+
+        then: 'each subscription is sent once'
+        endpoints.size() == 1
+        endpoint.subscribed().collect { it.payload.query }.sort() == ["subscription { first }", "subscription { second }",
+                                                                       "subscription { third }"]
+
+        cleanup:
+        transport.close()
+    }
+
+    void "a cancelled subscription that was never sent is not completed on the connection"() {
+        given:
+        def transport = transport()
+        def first = transport.executeSubscription(request("first"), [:]).subscribe()
+        subscriptions << transport.executeSubscription(request("second"), [:]).subscribe()
+
+        when:
+        first.dispose()
+        endpoints[0].acknowledge()
+
+        then:
+        endpoints[0].sent.findAll { it.type == "complete" }.isEmpty()
+        endpoints[0].subscribed().collect { it.payload.query } == ["subscription { second }"]
+
+        cleanup:
+        transport.close()
+    }
+
+    static class FakeEndpoint extends GraphQLWsClientEndpoint {
+
+        final JsonMapper jsonMapper
+        final List<Map<String, Object>> sent = new CopyOnWriteArrayList<>()
+        volatile Listener listener
+        Runnable onFirstSubscribe
+
+        FakeEndpoint(JsonMapper jsonMapper) {
+            this.jsonMapper = jsonMapper
+        }
+
+        @Override
+        void listen(Listener listener) {
+            this.listener = listener
+        }
+
+        @Override
+        CompletableFuture<?> send(String message) {
+            Map<String, Object> parsed = jsonMapper.readValue(message, Map)
+            sent << parsed
+            if (parsed.type == "subscribe" && onFirstSubscribe != null) {
+                Runnable action = onFirstSubscribe
+                onFirstSubscribe = null
+                action.run()
+            }
+            CompletableFuture.completedFuture(null)
+        }
+
+        @Override
+        void close(CloseReason reason) {
+        }
+
+        @Override
+        void close() {
+        }
+
+        void acknowledge() {
+            listener.onMessage('{"type":"connection_ack"}')
+        }
+
+        Map<String, Object> init() {
+            sent.find { it.type == "connection_init" }
+        }
+
+        List<Map<String, Object>> subscribed() {
+            sent.findAll { it.type == "subscribe" }
+        }
+    }
+}
