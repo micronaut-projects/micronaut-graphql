@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.microprofile;
 
+import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.order.Ordered;
@@ -155,7 +156,8 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
 
     /**
      * Gives an argument the default value of {@code @DefaultValue}, which MicroProfile GraphQL
-     * reads as the value itself for a string, and as JSON otherwise, as a GraphQL value.
+     * reads as the value itself for a string, and as JSON otherwise, as a GraphQL value, and makes
+     * it nullable.
      *
      * @return whether the default value, if any, is supported
      */
@@ -169,6 +171,9 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
             return false;
         }
         parameter.annotate(Argument.class, builder -> builder.member("defaultValue", literal));
+        // as MicroProfile GraphQL makes it: an argument with a default value is nullable, even a
+        // primitive or a @NonNull one, so that a client may leave it out or send null for the default
+        parameter.annotate(AnnotationUtil.NULLABLE);
         return true;
     }
 

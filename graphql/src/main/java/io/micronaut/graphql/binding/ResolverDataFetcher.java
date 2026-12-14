@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding;
 
 import graphql.GraphQLContext;
+import graphql.execution.ValuesResolver;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.DataFetchingFieldSelectionSet;
@@ -111,8 +112,16 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                 .orElseGet(() -> InputConverter.graphQLName(annotationMetadata, argument.getName()));
         return environment -> {
             GraphQLArgument definition = environment.getFieldDefinition().getArgument(name);
-            return converter.convert(environment.containsArgument(name), environment.getArgument(name), argument,
+            Object value = converter.convert(environment.containsArgument(name), environment.getArgument(name), argument,
                     definition == null ? null : definition.getType());
+            if (value == null && type.isPrimitive() && definition != null && definition.hasSetDefaultValue()) {
+                // a nullable argument with a default value, such as MicroProfile GraphQL declares, sent as an
+                // explicit null: a primitive takes the default value
+                Object defaultValue = ValuesResolver.valueToInternalValue(definition.getArgumentDefaultValue(),
+                        definition.getType(), environment.getGraphQlContext(), environment.getLocale());
+                return converter.convert(true, defaultValue, argument, definition.getType());
+            }
+            return value;
         };
     }
 

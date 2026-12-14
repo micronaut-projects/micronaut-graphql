@@ -13,6 +13,9 @@ dependencies {
     testImplementation(libs.managed.microprofile.graphql.api)
     // the scopes of CDI, which are mapped by name
     testImplementation(libs.jakarta.cdi.api)
+    // runs the schemas and resolvers that the tests compile
+    testImplementation(projects.micronautGraphql)
+    testImplementation(mnSerde.micronaut.serde.jackson)
 }
 
 tasks.withType(Test).configureEach {
