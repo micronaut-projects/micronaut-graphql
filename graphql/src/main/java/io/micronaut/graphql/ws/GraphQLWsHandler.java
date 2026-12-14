@@ -88,10 +88,15 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @ServerWebSocket(
     value = "${" + GraphQLConfiguration.PREFIX + "." + GraphQLWsConfiguration.PATH_CONFIG + ":" + GraphQLWsConfiguration.DEFAULT_PATH + "}",
-    subprotocols = "graphql-transport-ws"
+    subprotocols = GraphQLWsHandler.SUBPROTOCOL
 )
 @Requires(property = GraphQLWsConfiguration.ENABLED_CONFIG, value = StringUtils.TRUE, defaultValue = StringUtils.FALSE)
 public class GraphQLWsHandler {
+
+    /**
+     * The WebSocket subprotocol of the graphql-ws protocol.
+     */
+    static final String SUBPROTOCOL = "graphql-transport-ws";
 
     private static final Logger LOG = LoggerFactory.getLogger(GraphQLWsHandler.class);
 
@@ -175,7 +180,9 @@ public class GraphQLWsHandler {
 
     /**
      * Called when the connection is opened. We store the original request, since interceptors and
-     * data fetchers may need it.
+     * data fetchers may need it. A connection that did not negotiate the
+     * {@code graphql-transport-ws} subprotocol is closed with {@code 4406}, as the protocol
+     * specifies.
      *
      * @param session WebSocketSession
      * @param request HttpRequest
@@ -183,6 +190,13 @@ public class GraphQLWsHandler {
     @OnOpen
     @SuppressWarnings("rawtypes")
     public void onOpen(WebSocketSession session, HttpRequest request) {
+        if (!SUBPROTOCOL.equals(session.getSubprotocol().orElse(null))) {
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("Closing websocket connection with id {}, which did not negotiate the {} subprotocol", session.getId(), SUBPROTOCOL);
+            }
+            session.close(new CloseReason(4406, "Subprotocol not acceptable."));
+            return;
+        }
         SessionState state = new SessionState(request);
         sessions.put(new SessionKey(session), state);
         // runs until the connection is acknowledged or rejected, so that it also ends a connection
