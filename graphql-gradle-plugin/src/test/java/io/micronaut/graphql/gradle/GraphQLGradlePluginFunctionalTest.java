@@ -6,11 +6,13 @@ import org.gradle.testkit.runner.TaskOutcome;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,7 +51,11 @@ class GraphQLGradlePluginFunctionalTest {
         }
         """;
 
-    private static final String GENERATOR = "";
+    // the generator class path of the tests, instead of resolving io.micronaut.graphql:micronaut-graphql-generator
+    private static final String GENERATOR = "\ndependencies {\n    graphqlGenerator files(" + String.join(", ",
+        Arrays.stream(System.getProperty("graphql.generator.classpath").split(File.pathSeparator))
+            .map(path -> "'" + path + "'")
+            .toList()) + ")\n}\n";
 
     private static final String BUILD = PLUGINS + GENERATOR;
 
@@ -326,6 +332,36 @@ class GraphQLGradlePluginFunctionalTest {
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":kspKotlin").getOutcome());
         assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlValidate").getOutcome());
+    }
+
+    @Test
+    void resolvesTheGeneratorAndKeepsGraphQLJavaOffTheBuildClassPath() {
+        write("build.gradle", PLUGINS + """
+
+            repositories {
+                maven { url = uri('%s') }
+                mavenCentral()
+            }
+
+            tasks.register('checkBuildClassPath') {
+                def loader = io.micronaut.graphql.gradle.GraphQLGradlePlugin.classLoader
+                doLast {
+                    try {
+                        loader.loadClass('graphql.GraphQL')
+                        throw new GradleException('GraphQL Java is on the build class path')
+                    } catch (ClassNotFoundException expected) {
+                        println('graphql-java is not on the build class path')
+                    }
+                }
+            }
+            """.formatted(System.getProperty("graphql.build.repository")));
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+
+        BuildResult result = run("graphqlValidate", "checkBuildClassPath");
+
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlValidate").getOutcome());
+        assertTrue(result.getOutput().contains("graphql-java is not on the build class path"), result.getOutput());
     }
 
     private BuildResult run(String... args) {

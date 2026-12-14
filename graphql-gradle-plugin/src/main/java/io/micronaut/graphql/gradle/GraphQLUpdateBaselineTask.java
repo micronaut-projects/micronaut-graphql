@@ -15,10 +15,7 @@
  */
 package io.micronaut.graphql.gradle;
 
-import io.micronaut.graphql.generator.GraphQLSourceException;
-import io.micronaut.graphql.generator.SchemaLoader;
-import io.micronaut.graphql.generator.diff.SchemaBaseline;
-import org.gradle.api.GradleException;
+import io.micronaut.graphql.gradle.worker.UpdateBaselineAction;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.tasks.IgnoreEmptyDirectories;
@@ -30,7 +27,6 @@ import org.gradle.api.tasks.SkipWhenEmpty;
 import org.gradle.api.tasks.TaskAction;
 import org.gradle.work.DisableCachingByDefault;
 
-import java.io.File;
 
 /**
  * Writes the schema baseline from the current schema, to create it or to accept changes.
@@ -61,12 +57,10 @@ public abstract class GraphQLUpdateBaselineTask extends AbstractGraphQLTask {
      */
     @TaskAction
     public void update() {
-        File baseline = getBaselineFile().get().getAsFile();
-        try {
-            SchemaBaseline.write(SchemaLoader.loadOrFail(paths(getSchemaFiles()), baseDirectory()), baseline.toPath());
-        } catch (GraphQLSourceException e) {
-            throw new GradleException(e.getMessage(), e);
-        }
-        getLogger().lifecycle("Wrote the GraphQL schema baseline {}", baseline);
+        workQueue().submit(UpdateBaselineAction.class, parameters -> {
+            parameters.getSchemaFiles().from(getSchemaFiles());
+            parameters.getBaselineFile().set(getBaselineFile());
+            parameters.getBaseDirectory().set(getBaseDirectory());
+        });
     }
 }

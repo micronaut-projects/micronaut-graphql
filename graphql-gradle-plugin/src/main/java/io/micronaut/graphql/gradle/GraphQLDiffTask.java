@@ -15,11 +15,7 @@
  */
 package io.micronaut.graphql.gradle;
 
-import io.micronaut.graphql.generator.GeneratorMain;
-import io.micronaut.graphql.generator.GraphQLSourceException;
-import io.micronaut.graphql.generator.diff.SchemaDiffReport;
-import io.micronaut.graphql.generator.diff.SchemaDiffer;
-import org.gradle.api.GradleException;
+import io.micronaut.graphql.gradle.worker.DiffAction;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.DirectoryProperty;
 import org.gradle.api.file.RegularFileProperty;
@@ -34,7 +30,6 @@ import org.gradle.api.tasks.PathSensitivity;
 import org.gradle.api.tasks.SkipWhenEmpty;
 import org.gradle.api.tasks.TaskAction;
 
-import java.nio.file.Path;
 
 /**
  * Compares the schema with the baseline and fails on breaking changes, writing a text and a JSON report.
@@ -76,8 +71,7 @@ public abstract class GraphQLDiffTask extends AbstractGraphQLTask {
     public abstract Property<Boolean> getAllowBreakingChanges();
 
     /**
-     * @return the directory of the {@value GeneratorMain#DIFF_TEXT_REPORT} and
-     * {@value GeneratorMain#DIFF_JSON_REPORT} reports
+     * @return the directory of the {@code schema-diff.txt} and {@code schema-diff.json} reports
      */
     @OutputDirectory
     public abstract DirectoryProperty getReportDirectory();
@@ -87,24 +81,12 @@ public abstract class GraphQLDiffTask extends AbstractGraphQLTask {
      */
     @TaskAction
     public void diff() {
-        Path baseline = getBaselineFile().get().getAsFile().toPath();
-        SchemaDiffReport report;
-        try {
-            report = SchemaDiffer.diff(baseline, paths(getSchemaFiles()), baseDirectory());
-        } catch (GraphQLSourceException e) {
-            throw new GradleException(e.getMessage(), e);
-        }
-        GeneratorMain.writeReports(report, getReportDirectory().get().getAsFile().toPath());
-        if (report.hasBreakingChanges()) {
-            if (getAllowBreakingChanges().get()) {
-                getLogger().warn(report.toText());
-            } else {
-                throw new GradleException(report.toText()
-                    + System.lineSeparator() + "If the breaking changes are intended, run the graphqlUpdateBaseline task to accept them, "
-                    + "or set graphql.allowBreakingChanges = true.");
-            }
-        } else if (!report.changes().isEmpty()) {
-            getLogger().lifecycle(report.toText());
-        }
+        workQueue().submit(DiffAction.class, parameters -> {
+            parameters.getSchemaFiles().from(getSchemaFiles());
+            parameters.getBaselineFile().set(getBaselineFile());
+            parameters.getAllowBreakingChanges().set(getAllowBreakingChanges());
+            parameters.getReportDirectory().set(getReportDirectory());
+            parameters.getBaseDirectory().set(getBaseDirectory());
+        });
     }
 }

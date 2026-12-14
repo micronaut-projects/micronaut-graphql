@@ -18,19 +18,20 @@ package io.micronaut.graphql.gradle;
 import org.gradle.api.DefaultTask;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.DirectoryProperty;
-import org.gradle.api.file.FileCollection;
+import org.gradle.api.tasks.Classpath;
 import org.gradle.api.tasks.IgnoreEmptyDirectories;
 import org.gradle.api.tasks.InputFiles;
 import org.gradle.api.tasks.Internal;
 import org.gradle.api.tasks.PathSensitive;
 import org.gradle.api.tasks.PathSensitivity;
+import org.gradle.workers.WorkQueue;
+import org.gradle.workers.WorkerExecutor;
 
-import java.io.File;
-import java.nio.file.Path;
-import java.util.List;
+import javax.inject.Inject;
 
 /**
- * The base of the tasks that read a GraphQL schema.
+ * The base of the tasks that read a GraphQL schema. They run the generator in a worker whose class loader
+ * holds {@link #getGeneratorClasspath()}, so that the generator and GraphQL Java stay off the build class path.
  *
  * @since 6.0.0
  */
@@ -51,20 +52,21 @@ public abstract class AbstractGraphQLTask extends DefaultTask {
     public abstract DirectoryProperty getBaseDirectory();
 
     /**
-     * @param files a file collection
-     * @return the files of the collection, sorted
+     * @return the class path of the generator, by default the {@code graphqlGenerator} configuration
      */
-    protected static List<Path> paths(FileCollection files) {
-        return files.getFiles().stream()
-            .map(File::toPath)
-            .sorted()
-            .toList();
-    }
+    @Classpath
+    public abstract ConfigurableFileCollection getGeneratorClasspath();
 
     /**
-     * @return the directory the paths in messages and reports are relative to
+     * @return the worker executor
      */
-    protected Path baseDirectory() {
-        return getBaseDirectory().get().getAsFile().toPath();
+    @Inject
+    protected abstract WorkerExecutor getWorkerExecutor();
+
+    /**
+     * @return a work queue whose class loader holds the generator class path
+     */
+    protected WorkQueue workQueue() {
+        return getWorkerExecutor().classLoaderIsolation(spec -> spec.getClasspath().from(getGeneratorClasspath()));
     }
 }

@@ -15,10 +15,7 @@
  */
 package io.micronaut.graphql.gradle;
 
-import io.micronaut.graphql.generator.GraphQLSourceException;
-import io.micronaut.graphql.generator.client.ClientGenerator;
-import io.micronaut.graphql.generator.client.ClientGeneratorConfig;
-import org.gradle.api.GradleException;
+import io.micronaut.graphql.gradle.worker.GenerateClientAction;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.DirectoryProperty;
 import org.gradle.api.provider.MapProperty;
@@ -88,21 +85,14 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
      */
     @TaskAction
     public void generate() {
-        ClientGenerator.Result result;
-        try {
-            result = ClientGenerator.generate(new ClientGeneratorConfig(
-                paths(getSchemaFiles()),
-                paths(getOperationFiles()),
-                getOutputDirectory().get().getAsFile().toPath(),
-                getPackageName().get(),
-                getSerdeable().get(),
-                getScalars().get(),
-                baseDirectory()
-            ));
-        } catch (GraphQLSourceException e) {
-            throw new GradleException(e.getMessage(), e);
-        }
-        result.warnings().forEach(warning -> getLogger().warn("warning: {}", warning));
-        getLogger().info("Generated {} GraphQL client source file(s)", result.files().size());
+        workQueue().submit(GenerateClientAction.class, parameters -> {
+            parameters.getSchemaFiles().from(getSchemaFiles());
+            parameters.getOperationFiles().from(getOperationFiles());
+            parameters.getOutputDirectory().set(getOutputDirectory());
+            parameters.getPackageName().set(getPackageName());
+            parameters.getSerdeable().set(getSerdeable());
+            parameters.getScalars().set(getScalars());
+            parameters.getBaseDirectory().set(getBaseDirectory());
+        });
     }
 }

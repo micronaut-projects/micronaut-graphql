@@ -43,7 +43,7 @@ The plugin adds these tasks:
 |Generates Java records for the client operations into `build/generated/sources/graphql-client`, a source directory of the `main` source set, so `compileJava` runs it first. Skipped when there are no operations.
 |===
 
-All the tasks are lazily configured, declare their inputs and outputs (so they are up to date when nothing changed), support the configuration cache, and are cacheable except `graphqlUpdateBaseline`, which writes into the source tree.
+All the tasks are lazily configured, declare their inputs and outputs (so they are up to date when nothing changed), support the configuration cache, and are cacheable except `graphqlUpdateBaseline`, which writes into the source tree. They run the generator in an isolated worker: see <<build-plugins-generator-classpath, the generator class path>>.
 
 Configure the plugin with the `graphql` extension. The values shown are the defaults:
 
@@ -101,6 +101,19 @@ graphql {
 ----
 
 `codeFirst()` does not change `client.schemaFiles`, which keeps reading `src/main/resources/graphql`: the client sources are compiled by `compileJava`, so they cannot depend on the schema that the same compilation generates. Set `client.schemaFiles` to the schema of the API the client calls.
+
+[[build-plugins-generator-classpath]]
+=== The generator class path
+
+The tasks run the generator in a Gradle worker with class loader isolation, so GraphQL Java never lands on the class path of the build, where it could clash with other plugins. The worker class path is the `graphqlGenerator` configuration, which by default holds `io.micronaut.graphql:micronaut-graphql-generator` of the version of the plugin, resolved from the repositories of the project (Maven Central for a Micronaut project). Add dependencies to the configuration to use another generator or GraphQL Java version:
+
+[source,groovy,subs="attributes"]
+.build.gradle
+----
+dependencies {
+    graphqlGenerator "io.micronaut.graphql:micronaut-graphql-generator:{version}"
+}
+----
 
 === Checking schema changes
 

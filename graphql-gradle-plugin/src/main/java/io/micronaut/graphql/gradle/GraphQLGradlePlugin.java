@@ -17,6 +17,7 @@ package io.micronaut.graphql.gradle;
 
 import org.gradle.api.Plugin;
 import org.gradle.api.Project;
+import org.gradle.api.artifacts.Configuration;
 import org.gradle.api.file.ConfigurableFileTree;
 import org.gradle.api.file.Directory;
 import org.gradle.api.file.ProjectLayout;
@@ -29,8 +30,12 @@ import org.gradle.api.tasks.compile.GroovyCompile;
 import org.gradle.api.tasks.compile.JavaCompile;
 import org.gradle.language.base.plugins.LifecycleBasePlugin;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 
 /**
  * The {@code io.micronaut.graphql} Gradle plugin. It adds the {@code graphql} extension and the tasks:
@@ -42,6 +47,9 @@ import java.util.Map;
  *     <li>{@code graphqlGenerateClient}: generates Java records for the client operations, a source directory
  *     of the {@code main} source set</li>
  * </ul>
+ * <p>The tasks run the generator in a worker whose class loader holds the {@code graphqlGenerator}
+ * configuration, by default {@code io.micronaut.graphql:micronaut-graphql-generator} of the version of the
+ * plugin, resolved from the repositories of the project.</p>
  *
  * @since 6.0.0
  */
@@ -72,6 +80,11 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
      */
     public static final String GENERATE_CLIENT_TASK = "graphqlGenerateClient";
 
+    /**
+     * The name of the configuration of the generator class path.
+     */
+    public static final String GENERATOR_CONFIGURATION = "graphqlGenerator";
+
     private static final String GROUP = "graphql";
     private static final String DEFAULT_PACKAGE = "graphql.client";
     private static final String MODULE_OPTION = "-Amicronaut.graphql.module=";
@@ -85,6 +98,15 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
     public void apply(Project project) {
         ProjectLayout layout = project.getLayout();
         GraphQLExtension extension = project.getExtensions().create(EXTENSION_NAME, GraphQLExtension.class);
+        String version = pluginVersion();
+        Configuration generator = project.getConfigurations().create(GENERATOR_CONFIGURATION, configuration -> {
+            configuration.setCanBeConsumed(false);
+            configuration.setCanBeResolved(true);
+            configuration.setVisible(false);
+            configuration.setDescription("The class path of the Micronaut GraphQL generator that the graphql tasks run.");
+            configuration.defaultDependencies(dependencies -> dependencies.add(
+                project.getDependencies().create("io.micronaut.graphql:micronaut-graphql-generator:" + version)));
+        });
         ConfigurableFileTree defaultSchemaFiles = project.fileTree(layout.getProjectDirectory().dir("src/main/resources/graphql"),
             tree -> tree.include(List.of("**/*.graphqls", "**/*.gqls", "**/*.graphql")));
         extension.getSchemaFiles().from(defaultSchemaFiles);
@@ -105,6 +127,7 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
 
         TaskContainer tasks = project.getTasks();
         Directory projectDirectory = layout.getProjectDirectory();
+        tasks.withType(AbstractGraphQLTask.class).configureEach(task -> task.getGeneratorClasspath().from(generator));
         TaskProvider<GraphQLValidateTask> validate = tasks.register(VALIDATE_TASK, GraphQLValidateTask.class, task -> {
             task.setGroup(GROUP);
             task.setDescription("Validates the GraphQL schema and the client operations against it.");
@@ -166,5 +189,18 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
             }
         }
         return null;
+    }
+
+    private static String pluginVersion() {
+        try (InputStream in = GraphQLGradlePlugin.class.getResourceAsStream("/META-INF/micronaut-graphql-gradle-plugin.properties")) {
+            if (in == null) {
+                throw new IllegalStateException("The version resource of the Micronaut GraphQL plugin is missing");
+            }
+            Properties properties = new Properties();
+            properties.load(in);
+            return properties.getProperty("version");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 }

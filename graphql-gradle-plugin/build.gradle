@@ -28,8 +28,18 @@ afterEvaluate {
     }
 }
 
+// The generator runs in a worker class loader that resolves the graphqlGenerator configuration,
+// so that GraphQL Java stays off the build class path: the plugin only compiles against it.
+configurations {
+    testGenerator {
+        canBeConsumed = false
+        canBeResolved = true
+    }
+}
+
 dependencies {
-    implementation(projects.micronautGraphqlGenerator)
+    compileOnly(projects.micronautGraphqlGenerator)
+    testGenerator(projects.micronautGraphqlGenerator)
     testImplementation(gradleTestKit())
     testImplementation(mnTest.junit.jupiter.api)
     testRuntimeOnly(mnTest.junit.jupiter.engine)
@@ -53,7 +63,35 @@ micronautBuild {
     }
 }
 
+def writePluginVersion = tasks.register("writePluginVersion", WriteProperties) {
+    destinationFile = layout.buildDirectory.file("generated/resources/plugin-version/META-INF/micronaut-graphql-gradle-plugin.properties")
+    property("version", project.version.toString())
+}
+sourceSets.main.resources.srcDir(writePluginVersion.map { it.destinationFile.get().asFile.parentFile.parentFile })
+
+// Passes the generator to the TestKit builds: as files, and as the Build repository where it is published
+abstract class GeneratorTestArguments implements CommandLineArgumentProvider {
+    @Classpath
+    abstract ConfigurableFileCollection getClasspath()
+
+    @Internal
+    abstract DirectoryProperty getRepository()
+
+    @Override
+    Iterable<String> asArguments() {
+        [
+            "-Dgraphql.generator.classpath=" + classpath.files.collect { it.absolutePath.replace('\\', '/') }.join(File.pathSeparator),
+            "-Dgraphql.build.repository=" + repository.get().asFile.toURI()
+        ]
+    }
+}
+
 tasks.withType(Test).configureEach {
     // TestKit builds run in their own daemons
     maxParallelForks = 1
+    dependsOn(":micronaut-graphql-generator:publishAllPublicationsToBuildRepository")
+    def arguments = objects.newInstance(GeneratorTestArguments)
+    arguments.classpath.from(configurations.testGenerator)
+    arguments.repository.set(rootProject.layout.buildDirectory.dir("repo"))
+    jvmArgumentProviders.add(arguments)
 }
