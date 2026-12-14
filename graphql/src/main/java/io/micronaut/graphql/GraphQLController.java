@@ -52,7 +52,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
@@ -97,21 +96,6 @@ public class GraphQLController {
     private final GraphQLHttpConfiguration httpConfiguration;
     private final GraphQLHttpStatusMapper statusMapper;
     private final ExecutorService blockingExecutor;
-
-    /**
-     * Convenience constructor.
-     *
-     * @param executor              the {@link GraphQLExecutor} instance
-     * @param graphQLJsonSerializer the {@link GraphQLJsonSerializer} instance
-     * @param httpConfiguration     the {@link GraphQLHttpConfiguration} instance
-     * @since 6.0.0
-     */
-    public GraphQLController(
-            GraphQLExecutor executor,
-            GraphQLJsonSerializer graphQLJsonSerializer,
-            GraphQLHttpConfiguration httpConfiguration) {
-        this(executor, graphQLJsonSerializer, httpConfiguration, new GraphQLExecutionConfiguration(), ForkJoinPool.commonPool());
-    }
 
     /**
      * Default constructor.
