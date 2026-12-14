@@ -32,17 +32,21 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Prints a generated schema with GraphQL Java's printer, except for the fields whose arguments
- * GraphQL Java prints on one line, but for a description that starts a line of its own, or on
- * lines without indentation below a described field: such a field has an argument on each line,
- * indented, as GraphQL.js prints it.
+ * Prints a generated schema with GraphQL Java's printer, except for the fields that it prints
+ * with a described argument inside the field's line, or with the arguments of a described field
+ * each on a line without indentation, closing the list on the last one's line. The arguments of a
+ * field stay on its line, as those of any other field, unless one has a description: they are
+ * then each on a line of its own, indented, with the list closed on a line after them, as
+ * GraphQL.js prints them.
  *
  * <pre>
  * "Lists the books"
- * books(
- *   "Only the books of the genre"
- *   genre: Genre
- * ): [Book!]!
+ * books(first: Int): [Book!]!
+ * "Finds a book"
+ * find(
+ *   "The title"
+ *   title: String
+ * ): Book
  * </pre>
  *
  * @since 6.0.0
@@ -102,13 +106,19 @@ final class SchemaPrinter {
     }
 
     /**
-     * @return the SDL of a field, with an argument on each line
+     * @return the SDL of a field, with its arguments on its line, or each on a line of its own when
+     * one has a description
      */
     private static String field(FieldDefinition field) {
         FieldDefinition withoutArguments = field.transform(builder -> builder.inputValueDefinitions(List.of()));
         String described = AstPrinter.printAst(withoutArguments);
         String undescribed = AstPrinter.printAst(withoutArguments.transform(builder -> builder.description(null)));
-        StringBuilder sdl = new StringBuilder(described.substring(0, described.length() - undescribed.length()))
+        String description = described.substring(0, described.length() - undescribed.length());
+        if (field.getInputValueDefinitions().stream().allMatch(argument -> argument.getDescription() == null)) {
+            // without its description, GraphQL Java prints the field with its arguments on its line
+            return description + AstPrinter.printAst(field.transform(builder -> builder.description(null)));
+        }
+        StringBuilder sdl = new StringBuilder(description)
                 .append(field.getName())
                 .append("(\n");
         for (InputValueDefinition argument : field.getInputValueDefinitions()) {

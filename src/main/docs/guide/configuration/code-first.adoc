@@ -40,9 +40,7 @@ type Query {
   book(id: ID!): Book
   bookPage(first: Int, after: String): BookConnection!
   "Lists the books, of one genre if given"
-  books(
-    genre: Genre
-  ): [Book!]!
+  books(genre: Genre): [Book!]!
 }
 
 type Mutation {
