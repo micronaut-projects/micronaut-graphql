@@ -128,9 +128,16 @@ final class OperationDataLoaderInstrumentation implements DataLoaderInstrumentat
             try {
                 context = begin.apply(delegate);
             } catch (RuntimeException | Error e) {
-                // the instrumentations that began end: the call they instrument does not happen
+                // the instrumentations that began end, as for a call that failed: each is dispatched
+                // and completed with the failure, so that a span ends and a timer records it
                 try {
-                    end(contexts, DataLoaderInstrumentationContext::onDispatched);
+                    end(contexts, started -> {
+                        try {
+                            started.onDispatched();
+                        } finally {
+                            started.onCompleted(null, e);
+                        }
+                    });
                 } catch (RuntimeException | Error suppressed) {
                     e.addSuppressed(suppressed);
                 }

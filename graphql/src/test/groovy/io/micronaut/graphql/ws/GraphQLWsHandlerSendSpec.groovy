@@ -149,6 +149,34 @@ class GraphQLWsHandlerSendSpec extends Specification {
         !state().operations.containsKey("op")
     }
 
+    void "completing a subscribe message with both a query and a documentId cancels its error message before the id is reused"() {
+        given:
+        handler.onOpen(session, HttpRequest.GET("/graphql-ws"))
+        Mono.from(handler.onMessage(new ConnectionInitMessage(), session)).block()
+        def both = new SubscribeMessage("op", new SubscribeMessage.SubscribePayload("{ foo }", "doc", null, null, null))
+
+        when: "the error message is still being sent"
+        Mono.from(handler.onMessage(both, session)).subscribe()
+
+        then:
+        pendingErrorSend.currentSubscriberCount() == 1
+        state().operations.containsKey("op")
+
+        when: "the client completes the operation"
+        Mono.from(handler.onMessage(new CompleteMessage("op"), session)).block()
+
+        then: "the send is cancelled and the id released"
+        pendingErrorSend.currentSubscriberCount() == 0
+        !state().operations.containsKey("op")
+
+        when: "the id is reused, and the cancelled send would have completed"
+        Mono.from(handler.onMessage(subscribe("op"), session)).block()
+        pendingErrorSend.tryEmitValue(sent.last())
+
+        then: "the new operation runs"
+        closeReasons.isEmpty()
+    }
+
     void "cancelling an operation whose error message is being sent releases its id"() {
         given:
         handler.onOpen(session, HttpRequest.GET("/graphql-ws"))
