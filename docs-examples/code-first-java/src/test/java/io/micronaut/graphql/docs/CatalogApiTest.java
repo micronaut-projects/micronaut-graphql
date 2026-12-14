@@ -35,7 +35,7 @@ class CatalogApiTest {
     @Test
     void theSchemaIsGeneratedFromTheMethods() throws IOException {
         String sdl;
-        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/graphql/schema.graphqls")) {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codeFirst/schema.graphqls")) {
             sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
         assertTrue(sdl.contains("book(id: ID!): Book"), sdl);

@@ -15,19 +15,16 @@
  */
 package io.micronaut.graphql.microprofile
 
-import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
-import io.micronaut.graphql.processor.GraphQLApiVisitor
 
 import java.nio.file.Files
 
-class MicroProfileIdSpec extends AbstractTypeElementSpec {
+class MicroProfileIdSpec extends CompilingSpec {
 
     void "@Id on #type is an ID"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when:
-        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", """
+        String sdl = buildAndReadResourceAsString(GENERATED, """
             package test;
 
             import org.eclipse.microprofile.graphql.*;
@@ -50,9 +47,6 @@ class MicroProfileIdSpec extends AbstractTypeElementSpec {
         then:
         sdl.contains("hero(key: $expected): Hero")
         sdl.contains("key: $expected\n")
-
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
 
         where:
         type                         | expected

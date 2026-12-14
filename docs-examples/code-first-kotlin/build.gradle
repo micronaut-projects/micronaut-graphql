@@ -20,3 +20,10 @@ dependencies {
     testImplementation(projects.micronautGraphqlTest)
     testImplementation(mnData.micronaut.data.model)
 }
+
+kapt {
+    arguments {
+        // the module's name, which names the directory of its generated schema
+        arg("micronaut.graphql.module", "codeFirst")
+    }
+}
