@@ -300,7 +300,8 @@ class GraphQLOverHttpSpec extends Specification {
 
         expect:
         post([query: "{ nope }"], "application/json").status == 200
-        post([query: "{ nope }"]).status == 422
+        post([query: "{ nope }"]).status == 200
+        post([query: "{ nope }"], GRAPHQL_RESPONSE).status == 422
     }
 
     void "legacy status codes keep 405 for a GET mutation"() {

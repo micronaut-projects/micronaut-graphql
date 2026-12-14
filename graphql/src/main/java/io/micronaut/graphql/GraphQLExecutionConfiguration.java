@@ -123,12 +123,18 @@ public class GraphQLExecutionConfiguration {
         public static final int DEFAULT_MAXIMUM_SIZE = 1000;
 
         /**
+         * The default maximum total length, in characters, of the cached documents.
+         */
+        public static final long DEFAULT_MAXIMUM_WEIGHT = 1_048_576;
+
+        /**
          * The default maximum length, in characters, of a document that may be cached.
          */
         public static final int DEFAULT_MAXIMUM_DOCUMENT_LENGTH = 65_536;
 
         private boolean enabled = true;
         private int maximumSize = DEFAULT_MAXIMUM_SIZE;
+        private long maximumWeight = DEFAULT_MAXIMUM_WEIGHT;
         private int maximumDocumentLength = DEFAULT_MAXIMUM_DOCUMENT_LENGTH;
 
         @Override
@@ -166,6 +172,30 @@ public class GraphQLExecutionConfiguration {
         }
 
         /**
+         * @return the maximum total length, in characters, of the cached documents
+         * @since 6.0.0
+         */
+        public long getMaximumWeight() {
+            return maximumWeight;
+        }
+
+        /**
+         * Sets the maximum total length, in characters, of the cached documents; the least
+         * recently used are evicted first. A document shorter than the maximum weight divided by
+         * the {@link #getMaximumSize() maximum size} counts as that long, so that the cache never
+         * holds more than the maximum size either. Default {@value #DEFAULT_MAXIMUM_WEIGHT}.
+         *
+         * @param maximumWeight the maximum total length of the cached documents in characters
+         * @since 6.0.0
+         */
+        public void setMaximumWeight(long maximumWeight) {
+            if (maximumWeight < 1) {
+                throw new IllegalArgumentException("graphql.execution.document-cache.maximum-weight must be at least 1");
+            }
+            this.maximumWeight = maximumWeight;
+        }
+
+        /**
          * @return the maximum length, in characters, of a document that may be cached
          * @since 6.0.0
          */
@@ -190,7 +220,9 @@ public class GraphQLExecutionConfiguration {
     }
 
     /**
-     * Limits on the documents a request may execute.
+     * Limits on the documents a request may execute, and on the errors of its result. A limit set
+     * to zero or less is disabled, which properties files and environment variables, which cannot
+     * express {@code null}, can set too.
      */
     @ConfigurationProperties(LimitsConfiguration.PREFIX)
     public static class LimitsConfiguration {
@@ -210,9 +242,26 @@ public class GraphQLExecutionConfiguration {
          */
         public static final int DEFAULT_MAX_COMPLEXITY = 500;
 
+        /**
+         * The default maximum number of tokens in a document, GraphQL Java's operation parser limit.
+         */
+        public static final int DEFAULT_MAX_TOKENS = 15_000;
+
+        /**
+         * The default maximum length, in characters, of a document.
+         */
+        public static final int DEFAULT_MAX_DOCUMENT_LENGTH = 100_000;
+
+        /**
+         * The default maximum number of errors in a result.
+         */
+        public static final int DEFAULT_MAX_ERRORS = 100;
+
         private @Nullable Integer maxDepth = DEFAULT_MAX_DEPTH;
         private @Nullable Integer maxComplexity = DEFAULT_MAX_COMPLEXITY;
-        private @Nullable Integer maxTokens;
+        private @Nullable Integer maxTokens = DEFAULT_MAX_TOKENS;
+        private @Nullable Integer maxDocumentLength = DEFAULT_MAX_DOCUMENT_LENGTH;
+        private @Nullable Integer maxErrors = DEFAULT_MAX_ERRORS;
 
         /**
          * @return the maximum depth of a selection, or {@code null} for no limit
@@ -222,16 +271,13 @@ public class GraphQLExecutionConfiguration {
         }
 
         /**
-         * Sets the maximum depth of a selection. A deeper document fails before it executes.
-         * Default {@value #DEFAULT_MAX_DEPTH}.
+         * Sets the maximum depth of a selection. A deeper document fails before it executes. Zero
+         * or less, or {@code null}, disables the limit. Default {@value #DEFAULT_MAX_DEPTH}.
          *
          * @param maxDepth the maximum depth
          */
         public void setMaxDepth(@Nullable Integer maxDepth) {
-            if (maxDepth != null && maxDepth < 1) {
-                throw new IllegalArgumentException("graphql.execution.limits.max-depth must be at least 1");
-            }
-            this.maxDepth = maxDepth;
+            this.maxDepth = enabled(maxDepth);
         }
 
         /**
@@ -243,35 +289,76 @@ public class GraphQLExecutionConfiguration {
 
         /**
          * Sets the maximum complexity of a document, where each field counts one. A more complex
-         * document fails before it executes. Default {@value #DEFAULT_MAX_COMPLEXITY}.
+         * document fails before it executes. Zero or less, or {@code null}, disables the limit.
+         * Default {@value #DEFAULT_MAX_COMPLEXITY}.
          *
          * @param maxComplexity the maximum complexity
          */
         public void setMaxComplexity(@Nullable Integer maxComplexity) {
-            if (maxComplexity != null && maxComplexity < 1) {
-                throw new IllegalArgumentException("graphql.execution.limits.max-complexity must be at least 1");
-            }
-            this.maxComplexity = maxComplexity;
+            this.maxComplexity = enabled(maxComplexity);
         }
 
         /**
-         * @return the maximum number of tokens in a document, or {@code null} for GraphQL Java's default
+         * @return the maximum number of tokens in a document, or {@code null} for no limit
          */
         public @Nullable Integer getMaxTokens() {
             return maxTokens;
         }
 
         /**
-         * Sets the maximum number of grammar tokens in a document; parsing stops beyond it.
-         * Default GraphQL Java's operation parser limit, 15000.
+         * Sets the maximum number of grammar tokens in a document; parsing stops beyond it. Zero or
+         * less, or {@code null}, disables the limit. Default {@value #DEFAULT_MAX_TOKENS}, GraphQL
+         * Java's operation parser limit.
          *
          * @param maxTokens the maximum number of tokens
          */
         public void setMaxTokens(@Nullable Integer maxTokens) {
-            if (maxTokens != null && maxTokens < 1) {
-                throw new IllegalArgumentException("graphql.execution.limits.max-tokens must be at least 1");
-            }
-            this.maxTokens = maxTokens;
+            this.maxTokens = enabled(maxTokens);
+        }
+
+        /**
+         * @return the maximum length, in characters, of a document, or {@code null} for no limit
+         * @since 6.0.0
+         */
+        public @Nullable Integer getMaxDocumentLength() {
+            return maxDocumentLength;
+        }
+
+        /**
+         * Sets the maximum length, in characters, of a document. A longer document is not parsed,
+         * and the request fails with an error classified {@code BAD_REQUEST}. Zero or less, or
+         * {@code null}, disables the limit, which leaves GraphQL Java's own limit of 1048576
+         * characters. Default {@value #DEFAULT_MAX_DOCUMENT_LENGTH}.
+         *
+         * @param maxDocumentLength the maximum length in characters
+         * @since 6.0.0
+         */
+        public void setMaxDocumentLength(@Nullable Integer maxDocumentLength) {
+            this.maxDocumentLength = enabled(maxDocumentLength);
+        }
+
+        /**
+         * @return the maximum number of errors in a result, or {@code null} for no limit
+         * @since 6.0.0
+         */
+        public @Nullable Integer getMaxErrors() {
+            return maxErrors;
+        }
+
+        /**
+         * Sets the maximum number of errors in a result. The errors beyond it are replaced with one
+         * error, classified {@code TOO_MANY_ERRORS}, that says how many were dropped. Zero or less,
+         * or {@code null}, disables the limit. Default {@value #DEFAULT_MAX_ERRORS}.
+         *
+         * @param maxErrors the maximum number of errors
+         * @since 6.0.0
+         */
+        public void setMaxErrors(@Nullable Integer maxErrors) {
+            this.maxErrors = enabled(maxErrors);
+        }
+
+        private static @Nullable Integer enabled(@Nullable Integer limit) {
+            return limit == null || limit < 1 ? null : limit;
         }
     }
 

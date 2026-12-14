@@ -52,7 +52,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
@@ -99,21 +98,6 @@ public class GraphQLController {
     private final ExecutorService blockingExecutor;
 
     /**
-     * Convenience constructor.
-     *
-     * @param executor              the {@link GraphQLExecutor} instance
-     * @param graphQLJsonSerializer the {@link GraphQLJsonSerializer} instance
-     * @param httpConfiguration     the {@link GraphQLHttpConfiguration} instance
-     * @since 6.0.0
-     */
-    public GraphQLController(
-            GraphQLExecutor executor,
-            GraphQLJsonSerializer graphQLJsonSerializer,
-            GraphQLHttpConfiguration httpConfiguration) {
-        this(executor, graphQLJsonSerializer, httpConfiguration, new GraphQLExecutionConfiguration(), ForkJoinPool.commonPool());
-    }
-
-    /**
      * Default constructor.
      *
      * @param executor               the {@link GraphQLExecutor} instance
@@ -157,7 +141,7 @@ public class GraphQLController {
             @Nullable @QueryValue(EXTENSIONS) String extensions,
             HttpRequest<?> httpRequest) {
         try {
-            MediaType responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest);
+            MediaType responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest, httpConfiguration.isLegacyStatusCodes());
             if (responseType == null) {
                 return CompletableFuture.completedFuture(statusMapper.notAcceptable());
             }
@@ -194,7 +178,7 @@ public class GraphQLController {
             HttpRequest<?> httpRequest) {
         MediaType responseType;
         try {
-            responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest);
+            responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest, httpConfiguration.isLegacyStatusCodes());
         } catch (GraphQLRequestException e) {
             return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
         }
@@ -224,7 +208,7 @@ public class GraphQLController {
                         POST_OPERATIONS, httpRequest, httpResponse);
                 return execute(request, httpResponse, responseType);
             } catch (GraphQLRequestException e) {
-                return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
+                return CompletableFuture.completedFuture(statusMapper.requestError(e, responseType));
             }
         }, null);
     }
@@ -314,7 +298,7 @@ public class GraphQLController {
     public CompletionStage<MutableHttpResponse<byte[]>> postMultipart(@Body MultipartBody body, HttpRequest<?> httpRequest) {
         MediaType responseType;
         try {
-            responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest);
+            responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest, httpConfiguration.isLegacyStatusCodes());
             if (responseType == null) {
                 return CompletableFuture.completedFuture(statusMapper.notAcceptable());
             }
@@ -328,7 +312,7 @@ public class GraphQLController {
             try {
                 return executeMultipartRequest(parts, httpRequest, responseType);
             } catch (GraphQLRequestException e) {
-                return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
+                return CompletableFuture.completedFuture(statusMapper.requestError(e, responseType));
             }
         }, blockingExecutor);
         CompletableFuture<MutableHttpResponse<byte[]>> response = execution.exceptionally(e -> statusMapper.failed(HttpResponse.ok(), e));
@@ -593,7 +577,8 @@ public class GraphQLController {
 
     private static String requiredQuery(@Nullable Object query) {
         if (query == null) {
-            throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "The query parameter is required");
+            // versions before 6.0 executed a POST request without a query as an empty document
+            throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "The query parameter is required", true);
         }
         if (query instanceof String document) {
             return document;
