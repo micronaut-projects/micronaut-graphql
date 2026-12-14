@@ -18,13 +18,18 @@ package io.micronaut.graphql;
 import graphql.ExecutionResult;
 import graphql.GraphqlErrorBuilder;
 import graphql.execution.AbortExecutionException;
+import graphql.execution.DataFetcherResult;
 import graphql.execution.ExecutionContext;
+import graphql.execution.instrumentation.FieldFetchingInstrumentationContext;
 import graphql.execution.instrumentation.ChainedInstrumentation;
 import graphql.execution.instrumentation.Instrumentation;
 import graphql.execution.instrumentation.InstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationState;
 import graphql.execution.instrumentation.SimplePerformantInstrumentation;
+import graphql.execution.instrumentation.parameters.InstrumentationCreateStateParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperationParameters;
+import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters;
+import graphql.schema.DataFetchingEnvironment;
 import graphql.language.OperationDefinition;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
@@ -38,6 +43,10 @@ import java.util.Set;
  * sent over {@code GET}. The check is made on the operation GraphQL Java has selected for
  * execution, after any {@link GraphQLExecutionInputCustomizer} and persisted document provider
  * have run, so it holds whatever document the request text turns into.
+ *
+ * <p>It also records the environments of the fields whose data fetchers fail, for the
+ * {@link GraphQLError} methods that take them, when the execution's context holds
+ * {@link FetchEnvironments}.</p>
  *
  * @author Graeme Rocher
  * @since 6.0.0
@@ -87,5 +96,46 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
                     .build()));
         }
         return super.beginExecuteOperation(parameters, state);
+    }
+
+    @Override
+    public @Nullable InstrumentationState createState(InstrumentationCreateStateParameters parameters) {
+        // the environments to record, if any: looked up once for the execution, not for each field
+        return parameters.getExecutionInput().getGraphQLContext().get(FetchEnvironments.KEY);
+    }
+
+    @Override
+    public @Nullable FieldFetchingInstrumentationContext beginFieldFetching(InstrumentationFieldFetchParameters parameters,
+                                                                           @Nullable InstrumentationState state) {
+        if (state instanceof FetchEnvironments environments) {
+            return new RecordingContext(environments, parameters.getEnvironment());
+        }
+        return super.beginFieldFetching(parameters, state);
+    }
+
+    /**
+     * Records the environment of a field whose data fetcher failed.
+     */
+    private static final class RecordingContext implements FieldFetchingInstrumentationContext {
+        private final FetchEnvironments environments;
+        private final DataFetchingEnvironment environment;
+
+        RecordingContext(FetchEnvironments environments, DataFetchingEnvironment environment) {
+            this.environments = environments;
+            this.environment = environment;
+        }
+
+        @Override
+        public void onDispatched() {
+        }
+
+        @Override
+        public void onCompleted(@Nullable Object result, @Nullable Throwable t) {
+        }
+
+        @Override
+        public void onExceptionHandled(DataFetcherResult<Object> result) {
+            environments.record(result.getErrors(), environment);
+        }
     }
 }

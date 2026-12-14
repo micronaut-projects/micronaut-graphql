@@ -55,11 +55,13 @@ final class GraphQLStreamWriter {
     }
 
     /**
-     * Whether the client asks for a stream of server-sent events: its {@code Accept} header names
-     * {@code text/event-stream} itself, not through a wildcard, and gives it at least the quality
-     * of the JSON media types.
+     * How much the client wants a stream of server-sent events. It wants one if its
+     * {@code Accept} header names {@code text/event-stream} itself, not through a wildcard: it
+     * {@link EventStreamPreference#PREFERRED prefers} it if it gives it a higher quality than the
+     * JSON media types, and {@link EventStreamPreference#EQUAL accepts it equally} if it gives it
+     * the same quality as the better of them.
      */
-    static boolean prefersEventStream(HttpRequest<?> httpRequest) {
+    static EventStreamPreference eventStreamPreference(HttpRequest<?> httpRequest) {
         Collection<MediaType> accept;
         try {
             accept = httpRequest.accept();
@@ -73,9 +75,16 @@ final class GraphQLStreamWriter {
                 eventStream = eventStream.max(GraphQLMediaTypeNegotiator.parseQuality(range));
             }
         }
-        return eventStream.signum() > 0
-                && eventStream.compareTo(GraphQLMediaTypeNegotiator.quality(accept, APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE)) >= 0
-                && eventStream.compareTo(GraphQLMediaTypeNegotiator.quality(accept, APPLICATION_JSON_TYPE)) >= 0;
+        if (eventStream.signum() <= 0) {
+            return EventStreamPreference.NONE;
+        }
+        BigDecimal json = GraphQLMediaTypeNegotiator.quality(accept, APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE)
+                .max(GraphQLMediaTypeNegotiator.quality(accept, APPLICATION_JSON_TYPE));
+        int comparison = eventStream.compareTo(json);
+        if (comparison > 0) {
+            return EventStreamPreference.PREFERRED;
+        }
+        return comparison == 0 ? EventStreamPreference.EQUAL : EventStreamPreference.NONE;
     }
 
     Flux<Event<String>> events(ExecutionResult result, @Nullable Duration keepAlive) {
@@ -117,5 +126,24 @@ final class GraphQLStreamWriter {
      */
     private static Event<String> keepAliveComment() {
         return Event.of(Event.of("").comment("keep-alive"), (String) null);
+    }
+
+    /**
+     * How much a client wants a stream of server-sent events, compared to a JSON response.
+     */
+    enum EventStreamPreference {
+        /**
+         * The client prefers a JSON response, or does not name {@code text/event-stream}.
+         */
+        NONE,
+        /**
+         * The client accepts a stream as well as a JSON response: it gets a stream for a
+         * subscription only, which a JSON response cannot carry.
+         */
+        EQUAL,
+        /**
+         * The client prefers a stream.
+         */
+        PREFERRED
     }
 }
