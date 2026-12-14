@@ -954,6 +954,7 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         "@DateFormat"                | '@Query public String date(@DateFormat("yyyy") java.time.LocalDate date) { return ""; }' | "@DateFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
         "@NumberFormat"              | '@Query @NumberFormat("#.0") public double number() { return 0; }'                   | "@NumberFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
         "malformed JSON default"     | '@Query public String books(@DefaultValue("{bad") Book book) { return ""; }'        | "@DefaultValue of MicroProfile GraphQL has invalid JSON"
+        "a raw tab in a JSON string" | '@Query public String books(@DefaultValue("{\\"title\\": \\"a\tb\\"}") Book book) { return ""; }' | "unescaped control character U+0009"
         "a default value on a method" | '@Query @DefaultValue("1") public String one() { return ""; }'                     | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only"
     }
 
@@ -1007,6 +1008,43 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         sdl.contains('ids: [Int] = [1, 2]')
         sdl.contains('kinds: [Kind] = [A, B]')
         sdl.contains('filter: Secondary = {title : "Hi", kind : B}')
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    void "a string default is the value itself, even one that starts as JSON does, and a JSON default may escape a control character"() {
+        given:
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+
+        when:
+        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Book {
+                private String title;
+                public String getTitle() { return title; }
+                public void setTitle(String title) { this.title = title; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                public String label(@DefaultValue("[draft]") String bracketed,
+                                    @DefaultValue("{braced}") String braced,
+                                    @DefaultValue("{\\"title\\": \\"a\\\\tb\\"}") Book book) {
+                    return bracketed;
+                }
+            }
+            ''')
+
+        then:
+        sdl.contains('bracketed: String = "[draft]"')
+        sdl.contains('braced: String = "{braced}"')
+        sdl.contains('book: BookInput = {title : "a\\tb"}')
 
         cleanup:
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
