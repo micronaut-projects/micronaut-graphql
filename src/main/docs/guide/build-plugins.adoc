@@ -1,0 +1,313 @@
+Micronaut GraphQL ships a Gradle plugin and a Maven plugin that check your GraphQL schema and client operations at build time and generate Java records for the operations your application sends to other GraphQL APIs. Both plugins run the same generator (`micronaut-graphql-generator`), which needs neither a running application nor the Micronaut runtime:
+
+* *validation*: parses the SDL files of the schema and the client operation documents, validates the operations against the schema with the rules of the GraphQL specification, and reports every problem as `file:line:column: message`
+* *schema diff*: compares the schema with a checked-in baseline and classifies each change as breaking, dangerous or safe, failing the build on breaking changes
+* *client generation*: generates a Java record per operation, with nested records for its selections, plus the enums and input objects the operations use
+
+== Gradle
+
+Apply the `io.micronaut.graphql` plugin:
+
+[source,groovy,subs="attributes"]
+.build.gradle
+----
+plugins {
+    id "io.micronaut.graphql" version "{version}"
+}
+----
+
+[source,kotlin,subs="attributes"]
+.build.gradle.kts
+----
+plugins {
+    id("io.micronaut.graphql") version "{version}"
+}
+----
+
+The plugin adds these tasks:
+
+[cols="1,3"]
+|===
+|Task |Purpose
+
+|`graphqlValidate`
+|Validates the schema and the client operations. `check` depends on it. Skipped (`NO-SOURCE`) when the project has no schema files.
+
+|`graphqlDiff`
+|Compares the schema with the baseline, writes `build/reports/graphql/diff/schema-diff.txt` and `schema-diff.json`, and fails on breaking changes. `check` depends on it, and it is skipped while the baseline does not exist.
+
+|`graphqlUpdateBaseline`
+|Writes the baseline from the current schema, to create it or to accept changes.
+
+|`graphqlGenerateClient`
+|Generates Java records for the client operations into `build/generated/sources/graphql-client`, a source directory of the `main` source set, so `compileJava` runs it first. Skipped when there are no operations.
+|===
+
+All the tasks are lazily configured, declare their inputs and outputs (so they are up to date when nothing changed), support the configuration cache, and are cacheable except `graphqlUpdateBaseline`, which writes into the source tree.
+
+Configure the plugin with the `graphql` extension. The values shown are the defaults:
+
+[source,groovy]
+.build.gradle
+----
+graphql {
+    // the .graphqls, .gqls and .graphql files of src/main/resources/graphql
+    schemaFiles.setFrom(fileTree("src/main/resources/graphql") { include "**/*.graphqls", "**/*.gqls", "**/*.graphql" })
+    // the .graphql and .gql files of src/main/graphql
+    operationFiles.setFrom(fileTree("src/main/graphql") { include "**/*.graphql", "**/*.gql" })
+    baselineFile = file("graphql/schema-baseline.graphqls")
+    allowBreakingChanges = false
+    reportsDirectory = layout.buildDirectory.dir("reports/graphql")
+    client {
+        schemaFiles.setFrom(graphql.schemaFiles)
+        packageName = "graphql.client"
+        serdeable = false
+        scalars = [:]
+        outputDirectory = layout.buildDirectory.dir("generated/sources/graphql-client")
+    }
+}
+----
+
+`schemaFiles` and `operationFiles` are file collections: `from(...)` adds files to the defaults and `setFrom(...)` replaces them.
+
+=== Code-first schemas
+
+In a <<code-first, code-first>> project the schema is not a source file: the annotation processor generates it while `compileJava` runs. Call `codeFirst()` to read the generated SDL file instead of `src/main/resources/graphql`:
+
+[source,groovy]
+.build.gradle
+----
+graphql {
+    codeFirst()
+}
+----
+
+`graphqlValidate`, `graphqlDiff` and `graphqlUpdateBaseline` then depend on `compileJava` and read `META-INF/graphql/schema.graphqls` from its destination directory. The location is configurable with `classesDirectory` and `generatedSchemaPath`; for a Kotlin (kapt or KSP) or Groovy project, point `schemaFiles` at the file the compilation of that language writes, together with the task that writes it:
+
+[source,groovy]
+.build.gradle
+----
+graphql {
+    schemaFiles.setFrom(tasks.named("compileGroovy").flatMap { it.destinationDirectory.file("META-INF/graphql/schema.graphqls") })
+}
+----
+
+NOTE: The location of the generated schema may change while the code-first support evolves: prefer `codeFirst()` or `generatedSchemaPath` over a hard-coded path.
+
+`codeFirst()` does not change `client.schemaFiles`, which keeps reading `src/main/resources/graphql`: the client sources are compiled by `compileJava`, so they cannot depend on the schema that the same compilation generates. Set `client.schemaFiles` to the schema of the API the client calls.
+
+=== Checking schema changes
+
+Create the baseline once and commit it:
+
+[source,bash]
+----
+./gradlew graphqlUpdateBaseline
+git add graphql/schema-baseline.graphqls
+----
+
+From then on `./gradlew check` fails when the schema changes in a way that breaks existing clients:
+
+----
+> GraphQL schema changes against graphql/schema-baseline.graphqls: 1 breaking, 1 dangerous, 0 safe
+
+  Breaking changes (1):
+    - [MISSING] Book.published: The new API is missing the field 'Book.published'
+
+  Dangerous changes (1):
+    - [ADDITION] Genre: The new API has added a new enum value 'POETRY'
+----
+
+When the change is intended, run `graphqlUpdateBaseline` and commit the new baseline with the change, or set `allowBreakingChanges = true` to only report breaking changes.
+
+The baseline is the SDL of the whole schema with its types sorted by name, so it does not depend on how the schema is split into files and its diffs are easy to review.
+
+== Maven
+
+Add the plugin to the `pom.xml` and bind the goals you need:
+
+[source,xml,subs="attributes"]
+.pom.xml
+----
+<plugin>
+    <groupId>io.micronaut.graphql</groupId>
+    <artifactId>micronaut-graphql-maven-plugin</artifactId>
+    <version>{version}</version>
+    <executions>
+        <execution>
+            <goals>
+                <goal>validate</goal>
+                <goal>diff</goal>
+                <goal>generate-client</goal>
+            </goals>
+        </execution>
+    </executions>
+    <configuration>
+        <packageName>example.client</packageName>
+        <scalars>
+            <Date>java.time.LocalDate</Date>
+        </scalars>
+    </configuration>
+</plugin>
+----
+
+[cols="1,1,3"]
+|===
+|Goal |Default phase |Purpose
+
+|`validate`
+|`process-classes`
+|Validates the schema and the client operations, after the compilation so that it can read a code-first schema.
+
+|`diff`
+|`verify`
+|Compares the schema with the baseline, writes `target/graphql/diff/schema-diff.txt` and `schema-diff.json`, and fails on breaking changes. Does nothing while the baseline does not exist.
+
+|`update-baseline`
+|none
+|Writes the baseline from the current schema: `mvn micronaut-graphql:update-baseline` (after `mvn compile` for a code-first schema).
+
+|`generate-client`
+|`generate-sources`
+|Generates Java records for the client operations into `target/generated-sources/graphql` and adds that directory to the compile source roots.
+|===
+
+The parameters mirror the Gradle extension, with Maven paths:
+
+[cols="1,2,1"]
+|===
+|Parameter (user property) |Default |Goals
+
+|`schemaDirectory` (`graphql.schemaDirectory`)
+|`${project.basedir}/src/main/resources/graphql`
+|all
+
+|`schemaFiles`
+|none: SDL files or directories that replace `schemaDirectory`
+|all
+
+|`codeFirst` (`graphql.codeFirst`)
+|`false`: when `true`, read `generatedSchemaPath` from `target/classes`
+|`validate`, `diff`, `update-baseline`
+
+|`generatedSchemaPath` (`graphql.generatedSchemaPath`)
+|`META-INF/graphql/schema.graphqls`
+|`validate`, `diff`, `update-baseline`
+
+|`operationsDirectory` (`graphql.operationsDirectory`)
+|`${project.basedir}/src/main/graphql`
+|`validate`, `generate-client`
+
+|`reportFile` (`graphql.validationReport`)
+|`${project.build.directory}/graphql/validation.txt`
+|`validate`
+
+|`baselineFile` (`graphql.baselineFile`)
+|`${project.basedir}/graphql/schema-baseline.graphqls`
+|`diff`, `update-baseline`
+
+|`allowBreakingChanges` (`graphql.allowBreakingChanges`)
+|`false`
+|`diff`
+
+|`reportDirectory` (`graphql.reportDirectory`)
+|`${project.build.directory}/graphql/diff`
+|`diff`
+
+|`packageName` (`graphql.packageName`)
+|`graphql.client`
+|`generate-client`
+
+|`serdeable` (`graphql.serdeable`)
+|`false`
+|`generate-client`
+
+|`scalars`
+|none
+|`generate-client`
+
+|`outputDirectory` (`graphql.outputDirectory`)
+|`${project.build.directory}/generated-sources/graphql`
+|`generate-client`
+
+|`skip` (`graphql.skip`)
+|`false`
+|all
+|===
+
+== Generated client records
+
+Given this operation in `src/main/graphql/book.graphql`:
+
+[source,graphql]
+----
+query GetBook($id: ID!) {
+  book(id: $id) {
+    ...BookFields
+    author { name }
+  }
+}
+
+fragment BookFields on Book {
+  id
+  title
+  genre
+}
+----
+
+with `serdeable` enabled, the client generation writes a `GetBookQuery` record (the operation name followed by `Query`, `Mutation` or `Subscription`) and a `Genre` enum:
+
+[source,java]
+----
+@Serdeable
+public record GetBookQuery(
+    Book book
+) {
+
+    public static final String OPERATION_NAME = "GetBook";
+
+    public static final String DOCUMENT = "query GetBook($id:ID!){book(id:$id){...BookFields author{name}}} fragment BookFields on Book {id title genre}";
+
+    @Serdeable
+    public record Variables(
+        String id
+    ) {
+    }
+
+    @Serdeable
+    public record Book(
+        String id,
+        String title,
+        Genre genre,
+        Author author
+    ) {
+
+        @Serdeable
+        public record Author(
+            String name
+        ) {
+        }
+    }
+}
+----
+
+* The record of an operation stands for the `data` of its response. Each object, interface or union selection becomes a nested record named after the field or its alias.
+* Fragment spreads and inline fragments are flattened into the record of the selection: on an interface or a union, the fields of a fragment on one of its object types are `null` for objects of other types (select `__typename` to tell them apart).
+* `Variables` holds the variables of the operation, and `DOCUMENT` holds the operation and the fragments it uses, ready to send with an HTTP client.
+* Enums and input objects used by the operations become top-level types of the package.
+* Scalars map to `String` (`ID`, `String`), `Integer` (`Int`), `Double` (`Float`) and `Boolean` (`Boolean`). Map custom scalars with `scalars` (for example `Date` to `java.time.LocalDate`); those without mapping are generated as `Object`, with a warning.
+* With `serdeable` enabled, the types are annotated with `@Serdeable`, and fields whose name is a Java keyword get a `@JsonProperty` with the GraphQL name; the project then needs `micronaut-serde-api` (and the `micronaut-serde-processor` annotation processor) on its classpath.
+* Operations must be named, and all the operation files form one document, so a fragment declared in one file can be used in another.
+* The output is deterministic: the same schema and operations always generate the same files. Files the generator wrote before are deleted from the output directory first, so removed operations leave no stale sources.
+
+== Command line
+
+The generator also runs on its own, which helps in other build tools or CI scripts:
+
+[source,bash]
+----
+java -cp micronaut-graphql-generator.jar:graphql-java.jar:... io.micronaut.graphql.generator.GeneratorMain \
+    validate --schema src/main/resources/graphql --operations src/main/graphql
+----
+
+The commands are `validate`, `diff`, `update-baseline` and `generate-client`, with the options `--schema`, `--operations`, `--baseline`, `--report-dir`, `--allow-breaking`, `--write-baseline`, `--output-dir`, `--package`, `--serdeable` and `--scalar <Scalar>=<Java type>`. The exit code is `1` when the sources have problems or the schema has breaking changes.
