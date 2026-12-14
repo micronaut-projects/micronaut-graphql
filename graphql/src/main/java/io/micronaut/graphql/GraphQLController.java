@@ -39,6 +39,7 @@ import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import org.jspecify.annotations.Nullable;
 
+import java.nio.channels.ClosedChannelException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -428,10 +429,14 @@ public class GraphQLController {
      * connection or resets the HTTP/2 stream. Micronaut adapts the stage that a route returns into a
      * stage of its own, which it does not cancel the stage of the route through.
      *
+     * <p>The route then ends as Micronaut ends a request whose client went away, with a closed
+     * channel, which it does not log as an error, and not with the cancellation, which it would
+     * log as an unexpected error of the application for each client that disconnects.</p>
+     *
      * @param httpRequest the HTTP request
      * @param response    the response
      * @param <T>         the type of the response
-     * @return the response
+     * @return the response of the route
      */
     private static <T> CompletionStage<T> cancelWhenAbandoned(HttpRequest<?> httpRequest, CompletionStage<T> response) {
         if (!(response instanceof CompletableFuture<T> future) || future.isDone()) {
@@ -441,12 +446,30 @@ public class GraphQLController {
         if (serverRequest == null) {
             return response;
         }
+        CompletableFuture<T> answer = new CompletableFuture<>();
         // runs on the event loop of the connection: cancelling only signals the stages in progress
-        Runnable remove = serverRequest.whenAbandoned(() -> future.cancel(false));
-        if (remove != null) {
-            future.whenComplete((r, e) -> remove.run());
+        Runnable remove = serverRequest.whenAbandoned(() -> {
+            answer.completeExceptionally(new ClosedChannelException());
+            future.cancel(false);
+        });
+        if (remove == null) {
+            return response;
         }
-        return response;
+        future.whenComplete((value, error) -> {
+            if (error != null) {
+                answer.completeExceptionally(error);
+            } else {
+                answer.complete(value);
+            }
+        });
+        answer.whenComplete((value, error) -> {
+            remove.run();
+            if (answer.isCancelled()) {
+                // whoever cancels the response of the route cancels the response
+                future.cancel(false);
+            }
+        });
+        return answer;
     }
 
     /**

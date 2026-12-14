@@ -1,5 +1,9 @@
 package io.micronaut.graphql
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.GraphQLError
@@ -32,8 +36,10 @@ import io.micronaut.http.exceptions.HttpStatusException
 import io.micronaut.http.uri.UriBuilder
 import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Singleton
+import org.slf4j.LoggerFactory
 import spock.lang.AutoCleanup
 import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
 
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CancellationException
@@ -441,6 +447,12 @@ class GraphQLOverHttpSpec extends Specification {
         WATCHED_CANCELLED.set(new CountDownLatch(1))
         String operation = '{"query":"{ hang }","extensions":{"watch":true}}'
         byte[] bytes = (batch ? "[" + operation + "]" : operation).getBytes(StandardCharsets.UTF_8)
+        Logger routes = (Logger) LoggerFactory.getLogger("io.micronaut.http.server.RouteExecutor")
+        Level level = routes.level
+        routes.level = Level.DEBUG
+        ListAppender<ILoggingEvent> logged = new ListAppender<>()
+        logged.start()
+        routes.addAppender(logged)
 
         when: "the client sends a request, and closes the connection while the operation runs"
         Socket socket = new Socket("localhost", embeddedServer.port)
@@ -455,6 +467,17 @@ class GraphQLOverHttpSpec extends Specification {
         then: "the operation is cancelled"
         started
         WATCHED_CANCELLED.get().await(10, TimeUnit.SECONDS)
+
+        and: "the route ends as one whose client went away, which is not an error of the application"
+        new PollingConditions(timeout: 10).eventually {
+            // a copy: the event loop appends to the list
+            assert new ArrayList<>(logged.list).any { it.formattedMessage.contains("client connectivity") }
+        }
+        !new ArrayList<>(logged.list).any { it.level == Level.ERROR }
+
+        cleanup:
+        routes.detachAppender(logged)
+        routes.level = level
 
         where:
         description | accept              | batch
