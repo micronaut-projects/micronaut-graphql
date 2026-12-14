@@ -68,7 +68,7 @@ public record BookInput(String title, String authorId) { }
 <1> A `@GraphQLApi` class is a singleton bean.
 <2> `@Query`, `@Mutation` and `@Subscription` bind a method to a field of the root type of that operation: the type the `schema` definition names, or else the type named `Query`, `Mutation` or `Subscription`, and any type an `extend schema` definition names. The field name is the method name, or the annotation's value. `@GraphQLQuery` is an alias of `@Query`, for classes that also use Micronaut Data's `@Query`.
 <3> Parameters bind to the field's arguments by name. An input object is built from the argument through bean introspection.
-<4> `@Field` binds a method to a field of an object type. The `@Source` parameter receives the object, and its type selects the GraphQL type: the class's simple name, or its `@GraphQLName`.
+<4> `@Field` binds a method to a field of an object type. The `@Source` parameter receives the object, and its type selects the GraphQL type: the class's simple name, or its `@GraphQLName`. `@Field(type = "...")` names the type instead. It must be an object type: the processor rejects an interface, so resolve a field that an interface declares with a method for each object type that implements it.
 <5> A field that no method resolves is read from the property of the same name. Annotate the types you return with `@Introspected`, so that the properties are read without reflection.
 
 When the application has `@GraphQLApi` beans and declares no `GraphQL` bean of its own, the module builds the `GraphQL` bean from the SDL files and the annotated methods. A `GraphQL` bean that you declare takes precedence, as described in <<graphql-bean, Configuring the GraphQL Bean>>.
@@ -198,9 +198,22 @@ public record BookPatch(InputValue<String> title, InputValue<Integer> pages) { }
 Integer pages = patch.pages().orElse(book.pages()); // an omitted value keeps the current one
 ----
 
+An `InputValue<List<T>>` tells an omitted list from `null` and from a list. In a `List<InputValue<T>>`, each element is a value or an explicit `null`, as the elements of a list cannot be omitted.
+
+An argument value that cannot be converted to the type of its parameter, such as `"nope"` for a `UUID`, is the client's error. The method is not called, and the field has an error classified `BAD_REQUEST` that names the argument, or the input field or list element within it, and the type expected. The `argument` and `expectedType` extensions hold them. The error is logged at `DEBUG` only:
+
+[source,json]
+----
+{
+  "message": "Invalid value for input.authors[1].id: expected UUID",
+  "path": ["addBook"],
+  "extensions": {"classification": "BAD_REQUEST", "argument": "input.authors[1].id", "expectedType": "UUID"}
+}
+----
+
 A method can return its value, a `CompletionStage`, or a reactive type. A type that gives one value, such as a `Mono`, gives the field's value, a list for a list field, and a list field collects all the items of a stream such as a `Flux`. A `Future` that is not a `CompletionStage` is rejected, as it cannot be awaited without blocking. A `@Subscription` method returns a `Publisher`, a `Flow.Publisher` or a Kotlin `Flow`. A Kotlin method can be a `suspend` function. Returning a Kotlin `Flow` requires `kotlinx-coroutines-reactive`.
 
-With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Micronaut Validation] on the classpath, `@Valid` and constraint annotations on the parameters of a resolver method are checked before the method runs. The violations are reported as one error, classified `BAD_REQUEST`, whose message lists them and whose `violations` extension holds each one's `path`, from the argument, and `message`:
+With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Micronaut Validation] on the classpath, `@Valid` and constraint annotations on the parameters of a resolver method are checked before the method runs. The violations are reported as one error, classified `BAD_REQUEST`, whose message lists them and whose `violations` extension holds each one's `path`, from the argument, such as `input.title` or `input.chapters[0].title` for an element of a list, and `message`:
 
 [source,json]
 ----
@@ -214,7 +227,7 @@ With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Mic
 }
 ----
 
-A method that returns its value directly blocks the thread that calls it, so it runs on the `blocking` executor rather than on the event loop. A method that returns a `CompletionStage` or a reactive type, or that is annotated with `@NonBlocking`, runs on the calling thread, and a method annotated with `@ExecuteOn` runs on the executor it names. A `@Subscription` method runs on the calling thread unless it is annotated with `@ExecuteOn`.
+A method that returns its value directly blocks the thread that calls it, so it runs on the `blocking` executor rather than on the event loop. A method that returns a `CompletionStage` or a reactive type, or that is annotated with `@NonBlocking`, runs on the calling thread, and a method annotated with `@ExecuteOn` runs on the executor it names. A `@Subscription` method runs on the calling thread unless it is annotated with `@ExecuteOn`. Whichever thread a method runs on, such as the one that completed the value of the parent field, it runs within the Micronaut propagated context the operation started in, so that `ServerRequestContext.currentRequest()` and the security context give the request that sent the operation. When the value of a field is cancelled, a method running on an executor is interrupted, or does not run if it has not started, the coroutine of a `suspend` function is cancelled, and the subscription to a reactive result is cancelled.
 
 [configuration]
 ----
@@ -231,13 +244,13 @@ graphql:
 
 ==== Batched fields
 
-A `@Batched` `@Field` method resolves the field for all the objects of a request at once, instead of once per object. Its `@Source` parameter is a `List` or `Set` of the objects, and it returns a `Map` from each object to its value, or a `List` of values in the order of the objects, directly or in a `CompletionStage` or `Mono`. It can also return a stream, such as a `Flux`, of the value of each object in order. Only a `@Batched` method can take a `BatchLoaderEnvironment`. A `DataLoader` is created for the field the first time a request fetches it, so the method is called once for each level of the response, however many objects that level contains. Set `maxBatchSize` to split larger batches.
+A `@Batched` `@Field` method resolves the field for all the objects of a request at once, instead of once per object. Its `@Source` parameter is a `List` or `Set` of the objects, and it returns a `Map` from each object to its value, or a `List` of values in the order of the objects, directly or in a `CompletionStage` or `Mono`. It can also return a stream, such as a `Flux`, of the value of each object in order. Only a `@Batched` method can take a `BatchLoaderEnvironment`. A `DataLoader` is created for the field the first time a request fetches it, so the method is called once for each level of the response, however many objects that level contains. Set `maxBatchSize` to split larger batches. In a subscription, which executes each event with the same data loader, an object is cached only until its value is loaded, so that the cache does not grow while the subscription lasts and each event loads the values of its own objects.
 
 To add data loaders of your own to every request, declare a api:graphql.DataLoaderRegistrar[] bean.
 
 ==== Interfaces and unions
 
-The object type of a value returned for an interface or a union is the one its class maps to: the type named by the class's `@GraphQLName`, or its simple name, searching up through its superclasses. A `Map` value names its type in a `__typename` entry. To resolve the types another way, register a type resolver with a `RuntimeWiringConfigurer`.
+The object type of a value returned for an interface or a union is the one its class maps to: the type named by the class's `@GraphQLName`, or its simple name, searching up through its superclasses and the interfaces they implement. The types of the JDK and of the languages, such as `Record`, `Enum` or `Serializable`, are not searched, so a value does not resolve to a schema type that shares their name. A `Map` value names its type in a `__typename` entry. To resolve the types another way, register a type resolver with a `RuntimeWiringConfigurer`.
 
 ==== Runtime wiring
 

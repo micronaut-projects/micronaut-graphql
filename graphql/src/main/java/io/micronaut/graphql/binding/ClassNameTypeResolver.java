@@ -29,14 +29,18 @@ import java.util.Map;
 /**
  * Resolves the object type of a value of an interface or union type from the value's class: the
  * object type named by the class's {@link GraphQLName}, or by its simple name, searching up
- * through its superclasses and implemented interfaces. A map value names its type with a
- * {@code __typename} entry.
+ * through its superclasses and implemented interfaces. The types of the platform and of the
+ * languages, such as {@code java.lang.Record}, {@code java.io.Serializable} or
+ * {@code kotlin.Any}, are not searched, so a value never resolves to a schema type that happens
+ * to share their name. A map value names its type with a {@code __typename} entry.
  *
  * @since 6.0.0
  */
 final class ClassNameTypeResolver implements TypeResolver {
 
     static final ClassNameTypeResolver INSTANCE = new ClassNameTypeResolver();
+
+    private static final String[] PLATFORM_PACKAGES = {"java.", "javax.", "jdk.", "sun.", "kotlin.", "groovy.", "scala."};
 
     private static final ClassValue<String> NAMES = new ClassValue<>() {
         @Override
@@ -56,7 +60,8 @@ final class ClassNameTypeResolver implements TypeResolver {
             return schema.getObjectType(name);
         }
         for (Class<?> type = object.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
-            GraphQLObjectType objectType = schema.getObjectType(NAMES.get(type));
+            // a platform class, such as a JDK proxy class, can still implement interfaces of the application
+            GraphQLObjectType objectType = isPlatformType(type) ? null : schema.getObjectType(NAMES.get(type));
             if (objectType != null) {
                 return objectType;
             }
@@ -70,6 +75,9 @@ final class ClassNameTypeResolver implements TypeResolver {
 
     private static @Nullable GraphQLObjectType resolveInterfaces(GraphQLSchema schema, Class<?>[] interfaces) {
         for (Class<?> iface : interfaces) {
+            if (isPlatformType(iface)) {
+                continue;
+            }
             GraphQLObjectType objectType = schema.getObjectType(NAMES.get(iface));
             if (objectType != null) {
                 return objectType;
@@ -80,6 +88,22 @@ final class ClassNameTypeResolver implements TypeResolver {
             }
         }
         return null;
+    }
+
+    /**
+     * @param type a class or interface
+     * @return whether it belongs to the platform or to a language runtime, rather than to the
+     * application, such as {@code java.lang.Record}, {@code java.lang.Enum} or
+     * {@code java.io.Serializable}
+     */
+    static boolean isPlatformType(Class<?> type) {
+        String name = type.getName();
+        for (String prefix : PLATFORM_PACKAGES) {
+            if (name.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
