@@ -44,6 +44,8 @@ import jakarta.inject.Singleton;
 import org.dataloader.DataLoaderRegistry;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
+import org.reactivestreams.Subscription;
+import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -463,7 +465,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                         // one deadline for the whole operation, from the start of its execution: each
                         // payload waits only for what is left of it
                         long deadlineNanos = startNanos + timeout.toNanos();
-                        payloads = payloads.timeout(Mono.delay(untilDeadline(deadlineNanos)),
+                        // what is left is measured when the payloads are subscribed, which a caller may
+                        // do well after it got the initial result, and again after each payload
+                        payloads = payloads.timeout(Mono.defer(() -> Mono.delay(untilDeadline(deadlineNanos))),
                                 payload -> Mono.delay(untilDeadline(deadlineNanos)));
                         payloads = payloads.onErrorResume(TimeoutException.class, t -> {
                             executionInput.cancel();
@@ -494,7 +498,18 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                             .build();
                     // payloads that no one subscribes to, because an interceptor replaced the result,
                     // are discarded once the request completes
+                    Flux<DelayedIncrementalPartialResult> discarded = payloads;
                     pending.add(payloads, () -> {
+                        // the hooks of the payloads, such as those that record the request's timer
+                        // and end its span, run only for a subscriber: one subscribes and cancels,
+                        // which cancels the execution. It subscribes first, as GraphQL Java gives
+                        // the payloads of a cancelled execution to no subscriber
+                        discarded.subscribe(new BaseSubscriber<>() {
+                            @Override
+                            protected void hookOnSubscribe(Subscription subscription) {
+                                cancel();
+                            }
+                        });
                         executionInput.cancel();
                         end.run();
                     });
@@ -559,29 +574,53 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
      */
     private static final class PendingPayloads {
 
-        private final Map<Publisher<?>, Runnable> discards = new ConcurrentHashMap<>();
+        // guarded by this
+        private final Map<Publisher<?>, Runnable> discards = new HashMap<>();
+        // guarded by this: whether the request has completed, after which nothing it gives can
+        // deliver payloads that are added
+        private boolean finished;
 
+        /**
+         * Adds the payloads of an execution, or discards them at once if the request has completed
+         * already: an interceptor that raced the execution against a fallback completed it with
+         * another result.
+         */
         void add(Publisher<?> payloads, Runnable discard) {
-            discards.put(payloads, discard);
+            synchronized (this) {
+                if (!finished) {
+                    discards.put(payloads, discard);
+                    return;
+                }
+            }
+            discard.run();
         }
 
         /**
          * @param result the result of the request, or {@code null} when it failed
          */
         void discardUnlessDelivered(@Nullable ExecutionResult result) {
-            if (result instanceof IncrementalExecutionResult incremental) {
-                Publisher<?> delivered = incremental.getIncrementalItemPublisher();
-                if (delivered == null || !discards.containsKey(delivered)) {
-                    // an interceptor may have wrapped the payloads it got, which are then delivered
-                    // through its own publisher: nothing is known to be dropped
-                    return;
+            List<Runnable> dropped;
+            synchronized (this) {
+                finished = true;
+                if (result instanceof IncrementalExecutionResult incremental) {
+                    Publisher<?> delivered = incremental.getIncrementalItemPublisher();
+                    // a result without a payload publisher delivers none of them
+                    if (delivered != null && !discards.containsKey(delivered)) {
+                        // an interceptor may have wrapped the payloads it got, which are then delivered
+                        // through its own publisher: nothing is known to be dropped
+                        discards.clear();
+                        return;
+                    }
+                    if (delivered != null) {
+                        discards.remove(delivered);
+                    }
                 }
-                discards.remove(delivered);
+                dropped = new ArrayList<>(discards.values());
+                discards.clear();
             }
-            for (Runnable discard : discards.values()) {
+            for (Runnable discard : dropped) {
                 discard.run();
             }
-            discards.clear();
         }
     }
 }

@@ -38,6 +38,8 @@ import io.micronaut.http.client.StreamingHttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
+import io.micrometer.core.instrument.MeterRegistry
+import io.micronaut.graphql.micrometer.GraphQLMetrics
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.data.SpanData
 import org.reactivestreams.Subscription
@@ -632,7 +634,9 @@ class IncrementalDeliverySpec extends Specification {
 
     void "incremental payloads that an interceptor drops are discarded: the execution is cancelled and its registry released"() {
         given:
-        start(true, ["spec.incremental-replacing": "true"])
+        start(true, ["spec.incremental-replacing": "true", "spec.incremental-tracing": "true", "spec.incremental-metrics": "true"])
+        InMemorySpanExporter spans = embeddedServer.applicationContext.getBean(InMemorySpanExporter)
+        MeterRegistry meters = embeddedServer.applicationContext.getBean(MeterRegistry)
         state.release = new CountDownLatch(1)
         DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
 
@@ -646,6 +650,72 @@ class IncrementalDeliverySpec extends Specification {
         state.inputs[0].isCancelled()
         state.registries[0].closed
         executor.inFlight.isEmpty()
+
+        and: "the operation is instrumented as it ends: one timer sample, and its span finished"
+        meters.find(GraphQLMetrics.REQUEST).timers().sum { it.count() } == 1
+        spans.finishedSpanItems.count { it.name == "query" } == 1
+
+        cleanup:
+        state?.release?.countDown()
+    }
+
+    void "an interceptor that replaces the result with an incremental one without payloads discards the execution's payloads"() {
+        given:
+        start(true, ["spec.incremental-replacing-empty": "true"])
+        state.release = new CountDownLatch(1)
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+
+        when:
+        ExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join()
+
+        then:
+        result instanceof IncrementalExecutionResult
+        ((IncrementalExecutionResult) result).incrementalItemPublisher == null
+        state.inputs[0].isCancelled()
+        state.registries[0].closed
+        executor.inFlight.isEmpty()
+
+        cleanup:
+        state?.release?.countDown()
+    }
+
+    void "an execution that gives its payloads after a racing fallback completed the request is discarded"() {
+        given:
+        start(true, ["spec.incremental-racing": "true"])
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        // the initial result waits for a field, so the fallback completes the request first
+        String document = '{ book(id: "1") { a: delayed(ms: 200) ... @defer { b: delayed(ms: 5000) } } }'
+
+        when:
+        ExecutionResult result = executor.execute(GraphQLRequest.builder(document).incrementalDelivery(true).build())
+                .toCompletableFuture().join()
+
+        then:
+        result.data == [fallback: true]
+
+        and: "the execution, which registers its payloads later, is cancelled and its registry released"
+        eventually { state.inputs.size() == 1 && state.inputs[0].isCancelled() && state.registries[0].closed && executor.inFlight.isEmpty() }
+    }
+
+    void "payloads subscribed after the deadline of the operation end with the timeout at once"() {
+        given:
+        start(true, ["graphql.execution.timeout": "300ms"])
+        state.release = new CountDownLatch(1)
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+
+        when: "the caller holds the initial result past the deadline, then subscribes"
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        Thread.sleep(500)
+        long subscribed = System.nanoTime()
+        List<Map> payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(5))*.toSpecification()
+        long waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - subscribed)
+
+        then:
+        payloads.size() == 1
+        payloads[0].incremental[0].errors[0].message == "The operation did not complete within PT0.3S"
+        waitedMillis < 150
 
         cleanup:
         state?.release?.countDown()

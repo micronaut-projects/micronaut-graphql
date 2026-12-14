@@ -19,6 +19,8 @@ import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.GraphQLContext
+import graphql.incremental.IncrementalExecutionResultImpl
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import graphql.schema.Coercing
 import graphql.schema.GraphQLScalarType
 import graphql.execution.instrumentation.Instrumentation
@@ -150,6 +152,40 @@ class IncrementalDeliveryFactory {
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
             chain.proceed(request).thenApply { result -> ExecutionResult.newExecutionResult().data([replaced: true]).build() }
         }
+    }
+
+    /**
+     * Replaces each result it intercepts with an incremental result that has no payloads.
+     */
+    @Singleton
+    @Requires(property = "spec.incremental-replacing-empty", value = "true")
+    static class EmptyIncrementalInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
+            chain.proceed(request).thenApply { result ->
+                (ExecutionResult) IncrementalExecutionResultImpl.newIncrementalExecutionResult().data([replaced: true]).build()
+            }
+        }
+    }
+
+    /**
+     * Races the execution against a fallback, which wins: the request completes before the
+     * execution gives its result.
+     */
+    @Singleton
+    @Requires(property = "spec.incremental-racing", value = "true")
+    static class RacingInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
+            chain.proceed(request)
+            CompletableFuture.completedFuture(ExecutionResult.newExecutionResult().data([fallback: true]).build())
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.incremental-metrics", value = "true")
+    SimpleMeterRegistry meterRegistry() {
+        new SimpleMeterRegistry()
     }
 
     /**
