@@ -31,8 +31,9 @@ import jakarta.inject.Singleton;
 import java.util.Locale;
 
 /**
- * Wires the Point scalar, as {@code "latitude,longitude"}. Its coercer takes and gives whole
- * {@link Coordinates}, never their elements.
+ * Wires the Point scalar, as {@code "latitude,longitude"}, and the Span scalar, as
+ * {@code "from..to unit"}. Their coercers take and give whole {@link Coordinates} and
+ * {@link Span}s, never their elements.
  */
 @Singleton
 public class PointScalar implements RuntimeWiringConfigurer {
@@ -64,6 +65,40 @@ public class PointScalar implements RuntimeWiringConfigurer {
                 throw new CoercingParseLiteralException("Not a point: " + input);
             }
         }).build());
+        builder.scalar(GraphQLScalarType.newScalar().name("Span").coercing(new Coercing<Span, String>() {
+            @Override
+            public String serialize(Object value, GraphQLContext context, Locale locale) {
+                if (value instanceof Span span) {
+                    return span.get(0) + ".." + span.get(1) + " " + span.unit();
+                }
+                throw new CoercingSerializeException("Not a Span: " + value);
+            }
+
+            @Override
+            public Span parseValue(Object input, GraphQLContext context, Locale locale) {
+                if (input instanceof String text) {
+                    return parseSpan(text);
+                }
+                throw new CoercingParseValueException("Not a span: " + input);
+            }
+
+            @Override
+            public Span parseLiteral(Value<?> input, CoercedVariables variables, GraphQLContext context, Locale locale) {
+                if (input instanceof StringValue text) {
+                    return parseSpan(text.getValue());
+                }
+                throw new CoercingParseLiteralException("Not a span: " + input);
+            }
+        }).build());
+    }
+
+    /**
+     * A span as {@code "from..to unit"}, such as {@code "1..4 km"}.
+     */
+    private static Span parseSpan(String text) {
+        String[] parts = text.strip().split(" ", 2);
+        String[] ends = parts[0].split("\\.\\.", 2);
+        return new Span(Double.parseDouble(ends[0]), Double.parseDouble(ends[1]), parts[1]);
     }
 
     private static Coordinates parse(String text) {
