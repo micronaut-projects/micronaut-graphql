@@ -1,7 +1,8 @@
 name: GraphQL over HTTP
 # Runs the GraphQL over HTTP conformance audits of the graphql-http package (auditServer) against
-# the To-Do example application, on the branches the Java CI covers and once a week, so that a
-# change of the endpoint, or a new audit, that breaks a MUST of the specification fails the build.
+# the minimal application of test-suite-http-conformance, on the branches the Java CI covers and
+# once a week, so that a change of the endpoint, or a new audit, that breaks a MUST of the
+# specification fails the build.
 # SHOULD and MAY audits that fail are listed in the job summary without failing it.
 on:
   push:
@@ -61,11 +62,11 @@ jobs:
         run: npm ci --no-audit --no-fund --ignore-scripts
 
       - name: "🛠 Build the application"
-        run: ./gradlew :micronaut-graphql-example-todo-java-tools:shadowJar --no-daemon
+        run: ./gradlew :test-suite-http-conformance:shadowJar --no-daemon
 
       - name: "🚀 Start the application"
         run: |
-          jar=$(find examples/todo-java-tools/build/libs -name '*-all.jar' | head -n 1)
+          jar=$(find test-suite-http-conformance/build/libs -name '*-all.jar' | head -n 1)
           nohup java -jar "$jar" > application.log 2>&1 &
           for _ in $(seq 1 60); do
             if curl -fsS -o /dev/null "${GRAPHQL_URL}?query=%7B__typename%7D"; then
