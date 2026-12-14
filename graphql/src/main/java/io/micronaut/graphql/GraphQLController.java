@@ -23,6 +23,8 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.HttpRequestWrapper;
+import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.ServerHttpRequest;
 import io.micronaut.http.annotation.Body;
@@ -46,6 +48,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -268,7 +271,8 @@ public class GraphQLController {
      */
     private CompletionStage<MutableHttpResponse<?>> postEventStream(HttpRequest<?> httpRequest) {
         GraphQLHttpConfiguration.SseConfiguration sse = httpConfiguration.getSse();
-        return readBody(httpRequest).thenCompose(body -> {
+        // cancelling the response cancels the reading of the body, or the execution once it has started
+        return composeCancellable(readBody(httpRequest), body -> {
             MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
             GraphQLRequest request;
             try {
@@ -290,7 +294,8 @@ public class GraphQLController {
             } catch (GraphQLRequestException e) {
                 return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
             }
-            return executeSafely(request).handle((result, e) -> {
+            CompletionStage<ExecutionResult> execution = executeSafely(request);
+            CompletableFuture<MutableHttpResponse<?>> response = execution.<MutableHttpResponse<?>>handle((result, e) -> {
                 if (e != null) {
                     return statusMapper.failed(httpResponse, e);
                 }
@@ -304,12 +309,14 @@ public class GraphQLController {
                         .contentType(MediaType.TEXT_EVENT_STREAM_TYPE)
                         .header(HttpHeaders.CACHE_CONTROL, "no-cache")
                         .body(streamWriter.events(result, sse.getKeepAlive()));
-            });
-        });
+            }).toCompletableFuture();
+            propagateCancellation(response, execution);
+            return response;
+        }, null);
     }
 
-    private static CompletionStage<byte[]> readBody(HttpRequest<?> httpRequest) {
-        if (httpRequest instanceof ServerHttpRequest<?> serverRequest) {
+    private CompletionStage<byte[]> readBody(HttpRequest<?> httpRequest) {
+        if (httpRequest instanceof ServerHttpRequest<?> serverRequest && !setsBody(httpRequest)) {
             // the body is decoded from the buffer it arrived in, without converting it to a String
             CompletableFuture<byte[]> bytes = new CompletableFuture<>();
             serverRequest.byteBody().buffer().whenComplete((body, e) -> {
@@ -331,7 +338,34 @@ public class GraphQLController {
             });
             return bytes;
         }
-        return CompletableFuture.completedFuture(httpRequest.getBody(byte[].class).orElse(new byte[0]));
+        // the body that a filter set, which replaces the bytes received, or the body of a request
+        // that is not a server request
+        Object body = httpRequest.getBody().orElse(null);
+        try {
+            if (body instanceof byte[] data) {
+                return CompletableFuture.completedFuture(data);
+            }
+            if (body instanceof CharSequence text) {
+                return CompletableFuture.completedFuture(text.toString().getBytes(httpRequest.getCharacterEncoding()));
+            }
+            if (body != null) {
+                // e.g. a Map: the JSON request it stands for
+                return CompletableFuture.completedFuture(graphQLJsonSerializer.serializeToBytes(body));
+            }
+            return CompletableFuture.completedFuture(httpRequest.getBody(byte[].class).orElse(new byte[0]));
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    /**
+     * Whether the request is one that a filter continued with, a mutable view or a wrapper of the
+     * request received, that has a body: the body it set, as the body binding of Micronaut uses it,
+     * and not the bytes received, which a mutable view of the request still gives.
+     */
+    private static boolean setsBody(HttpRequest<?> httpRequest) {
+        return (httpRequest instanceof MutableHttpRequest<?> || httpRequest instanceof HttpRequestWrapper<?>)
+                && httpRequest.getBody().isPresent();
     }
 
     /**
@@ -526,7 +560,19 @@ public class GraphQLController {
             if (cancelled.get()) {
                 cancelQuietly(execution);
             }
-            return execution.thenApply(ExecutionResult::toSpecification);
+            // an operation that fails, e.g. that an interceptor refuses, gets an error result in its
+            // place, so that the results of the operations before it, perhaps committed mutations,
+            // are kept and the operations after it still run
+            return execution.handle((result, e) -> {
+                if (e == null) {
+                    return result.toSpecification();
+                }
+                Throwable cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+                if (cause instanceof CancellationException cancellation) {
+                    throw cancellation;
+                }
+                return statusMapper.failedItem(cause);
+            });
         } catch (GraphQLRequestException e) {
             return CompletableFuture.completedFuture(GraphQLHttpStatusMapper.errors(e.getMessage()));
         }
