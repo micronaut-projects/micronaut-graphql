@@ -93,7 +93,12 @@ final class IdTypes {
         return null;
     }
 
-    private static ClassElement leaf(ClassElement type) {
+    /**
+     * @param type a type
+     * @return the type of the elements of an array, a collection or an {@code Optional}, at any
+     * depth, or the type itself
+     */
+    static ClassElement leaf(ClassElement type) {
         ClassElement current = type;
         while (true) {
             if (current.isArray()) {

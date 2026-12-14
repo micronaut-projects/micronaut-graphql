@@ -26,7 +26,6 @@ import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Subscription;
 import io.micronaut.inject.ast.ClassElement;
-import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
@@ -56,7 +55,9 @@ import java.util.Set;
  *     <li>maps the classes of the model that the resolvers use, but that another module compiled,
  *     as {@link MicroProfileModelVisitor} maps those of this module, so that the schema names and
  *     leaves out their fields as their introspections do;</li>
- *     <li>fails the build for an annotation that Micronaut GraphQL does not support, rather than
+ *     <li>makes the value of a method or an argument with {@code @DateFormat} or {@code @NumberFormat}
+ *     a {@code String}, formatted and parsed with the pattern and the locale of the annotation;</li>
+ *     <li>fails the build for an annotation where MicroProfile GraphQL does not allow it, rather than
  *     ignoring what it changes.</li>
  * </ul>
  *
@@ -87,10 +88,6 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
      * The prefix left out of the names of mutations, as of setters.
      */
     private static final List<String> SETTER_PREFIXES = List.of("set");
-
-    private static final Set<String> UNSUPPORTED = Set.of(
-        PACKAGE + "DateFormat",
-        PACKAGE + "NumberFormat");
 
     @Override
     public Set<String> getSupportedAnnotationNames() {
@@ -131,7 +128,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         if (!method.getOwningType().hasAnnotation(GRAPHQL_API) || method.hasAnnotation(IGNORE)) {
             return;
         }
-        if (unsupported(method, context) || !IdTypes.check(method, context)) {
+        if (!FormatMapping.map(method, context) || !IdTypes.check(method, context)) {
             return;
         }
         if (method.hasAnnotation(DEFAULT_VALUE)) {
@@ -139,7 +136,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
             return;
         }
         for (ParameterElement parameter : method.getParameters()) {
-            if (unsupported(parameter, context) || !IdTypes.check(parameter, context) || !defaultValue(parameter, context)) {
+            if (!FormatMapping.map(parameter, context) || !IdTypes.check(parameter, context) || !defaultValue(parameter, context)) {
                 return;
             }
         }
@@ -220,7 +217,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         // the declaration of the class: the annotations added to a use of it, such as the type of a
         // parameter, would be annotations of that type use only
         ClassElement declaration = context.getClassElement(name).orElse(type);
-        MicroProfileModelVisitor.map(declaration);
+        MicroProfileModelVisitor.map(declaration, context);
         for (PropertyElement property : declaration.getBeanProperties()) {
             mapModel(property.getGenericType(), seen, context);
         }
@@ -246,20 +243,5 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
             }
         }
         return name;
-    }
-
-    /**
-     * Fails the build for an annotation of MicroProfile GraphQL that Micronaut GraphQL does not support.
-     *
-     * @return whether the element has one
-     */
-    static boolean unsupported(Element element, VisitorContext context) {
-        for (String annotation : UNSUPPORTED) {
-            if (element.hasAnnotation(annotation)) {
-                context.fail("@" + NameUtils.getSimpleName(annotation) + " of MicroProfile GraphQL is not supported by Micronaut GraphQL", element);
-                return true;
-            }
-        }
-        return false;
     }
 }

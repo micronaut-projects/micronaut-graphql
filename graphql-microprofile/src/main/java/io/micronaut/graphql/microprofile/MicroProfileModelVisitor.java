@@ -21,6 +21,8 @@ import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
@@ -41,7 +43,10 @@ import java.util.Set;
  *     <li>leaves a property with {@code @Ignore} out of the object type if the annotation is on
  *     its getter, out of the input type if it is on its setter, and out of both if it is on
  *     its field;</li>
- *     <li>fails the build for an annotation that Micronaut GraphQL does not support, rather than
+ *     <li>makes a property with {@code @DateFormat} or {@code @NumberFormat}, on its field, its
+ *     accessors or their types, a {@code String}, formatted and parsed with the pattern and the
+ *     locale of the annotation;</li>
+ *     <li>fails the build for an annotation where MicroProfile GraphQL does not allow it, rather than
  *     ignoring what it changes.</li>
  * </ul>
  *
@@ -83,7 +88,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
             // MicroProfileGraphQLVisitor maps it
             return;
         }
-        map(element);
+        map(element, context);
         for (Element member : element.getEnclosedElements(ElementQuery.ALL_FIELDS.includeHiddenElements())) {
             model(member, context);
         }
@@ -99,8 +104,9 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
      * does not see, so that the schema reads them as their own module's introspections do.
      *
      * @param element a class of the model
+     * @param context the visitor context
      */
-    static void map(ClassElement element) {
+    static void map(ClassElement element, VisitorContext context) {
         if (element.hasAnnotation(TYPE) || element.hasAnnotation(INPUT) || element.hasAnnotation(NAME)) {
             // @Type takes precedence over @Name for the output type; @Input takes precedence over @Name for the input type.
             String output = element.stringValue(TYPE).filter(s -> !s.isEmpty())
@@ -119,17 +125,20 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
                 builder.member("input", input);
             });
         }
+        ParameterElement[] constructor = element.getPrimaryConstructor().map(MethodElement::getParameters)
+            .orElse(new ParameterElement[0]);
         for (PropertyElement property : element.getBeanProperties()) {
             name(property);
             ignore(property);
+            FormatMapping.map(property, constructor, context);
         }
     }
 
     /**
-     * Fails the build for an annotation of a model class that Micronaut GraphQL does not support.
+     * Fails the build for an annotation of a model class where MicroProfile GraphQL does not allow it.
      */
     private static void model(Element member, VisitorContext context) {
-        if (MicroProfileGraphQLVisitor.unsupported(member, context) || !IdTypes.check(member, context)) {
+        if (!IdTypes.check(member, context)) {
             return;
         }
         if (member.hasAnnotation(DEFAULT_VALUE)) {
