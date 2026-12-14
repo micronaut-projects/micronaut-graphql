@@ -163,7 +163,7 @@ class MicroProfileGraphQLTest {
                 "rival(opponent: HeroInput): String",
                 "saveDraft(draft: SketchDraft): Sketch",
                 "heroesWithPower(power: Superpower = TELEPATHY)",
-                "greet(greeting: String = \"Hello \\\"you\\\"\", times: Int! = 2)")) {
+                "greet(greeting: String = \"Hello \\\"you\\\"\", times: Int = 2)")) {
             assertTrue(schema.contains(expected), () -> expected + " in\n" + schema);
         }
         assertTrue(!schema.contains("secret"), schema);

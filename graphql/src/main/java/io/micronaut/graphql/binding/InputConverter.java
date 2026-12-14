@@ -82,6 +82,13 @@ final class InputConverter {
     }
 
     /**
+     * @return the conversion service, which also formats the values of fields
+     */
+    ConversionService conversionService() {
+        return conversionService;
+    }
+
+    /**
      * Converts a value that may have been omitted.
      *
      * @param present whether the value was sent
@@ -135,7 +142,7 @@ final class InputConverter {
         }
         Class<?> type = target.getType();
         if (type == Optional.class) {
-            return Optional.ofNullable(convert(value, typeArgument(target), graphQLType, depth));
+            return Optional.ofNullable(convert(value, FormattedValues.element(typeArgument(target), target), graphQLType, depth));
         }
         if (type == OptionalInt.class) {
             Integer converted = (Integer) convert(value, Argument.INT, graphQLType, depth);
@@ -185,6 +192,10 @@ final class InputConverter {
                 return dateTime.toZonedDateTime();
             }
         }
+        if (value instanceof CharSequence text && FormattedValues.isFormatted(target.getAnnotationMetadata())) {
+            // a date, a time or a number in the format of its @Format
+            return FormattedValues.parse(text, target, conversionService);
+        }
         return conversionService.convertRequired(value, target);
     }
 
@@ -212,7 +223,7 @@ final class InputConverter {
         }
         Class<?> type = target.getType();
         if (type.isArray()) {
-            Argument<?> component = Argument.of(type.getComponentType());
+            Argument<?> component = FormattedValues.element(Argument.of(type.getComponentType()), target);
             Object array = Array.newInstance(type.getComponentType(), values.size());
             int i = 0;
             for (Object value : values) {
@@ -220,7 +231,7 @@ final class InputConverter {
             }
             return array;
         }
-        Argument<?> elementArgument = typeArgument(target);
+        Argument<?> elementArgument = FormattedValues.element(typeArgument(target), target);
         Collection<Object> converted = Set.class.isAssignableFrom(type)
                 ? (type.isAssignableFrom(LinkedHashSet.class) ? LinkedHashSet.newLinkedHashSet(values.size()) : HashSet.newHashSet(values.size()))
                 : new ArrayList<>(values.size());

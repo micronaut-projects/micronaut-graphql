@@ -1,0 +1,201 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.binding
+
+import graphql.ExecutionResult
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeDefinitionRegistry
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Requires
+import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.convert.format.Format
+import io.micronaut.graphql.GraphQLExecutor
+import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.GraphQLFormatLocale
+import io.micronaut.graphql.annotation.Query
+import jakarta.inject.Singleton
+import spock.lang.AutoCleanup
+import spock.lang.Specification
+
+import java.time.LocalDate
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+
+/**
+ * The value of a field whose method or property has {@code @Format} is formatted into a string,
+ * and that of an argument or an input field is parsed from it.
+ */
+class FormattedValuesSpec extends Specification {
+
+    @AutoCleanup
+    ApplicationContext context = ApplicationContext.run(["spec.name": FormattedValuesSpec.simpleName])
+
+    void "a field with @Format is formatted, as are the elements of its list, and an argument with @Format is parsed"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder('''
+            {
+                today
+                later
+                amounts
+                event { day price }
+                parse(day: "24/12/2023", amount: "12")
+                parseAll(days: ["01/02/2003"])
+                send(event: {day: "31/01/2020", price: "7 EUR"})
+            }
+            ''').build()).toCompletableFuture().join()
+
+        then:
+        result.errors.empty
+        result.getData() == [
+            today   : "16/08/2016",
+            later   : "2016/08",
+            amounts : ["0012", null, "0003"],
+            event   : [day: "01/03/2021", price: "2 EUR"],
+            parse   : "2023-12-24 12",
+            parseAll: ["2003-02-01"],
+            send    : "2020-01-31 7"]
+    }
+
+    void "@GraphQLFormatLocale sets the locale of the format of a field, a property, an argument and an input field"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder('''
+            {
+                prices
+                event { total }
+                pay(amount: "1.234,5")
+                send(event: {day: "31/01/2020", price: "7 EUR", total: "9.876,54 EUR"})
+            }
+            ''').build()).toCompletableFuture().join()
+
+        then:
+        result.errors.empty
+        result.getData() == [
+            prices: ["1.234,50", "0,10"],
+            event : [total: "1.000,25 EUR"],
+            pay   : "1234.5",
+            send  : "2020-01-31 7 9876.54"]
+    }
+
+    void "a value that does not match the format of its argument is an error"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder('''
+            { parse(day: "2023-12-24", amount: "1") }
+            ''').build()).toCompletableFuture().join()
+
+        then:
+        result.errors.size() == 1
+        result.getData() == [parse: null]
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "FormattedValuesSpec")
+    static class FormatSchema implements TypeDefinitionRegistryConfigurer {
+
+        @Override
+        void configure(TypeDefinitionRegistry registry) {
+            registry.merge(new SchemaParser().parse('''
+                type Query {
+                    today: String
+                    later: String
+                    amounts: [String]
+                    event: Event
+                    parse(day: String, amount: String): String
+                    parseAll(days: [String]): [String]
+                    send(event: EventInput): String
+                    prices: [String]
+                    pay(amount: String): String
+                }
+                type Event {
+                    day: String
+                    price: String
+                    total: String
+                }
+                input EventInput {
+                    day: String
+                    price: String
+                    total: String
+                }
+                '''))
+        }
+    }
+
+    @Introspected
+    static class Event {
+        @Format("dd/MM/yyyy")
+        LocalDate day
+        @Format("0 EUR")
+        BigDecimal price
+        @Format("#,##0.00 EUR")
+        @GraphQLFormatLocale("de-DE")
+        BigDecimal total
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.name", value = "FormattedValuesSpec")
+    static class FormatApi {
+
+        @Query
+        @Format("dd/MM/yyyy")
+        LocalDate today() {
+            return LocalDate.parse("2016-08-16")
+        }
+
+        @Query
+        @Format("yyyy/MM")
+        CompletionStage<LocalDate> later() {
+            return CompletableFuture.completedFuture(LocalDate.parse("2016-08-16"))
+        }
+
+        @Query
+        @Format("0000")
+        List<Integer> amounts() {
+            return [12, null, 3]
+        }
+
+        @Query
+        Event event() {
+            return new Event(day: LocalDate.parse("2021-03-01"), price: new BigDecimal("2"), total: new BigDecimal("1000.25"))
+        }
+
+        @Query
+        String parse(@Format("dd/MM/yyyy") LocalDate day, @Format("#0") BigDecimal amount) {
+            return day.toString() + " " + amount.toPlainString()
+        }
+
+        @Query
+        List<String> parseAll(@Format("dd/MM/yyyy") List<LocalDate> days) {
+            return days*.toString()
+        }
+
+        @Query
+        String send(Event event) {
+            return event.day.toString() + " " + event.price.toPlainString() + (event.total == null ? "" : " " + event.total.toPlainString())
+        }
+
+        @Query
+        @Format("#,##0.00")
+        @GraphQLFormatLocale("de-DE")
+        List<BigDecimal> prices() {
+            return [new BigDecimal("1234.5"), new BigDecimal("0.1")]
+        }
+
+        @Query
+        String pay(@Format("#,##0.0") @GraphQLFormatLocale("de-DE") BigDecimal amount) {
+            return amount.toPlainString()
+        }
+    }
+}
