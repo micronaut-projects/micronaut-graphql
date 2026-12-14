@@ -861,6 +861,32 @@ class GraphQLTesterSpec extends Specification {
         "over HTTP"  | overHttp
     }
 
+    @Unroll
+    void "an incremental response over HTTP fails the request with a clear message: #kind"() {
+        given: "an endpoint that answers as a server that supports @defer does"
+        def incremental = GraphQLTester.create(new HttpGraphQLTransport(client, "/incremental/" + kind, jsonMapper), jsonMapper)
+
+        when:
+        incremental.document("{ books { title ... @defer { pages } } }").execute()
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "The request failed: " + INCREMENTAL
+
+        when:
+        incremental.document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        IllegalStateException streamed = thrown()
+        streamed.message == INCREMENTAL
+
+        where:
+        kind << ["multipart", "json"]
+    }
+
+    static final String INCREMENTAL = "The response is an incremental delivery response, of a document with @defer or @stream, " +
+            "which the tester does not read: run the document without them"
+
     static final AtomicReference<CountDownLatch> INTERRUPTED = new AtomicReference<>(new CountDownLatch(1))
     static final AtomicReference<CountDownLatch> FETCHING = new AtomicReference<>(new CountDownLatch(1))
 
@@ -896,6 +922,25 @@ class GraphQLTesterSpec extends Specification {
         HttpResponse<String> broken(String kind) {
             String body = [empty: '{"errors":[]}', data: '{"data":"unavailable"}', message: '{"errors":[{"code":1}]}'][kind]
             return HttpResponse.serverError(body).contentType(MediaType.APPLICATION_JSON_TYPE)
+        }
+    }
+
+    @Controller("/incremental")
+    @Requires(property = "spec.name", value = "GraphQLTesterSpec")
+    static class IncrementalEndpoint {
+        @Post(value = "/multipart", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> multipart() {
+            String part = "\r\n---\r\nContent-Type: application/json; charset=utf-8\r\n\r\n"
+            String body = part + '{"data":{"books":[{"title":"Excession"}]},"pending":[{"id":"0","path":["books",0]}],"hasNext":true}' +
+                    part + '{"incremental":[{"id":"0","data":{"pages":451}}],"completed":[{"id":"0"}],"hasNext":false}' +
+                    "\r\n-----\r\n"
+            return HttpResponse.ok(body).contentType(MediaType.of('multipart/mixed; boundary="-"; deferSpec=20220824'))
+        }
+
+        @Post(value = "/json", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> json() {
+            return HttpResponse.ok('{"data":{"books":[{"title":"Excession"}]},"pending":[{"id":"0","path":["books",0]}],"hasNext":true}')
+                    .contentType(MediaType.APPLICATION_JSON_TYPE)
         }
     }
 
