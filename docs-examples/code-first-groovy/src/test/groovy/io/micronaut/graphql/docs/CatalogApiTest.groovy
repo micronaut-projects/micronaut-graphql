@@ -33,14 +33,19 @@ class CatalogApiTest extends Specification {
         then:
         sdl.contains("book(id: ID!): Book")
         sdl.contains("bookPage(first: Int, after: String): BookConnection!")
+        sdl.contains('recentBooks(limit: Int! = 2): [Book!]! @deprecated(reason: "Use books instead")')
         sdl.contains('"A published book"\ntype Book {')
     }
 
     void "the methods resolve the schema"() {
         expect:
-        tester.document("{ books(genre: SCIENCE_FICTION) { title summary } }")
+        tester.document("{ books(genre: SCIENCE_FICTION) { title summary label } }")
             .execute()
             .path("books[1].summary").entity(String).isEqualTo("Ancillary Justice (300000 sold)")
+
+        tester.document("{ recentBooks { title } }")
+            .execute()
+            .path("recentBooks").entityList(Object).hasSize(2)
 
         tester.document("{ bookPage(first: 1) { edges { node { title } cursor } pageInfo { hasNextPage endCursor } } }")
             .execute()

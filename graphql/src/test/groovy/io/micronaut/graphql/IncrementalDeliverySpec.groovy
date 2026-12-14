@@ -16,9 +16,15 @@
 package io.micronaut.graphql
 
 import graphql.ExecutionResult
+import graphql.ExceptionWhileDataFetching
 import graphql.GraphQL
+import graphql.execution.ResultPath
+import graphql.incremental.DeferPayload
 import graphql.incremental.DelayedIncrementalPartialResult
+import graphql.incremental.DelayedIncrementalPartialResultImpl
 import graphql.incremental.IncrementalExecutionResult
+import graphql.incremental.StreamPayload
+import graphql.language.SourceLocation
 import io.micronaut.context.ApplicationContext
 import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
@@ -551,12 +557,100 @@ class IncrementalDeliverySpec extends Specification {
         parts(new String(post([query: DEFERRED], DEFER_ACCEPT).body(), StandardCharsets.UTF_8))
 
         then:
-        eventually { spans.finishedSpanItems.any { it.name == "Book.slow" } }
+        eventually { spans.finishedSpanItems.any { it.name == "query" } && spans.finishedSpanItems.any { it.name == "Book.slow" } }
         SpanData operation = spans.finishedSpanItems.find { it.name == "query" }
         SpanData slow = spans.finishedSpanItems.find { it.name == "Book.slow" }
         operation != null
         slow.parentSpanId == operation.spanId
         slow.traceId == operation.traceId
+        operation.endEpochNanos >= slow.endEpochNanos
+    }
+
+    void "deferred stream enforces graphql.execution.timeout and emits a masked timeout error"() {
+        given:
+        start(true, ["graphql.execution.timeout": "100ms"])
+        state.release = new CountDownLatch(1)
+
+        when:
+        HttpResponse<byte[]> response = post([query: DEFERRED], DEFER_ACCEPT)
+        String body = new String(response.body(), StandardCharsets.UTF_8)
+        List<Map> received = parts(body)
+
+        then:
+        response.status.code == 200
+        body.endsWith("\r\n-----\r\n")
+        received.size() == 2
+        received[0] == [data: [book: [title: "Title 1"]], hasNext: true]
+        received[1].hasNext == false
+        received[1].incremental[0].errors[0].message == "The operation did not complete within PT0.1S"
+        state.inputs.size() == 1
+        state.inputs[0].isCancelled()
+
+        cleanup:
+        state?.release?.countDown()
+    }
+
+    void "closing the executor cancels active incremental operations"() {
+        given:
+        start()
+        state.release = new CountDownLatch(1)
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+        IncrementalExecutionResult result = (IncrementalExecutionResult) executor.execute(
+                GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join()
+        def received = new CopyOnWriteArrayList<DelayedIncrementalPartialResult>()
+        def subscription = Flux.from(result.getIncrementalItemPublisher()).subscribe(received::add)
+
+        when:
+        assert eventually { state.slowCalls.get() == 1 }
+        ((DefaultGraphQLExecutor) executor).close()
+
+        then:
+        state.inputs.size() == 1
+        state.inputs[0].isCancelled()
+
+        cleanup:
+        subscription?.dispose()
+        state?.release?.countDown()
+    }
+
+    void "IncrementalResults.stream handles a null incremental publisher"() {
+        given:
+        IncrementalExecutionResult result = Stub(IncrementalExecutionResult) {
+            getIncrementalItemPublisher() >> null
+            toSpecification() >> [data: [hello: "world"], hasNext: false]
+        }
+
+        expect:
+        IncrementalResults.stream(result, IncrementalExecutionResult::toSpecification,
+                DelayedIncrementalPartialResult::toSpecification).collectList().block() == [
+                [data: [hello: "world"], hasNext: false]
+        ]
+    }
+
+    void "GraphQLErrorMapper masks errors inside StreamPayload as well as DeferPayload"() {
+        given:
+        def errorMapper = new GraphQLErrorMapper([], new GraphQLExecutionConfiguration.ErrorsConfiguration())
+        def fetchError = new ExceptionWhileDataFetching(
+                ResultPath.parse("/books/0"),
+                new IllegalStateException("secret"),
+                new SourceLocation(1, 1))
+        def deferPayload = DeferPayload.newDeferredItem().path(["book"]).errors([fetchError]).build()
+        def streamPayload = StreamPayload.newStreamedItem().path(["books", 0]).errors([fetchError]).build()
+        def partial = DelayedIncrementalPartialResultImpl.newIncrementalExecutionResult()
+                .incrementalItems([deferPayload, streamPayload])
+                .hasNext(false)
+                .build()
+
+        when:
+        DelayedIncrementalPartialResult mapped = errorMapper.mapErrors(partial)
+
+        then:
+        mapped.incremental.size() == 2
+        mapped.incremental[0] instanceof DeferPayload
+        mapped.incremental[1] instanceof StreamPayload
+        mapped.incremental[0].errors[0].message == "Internal server error"
+        mapped.incremental[1].errors[0].message == "Internal server error"
     }
 
     private void start(boolean enabled = true, Map<String, Object> properties = [:]) {

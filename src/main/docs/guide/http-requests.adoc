@@ -1,100 +1,101 @@
-The GraphQL endpoint follows the https://graphql.github.io/graphql-over-http/draft/[GraphQL over HTTP specification].
+The GraphQL HTTP endpoint implements the https://graphql.github.io/graphql-over-http/draft/[GraphQL over HTTP specification].
 
 [[http-media-types]]
-=== Response media types
+== Response media types
 
-The endpoint answers with `application/graphql-response+json`, or with `application/json` when the request's `Accept` header prefers it. A request without an `Accept` header, or one that accepts both equally, such as `Accept: \*/*`, gets `application/graphql-response+json`. A request that accepts neither is rejected with `406 Not Acceptable`. Responses declare `charset=utf-8`.
+Responses use `application/graphql-response+json` by default, or `application/json` when the request's `Accept` header strictly prefers it. Requests with no `Accept` header or equal preference (`Accept: */*`) receive `application/graphql-response+json`; requests accepting neither receive `406 Not Acceptable`. Every response sets `charset=utf-8` and appends `Vary: Accept`.
 
-The `application/json` label is used only on a success; an error status keeps `application/graphql-response+json`, as the specification requires.
+Error responses with non-`200` status codes always use `application/graphql-response+json`, as required by the specification.
 
-NOTE: In an application with a `GraphQL` bean, the Micronaut HTTP client decodes `application/graphql-response+json` as JSON. Elsewhere, register it as a JSON media type with `micronaut.codec.json.additional-types: [application/graphql-response+json]`, or send `Accept: application/json`.
+NOTE: When a `GraphQL` bean is present, the Micronaut HTTP client decodes `application/graphql-response+json` as JSON automatically. Outside a server/GraphQL module, configure `micronaut.codec.json.additional-types: [application/graphql-response+json]` or send `Accept: application/json`.
 
 [[http-status-codes]]
-=== Status codes
+== Status codes
 
-A response with data has status `200`, including one that also has field errors. A request that fails before it is executed has no data, and its status says why:
+Responses containing execution `data` return `200 OK` (unless `graphql.http.partial-success-status` is customized), including responses with partial field errors. Requests rejected before execution return status codes indicating why:
 
 |===
-| Request | Status
+|Condition |HTTP Status
 
-| The body is not JSON, or not a JSON object or array
-| `400 Bad Request`
+|Body is not valid JSON, or not a JSON object/array
+|`400 Bad Request`
 
-| The document does not parse, or has more tokens than `graphql.execution.limits.max-tokens`
-| `400 Bad Request`
+|Document fails syntax parsing or exceeds `graphql.execution.limits.max-tokens`
+|`400 Bad Request`
 
-| `query` is missing, or `query`, `operationName`, `variables` or `extensions` has the wrong type
-| `422 Unprocessable Entity`
+|Missing `query`/`documentId`, or invalid `query`/`operationName`/`variables`/`extensions` type
+|`422 Unprocessable Entity`
 
-| The document fails validation, the operation to execute cannot be determined, or the variables cannot be coerced
-| `422 Unprocessable Entity`
+|Validation error, ambiguous operation name, or variable coercion failure
+|`422 Unprocessable Entity`
 
-| The document is deeper or more complex than the configured limit
-| `422 Unprocessable Entity`
+|Document exceeds `graphql.execution.limits.max-depth` or `max-complexity`
+|`422 Unprocessable Entity`
 
-| A `GET` request for a mutation or subscription
-| `405 Method Not Allowed`, with `Allow: POST`
+|`GET` request attempts a mutation or subscription
+|`405 Method Not Allowed` (`Allow: POST`)
 
-| A `POST` request for a subscription that does not ask for <<http-sse, server-sent events>>. A subscription runs over server-sent events or a <<graphql-ws, WebSocket>>
-| `422 Unprocessable Entity`
+|`POST` subscription without `Accept: text/event-stream`
+|`422 Unprocessable Entity`
 
-| The operation ran longer than `graphql.execution.timeout`
-| `503 Service Unavailable`
+|Operation exceeds `graphql.execution.timeout`
+|`503 Service Unavailable`
 
-| The `Content-Type` is not supported
-| `415 Unsupported Media Type`
+|Unsupported `Content-Type`
+|`415 Unsupported Media Type`
 
-| The `Accept` header allows neither response media type
-| `406 Not Acceptable`
+|`Accept` header rejects both JSON GraphQL media types (and incremental delivery if needed)
+|`406 Not Acceptable`
 
-| The operation defers a fragment with `@defer`, and the `Accept` header allows neither `multipart/mixed` nor <<http-sse, server-sent events>>, when <<http-incremental-delivery, incremental delivery>> is enabled
-| `406 Not Acceptable`
+|Operation uses `@defer` while `Accept` rejects both `multipart/mixed` and <<http-sse, server-sent events>> (when <<http-incremental-delivery, incremental delivery>> is enabled)
+|`406 Not Acceptable`
 |===
 
-Every error response has a GraphQL-shaped body, `{"errors":[{"message":"..."}]}`.
+All HTTP GraphQL errors return a standard GraphQL error JSON envelope (`{"errors":[{"message":"..."}]}`).
 
-The draft recommends status `294` for a response with both data and errors. Clients that predate it may treat an unknown status as a failure, so the endpoint answers `200` unless configured otherwise:
+== Configuration
 
 .src/main/resources/application.yml
 [configuration]
 ----
 graphql:
   http:
-    partial-success-status: 294 # <1>
-    legacy-status-codes: false # <2>
+    partial-success-status: 200
+    legacy-status-codes: false
+    legacy-content-types: false
 ----
-<1> The status of a response that has both data and errors. Must be a `2xx` status that allows a body, so not `204` or `205`. Default `200`.
-<2> Answers a request that prefers `application/json` with `200` whenever the request is executed, even when the document does not parse or validate, or its variables cannot be coerced, as before 6.0. A request the endpoint refuses before executing it keeps its status: malformed JSON still gets `400`, a missing `query` `422`, and an unsupported media type `415`. A `GET` request for a mutation still gets `405`. Default `false`.
 
-Since the `Accept` header picks the media type of a response, every response carries `Vary: Accept`, added to any `Vary` values already set, so that a cache does not serve one representation to a client that asked for the other.
+* `graphql.http.partial-success-status` can be set (for example to `294`) when clients understand a dedicated partial-success `2xx` status other than `200` (`204` and `205` are disallowed because they forbid bodies).
+* `graphql.http.legacy-status-codes: true` answers `Accept: application/json` requests with `200 OK` after execution errors (parse, validation, variable coercion) to match Micronaut GraphQL 5.x behavior, while keeping `400`/`415`/`422`/`405` for malformed requests.
+
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration.adoc[]
 
 [[http-requests-rules]]
-=== Requests
+== Requests
 
-The endpoint only executes requests that a browser cannot send from another origin without a CORS preflight, so that a page on another site cannot run a mutation with the user's cookies:
+To prevent cross-site CSRF mutations via browser simple requests:
 
-* `GET` requests execute query operations only. A mutation or subscription is rejected with `405 Method Not Allowed` and an `Allow: POST` header. GraphQL Java enforces this on the operation it executes, so neither an interceptor nor a persisted document provider can turn a `GET` request into a mutation. The `variables` and `extensions` parameters are JSON-encoded, and an empty optional parameter is treated as omitted.
-* `POST` requests must have a `Content-Type` of `application/json`, with a body holding `query`, and optionally `operationName`, `variables` and `extensions`. A request without one, or with any other content type such as a form post or `text/plain`, is rejected with `415 Unsupported Media Type`.
-* `multipart/form-data` requests must carry a preflight header. See <<multipart, GraphQL Multipart Requests>>.
+* `GET` requests can execute queries only (`405 Method Not Allowed` with `Allow: POST` for mutations/subscriptions, enforced at execution level even when persisted documents or interceptors are used). `variables` and `extensions` are JSON-encoded query parameters.
+* `POST` requests require `Content-Type: application/json` (otherwise `415 Unsupported Media Type`).
+* `multipart/form-data` requests require a preflight header (see <<multipart, GraphQL Multipart Requests>>).
 
 [[http-legacy-requests]]
-=== Requests outside the specification
+== Legacy content types
 
-The GraphQL over HTTP specification defines only `application/json` requests, and warns that other request types can be insecure. Three request forms that earlier versions accepted are off by default and can be turned on: `application/graphql` requests, <<http-batching, batched requests>> and <<multipart, multipart requests>>.
+The GraphQL over HTTP specification defines `application/json` payloads only. Disabled legacy formats (`POST` with `application/graphql`, <<http-batching, batched JSON arrays>>, and <<multipart, multipart uploads>>) can be opted in individually:
 
 .src/main/resources/application.yml
 [configuration]
 ----
 graphql:
   http:
-    legacy-content-types: true # <1>
+    legacy-content-types: true
 ----
-<1> Accepts a `POST` request with an `application/graphql` body holding the document, or with the document in the `query` query parameter and `Content-Type: application/graphql`. Default `false`.
 
 [[http-batching]]
-=== Batched requests
+== Batched requests
 
-When batching is enabled, a `POST` request with an `application/json` body can contain an array of operations. They are executed in order and the response is an array of results, with status `200`. An element that is not a valid request gets an error result in its place. A batch can contain at most 10 operations by default, and a larger batch is rejected with `400 Bad Request`.
+When `graphql.http.batching.enabled` is `true`, a `POST` request may submit a JSON array of operations (up to `max-size`, default `10`). Operations run sequentially and return a JSON array with status `200`. Over-limit arrays fail with `400 Bad Request`.
 
 .src/main/resources/application.yml
 [configuration]
@@ -102,16 +103,16 @@ When batching is enabled, a `POST` request with an `application/json` body can c
 graphql:
   http:
     batching:
-      enabled: true # <1>
-      max-size: 10 # <2>
+      enabled: true
+      max-size: 10
 ----
-<1> Enables/disables batched requests. When disabled an array is rejected with `400 Bad Request`. Default `false`.
-<2> The maximum number of operations in a batch. Default `10`.
+
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration$BatchingConfiguration.adoc[]
 
 [[http-sse]]
-=== Server-sent events
+== Server-sent events
 
-A `POST` request with an `application/json` body can ask for its results as a stream of server-sent events. To get one, its `Accept` header names `text/event-stream` and prefers it at least as much as the JSON media types. The response follows the distinct connections mode of the https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md[GraphQL over Server-Sent Events protocol]. This is how a subscription can be run over HTTP. A query or a mutation gives a single result.
+A `POST` request with `Content-Type: application/json` and an `Accept` header preferring `text/event-stream` over JSON media types streams results via the distinct-connections mode of https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md[GraphQL over SSE]. Subscriptions run over HTTP this way, and queries or mutations emit a single `next` event before `complete`:
 
 [source]
 ----
@@ -122,8 +123,6 @@ Accept: text/event-stream
 {"query": "subscription { bookAdded { title } }"}
 ----
 
-Each result is a `next` event whose data is the GraphQL response, with any field errors in it. A `complete` event ends the stream:
-
 [source]
 ----
 event: next
@@ -133,7 +132,7 @@ event: complete
 data:
 ----
 
-If the subscription's source fails, the stream ends with a `next` event that holds an error and then the `complete` event. The source's exception message is not sent. A request that is not executed gets a status code and a JSON body, as for a request that accepts `application/graphql-response+json`. Examples are a document that does not validate and a request an interceptor refuses. Closing the connection cancels the operation.
+Stream errors after subscription start emit a final `next` event with the masked error before `complete`. Validation or interceptor errors before execution return regular HTTP status codes and JSON error bodies. Closing the client connection cancels the subscription.
 
 .src/main/resources/application.yml
 [configuration]
@@ -141,16 +140,16 @@ If the subscription's source fails, the stream ends with a `next` event that hol
 graphql:
   http:
     sse:
-      enabled: true # <1>
-      keep-alive: 15s # <2>
+      enabled: true
+      keep-alive: 15s
 ----
-<1> Enables/disables streams of server-sent events. When disabled, a request that accepts only `text/event-stream` gets `406 Not Acceptable`. Default `true`.
-<2> The interval at which a comment is sent on an open stream, so that proxies keep it open. Default none.
+<1> Enables or disables server-sent event streams. When disabled, a request that accepts only `text/event-stream` receives `406 Not Acceptable`. Default `true`.
+<2> Optional keep-alive comment interval to prevent proxies from closing idle streams. Default none.
 
 [[http-incremental-delivery]]
 === Incremental delivery with @defer
 
-An operation can ask for some of its fragments to be sent after the rest of its result with the `@defer` directive of the https://github.com/graphql/graphql-spec/pull/742[incremental delivery RFC]. The server answers with the initial result first, then with a payload for each deferred fragment, as soon as it is ready. Incremental delivery relies on the experimental support of GraphQL Java, and is off by default:
+Operations can mark inline or named fragments with `@defer` (defined by the https://github.com/graphql/graphql-spec/pull/742[incremental delivery RFC]) so the initial payload returns quickly and deferred fragments stream as soon as their data resolves. Incremental delivery builds on GraphQL Java's experimental `@defer` support and is disabled by default:
 
 .src/main/resources/application.yml
 [configuration]
@@ -160,7 +159,7 @@ graphql:
     incremental:
       enabled: true # <1>
 ----
-<1> Delivers deferred fragments after the initial result. Default `false`. GraphQL Java declares `@defer` in every schema, so an operation can always use it. While incremental delivery is off, a deferred fragment runs with the rest of its operation, in a single result.
+<1> Streams deferred fragments after the initial result. Default `false`. GraphQL Java declares `@defer` in every schema; when `enabled` is `false`, deferred fragments resolve eagerly with the initial response.
 
 [source,graphql]
 ----
@@ -174,7 +173,7 @@ graphql:
 }
 ----
 
-An HTTP client asks for incremental results with an `Accept` header that names `multipart/mixed`, as Apollo Client and other clients send it: `multipart/mixed;deferSpec=20220824, application/json`. A `multipart/mixed` range without a version is accepted too. The response follows the incremental delivery RFC of the GraphQL over HTTP specification, https://github.com/graphql/graphql-over-http/blob/main/rfcs/IncrementalDelivery.md[`multipart/mixed` with the boundary `-`]. Each result is a part with a JSON body, in the format of the `20220824` version, which GraphQL Java writes: the initial result has `hasNext: true`, each later payload has an `incremental` list with the `data`, `path`, `label` and any `errors` of a deferred fragment, and the last one has `hasNext: false`. The closing delimiter ends the response:
+HTTP clients request incremental responses by including `multipart/mixed` in the `Accept` header (for example `multipart/mixed;deferSpec=20220824, application/json`, or an unversioned `multipart/mixed` media range). Responses follow the https://github.com/graphql/graphql-over-http/blob/main/rfcs/IncrementalDelivery.md[GraphQL over HTTP incremental delivery RFC] using boundary `-`:
 
 [source]
 ----
@@ -192,20 +191,24 @@ Content-Type: application/json; charset=utf-8
 -----
 ----
 
-Each part is sent with the whole delimiter line that follows it, `---`, or the close delimiter line `-----` after the last, as Apollo Server writes them, so that a client, even one that reads line by line, can read a part as soon as it arrives. The response has status `200`, or the <<http-status-codes, partial success status>> when the initial result has field errors. A result without deferred fragments is a JSON response, unless the client accepts only `multipart/mixed`. A request that is not executed, such as one whose document does not validate, gets a status code and a JSON body, as any other request does. <<multipart, Multipart requests>> are answered in the same way.
+Each part includes its trailing delimiter (`---`) or closing delimiter (`-----`) so streaming and line-oriented clients can process each payload as soon as it arrives. The HTTP response uses status `200` (or the configured <<http-status-codes, partial success status>> when the initial result contains field errors). Queries without deferred fragments return a standard JSON response unless the client accepts only `multipart/mixed`. Operations rejected before execution (such as validation failures) return the normal JSON error envelope and HTTP status code. <<multipart, Multipart upload requests>> also support incremental delivery.
 
-The GraphQL over HTTP specification does not yet say what a server does with an operation that defers fragments when the client accepts neither `multipart/mixed` nor server-sent events. As its editors lean to in https://github.com/graphql/graphql-over-http/issues/167[graphql-over-http#167], and as Apollo Server does, such a request is refused with `406 Not Acceptable` before its operation runs, rather than answered with a single result that the client may not expect. An error of type `INCREMENTAL_DELIVERY_NOT_ACCEPTED` says why. A fragment whose `@defer` has `if: false` is not deferred, and neither is one that `@skip` or `@include` leaves out.
+If an operation defers fragments while incremental delivery is enabled, and the client accepts neither `multipart/mixed` nor `text/event-stream`, Micronaut GraphQL rejects the request before execution with `406 Not Acceptable` and error classification `INCREMENTAL_DELIVERY_NOT_ACCEPTED` (following https://github.com/graphql/graphql-over-http/issues/167[graphql-over-http#167]). Fragments skipped via `@defer(if: false)`, `@skip`, or `@include` do not trigger incremental delivery.
 
-A request for <<http-sse, server-sent events>> gets a `next` event for the initial result and for each payload, and the payloads are `next` messages on <<graphql-ws, graphql-ws>>. Both protocols carry these incremental results in their `next` events and messages. A batched request never defers a fragment, and since its response is a JSON array, a batch whose client accepts only `multipart/mixed` is refused with `406 Not Acceptable` before any of its operations runs.
+Over <<http-sse, server-sent events>> and <<graphql-ws, graphql-ws>>, the initial result and each incremental payload are delivered as `next` events or messages. Batched HTTP requests always disable incremental delivery because a batch returns a JSON array; a batch whose client accepts only `multipart/mixed` receives `406 Not Acceptable`.
 
-Deferred fields are fetched as any other: through the operation's data loaders, with errors reported as <<errors, configured>>, and with spans and metrics for their data fetchers. The operation's data loader registry is released once its last payload is sent. Closing the connection, or a `complete` message on graphql-ws, cancels the fragments that are still deferred and releases the registry. Interceptors and the `graphql.execution.timeout` see the initial result, which is a `graphql.incremental.IncrementalExecutionResult` whose payloads are published by `getIncrementalItemPublisher()`. The span and the request timer of the operation also end with the initial result.
+Deferred fields run through the operation's `DataLoaderRegistry`, obey configured <<errors, error masking>>, and emit spans and metrics for their data fetchers. The operation span, request timer, and `DataLoaderRegistry` remain active until the final incremental payload finishes (or is cancelled when the client disconnects or sends a WebSocket `complete` message). `graphql.execution.timeout` applies to both the initial execution and the remaining incremental stream (emitting a masked `TIMEOUT` payload if the stream exceeds the budget).
 
-In a test, `executeIncremental()` of a api:graphql.test.GraphQLTester[] request gives the initial result and each payload:
+In tests, call `executeIncremental()` on a api:graphql.test.GraphQLTester[] request to receive the initial result followed by each incremental payload:
 
 snippet::io.micronaut.graphql.docs.DeferTest[project-base="docs-examples/guide", tags="defer"]
 
-<1> Runs the operation, which may deliver its results incrementally.
-<2> The initial result, without the deferred author.
-<3> The payload of the deferred fragment, whose data is under `incremental`.
+<1> Executes the operation with incremental delivery enabled.
+<2> Reads the initial payload (without the deferred `author` field).
+<3> Reads the subsequent incremental payload containing `author`.
 
-To run an operation that defers fragments with the api:graphql.GraphQLExecutor[], build its api:graphql.GraphQLRequest[] with `incrementalDelivery(true)`, and subscribe to the payloads of the result. A request that cannot deliver incremental results, the default, is refused with an `INCREMENTAL_DELIVERY_NOT_ACCEPTED` error if its operation defers a fragment.
+When invoking api:graphql.GraphQLExecutor[] directly, enable incremental delivery per request via `GraphQLRequest.builder(...).incrementalDelivery(true).build()` and subscribe to `IncrementalExecutionResult.getIncrementalItemPublisher()`. Requests without `incrementalDelivery(true)` fail with `INCREMENTAL_DELIVERY_NOT_ACCEPTED` when `@defer` is active.
+
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration$SseConfiguration.adoc[]
+
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration$MultipartConfiguration.adoc[]

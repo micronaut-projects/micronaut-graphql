@@ -72,7 +72,8 @@ final class AccessAnnotationCheck implements ApplicationEventListener<StartupEve
         }
         for (BeanDefinition<?> definition : beanContext.getBeanDefinitions(Qualifiers.byStereotype(GraphQLApi.class))) {
             for (ExecutableMethod<?, ?> method : definition.getExecutableMethods()) {
-                if (isResolver(method) && AccessRule.of(method.getAnnotationMetadata()).filter(rule -> !rule.permitAll()).isPresent()) {
+                if (isResolver(method) && AccessRule.of(method.getAnnotationMetadata())
+                        .filter(rule -> !rule.permitAll() && !rule.denyAll()).isPresent()) {
                     throw new ConfigurationException(noRolesResolver(method));
                 }
             }

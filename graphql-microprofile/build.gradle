@@ -6,10 +6,8 @@ description = "MicroProfile GraphQL annotations for Micronaut GraphQL: maps them
 
 dependencies {
     api(projects.micronautGraphqlAnnotations)
-    compileOnly(mn.micronaut.core.processor)
-}
+    api(mn.micronaut.core.processor)
 
-dependencies {
     testImplementation(mn.micronaut.inject.java.test)
     testImplementation(projects.micronautGraphqlProcessor)
     testImplementation(libs.managed.microprofile.graphql.api)

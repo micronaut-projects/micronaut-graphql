@@ -53,7 +53,7 @@ final class GraphQLDataLoaderMetrics implements DataLoaderInstrumentation {
                 .tag(GraphQLMetrics.LOADER_TAG, name)
                 .register(registry)
                 .record(keys.size());
-        long start = System.nanoTime();
+        long start = registry.config().clock().monotonicTime();
         return new DataLoaderInstrumentationContext<>() {
             @Override
             public void onCompleted(List<?> result, Throwable error) {
@@ -62,7 +62,7 @@ final class GraphQLDataLoaderMetrics implements DataLoaderInstrumentation {
                         .tag(GraphQLMetrics.LOADER_TAG, name)
                         .tag(GraphQLMetrics.OUTCOME_TAG, error == null ? GraphQLMetrics.SUCCESS : GraphQLMetrics.ERROR)
                         .register(registry)
-                        .record(System.nanoTime() - start, TimeUnit.NANOSECONDS);
+                        .record(registry.config().clock().monotonicTime() - start, TimeUnit.NANOSECONDS);
             }
         };
     }

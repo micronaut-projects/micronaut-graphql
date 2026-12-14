@@ -1,48 +1,46 @@
-The `micronaut-graphql` module comes bundled with support for GraphQL over web sockets.
+`micronaut-graphql` provides built-in support for GraphQL over WebSocket following the https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md[graphql-ws protocol].
 
-Support is provided for the graphql-ws protocol
-(https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md).
+WebSocket support is disabled by default; turn it on by setting `graphql.graphql-ws.enabled` to `true`.
 
-GraphQL over web sockets via the current graphql-ws protocol must be explicitly enabled via the `graphql.graphql-ws.enabled` application property.
-
-The following configuration properties can be set for the graphql-ws support:
+== Configuration
 
 .src/main/resources/application.yml
 [configuration]
 ----
 graphql:
   graphql-ws:
-    enabled: false # <1>
-    path: /graphql-ws # <2>
-    connection-init-wait-timeout: 5s # <3>
-    keep-alive: 15s # <4>
-    max-operations: 100 # <5>
-    idle-timeout: 5m # <6>
+    enabled: false
+    path: /graphql-ws
+    connection-init-wait-timeout: 15s
+    keep-alive: 15s
+    max-operations: 100
+    idle-timeout: 5m
 ----
-<1> Enables/disables the graphql-ws implementation of GraphQL over web sockets. Default `false`.
-<2> Configures the graphql-ws endpoint path. Default `/graphql-ws`. The path can be that of the HTTP endpoint, `/graphql`, since a WebSocket upgrade request is routed apart from other requests.
-<3> Configures the maximum time allowed for a client to initiate a graphql-ws connection after the WebSocket is initially opened. Default `15s`.
-<4> The interval at which the server sends a `ping` message on an acknowledged connection, so that proxies keep it open. Default none.
-<5> The maximum number of operations a connection may run at once. A `subscribe` message beyond it is answered with an `error` message for its id, and the connection stays open. Zero or less sets no limit. Default `100`.
-<6> How long an acknowledged connection may run no operation before it is closed with code `1000`. Pings do not count as activity. Default none.
+
+include::{includedir}configurationProperties/io.micronaut.graphql.ws.GraphQLWsConfiguration.adoc[]
+
+NOTE: `graphql.graphql-ws.path` can share the same path as `graphql.path` (`/graphql`): HTTP upgrade requests are routed separately from standard HTTP requests.
 
 [[graphql-ws-init]]
-=== Initialising a connection
+== Initializing a connection
 
-The `connection_init` message is passed to every api:graphql.ws.GraphQLWsConnectionInterceptor[] bean, in order, before the connection is acknowledged. An interceptor can authenticate the client from the message's payload, and keep what it learns in the `WebSocketSession`. The entries its publisher emits go into the payload of the `connection_ack` message. If its publisher fails, the connection is rejected and closed with code `4403`.
+The `connection_init` message is passed to every api:graphql.ws.GraphQLWsConnectionInterceptor[] bean in order before the connection is acknowledged. Interceptors can authenticate the client from the `connection_init` payload and store state on the `WebSocketSession`. Entries returned in the publisher become the `connection_ack` payload. If an interceptor's publisher fails, the socket is rejected and closed with WebSocket code `4403`.
 
 snippet::io.micronaut.graphql.docs.TokenInterceptor[project-base="docs-examples/guide", tags="clazz"]
 
-The `WebSocketSession` and the payload of the `connection_init` message are in the `GraphQLContext` of every operation of the connection. They are under the keys `GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY` and `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY`, so a resolver can read them with `@ContextValue`.
+Both the `WebSocketSession` and the `connection_init` payload are placed in the `GraphQLContext` of every operation executed on that connection under `GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY` and `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY`, so resolvers can inject them with `@ContextValue`.
 
-The connection reads no further message until it is acknowledged. A `subscribe` message on a connection that has not been acknowledged closes it with `4401`, and a second `connection_init` message closes it with `4429`.
+No further client messages are read until initialization completes. A `subscribe` message received before acknowledgement closes the socket with code `4401`, and a duplicate `connection_init` message closes it with `4429`.
 
-=== Operations
+== Operations
 
-Each connection keeps its own operations: operation ids only need to be unique within a connection, several operations can run at once on one connection, a `complete` message from the client cancels its operation at once, and closing the connection cancels all of its operations. Field errors that occur while data is produced are sent in a `next` message together with the data. An `error` message is only sent when an operation fails before it produces data, for example when the document does not validate. When <<http-incremental-delivery, incremental delivery>> is enabled, an operation that defers fragments with `@defer` sends a `next` message for its initial result and one for each payload, then `complete`.
+Each WebSocket connection tracks its own active operations, so operation IDs only need to be unique per connection. Multiple operations (queries, mutations, and subscriptions) can run concurrently up to `graphql.graphql-ws.max-operations` (excess operations receive an `error` message while keeping the connection open). Sending `complete` cancels an operation immediately, and closing the connection cancels all active operations. When <<http-incremental-delivery, incremental delivery>> is enabled, an operation using `@defer` emits a `next` message for the initial result, a `next` message for each deferred payload, and then `complete`.
 
-There is an example present https://github.com/{githubSlug}/tree/5.2.x/examples/chat[chat], that features a very basic chat application.
-For real applications the subscriptions are usually based on some pub/sub solution.
-An example using subscriptions with kafka can be found here, https://github.com/openweb-nl/kafka-graphql-examples/tree/ge-micronaut/graphql-endpoint[graphql-endpoint using micronaut].
+Field errors that occur while producing data are emitted inside a `next` message alongside partial data. An `error` message is sent only when an operation fails before producing data (such as document validation failure).
 
+IMPORTANT: *Authentication and token expiration*: Credentials verified during the WebSocket HTTP upgrade (including JWTs) or inside `GraphQLWsConnectionInterceptor` are bound to the session when the connection starts. A long-lived subscription does not automatically abort if a token expires after the connection is established; if you require periodic re-validation or session expiration, enforce it explicitly in your `GraphQLInterceptor`, resolver logic, or WebSocket session lifecycle.
 
+== Examples
+
+* Repository WebSocket chat example: https://github.com/{githubSlug}/tree/master/examples/chat[examples/chat]
+* Subscriptions with Kafka: https://github.com/openweb-nl/kafka-graphql-examples/tree/ge-micronaut/graphql-endpoint[kafka-graphql-examples]

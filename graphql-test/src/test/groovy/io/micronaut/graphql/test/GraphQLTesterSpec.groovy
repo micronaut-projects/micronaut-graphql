@@ -420,6 +420,55 @@ class GraphQLTesterSpec extends Specification {
         "message" | '{"errors":[{"code":1}]}'
     }
 
+    void "a successful response whose body is not a GraphQL response fails the request"() {
+        given: "an endpoint that answers 200 with a body of its own, as a health endpoint does"
+        def status = GraphQLTester.create(new HttpGraphQLTransport(client, "/status", jsonMapper), jsonMapper)
+
+        when:
+        status.document("{ books { title } }").executeAndVerify()
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "The request failed: The response is not a GraphQL response: 200 OK"
+
+        when:
+        status.document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        IllegalStateException streamed = thrown()
+        streamed.message == "The response is not a GraphQL response: 200 OK"
+    }
+
+    void "interrupting the caller while it waits stops the request and keeps the interrupt"() {
+        given:
+        INTERRUPTED.set(new CountDownLatch(1))
+        FETCHING.set(new CountDownLatch(1))
+        def failure = new AtomicReference<Throwable>()
+        def stillInterrupted = new AtomicReference<Boolean>()
+        def caller = Thread.start {
+            try {
+                inProcess.withTimeout(Duration.ofSeconds(30)).document("{ interruptible }").execute()
+            } catch (Throwable e) {
+                failure.set(e)
+            } finally {
+                stillInterrupted.set(Thread.currentThread().isInterrupted())
+            }
+        }
+
+        when:
+        boolean fetching = FETCHING.get().await(5, TimeUnit.SECONDS)
+        caller.interrupt()
+        caller.join(5000)
+
+        then:
+        fetching
+        !caller.alive
+        failure.get() instanceof AssertionError
+        failure.get().message == "Interrupted while waiting for a response"
+        stillInterrupted.get()
+        INTERRUPTED.get().await(5, TimeUnit.SECONDS)
+    }
+
     void "a response that does not come in time fails"() {
         when:
         inProcess.withTimeout(Duration.ofMillis(50)).document("{ slow }").execute()
@@ -429,7 +478,134 @@ class GraphQLTesterSpec extends Specification {
         e.message == "No response within PT0.05S"
     }
 
+    void "a negative index or null path is rejected and error paths with null segments are preserved"() {
+        when:
+        inProcess.document("{ books { title } }").execute().path("books[-1].title")
+
+        then:
+        IllegalArgumentException negative = thrown()
+        negative.message == "Invalid index [-1] in the path: books[-1].title"
+
+        when:
+        inProcess.document("{ books { title } }").execute().path(null)
+
+        then:
+        IllegalArgumentException nullPath = thrown()
+        nullPath.message == "Invalid path: null"
+
+        when:
+        def error = new ResponseError("boom", ["books", null, 0], [[line: 1, column: 2]], [classification: "DataFetchingException"])
+
+        then:
+        error.pathString() == "books.null[0]"
+        error.path() == ["books", null, 0]
+
+        when:
+        def mutablePath = ["a"]
+        def mutableLocations = [[line: 1, column: 1]]
+        def mutableExt = [classification: "Test"]
+        def copied = new ResponseError("m", mutablePath, mutableLocations, mutableExt)
+        mutablePath.add("b")
+        mutableLocations[0].put("line", 99)
+        mutableExt.put("classification", "Changed")
+
+        then:
+        copied.path() == ["a"]
+        copied.locations() == [[line: 1, column: 1]]
+        copied.classification() == "Test"
+    }
+
+    void "custom transport stages without toCompletableFuture support do not fail cancellation"() {
+        given:
+        def stage = new CompletionStage<Map<String, Object>>() {
+            @Override CompletionStage<Map<String, Object>> whenComplete(java.util.function.BiConsumer<? super Map<String, Object>, ? super Throwable> action) { this }
+            @Override CompletableFuture<Map<String, Object>> toCompletableFuture() { throw new UnsupportedOperationException() }
+            @Override <U> CompletionStage<U> thenApply(java.util.function.Function<? super Map<String, Object>, ? extends U> fn) { null }
+            @Override <U> CompletionStage<U> thenApplyAsync(java.util.function.Function<? super Map<String, Object>, ? extends U> fn) { null }
+            @Override <U> CompletionStage<U> thenApplyAsync(java.util.function.Function<? super Map<String, Object>, ? extends U> fn, java.util.concurrent.Executor executor) { null }
+            @Override CompletionStage<Void> thenAccept(java.util.function.Consumer<? super Map<String, Object>> action) { null }
+            @Override CompletionStage<Void> thenAcceptAsync(java.util.function.Consumer<? super Map<String, Object>> action) { null }
+            @Override CompletionStage<Void> thenAcceptAsync(java.util.function.Consumer<? super Map<String, Object>> action, java.util.concurrent.Executor executor) { null }
+            @Override CompletionStage<Void> thenRun(Runnable action) { null }
+            @Override CompletionStage<Void> thenRunAsync(Runnable action) { null }
+            @Override CompletionStage<Void> thenRunAsync(Runnable action, java.util.concurrent.Executor executor) { null }
+            @Override <U, V> CompletionStage<V> thenCombine(CompletionStage<? extends U> other, java.util.function.BiFunction<? super Map<String, Object>, ? super U, ? extends V> fn) { null }
+            @Override <U, V> CompletionStage<V> thenCombineAsync(CompletionStage<? extends U> other, java.util.function.BiFunction<? super Map<String, Object>, ? super U, ? extends V> fn) { null }
+            @Override <U, V> CompletionStage<V> thenCombineAsync(CompletionStage<? extends U> other, java.util.function.BiFunction<? super Map<String, Object>, ? super U, ? extends V> fn, java.util.concurrent.Executor executor) { null }
+            @Override <U> CompletionStage<Void> thenAcceptBoth(CompletionStage<? extends U> other, java.util.function.BiConsumer<? super Map<String, Object>, ? super U> action) { null }
+            @Override <U> CompletionStage<Void> thenAcceptBothAsync(CompletionStage<? extends U> other, java.util.function.BiConsumer<? super Map<String, Object>, ? super U> action) { null }
+            @Override <U> CompletionStage<Void> thenAcceptBothAsync(CompletionStage<? extends U> other, java.util.function.BiConsumer<? super Map<String, Object>, ? super U> action, java.util.concurrent.Executor executor) { null }
+            @Override CompletionStage<Void> runAfterBoth(CompletionStage<?> other, Runnable action) { null }
+            @Override CompletionStage<Void> runAfterBothAsync(CompletionStage<?> other, Runnable action) { null }
+            @Override CompletionStage<Void> runAfterBothAsync(CompletionStage<?> other, Runnable action, java.util.concurrent.Executor executor) { null }
+            @Override <U> CompletionStage<U> applyToEither(CompletionStage<? extends Map<String, Object>> other, java.util.function.Function<? super Map<String, Object>, U> fn) { null }
+            @Override <U> CompletionStage<U> applyToEitherAsync(CompletionStage<? extends Map<String, Object>> other, java.util.function.Function<? super Map<String, Object>, U> fn) { null }
+            @Override <U> CompletionStage<U> applyToEitherAsync(CompletionStage<? extends Map<String, Object>> other, java.util.function.Function<? super Map<String, Object>, U> fn, java.util.concurrent.Executor executor) { null }
+            @Override CompletionStage<Void> acceptEither(CompletionStage<? extends Map<String, Object>> other, java.util.function.Consumer<? super Map<String, Object>> action) { null }
+            @Override CompletionStage<Void> acceptEitherAsync(CompletionStage<? extends Map<String, Object>> other, java.util.function.Consumer<? super Map<String, Object>> action) { null }
+            @Override CompletionStage<Void> acceptEitherAsync(CompletionStage<? extends Map<String, Object>> other, java.util.function.Consumer<? super Map<String, Object>> action, java.util.concurrent.Executor executor) { null }
+            @Override CompletionStage<Void> runAfterEither(CompletionStage<?> other, Runnable action) { null }
+            @Override CompletionStage<Void> runAfterEitherAsync(CompletionStage<?> other, Runnable action) { null }
+            @Override CompletionStage<Void> runAfterEitherAsync(CompletionStage<?> other, Runnable action, java.util.concurrent.Executor executor) { null }
+            @Override <U> CompletionStage<U> thenCompose(java.util.function.Function<? super Map<String, Object>, ? extends CompletionStage<U>> fn) { null }
+            @Override <U> CompletionStage<U> thenComposeAsync(java.util.function.Function<? super Map<String, Object>, ? extends CompletionStage<U>> fn) { null }
+            @Override <U> CompletionStage<U> thenComposeAsync(java.util.function.Function<? super Map<String, Object>, ? extends CompletionStage<U>> fn, java.util.concurrent.Executor executor) { null }
+            @Override <U> CompletionStage<U> handle(java.util.function.BiFunction<? super Map<String, Object>, Throwable, ? extends U> fn) { null }
+            @Override <U> CompletionStage<U> handleAsync(java.util.function.BiFunction<? super Map<String, Object>, Throwable, ? extends U> fn) { null }
+            @Override <U> CompletionStage<U> handleAsync(java.util.function.BiFunction<? super Map<String, Object>, Throwable, ? extends U> fn, java.util.concurrent.Executor executor) { null }
+            @Override CompletionStage<Map<String, Object>> whenCompleteAsync(java.util.function.BiConsumer<? super Map<String, Object>, ? super Throwable> action) { null }
+            @Override CompletionStage<Map<String, Object>> whenCompleteAsync(java.util.function.BiConsumer<? super Map<String, Object>, ? super Throwable> action, java.util.concurrent.Executor executor) { null }
+            @Override CompletionStage<Map<String, Object>> exceptionally(java.util.function.Function<Throwable, ? extends Map<String, Object>> fn) { null }
+        }
+        def tester = GraphQLTester.create(new GraphQLTransport() {
+            @Override CompletionStage<Map<String, Object>> execute(GraphQLRequest request) { stage }
+            @Override Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request) { Flux.never() }
+        }, jsonMapper).withTimeout(Duration.ofMillis(50))
+
+        when:
+        tester.document("{ books { title } }").execute()
+
+        then:
+        AssertionError e = thrown()
+        e.message == "No response within PT0.05S"
+
+        when:
+        tester.document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        AssertionError subTimeout = thrown()
+        subTimeout.message == "No response within PT0.05S"
+    }
+
+    void "headers are sent over HTTP for queries and subscriptions"() {
+        given:
+        def requests = server.applicationContext.getBean(RequestCounter)
+        requests.lastHeaders.clear()
+
+        when:
+        overHttp.document("{ books { title } }")
+                .header("X-Test-Header", "alpha")
+                .headers(["X-Second-Header": "beta"])
+                .executeAndVerify()
+
+        then:
+        requests.lastHeaders["X-Test-Header"] == "alpha"
+        requests.lastHeaders["X-Second-Header"] == "beta"
+
+        when:
+        requests.lastHeaders.clear()
+        def sub = overHttp.document("subscription { ticks }")
+                .header("X-Sub-Header", "gamma")
+                .executeSubscription()
+                .take(1)
+
+        then:
+        sub.size() == 1
+        requests.lastHeaders["X-Sub-Header"] == "gamma"
+    }
+
     static final AtomicReference<CountDownLatch> INTERRUPTED = new AtomicReference<>(new CountDownLatch(1))
+    static final AtomicReference<CountDownLatch> FETCHING = new AtomicReference<>(new CountDownLatch(1))
 
     static record Marker(String value) implements PropagatedContextElement {
     }
@@ -444,14 +620,29 @@ class GraphQLTesterSpec extends Specification {
         }
     }
 
+    @Controller("/status")
+    @Requires(property = "spec.name", value = "GraphQLTesterSpec")
+    static class StatusEndpoint {
+        @Post(consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> status() {
+            return HttpResponse.ok('{"status":"UP"}').contentType(MediaType.APPLICATION_JSON_TYPE)
+        }
+    }
+
     @ServerFilter("/graphql")
     @Requires(property = "spec.name", value = "GraphQLTesterSpec")
     static class RequestCounter {
         final AtomicInteger count = new AtomicInteger()
+        final Map<String, String> lastHeaders = new java.util.concurrent.ConcurrentHashMap<>()
 
         @RequestFilter
-        void count() {
+        void count(io.micronaut.http.HttpRequest<?> request) {
             count.incrementAndGet()
+            request.headers.forEach { name, values ->
+                if (!values.isEmpty()) {
+                    lastHeaders.put(name, values.get(0))
+                }
+            }
         }
     }
 
@@ -479,6 +670,7 @@ class GraphQLTesterSpec extends Specification {
                                         .build()
                             } as DataFetcher)
                             .dataFetcher("interruptible", { env ->
+                                FETCHING.get().countDown()
                                 try {
                                     new CountDownLatch(1).await(10, TimeUnit.SECONDS)
                                 } catch (InterruptedException e) {

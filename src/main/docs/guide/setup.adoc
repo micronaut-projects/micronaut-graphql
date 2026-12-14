@@ -2,34 +2,53 @@ Add the `micronaut-graphql` dependency to your classpath:
 
 dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 
-The `micronaut-graphql` module transitively includes the `com.graphql-java:graphql-java` dependency and provides a Micronaut
-`GraphQLController` which enables query execution via HTTP.
+The module transitively includes `com.graphql-java:graphql-java` and exposes the `/graphql` endpoint through `GraphQLController`.
 
-As outlined in https://graphql.org/learn/serving-over-http the following HTTP requests are supported:
+Optional modules add build-time resolver binding, MicroProfile GraphQL compatibility, and testing support:
 
-* `GET` request with `query`, `operationName` and `variables` query parameters. The `variables` query parameter must be json encoded. Only query operations are executed over `GET`: a mutation or subscription is rejected with `405 Method Not Allowed` and an `Allow: POST` header.
-* `POST` request with `application/json` body and keys `query` (String), `operationName` (String) and `variables` (Map).
+|===
+|Module |Purpose |See
 
-Three more request forms are off by default, and each is turned on by its own property:
+|`micronaut-graphql-processor` (`annotationProcessor`)
+|Validates schemas and binds `@GraphQLApi` methods at compile time without reflection
+|<<annotated-resolvers, Annotated Resolvers>>, <<code-first, Code-first Schemas>>
 
-* `POST` request whose body is an array of such objects, a batch: see <<http-batching, Batched Requests>>.
-* `POST` request with `application/graphql` body containing the GraphQL document, or with the `query`, `operationName` and `variables` query parameters: see <<http-legacy-requests, Legacy Requests>>.
-* `POST` request with `multipart/form-data` body using the https://github.com/jaydenseric/graphql-multipart-request-spec[GraphQL multipart request specification]: see <<multipart, Multipart Requests>>.
+|`micronaut-graphql-microprofile` (`annotationProcessor`)
+|Maps MicroProfile GraphQL annotations onto Micronaut GraphQL at compile time
+|<<microprofile, MicroProfile GraphQL>>
 
-A response is `application/graphql-response+json`, or `application/json` when the client asks for it, see <<http-media-types, Media Types>>. A `POST` request with a content type that is not turned on is rejected with `415 Unsupported Media Type`.
+|`micronaut-graphql-test` (`testImplementation`)
+|Provides `GraphQLTester` for asserting GraphQL responses and subscriptions
+|<<testing, Testing>>
+|===
 
-By default, the GraphQL endpoint is exposed on `/graphql` but this can be changed via the `graphql.path` application property.
+By default, the GraphQL endpoint is exposed at `/graphql` and accepts specification-compliant HTTP requests:
+
+* `GET` requests with URL query parameters `query`, `operationName`, `variables` (JSON-encoded), and `extensions`. Only query operations are permitted over `GET`: mutations and subscriptions return `405 Method Not Allowed` with `Allow: POST`.
+* `POST` requests with `Content-Type: application/json` and JSON keys `query`, `operationName`, `variables`, and `extensions`.
+
+Three additional request formats are disabled by default and can be enabled individually:
+
+* `POST` with a JSON array body: see <<http-batching, Batched Requests>>.
+* `POST` with `application/graphql` body or query parameter: see <<http-legacy-requests, Legacy Requests>>.
+* `POST` with `multipart/form-data`: see <<multipart, GraphQL Multipart Requests>>.
+
+Responses use `application/graphql-response+json` by default, or `application/json` on success when preferred by the `Accept` header. Unsupported `POST` content types fail with `415 Unsupported Media Type`. See <<http-requests, HTTP Requests>> for complete content negotiation and status code rules.
+
+== Configuration
 
 .src/main/resources/application.yml
 [configuration]
 ----
 graphql:
-  enabled: true # <1>
-  path: /graphql # <2>
+  enabled: true
+  path: /graphql
 ----
-<1> Enables/disables the GraphQL integration. Default `true`.
-<2> Configures the GraphQL endpoint path. Default `/graphql`.
 
-With <<annotated-resolvers, annotated resolvers>> the module builds the `graphql.GraphQL` bean for you. Without them, declare a `graphql.GraphQL` bean containing the schema and runtime wiring, see <<graphql-bean, Configuring the GraphQL Bean>>.
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLConfiguration.adoc[]
 
-When GraphQL Java resolves nested fields through its default property lookup, Micronaut GraphQL first uses Micronaut bean introspection before falling back to GraphQL Java's default behavior. This means `@Introspected` result types work without additional reflection metadata in native image builds, while applications with a custom GraphQL Java default data fetcher keep their existing behavior.
+== Schema wiring and property resolution
+
+When you use <<annotated-resolvers, annotated resolvers>>, Micronaut GraphQL builds the `graphql.GraphQL` bean for you. Without them, declare a `graphql.GraphQL` bean manually (see <<graphql-bean, Configuring the GraphQL Bean>>).
+
+When GraphQL Java resolves object fields through its default property fetcher, Micronaut GraphQL first checks Micronaut bean introspection before falling back to reflection. Annotating returned types with `@Introspected` or `@Serdeable` keeps property lookup reflection-free in GraalVM native images while preserving any custom default `DataFetcher` you configure.

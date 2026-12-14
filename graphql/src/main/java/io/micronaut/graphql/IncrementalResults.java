@@ -18,6 +18,8 @@ package io.micronaut.graphql;
 import graphql.incremental.DelayedIncrementalPartialResult;
 import graphql.incremental.IncrementalExecutionResult;
 import io.micronaut.core.annotation.Internal;
+import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscription;
 import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
@@ -55,15 +57,19 @@ public final class IncrementalResults {
                                      Function<? super IncrementalExecutionResult, ? extends T> initial,
                                      Function<? super DelayedIncrementalPartialResult, ? extends T> payload) {
         return Flux.defer(() -> {
+            @Nullable Publisher<DelayedIncrementalPartialResult> publisher = result.getIncrementalItemPublisher();
+            if (publisher == null) {
+                return Mono.fromSupplier(() -> initial.apply(result));
+            }
             // the payloads are subscribed to once: by the stream, or to cancel them
             AtomicBoolean subscribed = new AtomicBoolean();
             Flux<T> payloads = Flux.defer(() -> subscribed.compareAndSet(false, true)
-                    ? Flux.from(result.getIncrementalItemPublisher()).map(payload)
+                    ? Flux.from(publisher).map(payload)
                     : Flux.empty());
             return Flux.concat(Mono.fromSupplier(() -> initial.apply(result)), payloads)
-                    .doOnCancel(() -> {
+                    .doFinally(signal -> {
                         if (subscribed.compareAndSet(false, true)) {
-                            result.getIncrementalItemPublisher().subscribe(new BaseSubscriber<>() {
+                            publisher.subscribe(new BaseSubscriber<>() {
                                 @Override
                                 protected void hookOnSubscribe(Subscription subscription) {
                                     subscription.cancel();

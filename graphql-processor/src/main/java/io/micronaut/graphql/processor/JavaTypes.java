@@ -21,11 +21,16 @@ import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.GenericPlaceholderElement;
+import io.micronaut.inject.ast.MemberElement;
+import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -39,8 +44,17 @@ import java.util.StringJoiner;
 final class JavaTypes {
 
     static final String OPTIONAL = "java.util.Optional";
+    static final String OPTIONAL_INT = "java.util.OptionalInt";
+    static final String OPTIONAL_LONG = "java.util.OptionalLong";
+    static final String OPTIONAL_DOUBLE = "java.util.OptionalDouble";
     static final String INPUT_VALUE = "io.micronaut.graphql.binding.InputValue";
     static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
+    static final String CONTINUATION = "kotlin.coroutines.Continuation";
+    static final String NULL_MARKED = "org.jspecify.annotations.NullMarked";
+    static final String MICRONAUT_NULL_MARKED = "io.micronaut.core.annotation.NullMarked";
+    static final String NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked";
+    static final String MICRONAUT_NULL_UNMARKED = "io.micronaut.core.annotation.NullUnmarked";
+
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
     private static final String GRAPHQL_ANNOTATIONS = "io.micronaut.graphql.annotation.";
 
@@ -79,7 +93,7 @@ final class JavaTypes {
             "java.util.Locale",
             "io.micronaut.graphql.GraphQLRequest",
             "org.dataloader.DataLoader",
-            "kotlin.coroutines.Continuation");
+            CONTINUATION);
 
     /**
      * Parameter types a batch method may take besides its source list.
@@ -88,7 +102,7 @@ final class JavaTypes {
             "io.micronaut.graphql.GraphQLRequest",
             "java.util.Locale",
             "org.dataloader.BatchLoaderEnvironment",
-            "kotlin.coroutines.Continuation");
+            CONTINUATION);
 
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
 
@@ -105,6 +119,24 @@ final class JavaTypes {
 
     static boolean isMap(ClassElement type) {
         return type.isAssignable("java.util.Map");
+    }
+
+    /**
+     * @param method a method element
+     * @return the declared return type, or for a Kotlin {@code suspend} function, the result type
+     * inside its trailing {@code Continuation} parameter
+     */
+    static ClassElement unwrapSuspendResult(MethodElement method) {
+        if (method.isSuspend()) {
+            ParameterElement[] parameters = method.getParameters();
+            if (parameters.length > 0) {
+                ParameterElement last = parameters[parameters.length - 1];
+                if (last.getGenericType().getName().equals(CONTINUATION)) {
+                    return last.getGenericType().getFirstTypeArgument().orElse(ClassElement.of(Object.class));
+                }
+            }
+        }
+        return method.getGenericReturnType();
     }
 
     /**
@@ -130,39 +162,56 @@ final class JavaTypes {
      * classes between them
      */
     static List<ClassElement> concreteSubtypes(ClassElement type) {
-        List<ClassElement> subtypes = new ArrayList<>();
+        Map<String, ClassElement> subtypes = new LinkedHashMap<>();
         concreteSubtypes(type, subtypes);
-        return subtypes;
+        return new ArrayList<>(subtypes.values());
     }
 
-    private static void concreteSubtypes(ClassElement type, List<ClassElement> subtypes) {
+    private static void concreteSubtypes(ClassElement type, Map<String, ClassElement> subtypes) {
         for (ClassElement subtype : type.getPermittedSubclasses()) {
             if (subtype.isInterface() || subtype.isAbstract()) {
                 concreteSubtypes(subtype, subtypes);
             } else {
-                subtypes.add(subtype);
+                subtypes.putIfAbsent(subtype.getName(), subtype);
             }
         }
     }
 
     /**
      * @param type a class
-     * @return its name with its type arguments, such as {@code test.Box<test.Book>}, which tells
+     * @return its name with its type arguments and array dimensions, such as {@code test.Box<test.Book[]>}, which tells
      * the GraphQL types of two uses of a generic class apart
      */
     static String describe(ClassElement type) {
-        return describe(type, 0);
+        return describe(type, new HashSet<>());
     }
 
-    private static String describe(ClassElement type, int depth) {
-        Map<String, ClassElement> arguments = type.getTypeArguments();
-        // a recursive bound, such as T extends Comparable<T>, is not followed far
-        if (arguments.isEmpty() || depth > 3) {
-            return type.getName();
+    /**
+     * @param type      a type
+     * @param variables the type variables whose bounds are being described, around this type
+     */
+    private static String describe(ClassElement type, Set<String> variables) {
+        String variable = type instanceof GenericPlaceholderElement placeholder ? placeholder.getVariableName() : null;
+        if (variable != null && !variables.add(variable)) {
+            // a recursive bound, such as T extends Comparable<T>, is described once: written
+            // type arguments, however deeply nested, are finite and described in full
+            return variable;
         }
-        StringJoiner joiner = new StringJoiner(", ", type.getName() + "<", ">");
-        arguments.values().forEach(argument -> joiner.add(describe(argument, depth + 1)));
-        return joiner.toString();
+        try {
+            // the name of an array class omits its dimensions, which give it a different GraphQL type
+            String dimensions = "[]".repeat(type.getArrayDimensions());
+            Map<String, ClassElement> arguments = type.getTypeArguments();
+            if (arguments.isEmpty()) {
+                return type.getName() + dimensions;
+            }
+            StringJoiner joiner = new StringJoiner(", ", type.getName() + "<", ">" + dimensions);
+            arguments.values().forEach(argument -> joiner.add(describe(argument, variables)));
+            return joiner.toString();
+        } finally {
+            if (variable != null) {
+                variables.remove(variable);
+            }
+        }
     }
 
     /**
@@ -175,7 +224,14 @@ final class JavaTypes {
      * @return its bean properties
      */
     static List<PropertyElement> beanProperties(ClassElement type) {
-        List<PropertyElement> properties = type.getBeanProperties();
+        List<PropertyElement> properties;
+        try {
+            properties = type.getBeanProperties();
+        } catch (IllegalStateException e) {
+            // JavaFieldElement#getGenericType in @NullMarked generic Java types (such as Edge<T>)
+            // can throw when T resolves to a Python ClassElement whose type annotations cannot be mutated.
+            return List.of();
+        }
         Map<String, ParameterElement> parameters = new HashMap<>();
         type.getPrimaryConstructor().ifPresent(constructor -> {
             for (ParameterElement parameter : constructor.getParameters()) {
@@ -192,7 +248,13 @@ final class JavaTypes {
             }
             for (String annotation : parameter.getAnnotationNames()) {
                 if (annotation.startsWith(GRAPHQL_ANNOTATIONS) && !property.hasAnnotation(annotation)) {
-                    parameter.findAnnotation(annotation).ifPresent(property::annotate);
+                    parameter.findAnnotation(annotation).ifPresent(value -> {
+                        try {
+                            property.annotate(value);
+                        } catch (IllegalStateException | UnsupportedOperationException ignored) {
+                            // Some compiler backends (such as Python/Pyronaut) do not support mutating property annotations.
+                        }
+                    });
                 }
             }
         }
@@ -278,7 +340,22 @@ final class JavaTypes {
      * @return whether it stands for any value, such as {@code Object} or a type variable
      */
     static boolean isUntyped(ClassElement type) {
-        return type.getName().equals("java.lang.Object") || type.isTypeVariable() || type.isGenericPlaceholder();
+        if (type instanceof GenericPlaceholderElement placeholder) {
+            return placeholder.getResolved().map(JavaTypes::isUntyped).orElse(true);
+        }
+        return type.getName().equals("java.lang.Object") || type.isTypeVariable();
+    }
+
+    /**
+     * @param type a type
+     * @return the type annotation metadata, or {@link AnnotationMetadata#EMPTY_METADATA} when the backend (e.g. Python) does not support type-use annotations
+     */
+    static AnnotationMetadata typeAnnotationMetadata(ClassElement type) {
+        try {
+            return type.getTypeAnnotationMetadata();
+        } catch (UnsupportedOperationException | IllegalStateException e) {
+            return AnnotationMetadata.EMPTY_METADATA;
+        }
     }
 
     /**
@@ -287,7 +364,7 @@ final class JavaTypes {
      * @return whether a nullable annotation marks the element or its type
      */
     static boolean isNullable(Element element, ClassElement type) {
-        return isNullable(element.getAnnotationMetadata()) || isNullable(type.getTypeAnnotationMetadata());
+        return isNullable(element.getAnnotationMetadata()) || isNullable(typeAnnotationMetadata(type));
     }
 
     /**
@@ -295,16 +372,23 @@ final class JavaTypes {
      * @return whether a nullable annotation marks the type
      */
     static boolean isNullableType(ClassElement type) {
-        return isNullable(type.getTypeAnnotationMetadata());
+        return isNullable(typeAnnotationMetadata(type));
     }
 
     /**
      * @param element an element
      * @param type    its type
-     * @return whether a non-null annotation marks the element or its type
+     * @return whether the element is explicitly non-null or falls under JSpecify {@code @NullMarked}
+     * without a {@code @Nullable} annotation
      */
     static boolean isNonNull(Element element, ClassElement type) {
-        return isNonNull(element.getAnnotationMetadata()) || isNonNull(type.getTypeAnnotationMetadata());
+        if (hasNonNullAnnotation(element.getAnnotationMetadata()) || hasNonNullAnnotation(typeAnnotationMetadata(type))) {
+            return true;
+        }
+        if (isNullable(element, type)) {
+            return false;
+        }
+        return isNullMarked(element);
     }
 
     /**
@@ -312,10 +396,53 @@ final class JavaTypes {
      * @return whether a non-null annotation marks the type
      */
     static boolean isNonNullType(ClassElement type) {
-        return isNonNull(type.getTypeAnnotationMetadata());
+        return hasNonNullAnnotation(typeAnnotationMetadata(type));
     }
 
-    private static boolean isNonNull(AnnotationMetadata annotationMetadata) {
+    static boolean isNullMarked(Element element) {
+        if (hasNullUnmarked(element.getAnnotationMetadata())) {
+            return false;
+        }
+        if (hasNullMarked(element.getAnnotationMetadata())) {
+            return true;
+        }
+        ClassElement owner = null;
+        if (element instanceof ClassElement ce) {
+            owner = ce;
+        } else if (element instanceof MemberElement me) {
+            owner = me.getOwningType();
+        } else if (element instanceof ParameterElement pe) {
+            MethodElement method = pe.getMethodElement();
+            if (hasNullUnmarked(method.getAnnotationMetadata())) {
+                return false;
+            }
+            if (hasNullMarked(method.getAnnotationMetadata())) {
+                return true;
+            }
+            owner = method.getOwningType();
+        }
+        if (owner != null) {
+            if (hasNullUnmarked(owner.getAnnotationMetadata())) {
+                return false;
+            }
+            if (hasNullMarked(owner.getAnnotationMetadata())) {
+                return true;
+            }
+            AnnotationMetadata pkgMeta = owner.getPackage().getAnnotationMetadata();
+            return !hasNullUnmarked(pkgMeta) && hasNullMarked(pkgMeta);
+        }
+        return false;
+    }
+
+    private static boolean hasNullMarked(AnnotationMetadata annotationMetadata) {
+        return annotationMetadata.hasAnnotation(NULL_MARKED) || annotationMetadata.hasAnnotation(MICRONAUT_NULL_MARKED);
+    }
+
+    private static boolean hasNullUnmarked(AnnotationMetadata annotationMetadata) {
+        return annotationMetadata.hasAnnotation(NULL_UNMARKED) || annotationMetadata.hasAnnotation(MICRONAUT_NULL_UNMARKED);
+    }
+
+    private static boolean hasNonNullAnnotation(AnnotationMetadata annotationMetadata) {
         if (annotationMetadata.hasStereotype(AnnotationUtil.NON_NULL)) {
             return true;
         }
@@ -354,5 +481,15 @@ final class JavaTypes {
      */
     static String graphQLName(Element element, String name) {
         return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(name);
+    }
+
+    /**
+     * @param element a constructor parameter or property of an input class
+     * @param name    its Java name
+     * @return its name as a field of the input type: {@code @GraphQLName(input = ...)}, or else its GraphQL name
+     */
+    static String inputName(Element element, String name) {
+        return element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty())
+                .orElseGet(() -> graphQLName(element, name));
     }
 }

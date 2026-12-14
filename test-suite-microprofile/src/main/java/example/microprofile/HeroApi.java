@@ -107,6 +107,21 @@ public class HeroApi {
         return heroes.stream().map(hero -> new Team(TEAMS.getOrDefault(hero.getId(), "Solo"))).toList();
     }
 
+    @Query
+    public List<String> callSigns(@Source List<Hero> heroes) {
+        return heroes.stream().map(hero -> hero.getName().toUpperCase(java.util.Locale.ROOT)).toList();
+    }
+
+    @Query
+    public String rival(@Source @io.micronaut.graphql.annotation.Argument("opponent") Hero hero) {
+        return hero.getName() + "'s rival";
+    }
+
+    @Query
+    public int setCount() {
+        return heroes.size();
+    }
+
     public String getMotto(@Source(name = "catchphrase") Hero hero) {
         return "I am " + hero.getName();
     }

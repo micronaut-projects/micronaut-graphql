@@ -37,12 +37,36 @@ public interface GraphQLTransport {
     CompletionStage<Map<String, Object>> execute(GraphQLRequest request);
 
     /**
+     * Runs a query or a mutation with additional transport headers.
+     *
+     * @param request the request
+     * @param headers the request headers to send
+     * @return the response, as the specification defines it
+     * @since 6.0.0
+     */
+    default CompletionStage<Map<String, Object>> execute(GraphQLRequest request, Map<String, String> headers) {
+        return execute(request);
+    }
+
+    /**
      * Runs a subscription.
      *
      * @param request the request
      * @return each response, as the specification defines it
      */
     Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request);
+
+    /**
+     * Runs a subscription with additional transport headers.
+     *
+     * @param request the request
+     * @param headers the request headers to send
+     * @return each response, as the specification defines it
+     * @since 6.0.0
+     */
+    default Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request, Map<String, String> headers) {
+        return executeSubscription(request);
+    }
 
     /**
      * Runs an operation that may defer fragments with {@code @defer}, which needs
@@ -55,5 +79,17 @@ public interface GraphQLTransport {
      */
     default Publisher<Map<String, Object>> executeIncremental(GraphQLRequest request) {
         return executeSubscription(request);
+    }
+
+    /**
+     * Runs an operation that may defer fragments with {@code @defer} with additional transport headers.
+     *
+     * @param request the request
+     * @param headers the request headers to send
+     * @return the initial result, then each incremental payload
+     * @since 6.0.0
+     */
+    default Publisher<Map<String, Object>> executeIncremental(GraphQLRequest request, Map<String, String> headers) {
+        return headers.isEmpty() ? executeIncremental(request) : executeSubscription(request, headers);
     }
 }

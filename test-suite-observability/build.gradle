@@ -15,8 +15,8 @@ dependencies {
     implementation(mnSerde.micronaut.serde.jackson)
     implementation(mnMicrometer.micronaut.micrometer.core)
     implementation(platform(mnTracing.boms.opentelemetry))
-    implementation("io.opentelemetry:opentelemetry-api")
-    testImplementation("io.opentelemetry:opentelemetry-sdk")
-    testImplementation("io.opentelemetry:opentelemetry-sdk-testing")
+    implementation(libs.opentelemetry.api)
+    testImplementation(libs.opentelemetry.sdk)
+    testImplementation(libs.opentelemetry.sdk.testing)
     runtimeOnly(mn.snakeyaml)
 }
