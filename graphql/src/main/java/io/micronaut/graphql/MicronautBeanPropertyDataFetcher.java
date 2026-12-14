@@ -32,6 +32,7 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /**
@@ -46,6 +47,14 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
     private static final MicronautBeanPropertyDataFetcher<Object> INSTANCE = new MicronautBeanPropertyDataFetcher<>();
     private static final DataFetcherFactory<Object> FACTORY = environment -> INSTANCE;
     private static final Object UNRESOLVED = new Object();
+    private static final Object HIDDEN = new Object();
+    // per source class, what each field name reads: the fields of a schema bound the maps
+    private static final ClassValue<Map<String, Object>> RESOLUTIONS = new ClassValue<>() {
+        @Override
+        protected Map<String, Object> computeValue(Class<?> type) {
+            return new ConcurrentHashMap<>();
+        }
+    };
 
     private MicronautBeanPropertyDataFetcher() {
     }
@@ -76,33 +85,54 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         return get(environment.getFieldDefinition(), environment.getSource(), () -> environment);
     }
 
+    @SuppressWarnings("unchecked")
     private static @Nullable Object readIntrospectedProperty(String propertyName, Object source) {
-        BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(source.getClass()).orElse(null);
+        Object resolution = RESOLUTIONS.get(source.getClass()).computeIfAbsent(propertyName,
+                name -> resolve(source.getClass(), name));
+        if (resolution == UNRESOLVED) {
+            return UNRESOLVED;
+        }
+        if (resolution == HIDDEN) {
+            return null;
+        }
+        return ((BeanProperty<Object, Object>) resolution).get(source);
+    }
+
+    /**
+     * @return the property that the field reads, {@link #HIDDEN} when the field reads nothing,
+     * or {@link #UNRESOLVED} when the type is not introspected or has no such property
+     */
+    private static Object resolve(Class<?> type, String propertyName) {
+        BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(type).orElse(null);
         if (introspection == null) {
             return UNRESOLVED;
         }
-        return readProperty(introspection, source, propertyName);
+        // a property renamed to the field comes first: the property of the field's Java name may
+        // itself be renamed to another field. An ignored or write-only property renamed to the
+        // field does not hide a readable one, but leaves the field to no reflective fallback
+        boolean hidden = false;
+        for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
+            if (propertyName.equals(property.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(null))) {
+                if (isHidden(property)) {
+                    hidden = true;
+                } else {
+                    return property;
+                }
+            }
+        }
+        BeanProperty<?, Object> direct = introspection.getProperty(propertyName).orElse(null);
+        if (direct == null) {
+            return hidden ? HIDDEN : UNRESOLVED;
+        }
+        if (isHidden(direct) || direct.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()) {
+            // never fall back to reflection when the Java property is ignored, write-only, or renamed
+            return HIDDEN;
+        }
+        return direct;
     }
 
-    private static <B> @Nullable Object readProperty(BeanIntrospection<B> introspection, Object source, String propertyName) {
-        B bean = introspection.getBeanType().cast(source);
-        BeanProperty<B, Object> direct = introspection.getProperty(propertyName).orElse(null);
-        if (direct != null) {
-            String renamed = direct.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(null);
-            if (direct.isWriteOnly()
-                    || isIgnoredOutput(direct)
-                    || (renamed != null && !renamed.equals(propertyName))) {
-                // Never fall back to reflection when the Java property is ignored, write-only, or renamed.
-                return null;
-            }
-            return direct.get(bean);
-        }
-        for (BeanProperty<B, Object> property : introspection.getBeanProperties()) {
-            if (propertyName.equals(property.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(null))) {
-                return (property.isWriteOnly() || isIgnoredOutput(property)) ? null : property.get(bean);
-            }
-        }
-        return UNRESOLVED;
+    private static boolean isHidden(BeanProperty<?, Object> property) {
+        return property.isWriteOnly() || isIgnoredOutput(property);
     }
 
     private static boolean isIgnoredOutput(BeanProperty<?, ?> property) {

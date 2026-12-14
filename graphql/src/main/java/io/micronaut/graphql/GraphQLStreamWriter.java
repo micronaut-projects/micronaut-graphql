@@ -69,7 +69,8 @@ final class GraphQLStreamWriter {
         BigDecimal eventStream = BigDecimal.ZERO;
         for (MediaType range : accept) {
             if (range.getName().equalsIgnoreCase(MediaType.TEXT_EVENT_STREAM)) {
-                eventStream = GraphQLMediaTypeNegotiator.parseQuality(range);
+                // the best of the ranges that name it, as for the JSON media types
+                eventStream = eventStream.max(GraphQLMediaTypeNegotiator.parseQuality(range));
             }
         }
         return eventStream.signum() > 0

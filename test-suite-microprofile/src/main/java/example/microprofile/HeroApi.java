@@ -78,6 +78,11 @@ public class HeroApi {
     }
 
     @Mutation
+    public Badge saveBadge(@Name("badge") Badge badge) {
+        return badge;
+    }
+
+    @Mutation
     public Draft saveDraft(@Name("draft") Draft draft) {
         // the note is read from the input, which the result leaves out, and the owner is set here
         draft.setTitle(draft.getTitle() + " (" + draft.getNote() + ")");

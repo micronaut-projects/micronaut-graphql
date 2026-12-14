@@ -1,6 +1,7 @@
 package io.micronaut.graphql.ws
 
 import graphql.ExecutionResult
+import io.micronaut.graphql.GraphQLExecutionConfiguration
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.http.HttpRequest
 import io.micronaut.scheduling.ScheduledExecutorTaskScheduler
@@ -48,6 +49,47 @@ class GraphQLWsHandlerSendSpec extends Specification {
         return Mono.just(message)
     }
 
+    void "the error message of a result that cannot be sent is the configured one"() {
+        given:
+        GraphQLWsHandler configured = new GraphQLWsHandler(Stub(ScheduledExecutorTaskScheduler), executor,
+                new GraphQLWsConfiguration(), [], executionConfiguration("Send broke (configured)"))
+        pendingErrorSend.tryEmitEmpty()
+        configured.onOpen(session, HttpRequest.GET("/graphql-ws"))
+        Mono.from(configured.onMessage(new ConnectionInitMessage(), session)).block()
+
+        when:
+        Mono.from(configured.onMessage(subscribe("op"), session)).block()
+
+        then:
+        sent.last() instanceof ErrorMessage
+        ((ErrorMessage) sent.last()).payload == [[message: "Send broke (configured)"]]
+    }
+
+    void "the error message of an operation that fails is the configured one"() {
+        given:
+        GraphQLExecutor failing = Stub() {
+            execute(_) >> { CompletableFuture.failedFuture(new IllegalStateException("secret detail")) }
+        }
+        GraphQLWsHandler configured = new GraphQLWsHandler(Stub(ScheduledExecutorTaskScheduler), failing,
+                new GraphQLWsConfiguration(), [], executionConfiguration("Execution broke (configured)"))
+        pendingErrorSend.tryEmitEmpty()
+        configured.onOpen(session, HttpRequest.GET("/graphql-ws"))
+        Mono.from(configured.onMessage(new ConnectionInitMessage(), session)).block()
+
+        when:
+        Mono.from(configured.onMessage(subscribe("op"), session)).block()
+
+        then:
+        sent.last() instanceof ErrorMessage
+        ((ErrorMessage) sent.last()).payload == [[message: "Execution broke (configured)"]]
+    }
+
+    private static GraphQLExecutionConfiguration executionConfiguration(String defaultMessage) {
+        GraphQLExecutionConfiguration configuration = new GraphQLExecutionConfiguration()
+        configuration.errors.defaultMessage = defaultMessage
+        return configuration
+    }
+
     void "the id of an operation whose send failed is held until the client has been told"() {
         given:
         handler.onOpen(session, HttpRequest.GET("/graphql-ws"))
@@ -78,6 +120,33 @@ class GraphQLWsHandlerSendSpec extends Specification {
 
         then:
         closeReasons.isEmpty()
+    }
+
+    void "the id of a subscribe message with both a query and a documentId is held until the client has been told"() {
+        given:
+        handler.onOpen(session, HttpRequest.GET("/graphql-ws"))
+        Mono.from(handler.onMessage(new ConnectionInitMessage(), session)).block()
+        def both = new SubscribeMessage("op", new SubscribeMessage.SubscribePayload("{ foo }", "doc", null, null, null))
+
+        when: "the error message is still being sent"
+        Mono.from(handler.onMessage(both, session)).subscribe()
+
+        then:
+        sent.last() instanceof ErrorMessage
+        state().operations.containsKey("op")
+
+        when: "the client reuses the id meanwhile"
+        Mono.from(handler.onMessage(subscribe("op"), session)).block()
+
+        then: "it is refused"
+        closeReasons*.code == [4409]
+
+        when: "the error message has been sent"
+        closeReasons.clear()
+        pendingErrorSend.tryEmitValue(sent.last())
+
+        then: "the id is released"
+        !state().operations.containsKey("op")
     }
 
     void "cancelling an operation whose error message is being sent releases its id"() {
