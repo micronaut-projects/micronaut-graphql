@@ -64,9 +64,9 @@ final class SecuredDataFetcher implements DataFetcher<Object> {
         if (rule.permitAll()) {
             return delegate.get(environment);
         }
-        AccessRule.Decision decision = rule.decide(resolveRoles(environment));
-        if (decision != AccessRule.Decision.ALLOWED) {
-            return denied(environment, decision);
+        DataFetcherResult<Object> denied = check(rule, rolesResolver, environment);
+        if (denied != null) {
+            return denied;
         }
         Object result = delegate.get(environment);
         return isSubscribedField(environment) ? checkingEachEvent(result, environment) : result;
@@ -121,19 +121,41 @@ final class SecuredDataFetcher implements DataFetcher<Object> {
         });
     }
 
-    private @Nullable Collection<String> resolveRoles(DataFetchingEnvironment environment) {
-        GraphQLRolesResolver resolver = rolesResolver;
+    /**
+     * Checks an access rule for the field being fetched, with the roles found once for the
+     * operation, or for the event of a subscription.
+     *
+     * @param rule          the rule
+     * @param rolesResolver finds the roles of the request's user, or {@code null} if no bean does,
+     *                      which denies every user a rule that does not permit everyone
+     * @param environment   the environment of the field
+     * @return {@code null} if the user may fetch the field, or otherwise the result of the field,
+     * with the error
+     */
+    static @Nullable DataFetcherResult<Object> check(AccessRule rule, @Nullable GraphQLRolesResolver rolesResolver,
+                                                     DataFetchingEnvironment environment) {
+        if (rule.permitAll()) {
+            return null;
+        }
+        AccessRule.Decision decision = rule.decide(resolveRoles(rolesResolver, environment));
+        return decision == AccessRule.Decision.ALLOWED ? null : denied(environment, decision);
+    }
+
+    private static @Nullable Collection<String> resolveRoles(@Nullable GraphQLRolesResolver resolver, DataFetchingEnvironment environment) {
         if (resolver == null) {
             // @DenyAll without a roles resolver denies every request without an external lookup
             return null;
         }
         GraphQLContext context = environment.getGraphQlContext();
         RolesCache cache = context.computeIfAbsent(ROLES_KEY, key -> new RolesCache());
-        return cache.roles(scope(environment), () -> lookupRoles(environment));
+        return cache.roles(scope(environment), () -> lookupRoles(resolver, environment));
     }
 
     private @Nullable Collection<String> lookupRoles(DataFetchingEnvironment environment) {
-        GraphQLRolesResolver resolver = rolesResolver;
+        return lookupRoles(rolesResolver, environment);
+    }
+
+    private static @Nullable Collection<String> lookupRoles(@Nullable GraphQLRolesResolver resolver, DataFetchingEnvironment environment) {
         if (resolver == null) {
             return null;
         }

@@ -30,7 +30,9 @@ import graphql.schema.GraphQLSchema;
 import graphql.schema.SingletonPropertyDataFetcher;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
+import io.micronaut.graphql.security.GraphQLRolesResolver;
 import jakarta.inject.Singleton;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -39,7 +41,8 @@ import java.util.List;
  * Completes the {@link GraphQL} bean:
  * <ul>
  *     <li>replaces GraphQL Java's reflective default property fetcher with a Micronaut
- *     introspection-aware variant while preserving explicit data fetchers;</li>
+ *     introspection-aware variant, which checks the access annotations of properties, while
+ *     preserving explicit data fetchers;</li>
  *     <li>adds the {@link OperationTypeInstrumentation} that enforces the operation types a
  *     request may execute, and the configured depth and complexity limits;</li>
  *     <li>adds a cache of parsed documents, unless the bean has a document provider of its own or
@@ -53,9 +56,11 @@ import java.util.List;
 final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<GraphQL> {
 
     private final GraphQLExecutionConfiguration configuration;
+    private final @Nullable GraphQLRolesResolver rolesResolver;
 
-    GraphQLBeanCreatedEventListener(GraphQLExecutionConfiguration configuration) {
+    GraphQLBeanCreatedEventListener(GraphQLExecutionConfiguration configuration, @Nullable GraphQLRolesResolver rolesResolver) {
         this.configuration = configuration;
+        this.rolesResolver = rolesResolver;
     }
 
     @Override
@@ -71,7 +76,7 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
                 && !instrumentsDocumentAndVariables(instrumentation);
         GraphQLSchema schema = usesSingletonPropertyDataFetcher(graphQLSchema.getCodeRegistry())
                 ? graphQLSchema.transform(builder -> builder.codeRegistry(graphQLSchema.getCodeRegistry().transform(codeRegistry ->
-                        codeRegistry.defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory()))))
+                        codeRegistry.defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(rolesResolver)))))
                 : graphQLSchema;
         return graphQL.transform(builder -> {
             builder.instrumentation(instrumentation);

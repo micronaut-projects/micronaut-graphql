@@ -173,7 +173,7 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
     }
 
     private static MicronautBeanPropertyDataFetcher<Object> dataFetcher() {
-        (MicronautBeanPropertyDataFetcher<Object>) MicronautBeanPropertyDataFetcher.factory()
+        (MicronautBeanPropertyDataFetcher<Object>) MicronautBeanPropertyDataFetcher.factory(null)
                 .get((DataFetcherFactoryEnvironment) null)
     }
 

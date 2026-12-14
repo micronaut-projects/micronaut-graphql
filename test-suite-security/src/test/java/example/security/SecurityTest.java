@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -117,6 +118,47 @@ class SecurityTest {
 
         // __typename stays available
         assertEquals(Map.of("__typename", "Query"), data(execute(null, "{ __typename }")));
+    }
+
+    @Test
+    void theAccessAnnotationsOfAPropertyOrOfItsTypeAreChecked() {
+        String query = "{ account { owner balance } profile { name email } }";
+
+        Map<String, Object> anonymous = execute(null, query);
+        assertEquals(Map.of("account", map("owner", "alice", "balance", null), "profile", map("name", "alice", "email", null)),
+                data(anonymous));
+        assertEquals(Map.of("account.balance", "UNAUTHORIZED", "profile.email", "UNAUTHORIZED"), errorsByPath(anonymous));
+
+        Map<String, Object> alice = execute("alice", query);
+        assertEquals(Map.of("account", map("owner", "alice", "balance", null), "profile", map("name", "alice", "email", "alice@example.com")),
+                data(alice));
+        assertEquals(Map.of("account.balance", "FORBIDDEN"), errorsByPath(alice));
+
+        Map<String, Object> root = execute("root", query);
+        assertEquals(Map.of("account", map("owner", "alice", "balance", 100), "profile", map("name", "alice", "email", "alice@example.com")),
+                data(root));
+        assertEquals(Map.of(), errorsByPath(root));
+    }
+
+    private static Map<String, Object> map(String key1, Object value1, String key2, Object value2) {
+        Map<String, Object> map = new HashMap<>();
+        map.put(key1, value1);
+        map.put(key2, value2);
+        return map;
+    }
+
+    /**
+     * The classification of each error, by the path of its field.
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> errorsByPath(Map<String, Object> response) {
+        Map<String, Object> errors = new HashMap<>();
+        for (Map<String, Object> error : (List<Map<String, Object>>) response.getOrDefault("errors", List.of())) {
+            List<Object> path = (List<Object>) error.get("path");
+            Map<String, Object> extensions = (Map<String, Object>) error.get("extensions");
+            errors.put(path.stream().map(String::valueOf).collect(Collectors.joining(".")), extensions.get("classification"));
+        }
+        return errors;
     }
 
     private Map<String, Object> execute(String user, String query) {

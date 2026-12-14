@@ -56,6 +56,16 @@ final class JavaTypes {
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
     /**
+     * The annotations whose access rules are checked for resolver methods, and for the properties
+     * that the default property fetcher reads through bean introspection.
+     */
+    private static final List<String> ACCESS_ANNOTATIONS = List.of(
+            "io.micronaut.security.annotation.Secured",
+            "jakarta.annotation.security.RolesAllowed",
+            "jakarta.annotation.security.PermitAll",
+            "jakarta.annotation.security.DenyAll");
+
+    /**
      * Types that give one value later.
      */
     private static final Set<String> SINGLE = Set.of(
@@ -220,6 +230,19 @@ final class JavaTypes {
         for (PropertyElement property : type.getBeanProperties()) {
             if (property.getName().equals(name)) {
                 return property.hasAnnotation("io.micronaut.graphql.annotation.GraphQLIgnore");
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @param element a type, or a property
+     * @return whether it has an access annotation, directly or as a stereotype
+     */
+    static boolean hasAccessAnnotation(Element element) {
+        for (String annotation : ACCESS_ANNOTATIONS) {
+            if (element.hasStereotype(annotation)) {
+                return true;
             }
         }
         return false;

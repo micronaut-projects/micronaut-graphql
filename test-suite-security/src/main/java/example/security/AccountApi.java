@@ -98,6 +98,18 @@ public class AccountApi {
         return "for a role named denyAll()";
     }
 
+    @Query
+    @Secured(SecurityRule.IS_ANONYMOUS)
+    public Account account() {
+        return new Account("alice", 100);
+    }
+
+    @Query
+    @Secured(SecurityRule.IS_ANONYMOUS)
+    public Profile profile() {
+        return new Profile("alice", "alice@example.com");
+    }
+
     @Mutation
     @PermitAll
     public String ping() {
