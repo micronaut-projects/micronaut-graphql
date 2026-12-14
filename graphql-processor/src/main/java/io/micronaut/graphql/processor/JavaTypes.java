@@ -371,6 +371,22 @@ final class JavaTypes {
     }
 
     /**
+     * Whether a nullable annotation marks the result of a Kotlin {@code suspend} function. Its Java
+     * signature returns {@code Object}, which Kotlin annotates {@code @Nullable} whatever the
+     * result, so the annotations of the function say nothing of its result, and kapt keeps no
+     * nullability in the type argument of its {@code Continuation}: a result is then nullable
+     * unless it falls under {@code @NullMarked}, whether the function declares {@code String} or
+     * {@code String?}.
+     *
+     * @param method a suspend function
+     * @param result its result type
+     * @return whether a nullable annotation marks its result
+     */
+    static boolean isNullableSuspendResult(MethodElement method, ClassElement result) {
+        return isNullableType(result);
+    }
+
+    /**
      * @param type a type
      * @return whether a nullable annotation marks the type
      */
@@ -494,5 +510,29 @@ final class JavaTypes {
     static String inputName(Element element, String name) {
         return element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty())
                 .orElseGet(() -> graphQLName(element, name));
+    }
+
+    /**
+     * @param type      a class used as an input type
+     * @param parameter a parameter of its primary constructor
+     * @return the parameter's name as a field of the input type: by its own {@code @GraphQLName}, or else
+     * as the property of the same name is named in the input type, so that a property has one input name
+     * whether it is set through the constructor or through its setter
+     */
+    static String inputName(ClassElement type, ParameterElement parameter) {
+        if (hasName(parameter)) {
+            return inputName(parameter, parameter.getName());
+        }
+        for (PropertyElement property : type.getBeanProperties()) {
+            if (property.getName().equals(parameter.getName())) {
+                return inputName(property, property.getName());
+            }
+        }
+        return parameter.getName();
+    }
+
+    private static boolean hasName(Element element) {
+        return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()
+                || element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).isPresent();
     }
 }

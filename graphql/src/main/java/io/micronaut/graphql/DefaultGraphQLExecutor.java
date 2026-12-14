@@ -273,6 +273,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 // a customizer that completes empty stops the request, as it did before 6.0
                 result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.BAD_REQUEST, "The request was not executed"));
             } else {
+                carryOverContext(executionInput.getGraphQLContext(), input.getGraphQLContext());
                 // the input is known before GraphQL Java runs, which can run synchronous data
                 // fetchers on this thread, so that cancelling the result meanwhile reaches it
                 executing.set(input);
@@ -305,6 +306,22 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             }
         });
         return result;
+    }
+
+    /**
+     * Copies into the context of a customized input what the request put into the context of the
+     * input it was given, such as the graphql-ws connection's session and init payload, which a
+     * roles resolver may read. What the customizer put there itself is kept.
+     */
+    private static void carryOverContext(GraphQLContext original, GraphQLContext customized) {
+        if (original == customized) {
+            return;
+        }
+        original.stream().forEach(entry -> {
+            if (!customized.hasKey(entry.getKey())) {
+                customized.put(entry.getKey(), entry.getValue());
+            }
+        });
     }
 
     private static <T> void complete(CompletableFuture<T> future, @Nullable T value, @Nullable Throwable error) {
@@ -361,8 +378,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         if (!introspection.isEnabled()) {
             return false;
         }
-        if (introspection.getRoles().isEmpty() || rolesResolver == null) {
+        if (introspection.getRoles().isEmpty()) {
             return true;
+        }
+        if (rolesResolver == null) {
+            // no user can be shown to have one of the roles
+            return false;
         }
         Collection<String> roles = rolesResolver.roles(request, context);
         return roles != null && roles.stream().anyMatch(introspection.getRoles()::contains);

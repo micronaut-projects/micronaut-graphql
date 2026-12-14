@@ -24,7 +24,6 @@ import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
-import org.jspecify.annotations.Nullable;
 
 import java.util.Optional;
 import java.util.Set;
