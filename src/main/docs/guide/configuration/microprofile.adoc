@@ -38,7 +38,7 @@ public class HeroApi {
 ----
 <1> The query `allHeroes`, named as MicroProfile GraphQL names it: by the annotation's value, by `@Name`, or by the method's name: without a `get` or `is` prefix for a query or a field, and without a `set` prefix for a mutation.
 <2> A method with a `@Source` parameter adds a field to the source's type. A list of sources makes it a `@Batched` field, which loads the field of all the objects at once. With `@Query` or `@Mutation` as well, it is also a root field, which takes the source as an argument, and a list of sources as a list argument.
-<3> The default value of an argument: the value itself for a string, and otherwise a number, a boolean or an enum constant.
+<3> The default value of an argument: the value itself for a string, even one that starts with `[` or `{`; a number, a boolean or an enum constant; or JSON for a list or an input object, such as `@DefaultValue("[1, 2]")` or `@DefaultValue("{\"title\": \"Hi\"}")`.
 
 The annotations map as follows:
 
@@ -76,4 +76,4 @@ The annotations map as follows:
 |`@Argument(defaultValue = ...)`
 |===
 
-`@DateFormat` and `@NumberFormat`, a `@DefaultValue` that is a JSON object or list, and a `@DefaultValue` that is not on an argument, such as one on a field of an input class, fail the build: Micronaut GraphQL does not support them, and ignoring them would change the schema. The CDI parts of MicroProfile, such as `@Inject` of `javax` or of CDI scopes, are not mapped: use the Jakarta Inject annotations that Micronaut supports.
+`@DateFormat` and `@NumberFormat`, a `@DefaultValue` that is not valid JSON for a list or input object argument, and a `@DefaultValue` that is not on an argument, such as one on a field of an input class, fail the build: Micronaut GraphQL does not support them, and ignoring them would change the schema. The CDI parts of MicroProfile, such as `@Inject` of `javax` or of CDI scopes, are not mapped: use the Jakarta Inject annotations that Micronaut supports.
