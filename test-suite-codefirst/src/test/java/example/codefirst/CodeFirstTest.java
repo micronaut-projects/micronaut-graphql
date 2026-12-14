@@ -54,6 +54,9 @@ class CodeFirstTest {
     @Inject
     GraphQLExecutor executor;
 
+    @Inject
+    CatalogApi catalog;
+
     @Test
     void theSchemaIsGeneratedIntoTheBuildOutput() throws IOException {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/graphql/schema.graphqls")) {
@@ -66,6 +69,31 @@ class CodeFirstTest {
         String served = client.toBlocking().retrieve("/graphql/schema");
         assertTrue(served.contains("bookPage(after: String, first: Int): BookConnection!"), served);
         assertTrue(served.contains("scalar Date"), served);
+    }
+
+    @Test
+    void anIterableMappedToAScalarIsOneValue() throws IOException {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/graphql/schema.graphqls")) {
+            assertNotNull(in);
+            String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(sdl.contains("midpoint(from: Point!, to: Point!): Point!"), sdl);
+        }
+        Map<String, Object> data = data("{ midpoint(from: \"0,0\", to: \"10,20\") }");
+
+        assertEquals(Map.of("midpoint", "5.0,10.0"), data);
+    }
+
+    @Test
+    void aResolverAnswersTheGeneratedPageInfoField() throws IOException {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/graphql/schema.graphqls")) {
+            assertNotNull(in);
+            String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(1, sdl.split("pageInfo:", -1).length - 1, sdl);
+        }
+        Map<String, Object> data = data("{ bookPage(first: 1) { pageInfo { hasNextPage } } }");
+
+        assertEquals(Map.of("bookPage", Map.of("pageInfo", Map.of("hasNextPage", true))), data);
+        assertEquals(1, catalog.pageInfoResolved());
     }
 
     @Test
