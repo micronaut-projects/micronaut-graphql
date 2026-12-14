@@ -52,6 +52,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
     static volatile CountDownLatch ASYNC_EMIT = new CountDownLatch(1)
     static volatile CountDownLatch PROCEED = new CountDownLatch(1)
     static volatile CountDownLatch PROCEEDED = new CountDownLatch(1)
+    static volatile CountDownLatch INTERCEPTOR_RELEASE = new CountDownLatch(1)
     static final AtomicReference<CompletionStage<ExecutionResult>> PROCEEDED_STAGE = new AtomicReference<>()
 
     @AutoCleanup
@@ -69,6 +70,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
         ASYNC_EMIT = new CountDownLatch(1)
         PROCEED = new CountDownLatch(1)
         PROCEEDED = new CountDownLatch(1)
+        INTERCEPTOR_RELEASE = new CountDownLatch(1)
         PROCEEDED_STAGE.set(null)
     }
 
@@ -166,6 +168,43 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
         then: "the input is cancelled while the fetcher is still running"
         started
+        LAST_INPUT.get().cancelled
+        BLOCKING_RELEASE.count == 1
+
+        cleanup:
+        BLOCKING_RELEASE.countDown()
+    }
+
+    void "the timeout counts from the start of the request, and covers #description"() {
+        given:
+        start(customizer, ["graphql.execution.timeout": "300ms"] + properties)
+
+        when:
+        CompletionStage<ExecutionResult> stage = executor().execute(GraphQLRequest.builder("{ hello }").httpRequest(HTTP_REQUEST).build())
+        ExecutionResult result = stage.toCompletableFuture().get(3, TimeUnit.SECONDS)
+
+        then: "the request times out, and is not executed"
+        result.errors*.errorType == [GraphQLErrorType.TIMEOUT]
+        FETCHES.get() == 0
+
+        cleanup:
+        INTERCEPTOR_RELEASE.countDown()
+
+        where:
+        description                       | customizer | properties
+        "an interceptor that blocks"      | "none"     | ["spec.interceptor": "blocking"]
+        "a customizer that never emits"   | "never"    | [:]
+    }
+
+    void "the timeout cancels an execution whose synchronous data fetcher still runs on the request's thread"() {
+        given:
+        start("passthrough", ["graphql.execution.timeout": "300ms"])
+
+        when:
+        ExecutionResult result = execute(GraphQLRequest.builder("{ blocking }").httpRequest(HTTP_REQUEST).build())
+
+        then: "the input is cancelled while the fetcher is still running"
+        result.errors*.errorType == [GraphQLErrorType.TIMEOUT]
         LAST_INPUT.get().cancelled
         BLOCKING_RELEASE.count == 1
 
@@ -374,6 +413,17 @@ class DefaultGraphQLExecutorSpec extends Specification {
     }
 
     @Singleton
+    @Requires(property = "spec.interceptor", value = "blocking")
+    static class BlockingInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            // blocks the thread that runs the chain, e.g. on a slow lookup
+            INTERCEPTOR_RELEASE.await(5, TimeUnit.SECONDS)
+            return chain.proceed(request)
+        }
+    }
+
+    @Singleton
     @Requires(property = "spec.interceptor", value = "deferred")
     static class DeferredInterceptor implements GraphQLInterceptor {
         @Override
@@ -419,6 +469,16 @@ class DefaultGraphQLExecutorSpec extends Specification {
         Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
                                             MutableHttpResponse<String> httpResponse) {
             return Publishers.empty()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.customizer", value = "never")
+    static class NeverCustomizer implements GraphQLExecutionInputCustomizer {
+        @Override
+        Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
+                                            MutableHttpResponse<String> httpResponse) {
+            return Mono.never()
         }
     }
 
