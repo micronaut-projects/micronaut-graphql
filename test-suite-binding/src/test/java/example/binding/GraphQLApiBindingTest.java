@@ -145,6 +145,20 @@ class GraphQLApiBindingTest {
     }
 
     @Test
+    void constraintViolationPathsIndexTheListElement() {
+        Map<String, Object> response = execute("""
+                mutation {
+                  addChapters(chapters: [{title: "One"}, {title: ""}], shelf: {chapters: [{title: " "}], tags: ["a", ""]})
+                }""");
+
+        Map<?, ?> error = (Map<?, ?>) ((List<?>) response.get("errors")).get(0);
+        Map<?, ?> extensions = (Map<?, ?>) error.get("extensions");
+        assertEquals(List.of("chapters[1].title", "shelf.chapters[0].title", "shelf.tags[1]"),
+                ((List<?>) extensions.get("violations")).stream().map(v -> ((Map<?, ?>) v).get("path")).sorted().toList(),
+                String.valueOf(error));
+    }
+
+    @Test
     void schemaIsPrinted() {
         String schema = client.toBlocking().retrieve(HttpRequest.GET("/graphql/schema").accept(MediaType.TEXT_PLAIN_TYPE));
 

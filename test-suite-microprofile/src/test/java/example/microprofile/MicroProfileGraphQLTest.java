@@ -147,7 +147,7 @@ class MicroProfileGraphQLTest {
     @Test
     void theSchemaHasTheNamesAndDescriptionsOfTheAnnotations() throws IOException {
         String schema;
-        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/graphql/schema.graphqls")) {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/microprofile/schema.graphqls")) {
             schema = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
         for (String expected : List.of(

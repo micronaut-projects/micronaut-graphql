@@ -16,4 +16,5 @@ dependencies {
     implementation(mnSecurity.micronaut.security)
     implementation(mn.jakarta.annotation.api)
     runtimeOnly(mn.snakeyaml)
+    testImplementation(projects.micronautGraphqlTest)
 }

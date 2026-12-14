@@ -31,16 +31,16 @@ public record Book(@GraphQLId @NonNull String id, @NonNull String title, @Nullab
 public record BookInput(@NonNull String title, @Nullable Genre genre) { }
 ----
 
-The processor writes the schema to `META-INF/graphql/schema.graphqls`, which the runtime loads like any other SDL file:
+The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the name that the `micronaut.graphql.module` annotation processor option gives the module, or else a hash of the names of its `@GraphQLApi` classes. The module's index lists the file as its SDL, which the runtime loads like any other:
 
-.META-INF/graphql/schema.graphqls
+.META-INF/micronaut/graphql/generated/<module>/schema.graphqls
 [source,graphql]
 ----
 type Query {
-  """Lists the books, of one genre if given"""
-  books(genre: Genre): [Book!]!
   book(id: ID!): Book
   bookPage(first: Int, after: String): BookConnection!
+  """Lists the books, of one genre if given"""
+  books(genre: Genre): [Book!]!
 }
 
 type Mutation {
@@ -64,7 +64,7 @@ input BookInput {
 ...
 ----
 
-The file is a build output that you can diff in review, publish to a schema registry, or check for breaking changes in CI. The generated schema is checked by the same <<annotated-resolvers, build-time validation>> as a written one.
+The file is a build output that you can diff in review, publish to a schema registry, or check for breaking changes in CI. Its content depends only on the sources, not on the order the compiler visits them in: the directive definitions come first, then the root types, then the other types in the order of their names. The fields of a root type are in the order of their names, and the fields of another type are its properties, in the order of their declaration, then the fields of its `@Field` methods, in the order of their names. The generated schema is checked by the same <<annotated-resolvers, build-time validation>> as a written one.
 
 ==== Mapping Java types
 
@@ -85,7 +85,7 @@ The file is a build output that you can diff in review, publish to a schema regi
 |A union of its permitted subtypes.
 
 |A sealed interface or class with properties
-|An interface of its properties, which each permitted subtype implements.
+|An interface of its properties, which each permitted subtype implements. The properties of a sealed interface whose permitted subtypes are all records include the accessors it declares in the style of a record, such as `String title()`, that each record implements with a component.
 
 |`Connection<T>`
 |The `TConnection`, `TEdge` and `PageInfo` types of the https://relay.dev/graphql/connections.htm[GraphQL Cursor Connections specification].
@@ -155,6 +155,42 @@ Each of these fails the build, reported on the element that reaches the type:
 * `@Argument(defaultValue = ...)` gives an argument a default value, as one constant GraphQL value, such as `10`, `"fiction"`, `FICTION` or `[1, 2]`, which GraphQL Java gives the resolver when a request leaves the argument out. The build fails if the value is not one GraphQL value, or does not suit the argument's type. Defaults apply only to the fields a module generates: in a schema-first module, or for a field that the schema of a dependency declares, the SDL gives the defaults, and the build fails if a resolver method sets one.
 * A method with both `@Query`, or `@Mutation`, and `@Field` is bound twice: as a field of its `@Source` type, and as a root field that takes the source as an argument of its input type.
 
+==== Directives
+
+`@GraphQLDirective` applies a directive to a type, field, argument, input field or enum value, and `@GraphQLDirectiveDefinition` on a `@GraphQLApi` class defines the directive, with the SDL of its definition:
+
+[source,java]
+----
+@GraphQLApi
+@GraphQLDirectiveDefinition("directive @key(fields: String!) repeatable on OBJECT | INTERFACE")
+public class ProductApi {
+
+    @Query
+    public Optional<Product> product(@GraphQLId @NonNull String id) { ... }
+}
+
+@Introspected
+@GraphQLDirective("@key(fields: \"id\")")
+public record Product(@GraphQLId @NonNull String id, @NonNull String name) { }
+----
+
+.The generated schema
+[source,graphql]
+----
+directive @key(fields: String!) repeatable on OBJECT | INTERFACE
+
+type Query {
+  product(id: ID!): Product
+}
+
+type Product @key(fields: "id") {
+  id: ID!
+  name: String!
+}
+----
+
+A schema needs the definition of every directive it applies, so a directive that neither the module nor a module it compiles against defines fails the build. A module that compiles against a library whose schema defines a directive applies it without defining it again, and the build fails if it defines it again. A schema-first module defines its directives in its SDL files, and fails the build if a `@GraphQLApi` class has a `@GraphQLDirectiveDefinition`.
+
 ==== Pagination
 
 A resolver that returns `Connection<T>` gets connection types for `T`. `Connection.of(...)` builds a connection from a list of items and a function that gives each item's cursor, and `DataConnections` builds one from a Micronaut Data page, which needs `micronaut-data-model` on the classpath:
@@ -172,6 +208,6 @@ public @NonNull Connection<Book> bookPage(@Nullable Integer first, @Nullable Str
 
 ==== Libraries
 
-A library can generate its schema too. Give its schema a path of its own with the `micronaut.graphql.schema.generated` annotation processor option, relative to `META-INF`, so that it does not hide the application's `META-INF/graphql/schema.graphqls`. An application that compiles against the library extends the library's root types and types, references its types by name, and fails the build if it would write a schema at the same path as the library's. A resolver of a field that the library's SDL already declares is bound to that declaration, which is not declared again. When the library's schema definition names no root type for an operation the application adds, such as a mutation, the generated schema adds it with `extend schema`. An application that only resolves fields the library declares generates no schema.
+A library can generate its schema too: as every module writes its schema at a path of its own, an application packaged as a single jar keeps the schema of every module. An application that compiles against the library reads the library's schema from the class that describes the library's module, extends the library's root types and types, and references its types by name. A resolver of a field that the library's SDL already declares is bound to that declaration, which is not declared again. When the library's schema definition names no root type for an operation the application adds, such as a mutation, the generated schema adds it with `extend schema`. An application that only resolves fields the library declares generates no schema.
 
-NOTE: A module whose SDL files are outside `src/main/resources/graphql`, and only found at runtime through `graphql.schema.locations`, must pass the `micronaut.graphql.schema.dir` option. Otherwise the processor finds no SDL files and generates a schema.
+NOTE: A module whose SDL files are outside `src/main/resources/graphql`, and only found at runtime through `graphql.schema.locations`, must pass the `micronaut.graphql.schema.dir` option. Otherwise the processor finds no SDL files and generates a schema. Set the `micronaut.graphql.schema.mode` option to `code-first` or `schema-first` to state which the module is: a module that sets neither option fails to compile when the processor cannot find its project directory, see <<annotated-resolvers, the options of the processor>>.
