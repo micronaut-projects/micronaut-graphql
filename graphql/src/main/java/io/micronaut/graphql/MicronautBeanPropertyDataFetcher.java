@@ -102,9 +102,9 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * The properties that the fields of each class are bound to, by field: each by the nearest
      * class of the index that binds it, among the class, its superclasses and its interfaces.
      */
-    private final ClassValue<Map<String, IntrospectedField>> bound = new ClassValue<>() {
+    private final ClassValue<BoundFields> bound = new ClassValue<>() {
         @Override
-        protected Map<String, IntrospectedField> computeValue(Class<?> type) {
+        protected BoundFields computeValue(Class<?> type) {
             return boundFields(type);
         }
     };
@@ -191,11 +191,23 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
     private @Nullable Object readIntrospectedProperty(String propertyName, Object source,
                                                       Supplier<DataFetchingEnvironment> environmentSupplier) {
         Class<?> type = source.getClass();
-        IntrospectedField boundField = boundProperties.isEmpty() ? null : bound.get(type).get(propertyName);
-        if (boundField != null) {
-            return read(boundField, source, environmentSupplier);
-        }
         IntrospectedFields introspected = FIELDS.get(type);
+        // what the introspection leaves out of the object type wins over the index: the processor
+        // that wrote it, for a model compiled in another module, may not have seen why, such as an
+        // @Ignore of MicroProfile GraphQL that only the mappers of that module made a @GraphQLIgnore
+        if (introspected.ignored().contains(propertyName)) {
+            return null;
+        }
+        if (!boundProperties.isEmpty()) {
+            BoundFields boundFields = bound.get(type);
+            if (boundFields.ignored().contains(propertyName)) {
+                return null;
+            }
+            IntrospectedField boundField = boundFields.fields().get(propertyName);
+            if (boundField != null) {
+                return read(boundField, source, environmentSupplier);
+            }
+        }
         IntrospectedField field = introspected.fields().get(propertyName);
         if (field != null) {
             return read(field, source, environmentSupplier);
@@ -221,11 +233,13 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * The properties that the fields of a class are bound to, each by the nearest class of the
      * index that binds it: the class itself, else its superclasses, nearest first, else its
      * interfaces, breadth first. A property is read through the introspection of the class, or,
-     * if that has no such property, through the introspection of that class of the index.
+     * if that has no such property, through the introspection of that class of the index. A field
+     * bound to a property that its introspection leaves out of the object type reads nothing.
      */
-    private Map<String, IntrospectedField> boundFields(Class<?> type) {
+    private BoundFields boundFields(Class<?> type) {
         Map<String, BeanProperty<Object, Object>> own = readable(BeanIntrospector.SHARED.findIntrospection(type));
         Map<String, IntrospectedField> fields = new HashMap<>();
+        Set<String> ignored = new HashSet<>();
         for (Class<?> indexed : indexedHierarchy(type)) {
             // the introspection of the class of the index, for a property that the class's own
             // introspection lacks, such as one that its includes leave out
@@ -236,12 +250,17 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
                 if (read == null) {
                     read = inherited.get(property);
                 }
-                if (read != null) {
-                    fields.putIfAbsent(field, new IntrospectedField(read, access(read)));
+                if (read == null || fields.containsKey(field) || ignored.contains(field)) {
+                    return;
+                }
+                if (isIgnoredOutput(read)) {
+                    ignored.add(field);
+                } else {
+                    fields.put(field, new IntrospectedField(read, access(read)));
                 }
             });
         }
-        return Map.copyOf(fields);
+        return new BoundFields(Map.copyOf(fields), Set.copyOf(ignored));
     }
 
     /**
@@ -359,6 +378,7 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         // name in Java and in whichever order the introspection lists them
         Map<String, IntrospectedField> plain = new HashMap<>();
         Set<String> blocked = new HashSet<>();
+        Set<String> ignored = new HashSet<>();
         for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
             AnnotationMetadata named = property.hasAnnotation(GraphQLName.class)
                     ? property.getAnnotationMetadata()
@@ -368,6 +388,10 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
             if (property.isWriteOnly() || isIgnoredOutput(property)) {
                 blocked.add(property.getName());
                 blocked.add(name);
+                if (!property.isWriteOnly()) {
+                    ignored.add(property.getName());
+                    ignored.add(name);
+                }
                 continue;
             }
             if (!name.equals(property.getName())) {
@@ -378,7 +402,9 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
                     new IntrospectedField((BeanProperty<Object, Object>) property, access));
         }
         plain.forEach(fields::putIfAbsent);
-        return new IntrospectedFields(Map.copyOf(fields), Set.copyOf(blocked));
+        // a readable property keeps its name, though an ignored one is renamed to it
+        ignored.removeAll(fields.keySet());
+        return new IntrospectedFields(Map.copyOf(fields), Set.copyOf(blocked), Set.copyOf(ignored));
     }
 
     private static boolean isIgnoredOutput(BeanProperty<?, ?> property) {
@@ -407,9 +433,22 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      *
      * @param fields  the readable properties by the names of their fields
      * @param blocked the names that read nothing and never fall back to reflection
+     * @param ignored the names, Java and GraphQL, of the readable properties that
+     *                {@code @GraphQLIgnore} leaves out of the object type, which the index of
+     *                the processor does not bind
      */
-    private record IntrospectedFields(Map<String, IntrospectedField> fields, Set<String> blocked) {
-        private static final IntrospectedFields NONE = new IntrospectedFields(Map.of(), Set.of());
+    private record IntrospectedFields(Map<String, IntrospectedField> fields, Set<String> blocked, Set<String> ignored) {
+        private static final IntrospectedFields NONE = new IntrospectedFields(Map.of(), Set.of(), Set.of());
+    }
+
+    /**
+     * The fields of a class that the index of the processor binds to properties.
+     *
+     * @param fields  the properties that fields read, by the names of the fields
+     * @param ignored the fields bound to properties that {@code @GraphQLIgnore} leaves out of the
+     *                object type, which read nothing
+     */
+    private record BoundFields(Map<String, IntrospectedField> fields, Set<String> ignored) {
     }
 
     /**

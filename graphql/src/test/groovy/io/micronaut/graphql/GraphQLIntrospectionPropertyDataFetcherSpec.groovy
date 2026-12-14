@@ -209,6 +209,31 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         dataFetcher.get(fieldDefinition("finish"), new RestrictedPaint(), { null }) == "Matte"
     }
 
+    void "a field that the index binds to a property that the introspection ignores reads nothing, rather than the property"() {
+        given: "the index of a processor that did not see why the introspection of a model compiled in another module ignores secret"
+        def dataFetcher = boundDataFetcher([(IgnoringPaint.name): [secret: "secret", hidden: "secret", shade: "color"]])
+
+        expect: "the ignored property is read neither by its name nor through another field the index binds to it"
+        dataFetcher.get(fieldDefinition("secret"), new IgnoringPaint(), { null }) == null
+        dataFetcher.get(fieldDefinition("hidden"), new IgnoringPaint(), { null }) == null
+
+        and: "nor through the introspection of the class of the index, for a subclass without one of its own"
+        dataFetcher.get(fieldDefinition("secret"), new DerivedIgnoringPaint(), { null }) == null
+        dataFetcher.get(fieldDefinition("hidden"), new DerivedIgnoringPaint(), { null }) == null
+
+        and: "the other fields of the index are read"
+        dataFetcher.get(fieldDefinition("shade"), new IgnoringPaint(), { null }) == "Brown"
+    }
+
+    void "a field that the index binds by the Java name of a property that the introspection renames is read from it"() {
+        given: "the index of a processor that did not see the GraphQL name that the introspection of a model compiled in another module gives color"
+        def dataFetcher = boundDataFetcher([(RenamedPaint.name): [color: "color"]])
+
+        expect:
+        dataFetcher.get(fieldDefinition("color"), new RenamedPaint(), { null }) == "Green"
+        dataFetcher.get(fieldDefinition("tint"), new RenamedPaint(), { null }) == "Green"
+    }
+
     void "a property never takes the GraphQL name of another property"() {
         given:
         def dataFetcher = dataFetcher()
@@ -433,6 +458,34 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         @Name("shade")
         String getColor() {
             return "Brown"
+        }
+    }
+
+    /**
+     * Compiled with the mappers that made the @Ignore of MicroProfile GraphQL a @GraphQLIgnore.
+     */
+    @Introspected
+    static class IgnoringPaint extends Paint {
+        @GraphQLIgnore
+        String getSecret() {
+            return "the secret"
+        }
+    }
+
+    /**
+     * Without an introspection of its own.
+     */
+    static class DerivedIgnoringPaint extends IgnoringPaint {
+    }
+
+    /**
+     * Compiled with the mappers that made the @Name of MicroProfile GraphQL a @GraphQLName.
+     */
+    @Introspected
+    static class RenamedPaint {
+        @GraphQLName("tint")
+        String getColor() {
+            return "Green"
         }
     }
 
