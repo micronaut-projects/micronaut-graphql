@@ -21,5 +21,6 @@ dependencies {
 }
 
 tasks.named("compileTestJava") {
-    options.compilerArgs += '-parameters'
+    // the module's name, which names the directory of its generated schema
+    options.compilerArgs += ['-parameters', '-Amicronaut.graphql.module=codeFirst']
 }

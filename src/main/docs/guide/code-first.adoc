@@ -10,16 +10,16 @@ Here is the input type for `addBook`:
 
 snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/code-first", tags="clazz"]
 
-The processor writes the schema to `META-INF/graphql/schema.graphqls` at build time, which Micronaut GraphQL loads like any other SDL resource:
+The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the name that the `micronaut.graphql.module` annotation processor option gives the module, or else a hash of the names of its `@GraphQLApi` classes. The module's index lists the file as its SDL, which the runtime loads like any other:
 
-.META-INF/graphql/schema.graphqls
+.META-INF/micronaut/graphql/generated/<module>/schema.graphqls
 [source,graphql]
 ----
 type Query {
-  "Lists the books, of one genre if given"
-  books(genre: Genre): [Book!]!
   book(id: ID!): Book
   bookPage(first: Int, after: String): BookConnection!
+  "Lists the books, of one genre if given"
+  books(genre: Genre): [Book!]!
 }
 
 type Mutation {
@@ -43,7 +43,7 @@ input BookInput {
 ...
 ----
 
-Because the schema is emitted as a build artifact, you can review diffs in pull requests, publish it to schema registries, or run breaking-change checks in CI. It is constructed via GraphQL Java's AST and printed cleanly (descriptions are escaped and default values are normalized), then passed through the same <<annotated-resolvers, build-time validation>> as handwritten SDL files so invalid names (such as `@GraphQLName("book-title")`) fail compilation immediately.
+The file is a build output that you can diff in review, publish to a schema registry, or check for breaking changes in CI. Its content depends only on the sources, not on the order the compiler visits them in: the directive definitions come first, then the root types, then the other types in the order of their names. The fields of a root type are in the order of their names, and the fields of another type are its properties, in the order of their declaration, then the fields of its `@Field` methods, in the order of their names. It is built as a GraphQL Java syntax tree and printed by GraphQL Java, so descriptions are escaped and default values are written as the values they were parsed to: no text in a description or a default value can end it or change the rest of the schema. Names are written as they are, and the generated schema is checked by the same <<annotated-resolvers, build-time validation>> as a written one, which rejects a name that is not a valid GraphQL name, such as a `@GraphQLName("book-title")`.
 
 == Mapping Java types
 
@@ -63,8 +63,8 @@ Because the schema is emitted as a build artifact, you can review diffs in pull 
 |`sealed` interface or class without properties
 |Union of its permitted subtypes
 
-|`sealed` interface or class with properties
-|Interface of its properties, implemented by each permitted subtype
+|A sealed interface or class with properties
+|An interface of its properties, which each permitted subtype implements. The properties of a sealed interface whose permitted subtypes are all records include the accessors it declares in the style of a record, such as `String title()`, that each record implements with a component.
 
 |`Connection<T>`
 |Relay Cursor Connection types (`TConnection`, `TEdge`, `PageInfo`)
@@ -114,13 +114,13 @@ For security, `BigInteger` and `BigDecimal` enforce at most 1000 digits and expo
 
 To send a date, time or number in a format of your own, map it to a `String` with `@GraphQLScalar("String")` and annotate it with Micronaut's `@Format`, as in `@GraphQLScalar("String") @Format("dd/MM/yyyy") LocalDate birthday`. A field whose resolver method or property has `@Format` is formatted with the pattern, and an argument or input field is parsed from it: a date or time by the conversion service, a number by a `java.text.DecimalFormat` of the pattern. The format of a list applies to each element. The default locale is used unless `@GraphQLFormatLocale` on the same element gives a BCP 47 language tag, as in `@Format("#,##0.00") @GraphQLFormatLocale("de-DE") BigDecimal price`, which gives `1.234,50`.
 
-Values are nullable unless primitive or annotated non-null (`@NonNull`, `@NotNull`, or `@Nonnull` from any package, including Kotlin compiler nullability annotations). Place type-use non-null annotations inside type arguments to mark list elements non-null, e.g. `List<@NonNull Book>`.
+Values are nullable unless primitive or annotated non-null (`@NonNull`, `@NotNull`, or `@Nonnull` from any package, including Kotlin compiler nullability annotations). Place type-use non-null annotations inside type arguments to mark list elements non-null, e.g. `List<@NonNull Book>`. Under KSP, a Kotlin type argument is non-null as Kotlin declares it: `List<Book>` gives `[Book!]!` and `List<Book?>` gives `[Book]!`.
 
 In a class or package annotated with JSpecify `@NullMarked`, the default is reversed: unannotated reference types and list elements are non-null, and `@Nullable` makes one nullable. There an unannotated `String title()` gives `title: String!`, `List<Book>` gives `[Book!]!`, `@Nullable String` gives `String`, and `List<@Nullable Book>` gives `[Book]!`. `@NullUnmarked` on a class or method restores the default for it.
 
 Language notes:
 
-* *Kotlin*: use `kapt` (`kapt` stubs drop type-argument nullability on collections, so `List<Book>` generates `[Book]!` with nullable elements; KSP is not yet supported). Under kapt, a `suspend` function's result nullability is also lost: its Java stub returns `Object`, so `suspend fun book(): Book` and `suspend fun book(): Book?` both give `Book`, or `Book!` under `@NullMarked`. There, annotate a `suspend` function whose result can be `null` with JSpecify `@NullUnmarked` to keep the field nullable.
+* *Kotlin*: use KSP or `kapt`. `kapt` stubs drop type-argument nullability on collections, so under kapt `List<Book>` generates `[Book]!` with nullable elements. Under kapt, a `suspend` function's result nullability is also lost: its Java stub returns `Object`, so `suspend fun book(): Book` and `suspend fun book(): Book?` both give `Book`, or `Book!` under `@NullMarked`. There, annotate a `suspend` function whose result can be `null` with JSpecify `@NullUnmarked` to keep the field nullable.
 * *Python*: mark non-null types with `Annotated[..., NonNull]`. Python `int` maps to `Int`.
 
 Compilation fails if the processor encounters unmappable types (`Map`, `Object`, type variables), non-sealed abstract types or interfaces, unintrospected or field-less object/input types, duplicate GraphQL type names from distinct Java classes, or a module with no `@Query` method.
@@ -140,6 +140,43 @@ Compilation fails if the processor encounters unmappable types (`Map`, `Object`,
 
 snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-first", tags="features"]
 
+== Directives
+
+`@GraphQLDirective` applies a directive to a type, field, argument, input field or enum value, and `@GraphQLDirectiveDefinition` on a `@GraphQLApi` class defines the directive, with the SDL of its definition:
+
+[source,java]
+----
+@GraphQLApi
+@GraphQLDirectiveDefinition("directive @key(fields: String!) repeatable on OBJECT | INTERFACE")
+public class ProductApi {
+
+    @Query
+    public Optional<Product> product(@GraphQLId @NonNull String id) { ... }
+}
+
+@Introspected
+@GraphQLDirective("@key(fields: \"id\")")
+public record Product(@GraphQLId @NonNull String id, @NonNull String name) { }
+----
+
+.The generated schema
+[source,graphql]
+----
+directive @key(fields: String!) repeatable on OBJECT | INTERFACE
+
+type Query {
+  product(id: ID!): Product
+}
+
+type Product @key(fields: "id") {
+  id: ID!
+  name: String!
+}
+----
+
+A schema needs the definition of every directive it applies, so a directive that neither the module nor a module it compiles against defines fails the build. A module that compiles against a library whose schema defines a directive applies it without defining it again, and the build fails if it defines it again. A schema-first module defines its directives in its SDL files, and fails the build if a `@GraphQLApi` class has a `@GraphQLDirectiveDefinition`.
+
+
 == Pagination
 
 Returning `Connection<T>` generates Relay-compliant `TConnection`, `TEdge`, and `PageInfo` types. Use `Connection.of(...)` for custom lists, or `DataConnections` with `micronaut-data-model` for Micronaut Data `Page` and `CursoredPage` instances:
@@ -150,6 +187,6 @@ snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-f
 
 == Reusable library schemas
 
-Libraries can export generated schemas cleanly without colliding with an application's `META-INF/graphql/schema.graphqls` by setting `-Amicronaut.graphql.schema.generated=my-lib/schema.graphqls` (relative to `META-INF`). Applications compiling against the library extend its types, bind resolvers to its fields, and fail the build if two modules emit to the same generated path.
+A library can generate its schema too: as every module writes its schema at a path of its own, an application packaged as a single jar keeps the schema of every module. An application that compiles against the library reads the library's schema from the class that describes the library's module, extends the library's root types and types, and references its types by name. A resolver of a field that the library's SDL already declares is bound to that declaration, which is not declared again. When the library's schema definition names no root type for an operation the application adds, such as a mutation, the generated schema adds it with `extend schema`. An application that only resolves fields the library declares generates no schema.
 
-NOTE: Modules placing handwritten SDL files outside `src/main/resources/graphql` (for runtime loading via `graphql.schema.locations`) must also pass `-Amicronaut.graphql.schema.dir=...` so the annotation processor finds those files instead of generating a competing code-first schema.
+NOTE: A module whose SDL files are outside `src/main/resources/graphql`, and only found at runtime through `graphql.schema.locations`, must pass the `micronaut.graphql.schema.dir` option. Otherwise the processor finds no SDL files and generates a schema. Set the `micronaut.graphql.schema.mode` option to `code-first` or `schema-first` to state which the module is: a module that sets neither option fails to compile when the processor cannot find its project directory, see <<annotated-resolvers, the options of the processor>>.
