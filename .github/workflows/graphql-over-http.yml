@@ -1,0 +1,91 @@
+name: GraphQL over HTTP
+# Runs the GraphQL over HTTP conformance audits of the graphql-http package (auditServer) against
+# the To-Do example application, on the branches the Java CI covers and once a week, so that a
+# change of the endpoint, or a new audit, that breaks a MUST of the specification fails the build.
+# SHOULD and MAY audits that fail are listed in the job summary without failing it.
+on:
+  push:
+    branches:
+      - master
+      - main
+      - '[0-9]+.[0-9]+.x'
+  pull_request:
+    branches:
+      - master
+      - main
+      - '[0-9]+.[0-9]+.x'
+      # stacked PRs target each other's branches
+      - 'python/**'
+      - 'python-*'
+      - 'stack/**'
+    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    # Mondays at 05:00 UTC, which also picks up new releases of the audits
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  audit:
+    name: "GraphQL over HTTP audits"
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GRAPHQL_URL: http://localhost:8080/graphql
+    steps:
+      - name: "📥 Checkout repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: "🔧 Setup JDK"
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - name: "🔧 Setup Gradle"
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+
+      - name: "🔧 Setup Node"
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: .github/graphql-over-http/package-lock.json
+
+      - name: "📦 Install the audits"
+        working-directory: .github/graphql-over-http
+        run: npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: "🛠 Build the application"
+        run: ./gradlew :micronaut-graphql-example-todo-java-tools:shadowJar --no-daemon
+
+      - name: "🚀 Start the application"
+        run: |
+          jar=$(find examples/todo-java-tools/build/libs -name '*-all.jar' | head -n 1)
+          nohup java -jar "$jar" > application.log 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -fsS -o /dev/null "${GRAPHQL_URL}?query=%7B__typename%7D"; then
+              echo "The application is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "The application did not start"
+          cat application.log
+          exit 1
+
+      - name: "🔎 Run the GraphQL over HTTP audits"
+        working-directory: .github/graphql-over-http
+        run: node audit.mjs "${GRAPHQL_URL}"
+
+      - name: "📜 Upload the application log"
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: graphql-over-http-application-log
+          path: application.log
+          if-no-files-found: ignore
