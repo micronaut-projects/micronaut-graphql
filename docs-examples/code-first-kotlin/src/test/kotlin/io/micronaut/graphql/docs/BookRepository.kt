@@ -21,6 +21,7 @@ import io.micronaut.data.model.Pageable
 import jakarta.inject.Singleton
 import java.time.LocalDate
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 // end::imports[]
 
 // tag::clazz[]
@@ -34,18 +35,20 @@ class BookRepository {
         Book("1", "Excession", Genre.SCIENCE_FICTION, LocalDate.of(1996, 1, 1), 120_000),
         Book("2", "Wolf Hall", Genre.HISTORY, LocalDate.of(2009, 4, 30), 900_000),
         Book("3", "Ancillary Justice", Genre.SCIENCE_FICTION, LocalDate.of(2013, 10, 1), 300_000)))
+    private val lastId = AtomicInteger(books.size)
 
     fun findAll(): List<Book> = books
 
     fun findById(id: String): Book? = books.find { it.id == id }
 
     fun findAll(pageable: Pageable): Page<Book> {
-        val content = books.drop(pageable.offset.toInt()).take(pageable.size)
+        // a cursor past the end gives an empty page
+        val content = if (pageable.offset >= books.size) emptyList() else books.drop(pageable.offset.toInt()).take(pageable.size)
         return Page.of(content, pageable, books.size.toLong())
     }
 
     fun save(title: String, genre: Genre?): Book {
-        val book = Book((books.size + 1).toString(), title, genre, null, 0)
+        val book = Book(lastId.incrementAndGet().toString(), title, genre, null, 0)
         books.add(book)
         return book
     }

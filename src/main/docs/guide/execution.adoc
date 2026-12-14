@@ -32,6 +32,8 @@ Exceptions thrown by data fetchers are hidden from clients by default to prevent
 . Exception types matching `graphql.execution.errors.show-messages-for` (and not excluded by `hide-messages-for`) keep their message.
 . All other exceptions are logged and reported with `graphql.execution.errors.default-message` (`Internal server error`) and classification `INTERNAL_ERROR`.
 
+The errors reported in the last three cases keep the path and locations of the field that failed. The error a resolver returns is reported as it is, so a resolver must copy the path and locations of the `error` it is given to keep them, as the example below does. A data fetcher can still return a `DataFetcherResult` with errors of its own, which are reported unchanged.
+
 snippet::io.micronaut.graphql.docs.NotFoundResolver[project-base="docs-examples/guide", tags="clazz"]
 <1> Returns `null` to pass the exception on to the next resolver.
 
@@ -71,12 +73,14 @@ include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLExecuti
 
 include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLExecutionConfiguration$LimitsConfiguration.adoc[]
 
-When `graphql.execution.timeout` elapses, GraphQL Java cancels remaining field fetches and responds with classification `TIMEOUT` (`503 Service Unavailable` over HTTP). Cancelling the `CompletionStage` returned by `GraphQLExecutor` (for example, when a WebSocket client sends `complete` or drops the connection) likewise cancels execution.
+When `graphql.execution.timeout` elapses, GraphQL Java cancels remaining field fetches and responds with classification `TIMEOUT` (`503 Service Unavailable` over HTTP). The time includes data fetchers that run synchronously: with a timeout, an operation starts on a virtual thread of its own, so the answer does not wait for such a fetcher, which still holds that thread until it returns while its result is discarded. For a subscription, the timeout covers only the start.
+
+Cancelling the `CompletionStage` returned by `GraphQLExecutor` likewise cancels execution. The graphql-ws handler does this when a client sends `complete` or drops the connection, and the HTTP endpoint when the client closes the connection, or resets the HTTP/2 stream, before the response is written.
 
 [[document-cache]]
 == Document cache
 
-Parsed and validated documents are cached in memory (default `1000` entries, up to `65536` characters per document) whenever the `GraphQL` bean does not already specify a custom `PreparsedDocumentProvider`. Documents longer than `maximum-document-length` or failing parse/validation are still executed/rejected normally without retaining oversized ASTs in memory.
+Parsed and validated documents are cached in memory (default `1000` entries, up to `65536` characters per document) whenever the `GraphQL` bean does not already specify a custom `PreparsedDocumentProvider`, and has no instrumentation that overrides `instrumentDocumentAndVariables`: GraphQL Java calls that method only when it parses a document, so a cached document would skip it. Documents longer than `maximum-document-length` or failing parse/validation are still executed/rejected normally without retaining oversized ASTs in memory.
 
 .src/main/resources/application.yml
 [configuration]

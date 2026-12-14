@@ -440,6 +440,18 @@ class GraphQLTesterSpec extends Specification {
         streamed.message == "The response is not a GraphQL response: 200 OK"
     }
 
+    void "an event stream whose event is not a GraphQL result fails the subscription"() {
+        given: "an endpoint that streams a body of its own, as a health endpoint does"
+        def status = GraphQLTester.create(new HttpGraphQLTransport(client, "/status/stream", jsonMapper), jsonMapper)
+
+        when:
+        status.document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        IllegalStateException streamed = thrown()
+        streamed.message == "The response is not a GraphQL response: 200 OK"
+    }
+
     void "interrupting the caller while it waits stops the request and keeps the interrupt"() {
         given:
         INTERRUPTED.set(new CountDownLatch(1))
@@ -558,22 +570,30 @@ class GraphQLTesterSpec extends Specification {
         AssertionError timedOut = thrown()
         timedOut.message == "No response within PT0.05S"
 
-        when: "the caller is interrupted while it waits"
+        when: "the caller is interrupted once the minimal stage is dispatched, while it waits"
+        def registered = new CountDownLatch(1)
+        def signalling = GraphQLTester.create(new GraphQLTransport() {
+            @Override CompletionStage<Map<String, Object>> execute(GraphQLRequest request) {
+                new SignallingStage<Map<String, Object>>(pending.minimalCompletionStage() as CompletableFuture, registered)
+            }
+            @Override Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request) { Flux.never() }
+        }, jsonMapper).withTimeout(Duration.ofSeconds(30))
         def failure = new AtomicReference<Throwable>()
         def stillInterrupted = new AtomicReference<Boolean>()
         def caller = Thread.start {
-            Thread.currentThread().interrupt()
             try {
-                tester.withTimeout(Duration.ofSeconds(30)).document("{ books { title } }").execute()
+                signalling.document("{ books { title } }").execute()
             } catch (Throwable e) {
                 failure.set(e)
             } finally {
                 stillInterrupted.set(Thread.currentThread().isInterrupted())
             }
         }
+        registered.await(5, TimeUnit.SECONDS)
+        caller.interrupt()
         caller.join(5000)
 
-        then:
+        then: "cancelling the stage, which a minimal stage refuses, does not stop the request from failing"
         !caller.alive
         failure.get() instanceof AssertionError
         failure.get().message == "Interrupted while waiting for a response"
@@ -710,6 +730,28 @@ class GraphQLTesterSpec extends Specification {
     static record Marker(String value) implements PropagatedContextElement {
     }
 
+    /**
+     * A stage that cannot be cancelled, as the minimal stage it delegates to, and that signals
+     * once the tester has registered for its completion.
+     */
+    static class SignallingStage<T> implements CompletionStage<T>, java.util.concurrent.Future<T> {
+        @Delegate(interfaces = false)
+        final CompletableFuture<T> minimal
+        final CountDownLatch registered
+
+        SignallingStage(CompletableFuture<T> minimal, CountDownLatch registered) {
+            this.minimal = minimal
+            this.registered = registered
+        }
+
+        @Override
+        CompletableFuture<T> whenComplete(java.util.function.BiConsumer<? super T, ? super Throwable> action) {
+            CompletableFuture<T> result = minimal.whenComplete(action)
+            registered.countDown()
+            return result
+        }
+    }
+
     @Controller("/broken")
     @Requires(property = "spec.name", value = "GraphQLTesterSpec")
     static class BrokenEndpoint {
@@ -726,6 +768,12 @@ class GraphQLTesterSpec extends Specification {
         @Post(consumes = MediaType.ALL, produces = MediaType.ALL)
         HttpResponse<String> status() {
             return HttpResponse.ok('{"status":"UP"}').contentType(MediaType.APPLICATION_JSON_TYPE)
+        }
+
+        @Post(value = "/stream", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> stream() {
+            return HttpResponse.ok('event: next\ndata: {"status":"UP"}\n\nevent: complete\ndata:\n\n')
+                    .contentType(MediaType.TEXT_EVENT_STREAM_TYPE)
         }
     }
 

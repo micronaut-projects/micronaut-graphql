@@ -109,7 +109,8 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
      * data class; or else by the property's name, which an empty {@code @GraphQLName} keeps too.
      * Write-only properties, those that {@code @GraphQLIgnore} leaves out of the object type, and
      * the original Java names of renamed properties are recorded as blocked so they never fall back
-     * to reflection.
+     * to reflection. A property named for a field with {@code @GraphQLName} takes precedence over
+     * one whose Java name is the field's.
      */
     @SuppressWarnings("unchecked")
     private static IntrospectedFields fields(BeanIntrospection<?> introspection) {
@@ -120,12 +121,16 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             }
         }
         Map<String, BeanProperty<Object, Object>> fields = new HashMap<>();
+        // a property that @GraphQLName names for a field reads it, whatever property has that
+        // name in Java and in whichever order the introspection lists them
+        Map<String, BeanProperty<Object, Object>> plain = new HashMap<>();
         Set<String> blocked = new HashSet<>();
         for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
             AnnotationMetadata named = property.hasAnnotation(GraphQLName.class)
                     ? property.getAnnotationMetadata()
                     : arguments.getOrDefault(property.getName(), AnnotationMetadata.EMPTY_METADATA);
-            String name = named.stringValue(GraphQLName.class).filter(value -> !value.isEmpty()).orElse(property.getName());
+            String explicit = named.stringValue(GraphQLName.class).filter(value -> !value.isEmpty()).orElse(null);
+            String name = explicit != null ? explicit : property.getName();
             if (property.isWriteOnly() || isIgnoredOutput(property)) {
                 blocked.add(property.getName());
                 blocked.add(name);
@@ -134,8 +139,9 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             if (!name.equals(property.getName())) {
                 blocked.add(property.getName());
             }
-            fields.putIfAbsent(name, (BeanProperty<Object, Object>) property);
+            (explicit != null ? fields : plain).putIfAbsent(name, (BeanProperty<Object, Object>) property);
         }
+        plain.forEach(fields::putIfAbsent);
         return new IntrospectedFields(Map.copyOf(fields), Set.copyOf(blocked));
     }
 

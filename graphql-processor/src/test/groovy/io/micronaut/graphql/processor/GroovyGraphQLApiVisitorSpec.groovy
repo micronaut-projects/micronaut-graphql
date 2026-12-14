@@ -16,8 +16,12 @@
 package io.micronaut.graphql.processor
 
 import io.micronaut.ast.transform.test.AbstractBeanDefinitionSpec
+import io.micronaut.core.type.Argument
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.inject.BeanDefinition
+import io.micronaut.json.JsonMapper
+import org.codehaus.groovy.control.CompilationUnit
+import org.codehaus.groovy.control.CompilerConfiguration
 import spock.lang.TempDir
 
 import java.nio.file.Files
@@ -65,6 +69,42 @@ class GroovyGraphQLApiVisitorSpec extends AbstractBeanDefinitionSpec {
 
         then:
         definition.getExecutableMethods().find { it.methodName == "summary" }.stringValue(Field, "type").get() == "Book"
+    }
+
+    void "a Kotlin input class from a library that a Groovy resolver takes is registered for reflection on its constructors"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { shelf(filter: KotlinShelfInput): String }
+            input KotlinShelfInput { prefix: String }
+            ''')
+
+        when: "the resolver is compiled to a directory, where the generated files are written"
+        Path classes = Files.createDirectory(schemaDir.resolve("classes"))
+        CompilerConfiguration configuration = new CompilerConfiguration()
+        configuration.targetDirectory = classes.toFile()
+        CompilationUnit unit = new CompilationUnit(configuration, null, new GroovyClassLoader(getClass().classLoader))
+        unit.addSource("GroovyApi.groovy", '''
+            package test
+
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.processor.library.KotlinShelf
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                String shelf(KotlinShelf filter) { filter.prefix }
+            }
+            ''')
+        unit.compile()
+        Path file = classes.resolve("META-INF/" + GraphQLApiVisitor.INPUTS_REFLECT_CONFIG)
+        String config = Files.exists(file) ? Files.readString(file) : null
+
+        then: "the runtime looks up the synthetic constructor of a Kotlin class that applies its default arguments"
+        config != null
+        List<Map<String, Object>> entries = JsonMapper.createDefault().readValue(config, Argument.listOf(Argument.mapOf(String, Object)))
+        def entry = entries.find { it.name == "io.micronaut.graphql.processor.library.KotlinShelf" }
+        entry.allDeclaredConstructors == true
+        entry.queryAllDeclaredConstructors == true
     }
 
     void "a Groovy resolver that does not match the schema fails the compilation"() {

@@ -158,7 +158,15 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
                 .concatMapIterable(parser::feed)
                 .takeWhile(event -> !"complete".equals(event.name()))
                 .filter(event -> "next".equals(event.name()))
-                .map(event -> read(event.data()))
+                .<Map<String, Object>>handle((event, sink) -> {
+                    // each event is a GraphQL result, as the body of a successful response is
+                    Map<String, Object> result = read(event.data());
+                    if (isResult(result)) {
+                        sink.next(result);
+                    } else {
+                        sink.error(notGraphQL(response, null));
+                    }
+                })
                 .doFinally(signal -> bodyResponse.close());
         }
         // a request that the server did not execute, answered with a JSON response: its errors are

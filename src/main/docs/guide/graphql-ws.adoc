@@ -30,7 +30,7 @@ snippet::io.micronaut.graphql.docs.TokenInterceptor[project-base="docs-examples/
 
 Both the `WebSocketSession` and the `connection_init` payload are placed in the `GraphQLContext` of every operation executed on that connection under `GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY` and `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY`, so resolvers can inject them with `@ContextValue`.
 
-No further client messages are read until initialization completes. A `subscribe` message received before acknowledgement closes the socket with code `4401`, and a duplicate `connection_init` message closes it with `4429`.
+A `subscribe` message sent before any `connection_init` message closes the socket with code `4401`. Once the client has sent `connection_init`, no further message is read until the interceptors have finished: a `subscribe` message sent meanwhile waits, and its operation runs after the `connection_ack`. If an interceptor rejects the connection, the socket is closed with `4403` and the waiting messages never run. A duplicate `connection_init` message closes it with `4429`.
 
 == Operations
 
