@@ -27,14 +27,19 @@ import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
 
 import java.util.Collection;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
 /**
  * Checks the access rule of a resolver method before the method resolves the field. A user who
  * may not call it gets an error for the field, which is {@code null}, while the rest of the
- * response is resolved as usual.
+ * response is resolved as usual. The rule of a subscribed field is checked again for each event,
+ * with the roles the roles resolver finds at that time: an event the user may no longer receive is
+ * replaced by the error, and ends the subscription.
  *
  * @since 6.0.0
  */
@@ -60,11 +65,60 @@ final class SecuredDataFetcher implements DataFetcher<Object> {
             return delegate.get(environment);
         }
         AccessRule.Decision decision = rule.decide(resolveRoles(environment));
-        return switch (decision) {
-            case ALLOWED -> delegate.get(environment);
-            case UNAUTHORIZED -> denied(environment, GraphQLErrorType.UNAUTHORIZED, "Unauthorized");
-            case FORBIDDEN -> denied(environment, GraphQLErrorType.FORBIDDEN, "Forbidden");
-        };
+        if (decision != AccessRule.Decision.ALLOWED) {
+            return denied(environment, decision);
+        }
+        Object result = delegate.get(environment);
+        return isSubscribedField(environment) ? checkingEachEvent(result, environment) : result;
+    }
+
+    /**
+     * @return whether the field is the one a subscription subscribes to, whose fetcher gives the
+     * stream of events, rather than a field of an event or of a query or mutation
+     */
+    private static boolean isSubscribedField(DataFetchingEnvironment environment) {
+        OperationDefinition operation = environment.getOperationDefinition();
+        return operation != null && operation.getOperation() == OperationDefinition.Operation.SUBSCRIPTION
+                && environment.getExecutionStepInfo().getPath().getLevel() == 1;
+    }
+
+    /**
+     * Checks the rule again for each event of the stream that the subscribed field gives, however
+     * the stream is given.
+     */
+    private @Nullable Object checkingEachEvent(@Nullable Object result, DataFetchingEnvironment environment) {
+        if (result instanceof Publisher<?> events) {
+            return checkEachEvent(events, environment);
+        }
+        if (result instanceof CompletionStage<?> stage) {
+            return stage.thenApply(value -> checkingEachEvent(value, environment));
+        }
+        if (result instanceof DataFetcherResult<?> fetched && fetched.getData() instanceof Publisher<?> events) {
+            return DataFetcherResult.newResult()
+                    .data(checkEachEvent(events, environment))
+                    .errors(fetched.getErrors())
+                    .localContext(fetched.getLocalContext())
+                    .extensions(fetched.getExtensions())
+                    .build();
+        }
+        return result;
+    }
+
+    /**
+     * Before each event, finds the roles of the user again and checks the rule. When the user may
+     * no longer receive the events, the event is replaced by the error, and the subscription ends.
+     */
+    private Publisher<Object> checkEachEvent(Publisher<?> events, DataFetchingEnvironment environment) {
+        return Flux.from(events).handle((event, sink) -> {
+            AccessRule.Decision decision = rule.decide(lookupRoles(environment));
+            if (decision == AccessRule.Decision.ALLOWED) {
+                sink.next(event);
+            } else {
+                sink.next(denied(environment, decision));
+                // cancels the source of the events
+                sink.complete();
+            }
+        });
     }
 
     private @Nullable Collection<String> resolveRoles(DataFetchingEnvironment environment) {
@@ -75,10 +129,17 @@ final class SecuredDataFetcher implements DataFetcher<Object> {
         }
         GraphQLContext context = environment.getGraphQlContext();
         RolesCache cache = context.computeIfAbsent(ROLES_KEY, key -> new RolesCache());
-        return cache.roles(scope(environment), () -> {
-            GraphQLRequest request = context.get(GraphQLRequest.class);
-            return request == null ? null : resolver.roles(request, context);
-        });
+        return cache.roles(scope(environment), () -> lookupRoles(environment));
+    }
+
+    private @Nullable Collection<String> lookupRoles(DataFetchingEnvironment environment) {
+        GraphQLRolesResolver resolver = rolesResolver;
+        if (resolver == null) {
+            return null;
+        }
+        GraphQLContext context = environment.getGraphQlContext();
+        GraphQLRequest request = context.get(GraphQLRequest.class);
+        return request == null ? null : resolver.roles(request, context);
     }
 
     /**
@@ -98,9 +159,13 @@ final class SecuredDataFetcher implements DataFetcher<Object> {
         return info;
     }
 
-    private static DataFetcherResult<Object> denied(DataFetchingEnvironment environment, GraphQLErrorType type, String message) {
+    private static DataFetcherResult<Object> denied(DataFetchingEnvironment environment, AccessRule.Decision decision) {
+        boolean authenticated = decision == AccessRule.Decision.FORBIDDEN;
         return DataFetcherResult.newResult()
-                .error(GraphqlErrorBuilder.newError(environment).errorType(type).message(message).build())
+                .error(GraphqlErrorBuilder.newError(environment)
+                        .errorType(authenticated ? GraphQLErrorType.FORBIDDEN : GraphQLErrorType.UNAUTHORIZED)
+                        .message(authenticated ? "Forbidden" : "Unauthorized")
+                        .build())
                 .build();
     }
 
