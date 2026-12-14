@@ -27,7 +27,10 @@ import graphql.execution.instrumentation.InstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationState;
 import graphql.execution.instrumentation.SimplePerformantInstrumentation;
 import graphql.execution.instrumentation.parameters.InstrumentationCreateStateParameters;
+import graphql.execution.instrumentation.ExecuteObjectInstrumentationContext;
+import graphql.execution.instrumentation.ExecutionStrategyInstrumentationContext;
 import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperationParameters;
+import graphql.execution.instrumentation.parameters.InstrumentationExecutionStrategyParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters;
 import graphql.language.Argument;
 import graphql.language.BooleanValue;
@@ -140,12 +143,39 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     }
 
     @Override
+    public @Nullable ExecutionStrategyInstrumentationContext beginExecutionStrategy(InstrumentationExecutionStrategyParameters parameters,
+                                                                                  @Nullable InstrumentationState state) {
+        // the deferred fragments of the operation's root
+        recordDeferredFragments(parameters);
+        return super.beginExecutionStrategy(parameters, state);
+    }
+
+    @Override
+    public @Nullable ExecuteObjectInstrumentationContext beginExecuteObject(InstrumentationExecutionStrategyParameters parameters,
+                                                                          @Nullable InstrumentationState state) {
+        recordDeferredFragments(parameters);
+        return super.beginExecuteObject(parameters, state);
+    }
+
+    @Override
     public @Nullable FieldFetchingInstrumentationContext beginFieldFetching(InstrumentationFieldFetchParameters parameters,
                                                                            @Nullable InstrumentationState state) {
         if (state instanceof FetchEnvironments environments) {
             return new RecordingContext(environments, parameters.getEnvironment());
         }
         return super.beginFieldFetching(parameters, state);
+    }
+
+    /**
+     * Records the deferred fragments of an object, when the execution has incremental support and
+     * its context holds {@link DeferredFragments}.
+     */
+    private static void recordDeferredFragments(InstrumentationExecutionStrategyParameters parameters) {
+        ExecutionContext executionContext = parameters.getExecutionContext();
+        if (executionContext.hasIncrementalSupport()
+                && executionContext.getGraphQLContext().get(DeferredFragments.KEY) instanceof DeferredFragments fragments) {
+            fragments.found(parameters.getExecutionStrategyParameters());
+        }
     }
 
     /**

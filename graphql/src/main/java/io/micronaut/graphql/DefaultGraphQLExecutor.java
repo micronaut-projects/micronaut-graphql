@@ -747,7 +747,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                                      @Nullable PendingPayloads pending, @Nullable OwnThreads threads) {
         Flux<DelayedIncrementalPartialResult> payloads = Flux.from(incremental.getIncrementalItemPublisher());
         if (threads != null) {
-            payloads = withinDeadline(payloads, executionInput, threads);
+            payloads = withinDeadline(payloads, executionInput, executionInput.getGraphQLContext().get(DeferredFragments.KEY), threads);
         }
         AtomicBoolean ended = new AtomicBoolean();
         Runnable end = () -> {
@@ -785,9 +785,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
      * The payloads, ended with a timeout error once the request's deadline passes: the deadline
      * is one for the whole request, and each payload waits only for what is left of it.
      */
-    private static Flux<DelayedIncrementalPartialResult> withinDeadline(Flux<DelayedIncrementalPartialResult> source,
-                                                                         ExecutionInput executionInput, OwnThreads threads) {
+    private static Flux<DelayedIncrementalPartialResult> withinDeadline(Flux<DelayedIncrementalPartialResult> payloadSource,
+                                                                         ExecutionInput executionInput,
+                                                                         @Nullable DeferredFragments fragments,
+                                                                         OwnThreads threads) {
         long deadlineNanos = threads.deadlineNanos();
+        Flux<DelayedIncrementalPartialResult> source = fragments == null ? payloadSource : payloadSource.doOnNext(fragments::delivered);
         // what is left is measured when the payloads are subscribed, which a caller may do well
         // after it got the initial result, and again after each payload
         Flux<DelayedIncrementalPartialResult> payloads = Flux.defer(() -> {
@@ -815,15 +818,37 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             executionInput.cancel();
             threads.interrupt();
             return Mono.just(DelayedIncrementalPartialResultImpl.newIncrementalExecutionResult()
-                    .incrementalItems(List.of(DeferPayload.newDeferredItem()
-                            .errors(List.of(GraphqlErrorBuilder.newError()
-                                    .message("The operation did not complete within " + threads.timeout())
-                                    .errorType(GraphQLErrorType.TIMEOUT)
-                                    .build()))
-                            .build()))
+                    .incrementalItems(timedOut(fragments, threads.timeout()))
                     .hasNext(false)
                     .build());
         });
+    }
+
+    /**
+     * @return a payload with the timeout error for each deferred fragment that was not delivered,
+     * at its path, or one without a path if none is known
+     */
+    private static List<IncrementalPayload> timedOut(@Nullable DeferredFragments fragments, Duration timeout) {
+        String message = "The operation did not complete within " + timeout;
+        List<DeferredFragments.Fragment> pending = fragments == null ? List.of() : fragments.pending();
+        if (pending.isEmpty()) {
+            return List.of(DeferPayload.newDeferredItem()
+                    .errors(List.of(GraphqlErrorBuilder.newError().message(message).errorType(GraphQLErrorType.TIMEOUT).build()))
+                    .build());
+        }
+        List<IncrementalPayload> payloads = new ArrayList<>(pending.size());
+        for (DeferredFragments.Fragment fragment : pending) {
+            payloads.add(DeferPayload.newDeferredItem()
+                    .path(fragment.path())
+                    .label(fragment.label())
+                    .errors(List.of(GraphqlErrorBuilder.newError()
+                            .message(message)
+                            .errorType(GraphQLErrorType.TIMEOUT)
+                            .path(fragment.path())
+                            .build()))
+                    .build());
+        }
+        return payloads;
     }
 
     /**
@@ -850,6 +875,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             if (errorMapper.needsEnvironments()) {
                 // for the @GraphQLError methods that take the environment of the field that failed
                 executionInput.getGraphQLContext().put(FetchEnvironments.KEY, new FetchEnvironments());
+            }
+            if (configuration.getTimeout() != null && Boolean.TRUE.equals(
+                    executionInput.getGraphQLContext().get(ExperimentalApi.ENABLE_INCREMENTAL_SUPPORT))) {
+                // the deferred fragments that a timeout ends are reported at their paths
+                executionInput.getGraphQLContext().put(DeferredFragments.KEY, new DeferredFragments());
             }
             return graphQL().executeAsync(executionInput);
         } catch (Throwable e) {

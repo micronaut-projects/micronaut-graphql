@@ -609,6 +609,33 @@ class IncrementalDeliverySpec extends Specification {
         spans.finishedSpanItems.find { it.name == "query" }.status.statusCode == io.opentelemetry.api.trace.StatusCode.ERROR
     }
 
+    void "a timeout during a deferred fragment reports the error at the fragment's path"() {
+        given:
+        start(true, ["graphql.execution.timeout": "200ms"])
+        state.release = new CountDownLatch(1)
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+        String document = '{ book(id: "1") { title ... @defer(label: "fast") { a: delayed(ms: 10) } ... @defer(label: "later") { slow } } }'
+
+        when:
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(document).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        List<Map> payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(5))*.toSpecification()
+
+        then: "the fragment that was delivered is not reported, and the one that timed out is, at its path"
+        payloads.size() == 2
+        payloads[0].incremental[0].label == "fast"
+        payloads[1].hasNext == false
+        payloads[1].incremental.size() == 1
+        payloads[1].incremental[0].path == ["book"]
+        payloads[1].incremental[0].label == "later"
+        payloads[1].incremental[0].errors[0].message == "The operation did not complete within PT0.2S"
+        payloads[1].incremental[0].errors[0].path == ["book"]
+        payloads[1].incremental[0].errors[0].extensions.classification == "TIMEOUT"
+
+        cleanup:
+        state?.release?.countDown()
+    }
+
     void "the timeout is one deadline for the operation, though each payload arrives within it of the one before"() {
         given:
         start(true, ["graphql.execution.timeout": "400ms"])
