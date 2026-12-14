@@ -79,6 +79,7 @@ public class LibraryApi {
     @Subscription
     public Publisher<Integer> ticks(int count) {
         return Flux.interval(Duration.ofMillis(20))
+            .onBackpressureBuffer()
             .map(tick -> tick.intValue() + 1)
             .take(count)
             .doFinally(recorder::record);
