@@ -96,8 +96,8 @@ class GroovyGraphQLApiVisitorSpec extends AbstractBeanDefinitionSpec {
             }
             ''')
         unit.compile()
-        Path file = classes.resolve("META-INF/" + GraphQLApiVisitor.INPUTS_REFLECT_CONFIG)
-        String config = Files.exists(file) ? Files.readString(file) : null
+        Path file = Files.walk(classes).toList().find { it.toString().endsWith("reflect-config.json") }
+        String config = file != null ? Files.readString(file) : null
 
         then: "the runtime looks up the synthetic constructor of a Kotlin class that applies its default arguments"
         config != null
@@ -105,6 +105,36 @@ class GroovyGraphQLApiVisitorSpec extends AbstractBeanDefinitionSpec {
         def entry = entries.find { it.name == "io.micronaut.graphql.processor.library.KotlinShelf" }
         entry.allDeclaredConstructors == true
         entry.queryAllDeclaredConstructors == true
+    }
+
+    void "a Groovy module counts the resolvers of a library on its classpath"() {
+        given: "a field that only the test library resolves"
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books: [Book!]! libraryBook: Book }
+            type Book { title: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<Book> books() { [] }
+            }
+            ''')
+
+        then: "the library's class describes its resolvers"
+        definition != null
     }
 
     void "a Groovy resolver that does not match the schema fails the compilation"() {

@@ -1,0 +1,65 @@
+plugins {
+    id("io.micronaut.build.internal.kotlin-ksp")
+    id("io.micronaut.build.internal.graphql-base")
+    id("io.micronaut.application")
+}
+
+description = "The Kotlin binding suite, compiled with KSP rather than kapt"
+
+micronaut {
+    version.set(libs.versions.micronaut.platform.get())
+    coreVersion.set(libs.versions.micronaut.asProvider().get())
+    runtime("netty")
+    testRuntime("junit5")
+}
+
+// the sources, schema and tests of the kapt suite
+def kotlinSuite = rootProject.file("test-suite-binding-kotlin")
+sourceSets {
+    main {
+        kotlin.srcDir(new File(kotlinSuite, "src/main/kotlin"))
+        resources.srcDir(new File(kotlinSuite, "src/main/resources"))
+    }
+    test {
+        kotlin.srcDir(new File(kotlinSuite, "src/test/kotlin"))
+        resources.srcDir(new File(kotlinSuite, "src/test/resources"))
+    }
+}
+
+dependencies {
+    ksp(projects.micronautGraphqlProcessor)
+    ksp(mnValidation.micronaut.validation.processor)
+    implementation(projects.micronautGraphql)
+    implementation(mnValidation.micronaut.validation)
+    implementation(mn.kotlinx.coroutines.core)
+    implementation(mn.kotlinx.coroutines.reactive)
+    implementation(mnSerde.micronaut.serde.jackson)
+    runtimeOnly(mnLogging.logback.classic)
+    testImplementation(mn.micronaut.http.client)
+}
+
+/**
+ * Passes the schema directory to the processor, and makes it an input of the KSP task.
+ */
+abstract class GraphQLSchemaDir implements CommandLineArgumentProvider {
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getDir()
+
+    @Override
+    Iterable<String> asArguments() {
+        return ["micronaut.graphql.schema.dir=" + dir.get().asFile.absolutePath]
+    }
+}
+
+ksp {
+    // the module's name, which names its native image configuration, as in the kapt suite
+    arg("micronaut.graphql.module", "kotlinBinding")
+    arg(objects.newInstance(GraphQLSchemaDir).tap {
+        dir = layout.projectDirectory.dir("../test-suite-binding-kotlin/src/main/resources/graphql")
+    })
+}
+
+application {
+    mainClass = "example.kotlin.KotlinApiKt"
+}

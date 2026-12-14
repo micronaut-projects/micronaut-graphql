@@ -99,6 +99,11 @@ public class LibraryApi {
     }
 
     @Mutation
+    public int addChapters(List<@Valid ChapterInput> chapters, @Valid @Nullable ShelfInput shelf) {
+        return chapters.size() + (shelf == null ? 0 : shelf.chapters().size());
+    }
+
+    @Mutation
     public Book updateBook(String id, BookPatch patch) {
         Book book = book(id);
         if (book == null) {

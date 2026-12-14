@@ -89,6 +89,12 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
      */
     private static final List<String> SETTER_PREFIXES = List.of("set");
 
+    /**
+     * The classes visited by the compilation, which an incremental KSP compilation limits to those
+     * of the files that changed.
+     */
+    private final Set<String> visited = new HashSet<>();
+
     @Override
     public Set<String> getSupportedAnnotationNames() {
         return Set.of(GRAPHQL_API);
@@ -113,6 +119,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         if (!element.hasAnnotation(GRAPHQL_API)) {
             return;
         }
+        visited.add(element.getName());
         // the classes of the model that another module compiled: MicroProfileModelVisitor maps those of this one
         Set<String> seen = new HashSet<>();
         for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
@@ -168,6 +175,30 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
                     }
                 }
                 return;
+            }
+        }
+    }
+
+    /**
+     * Maps the {@code @GraphQLApi} classes that the compilation did not visit, which an incremental
+     * KSP compilation does not give the visitors when their files did not change, but whose
+     * resolvers the processor of Micronaut GraphQL binds when it finishes, after this visitor.
+     */
+    @Override
+    public void finish(VisitorContext context) {
+        for (String name : KspClasses.classes(context)) {
+            if (visited.contains(name)) {
+                continue;
+            }
+            ClassElement element = context.getClassElement(name).filter(type -> type.hasAnnotation(GRAPHQL_API)).orElse(null);
+            if (element == null) {
+                continue;
+            }
+            visitClass(element, context);
+            for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
+                if (method.getOwningType().getName().equals(name)) {
+                    visitMethod(method, context);
+                }
             }
         }
     }

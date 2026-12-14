@@ -4,6 +4,9 @@ managed-graphql-java-extended-scalars = "24.0"
 managed-microprofile-graphql = "2.0"
 
 graal-svm = "25.0.5"
+# the Kotlin and KSP Gradle plugins that the sample builds of test-suite-incremental apply, those of the build's Kotlin conventions
+sample-kotlin = "2.3.21"
+sample-ksp = "2.3.13"
 shadow = '9.6.1'
 
 jakarta-cdi = "4.1.0"

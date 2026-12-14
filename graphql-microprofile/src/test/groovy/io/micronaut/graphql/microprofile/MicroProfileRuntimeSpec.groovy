@@ -92,7 +92,6 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
     Path api
 
     void setupSpec() {
-        System.setProperty(io.micronaut.graphql.processor.GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
         api = compile("test.Api", API)
     }
 
@@ -223,17 +222,6 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         context.close()
     }
 
-    void cleanupSpec() {
-        System.clearProperty(io.micronaut.graphql.processor.GraphQLApiVisitor.SCHEMA_DIR_OPTION)
-    }
-
-    @Override
-    void setup() {
-    }
-
-    @Override
-    void cleanup() {
-    }
 
     private static ExecutionResult execute(ApplicationContext context, String document) {
         return context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(document).build()).toCompletableFuture().get()

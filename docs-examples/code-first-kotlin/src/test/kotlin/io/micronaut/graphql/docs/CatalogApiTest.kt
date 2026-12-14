@@ -29,7 +29,7 @@ class CatalogApiTest {
 
     @Test
     fun theSchemaIsGeneratedFromTheMethods() {
-        val sdl = javaClass.classLoader.getResourceAsStream("META-INF/graphql/schema.graphqls")!!
+        val sdl = javaClass.classLoader.getResourceAsStream("META-INF/micronaut/graphql/generated/codeFirst/schema.graphqls")!!
             .use { it.readAllBytes().toString(Charsets.UTF_8) }
         assertTrue(sdl.contains("book(id: ID!): Book"), sdl)
         assertTrue(sdl.contains("bookPage(first: Int, after: String): BookConnection!"), sdl)
