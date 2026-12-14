@@ -68,14 +68,4 @@ public final class Span extends AbstractList<Double> {
     public int size() {
         return 2;
     }
-
-    @Override
-    public boolean equals(Object o) {
-        return o instanceof Span span && super.equals(span) && unit.equals(span.unit);
-    }
-
-    @Override
-    public int hashCode() {
-        return 31 * super.hashCode() + unit.hashCode();
-    }
 }
