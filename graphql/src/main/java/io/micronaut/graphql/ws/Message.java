@@ -23,7 +23,6 @@ import com.fasterxml.jackson.annotation.JsonSubTypes.Type;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import graphql.ExecutionResult;
 import graphql.GraphQLError;
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.serde.annotation.Serdeable;
@@ -59,7 +58,6 @@ public abstract sealed class Message {
      * @return The message's type
      */
     @JsonIgnore
-    @NonNull
     abstract String getMessageType();
 
     /**
@@ -134,8 +132,6 @@ abstract sealed class PayloadMessage<T> extends Message {
  * @param <T> The payload type.
  */
 abstract sealed class RequiredPayloadMessage<T> extends Message {
-
-    @NonNull
     private final T payload;
 
     /**
@@ -143,7 +139,7 @@ abstract sealed class RequiredPayloadMessage<T> extends Message {
      *
      * @param payload The message payload.
      */
-    protected RequiredPayloadMessage(@NonNull T payload) {
+    protected RequiredPayloadMessage(T payload) {
         Objects.requireNonNull(payload, "A payload is required for message type '" + getMessageType() + ".");
         this.payload = payload;
     }
@@ -153,7 +149,6 @@ abstract sealed class RequiredPayloadMessage<T> extends Message {
      *
      * @return The message payload.
      */
-    @NonNull
     public T getPayload() {
         return payload;
     }
@@ -186,7 +181,6 @@ final class ConnectionInitMessage extends PayloadMessage<Map<String, Object>> {
      */
     @Override
     @JsonIgnore
-    @NonNull
     String getMessageType() {
         return Types.CONNECTION_INIT;
     }
@@ -219,7 +213,6 @@ final class ConnectionAckMessage extends PayloadMessage<Map<String, Object>> {
      */
     @Override
     @JsonIgnore
-    @NonNull
     String getMessageType() {
         return Types.CONNECTION_ACK;
     }
@@ -246,7 +239,6 @@ final class PingMessage extends PayloadMessage<Map<String, Object>> {
      */
     @Override
     @JsonIgnore
-    @NonNull
     String getMessageType() {
         return Types.PING;
     }
@@ -273,7 +265,6 @@ final class PongMessage extends PayloadMessage<Map<String, Object>> {
      */
     @Override
     @JsonIgnore
-    @NonNull
     String getMessageType() {
         return Types.PONG;
     }
@@ -284,8 +275,6 @@ final class PongMessage extends PayloadMessage<Map<String, Object>> {
  */
 @Serdeable
 final class NextMessage extends RequiredPayloadMessage<Map<String, Object>> {
-
-    @NonNull
     private final String id;
 
     /**
@@ -295,7 +284,7 @@ final class NextMessage extends RequiredPayloadMessage<Map<String, Object>> {
      * @param payload The required non-null payload of the message.
      */
     @JsonCreator
-    public NextMessage(@NonNull @JsonProperty("id") String id, @NonNull @JsonProperty("payload") Map<String, Object> payload) {
+    public NextMessage(@JsonProperty("id") String id, @JsonProperty("payload") Map<String, Object> payload) {
         super(payload);
         checkRequiredId(id);
         this.id = id;
@@ -307,7 +296,7 @@ final class NextMessage extends RequiredPayloadMessage<Map<String, Object>> {
      * @param id      The required non-empty id of the message.
      * @param payload The required non-null payload of the message.
      */
-    public NextMessage(@NonNull String id, @NonNull ExecutionResult payload) {
+    public NextMessage(String id, ExecutionResult payload) {
         this(id, payload.toSpecification());
     }
 
@@ -316,7 +305,6 @@ final class NextMessage extends RequiredPayloadMessage<Map<String, Object>> {
      *
      * @return The message id.
      */
-    @NonNull
     public String getId() {
         return id;
     }
@@ -328,7 +316,6 @@ final class NextMessage extends RequiredPayloadMessage<Map<String, Object>> {
      */
     @Override
     @JsonIgnore
-    @NonNull
     String getMessageType() {
         return Types.NEXT;
     }
@@ -340,7 +327,6 @@ final class NextMessage extends RequiredPayloadMessage<Map<String, Object>> {
 @Serdeable
 final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.SubscribePayload> {
 
-    @NonNull
     private final String id;
 
     /**
@@ -350,7 +336,7 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
      * @param payload message payload
      */
     @JsonCreator
-    public SubscribeMessage(@NonNull @JsonProperty("id") String id, @NonNull @JsonProperty("payload") SubscribePayload payload) {
+    public SubscribeMessage(@JsonProperty("id") String id, @JsonProperty("payload") SubscribePayload payload) {
         super(payload);
         checkRequiredId(id);
         this.id = id;
@@ -361,7 +347,6 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
      *
      * @return The message id.
      */
-    @NonNull
     public String getId() {
         return id;
     }
@@ -373,7 +358,6 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
      */
     @Override
     @JsonIgnore
-    @NonNull
     String getMessageType() {
         return Types.SUBSCRIBE;
     }
@@ -384,22 +368,19 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
      * @return The message payload.
      */
     @JsonIgnore
-    @NonNull
     SubscribePayload getSubscribePayload() {
         return getPayload();
     }
 
     @Serdeable
     public static class SubscribePayload {
-
-        @NonNull
         private final String query;
 
         @Nullable
         private String operationName;
 
         @Nullable
-        private Map<String, Object> variables;
+        private Map<String, @Nullable Object> variables;
 
         @Nullable
         private Map<String, Object> extensions;
@@ -410,14 +391,14 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
          * @param query The required non-empty query being executed and subscribed.
          */
         @JsonCreator
-        public SubscribePayload(@NonNull @JsonProperty("query") String query) {
+        public SubscribePayload(@JsonProperty("query") String query) {
             if (StringUtils.isEmpty(query)) {
                 throw new IllegalArgumentException("The 'query' field is required in the payload of message type '" + Types.SUBSCRIBE + "'");
             }
             this.query = query;
         }
 
-        private SubscribePayload(@NonNull String query, @Nullable String operationName, @Nullable Map<String, Object> variables, @Nullable Map<String, Object> extensions) {
+        private SubscribePayload(String query, @Nullable String operationName, @Nullable Map<String, @Nullable Object> variables, @Nullable Map<String, Object> extensions) {
             this(query);
             this.operationName = operationName;
             this.variables = variables;
@@ -429,7 +410,6 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
          *
          * @return The query.
          */
-        @NonNull
         public String getQuery() {
             return query;
         }
@@ -459,7 +439,7 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
          * @return The payload variables.
          */
         @Nullable
-        public Map<String, Object> getVariables() {
+        public Map<String, @Nullable Object> getVariables() {
             return variables;
         }
 
@@ -468,7 +448,7 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
          *
          * @param variables The operation name.
          */
-        public void setVariables(@Nullable Map<String, Object> variables) {
+        public void setVariables(@Nullable Map<String, @Nullable Object> variables) {
             this.variables = variables;
         }
 
@@ -509,7 +489,7 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
             return new SubscribePayload(
                 queryString,
                 (String) payload.get("operationName"),
-                (Map<String, Object>) payload.get("variables"),
+                (Map<String, @Nullable Object>) payload.get("variables"),
                 (Map<String, Object>) payload.get("extensions"));
         }
     }
@@ -520,8 +500,6 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
  */
 @Serdeable
 final class ErrorMessage extends RequiredPayloadMessage<List<Map<String, Object>>> {
-
-    @NonNull
     private final String id;
 
     /**
@@ -531,7 +509,7 @@ final class ErrorMessage extends RequiredPayloadMessage<List<Map<String, Object>
      * @param errors The errors resulting from the specific subscription with the corresponding id.
      */
     @JsonCreator
-    public ErrorMessage(@NonNull @JsonProperty("id") String id, @NonNull @JsonProperty("payload") List<Map<String, Object>> errors) {
+    public ErrorMessage(@JsonProperty("id") String id, @JsonProperty("payload") List<Map<String, Object>> errors) {
         super(errors);
         checkRequiredId(id);
         this.id = id;
@@ -544,7 +522,7 @@ final class ErrorMessage extends RequiredPayloadMessage<List<Map<String, Object>
      * @param errors The errors resulting from the specific subscription with the corresponding id.
      * @return A new error message.
      */
-    public static ErrorMessage of(@NonNull String id, @NonNull List<GraphQLError> errors) {
+    public static ErrorMessage of(String id, List<GraphQLError> errors) {
         return new ErrorMessage(id, errors.stream().map(GraphQLError::toSpecification).toList());
     }
 
@@ -553,7 +531,6 @@ final class ErrorMessage extends RequiredPayloadMessage<List<Map<String, Object>
      *
      * @return The message id.
      */
-    @NonNull
     public String getId() {
         return id;
     }
@@ -565,7 +542,6 @@ final class ErrorMessage extends RequiredPayloadMessage<List<Map<String, Object>
      */
     @Override
     @JsonIgnore
-    @NonNull
     String getMessageType() {
         return Types.ERROR;
     }
@@ -576,8 +552,6 @@ final class ErrorMessage extends RequiredPayloadMessage<List<Map<String, Object>
  */
 @Serdeable
 final class CompleteMessage extends Message {
-
-    @NonNull
     private final String id;
 
     /**
@@ -585,7 +559,7 @@ final class CompleteMessage extends Message {
      *
      * @param id The required non-empty id of the message.
      */
-    public CompleteMessage(@NonNull String id) {
+    public CompleteMessage(String id) {
         checkRequiredId(id);
         this.id = id;
     }
@@ -595,7 +569,6 @@ final class CompleteMessage extends Message {
      *
      * @return The message id.
      */
-    @NonNull
     public String getId() {
         return id;
     }
@@ -607,7 +580,6 @@ final class CompleteMessage extends Message {
      */
     @Override
     @JsonIgnore
-    @NonNull
     String getMessageType() {
         return Types.COMPLETE;
     }
