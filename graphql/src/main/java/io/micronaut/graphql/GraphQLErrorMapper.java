@@ -30,6 +30,7 @@ import reactor.core.publisher.Flux;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
 
 /**
@@ -40,6 +41,11 @@ import java.util.concurrent.CompletionException;
  */
 @Internal
 final class GraphQLErrorMapper {
+
+    /**
+     * The extension of a masked error that holds the id that the exception was logged with.
+     */
+    static final String ERROR_ID = "errorId";
 
     private static final Logger LOG = LoggerFactory.getLogger(GraphQLErrorMapper.class);
 
@@ -173,12 +179,16 @@ final class GraphQLErrorMapper {
                     .locations(error.getLocations())
                     .build();
         }
-        LOG.error("Exception while fetching data ({}): {}", error.getPath(), message, exception);
+        // the id, logged with the exception and reported with the masked error, lets the error a
+        // client reports be found in the log
+        String errorId = UUID.randomUUID().toString();
+        LOG.error("Exception while fetching data ({}) [errorId={}]: {}", error.getPath(), errorId, message, exception);
         return GraphqlErrorBuilder.newError()
                 .message(errorsConfiguration.getDefaultMessage())
                 .errorType(GraphQLErrorType.INTERNAL_ERROR)
                 .path(error.getPath())
                 .locations(error.getLocations())
+                .extensions(Map.of(ERROR_ID, errorId))
                 .build();
     }
 

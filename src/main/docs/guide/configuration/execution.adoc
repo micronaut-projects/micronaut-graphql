@@ -52,7 +52,7 @@ An exception thrown by a data fetcher is not reported to the client as it is, si
 . each api:graphql.GraphQLExceptionResolver[] bean is asked, in order, and the first error one returns is reported;
 . otherwise an exception that implements `GraphQLError` is reported with its own message and classification;
 . otherwise an exception whose type is listed in `graphql.execution.errors.show-messages-for`, and not in `hide-messages-for`, is reported with its message;
-. otherwise the error is logged and reported with the default message, classified `INTERNAL_ERROR`.
+. otherwise the error is logged and reported with the default message, classified `INTERNAL_ERROR`, and with an `errorId` extension that holds the id the exception was logged with.
 
 The errors reported in the last three cases keep the path and locations of the field that failed. The error a resolver returns is reported as it is, so a resolver must copy the path and locations of the `error` it is given to keep them, as the example below does. A data fetcher can still return a `DataFetcherResult` with errors of its own, which are reported unchanged.
 
@@ -76,6 +76,27 @@ public class NotFoundResolver implements GraphQLExceptionResolver {
 }
 ----
 <1> Leaves the exception to the next resolver.
+
+A masked error tells the client nothing about its cause, but its `errorId` lets an operator find the exception, and its stack trace, in the log:
+
+[source,json]
+----
+{
+  "errors": [{
+    "message": "Internal server error",
+    "path": ["book"],
+    "extensions": {"errorId": "1b4e28ba-2fa1-41d2-883f-0016d3cca427", "classification": "INTERNAL_ERROR"}
+  }],
+  "data": {"book": null}
+}
+----
+
+[source,text]
+----
+ERROR i.m.graphql.GraphQLErrorMapper - Exception while fetching data (/book) [errorId=1b4e28ba-2fa1-41d2-883f-0016d3cca427]: Connection refused
+java.net.ConnectException: Connection refused
+    ...
+----
 
 .src/main/resources/application.yml
 [configuration]
