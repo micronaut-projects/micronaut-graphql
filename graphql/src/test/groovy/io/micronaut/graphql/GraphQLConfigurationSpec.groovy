@@ -35,6 +35,12 @@ import spock.lang.Specification
  */
 class GraphQLConfigurationSpec extends Specification {
 
+    void "the controller can only be built from the execution configuration and the blocking executor"() {
+        expect: "no constructor builds a default configuration, which would ignore the configured one"
+        GraphQLController.constructors*.parameterTypes == [[GraphQLExecutor, GraphQLJsonSerializer, GraphQLHttpConfiguration,
+                                                            GraphQLExecutionConfiguration, java.util.concurrent.ExecutorService] as Class[]]
+    }
+
     void "test no graphql bean provided"() {
         given:
         ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLConfigurationSpec.simpleName,

@@ -112,6 +112,9 @@ Alongside GraphQL field arguments, resolver methods can inject context and reque
 |`HttpRequest`
 |The HTTP request (or WebSocket upgrade request)
 
+|`Authentication`, or another `Principal`
+|The user of the HTTP request (or WebSocket upgrade request), see <<security-user, The user of a request>>
+
 |`GraphQLRequest`
 |The request wrapper seen by <<interceptors, interceptors>>
 

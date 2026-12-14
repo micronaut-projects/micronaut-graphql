@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql;
 
+import graphql.execution.DataFetcherResult;
 import graphql.schema.DataFetcherFactory;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.GraphQLFieldDefinition;
@@ -28,6 +29,8 @@ import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.graphql.binding.PropertyAccess;
+import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
 
 import java.io.BufferedReader;
@@ -53,10 +56,12 @@ import java.util.function.Supplier;
 
 /**
  * A GraphQL data fetcher that prefers Micronaut bean introspection before
- * falling back to GraphQL Java's reflective property lookup for non-introspected types.
+ * falling back to GraphQL Java's reflective property lookup for non-introspected types. The access
+ * annotations of an introspected property, or of its type, are checked before it is read, as those
+ * of a resolver method.
  *
  * <p>In the schema built from the schema and the bindings of the annotation processor, see
- * {@link #factory(ClassLoader)}, a field of a class that the processor bound to a property, in the
+ * {@link #factory(ClassLoader, GraphQLRolesResolver)}, a field of a class that the processor bound to a property, in the
  * index it writes, is read from that property, by its Java name: the processor that named the
  * field need not have named the property as the one that wrote the introspection did, for a class
  * compiled in another module. Another field is read from the property that the introspection gives
@@ -74,7 +79,6 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      */
     static final String FIELD_PROPERTIES_INDEX = "META-INF/micronaut/graphql/field-properties";
 
-    private static final MicronautBeanPropertyDataFetcher<Object> UNBOUND = new MicronautBeanPropertyDataFetcher<>(Map.of());
     /**
      * The introspected readable fields of each class, or {@link IntrospectedFields#NONE} if the
      * class has no bean introspection.
@@ -98,22 +102,29 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * The properties that the fields of each class are bound to, by field: each by the nearest
      * class of the index that binds it, among the class, its superclasses and its interfaces.
      */
-    private final ClassValue<Map<String, BeanProperty<Object, Object>>> bound = new ClassValue<>() {
+    private final ClassValue<Map<String, IntrospectedField>> bound = new ClassValue<>() {
         @Override
-        protected Map<String, BeanProperty<Object, Object>> computeValue(Class<?> type) {
+        protected Map<String, IntrospectedField> computeValue(Class<?> type) {
             return boundFields(type);
         }
     };
+    private final @Nullable GraphQLRolesResolver rolesResolver;
 
-    private MicronautBeanPropertyDataFetcher(Map<String, Map<String, String>> boundProperties) {
+    private MicronautBeanPropertyDataFetcher(Map<String, Map<String, String>> boundProperties,
+                                             @Nullable GraphQLRolesResolver rolesResolver) {
         this.boundProperties = boundProperties;
+        this.rolesResolver = rolesResolver;
     }
 
     /**
-     * @return the factory of the data fetcher, without the properties the annotation processor bound fields to
+     * @param rolesResolver finds the roles of a request's user, for the access annotations of
+     *                      properties, or {@code null} if no bean does, which denies a property
+     *                      with an access annotation to every user
+     * @return the factory of the fetcher, without the properties the annotation processor bound fields to
      */
-    static DataFetcherFactory<Object> factory() {
-        return environment -> UNBOUND;
+    static DataFetcherFactory<Object> factory(@Nullable GraphQLRolesResolver rolesResolver) {
+        MicronautBeanPropertyDataFetcher<Object> fetcher = new MicronautBeanPropertyDataFetcher<>(Map.of(), rolesResolver);
+        return environment -> fetcher;
     }
 
     /**
@@ -122,24 +133,28 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * schema, such as one that the application builds itself, need not name its fields as the
      * processor did, so it is not given it.
      *
-     * @param classLoader the class loader to read the index of the annotation processor from
+     * @param classLoader   the class loader to read the index of the annotation processor from
+     * @param rolesResolver finds the roles of a request's user, for the access annotations of
+     *                      properties, or {@code null} if no bean does, which denies a property
+     *                      with an access annotation to every user
      * @return the factory of the data fetcher, which reads the fields of the index from their properties
      */
-    public static DataFetcherFactory<Object> factory(ClassLoader classLoader) {
+    public static DataFetcherFactory<Object> factory(ClassLoader classLoader, @Nullable GraphQLRolesResolver rolesResolver) {
         Map<String, Map<String, String>> properties = boundProperties(classLoader);
         if (properties.isEmpty()) {
-            return factory();
+            return factory(rolesResolver);
         }
-        MicronautBeanPropertyDataFetcher<Object> fetcher = new MicronautBeanPropertyDataFetcher<>(properties);
+        MicronautBeanPropertyDataFetcher<Object> fetcher = new MicronautBeanPropertyDataFetcher<>(properties, rolesResolver);
         return environment -> fetcher;
     }
 
     /**
-     * @param properties the property that each field is bound to, by field, by the name of the class it is read from
+     * @param properties    the property that each field is bound to, by field, by the name of the class it is read from
+     * @param rolesResolver finds the roles of a request's user, for the access annotations of properties
      * @return the factory of the data fetcher, which reads these fields from their properties
      */
-    static DataFetcherFactory<Object> factory(Map<String, Map<String, String>> properties) {
-        MicronautBeanPropertyDataFetcher<Object> fetcher = new MicronautBeanPropertyDataFetcher<>(Map.copyOf(properties));
+    static DataFetcherFactory<Object> factory(Map<String, Map<String, String>> properties, @Nullable GraphQLRolesResolver rolesResolver) {
+        MicronautBeanPropertyDataFetcher<Object> fetcher = new MicronautBeanPropertyDataFetcher<>(Map.copyOf(properties), rolesResolver);
         return environment -> fetcher;
     }
 
@@ -153,7 +168,11 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         if (source instanceof Map<?, ?> map) {
             return (T) unwrap(map.get(propertyName));
         }
-        Object propertyValue = readIntrospectedProperty(propertyName, source);
+        Object propertyValue = readIntrospectedProperty(propertyName, source, environmentSupplier);
+        if (propertyValue instanceof DataFetcherResult<?>) {
+            // denied by the access rule of the property
+            return (T) propertyValue;
+        }
         if (propertyValue != UNRESOLVED) {
             return (T) unwrap(propertyValue);
         }
@@ -165,18 +184,37 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         return get(environment.getFieldDefinition(), environment.getSource(), () -> environment);
     }
 
-    private @Nullable Object readIntrospectedProperty(String propertyName, Object source) {
+    /**
+     * @return the value of the property, {@link #UNRESOLVED} when the type is not introspected or
+     * has no such property, or a result with the error when the user may not read it
+     */
+    private @Nullable Object readIntrospectedProperty(String propertyName, Object source,
+                                                      Supplier<DataFetchingEnvironment> environmentSupplier) {
         Class<?> type = source.getClass();
-        BeanProperty<Object, Object> boundProperty = boundProperties.isEmpty() ? null : bound.get(type).get(propertyName);
-        if (boundProperty != null) {
-            return boundProperty.get(source);
+        IntrospectedField boundField = boundProperties.isEmpty() ? null : bound.get(type).get(propertyName);
+        if (boundField != null) {
+            return read(boundField, source, environmentSupplier);
         }
         IntrospectedFields introspected = FIELDS.get(type);
-        BeanProperty<Object, Object> property = introspected.fields().get(propertyName);
-        if (property != null) {
-            return property.get(source);
+        IntrospectedField field = introspected.fields().get(propertyName);
+        if (field != null) {
+            return read(field, source, environmentSupplier);
         }
         return introspected.blocked().contains(propertyName) ? null : UNRESOLVED;
+    }
+
+    /**
+     * @return the value of the property of a field, or a result with the error when the user may not read it
+     */
+    private @Nullable Object read(IntrospectedField field, Object source, Supplier<DataFetchingEnvironment> environmentSupplier) {
+        PropertyAccess access = field.access();
+        if (access != null) {
+            DataFetcherResult<Object> denied = access.check(rolesResolver, environmentSupplier.get());
+            if (denied != null) {
+                return denied;
+            }
+        }
+        return field.property().get(source);
     }
 
     /**
@@ -185,9 +223,9 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * interfaces, breadth first. A property is read through the introspection of the class, or,
      * if that has no such property, through the introspection of that class of the index.
      */
-    private Map<String, BeanProperty<Object, Object>> boundFields(Class<?> type) {
+    private Map<String, IntrospectedField> boundFields(Class<?> type) {
         Map<String, BeanProperty<Object, Object>> own = readable(BeanIntrospector.SHARED.findIntrospection(type));
-        Map<String, BeanProperty<Object, Object>> fields = new HashMap<>();
+        Map<String, IntrospectedField> fields = new HashMap<>();
         for (Class<?> indexed : indexedHierarchy(type)) {
             // the introspection of the class of the index, for a property that the class's own
             // introspection lacks, such as one that its includes leave out
@@ -199,11 +237,18 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
                     read = inherited.get(property);
                 }
                 if (read != null) {
-                    fields.putIfAbsent(field, read);
+                    fields.putIfAbsent(field, new IntrospectedField(read, access(read)));
                 }
             });
         }
         return Map.copyOf(fields);
+    }
+
+    /**
+     * @return the access rule of the access annotations of a property, or of its type
+     */
+    private static @Nullable PropertyAccess access(BeanProperty<Object, Object> property) {
+        return PropertyAccess.of(property.getAnnotationMetadata(), property.getDeclaringBean().getAnnotationMetadata());
     }
 
     @SuppressWarnings("unchecked")
@@ -298,7 +343,8 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * Write-only properties, those that {@code @GraphQLIgnore} leaves out of the object type, and
      * the original Java names of renamed properties are recorded as blocked so they never fall back
      * to reflection. A property named for a field with {@code @GraphQLName} takes precedence over
-     * one whose Java name is the field's.
+     * one whose Java name is the field's. Each property keeps the access rule of its access
+     * annotations, or of the type's, if it has one.
      */
     @SuppressWarnings("unchecked")
     private static IntrospectedFields fields(BeanIntrospection<?> introspection) {
@@ -308,10 +354,10 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
                 arguments.put(argument.getName(), argument.getAnnotationMetadata());
             }
         }
-        Map<String, BeanProperty<Object, Object>> fields = new HashMap<>();
+        Map<String, IntrospectedField> fields = new HashMap<>();
         // a property that @GraphQLName names for a field reads it, whatever property has that
         // name in Java and in whichever order the introspection lists them
-        Map<String, BeanProperty<Object, Object>> plain = new HashMap<>();
+        Map<String, IntrospectedField> plain = new HashMap<>();
         Set<String> blocked = new HashSet<>();
         for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
             AnnotationMetadata named = property.hasAnnotation(GraphQLName.class)
@@ -327,7 +373,9 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
             if (!name.equals(property.getName())) {
                 blocked.add(property.getName());
             }
-            (explicit != null ? fields : plain).putIfAbsent(name, (BeanProperty<Object, Object>) property);
+            PropertyAccess access = PropertyAccess.of(property.getAnnotationMetadata(), introspection.getAnnotationMetadata());
+            (explicit != null ? fields : plain).putIfAbsent(name,
+                    new IntrospectedField((BeanProperty<Object, Object>) property, access));
         }
         plain.forEach(fields::putIfAbsent);
         return new IntrospectedFields(Map.copyOf(fields), Set.copyOf(blocked));
@@ -354,7 +402,22 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
         return value;
     }
 
-    private record IntrospectedFields(Map<String, BeanProperty<Object, Object>> fields, Set<String> blocked) {
+    /**
+     * The fields of a class that its introspection reads.
+     *
+     * @param fields  the readable properties by the names of their fields
+     * @param blocked the names that read nothing and never fall back to reflection
+     */
+    private record IntrospectedFields(Map<String, IntrospectedField> fields, Set<String> blocked) {
         private static final IntrospectedFields NONE = new IntrospectedFields(Map.of(), Set.of());
+    }
+
+    /**
+     * A property that a field reads.
+     *
+     * @param property the property
+     * @param access   its access rule, or {@code null} if it has none
+     */
+    private record IntrospectedField(BeanProperty<Object, Object> property, @Nullable PropertyAccess access) {
     }
 }

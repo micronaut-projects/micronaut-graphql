@@ -15,7 +15,21 @@
  */
 package io.micronaut.graphql.ws
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
+import graphql.ExecutionResult
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Value
+import io.micronaut.graphql.GraphQLInterceptor
+import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.http.HttpStatus
+import io.micronaut.http.exceptions.HttpStatusException
+import org.slf4j.LoggerFactory
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.atomic.AtomicBoolean
 import io.micronaut.context.annotation.Requires
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.client.HttpClient
@@ -105,6 +119,108 @@ class GraphQLWsConnectionSpec extends Specification {
         eventually { client.closed }
         client.closeReason.code == 4403
         client.closeReason.reason == "Forbidden."
+    }
+
+    void "an interceptor that rejects the connection with HTTP status #status closes it with #code"() {
+        given:
+        GraphQLWsClient client = start(["spec.interceptor": "status", "spec.status": status, "spec.message": message])
+
+        when:
+        client.send(new ConnectionInitMessage([token: "wrong"]))
+
+        then:
+        client.nextResponse() == null
+        eventually { client.closed }
+        client.closeReason.code == code
+        client.closeReason.reason == reason
+
+        where:
+        status | message         || code | reason
+        401    | "Invalid token" || 4401 | "Invalid token"
+        403    | "Not a member"  || 4403 | "Not a member"
+        429    | ""              || 4429 | "Too Many Requests."
+        503    | "Try later"     || 4500 | "Try later"
+    }
+
+    void "the connection initialisation timeout closes a connection whose interceptor does not finish"() {
+        given:
+        HangingInterceptor.CANCELLED.set(false)
+        GraphQLWsClient client = start(["spec.interceptor": "hang", "graphql.graphql-ws.connection-init-wait-timeout": "500ms"])
+
+        when:
+        client.send(new ConnectionInitMessage())
+
+        then: "the connection is closed as one that did not initialise in time"
+        client.nextResponse() == null
+        eventually { client.closed }
+        client.closeReason.code == 4408
+        client.closeReason.reason == "Connection initialisation timeout."
+
+        and: "the interceptor is cancelled"
+        eventually { HangingInterceptor.CANCELLED.get() }
+    }
+
+    void "an operation that an interceptor refuses with an HTTP status tells the client why, without logging an error"() {
+        given:
+        Logger handlerLog = (Logger) LoggerFactory.getLogger(GraphQLWsHandler)
+        ListAppender<ILoggingEvent> logged = new ListAppender<>()
+        logged.start()
+        handlerLog.addAppender(logged)
+        GraphQLWsClient client = start(["spec.interceptor": "refuse-operation"])
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when:
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload("{ foo }")))
+        Message response = client.nextResponse()
+
+        then: "the message of the refusal, as over HTTP"
+        response instanceof ErrorMessage
+        response.id == "1"
+        ((ErrorMessage) response).payload == [[message: "Not for you"]]
+        !client.closed
+
+        and: "a refusal is not an error of the server"
+        !new ArrayList<>(logged.list).any { it.level == Level.ERROR }
+
+        cleanup:
+        handlerLog.detachAppender(logged)
+    }
+
+    void "a mutation is refused when mutations are disabled, and queries still run"() {
+        given:
+        GraphQLWsClient client = start(["graphql.graphql-ws.mutations-enabled": false])
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when:
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload('mutation { change(newValue: "B") { current } }')))
+        Message refused = client.nextResponse()
+        client.send(new SubscribeMessage("2", new SubscribeMessage.SubscribePayload("{ foo }")))
+        Message next = client.nextResponse()
+
+        then:
+        refused instanceof ErrorMessage
+        refused.id == "1"
+        ((ErrorMessage) refused).payload[0].message == "This request cannot execute a mutation operation"
+        next instanceof NextMessage
+        ((NextMessage) next).payload == [data: [foo: "bar"]]
+        !client.closed
+    }
+
+    void "a mutation runs by default"() {
+        given:
+        GraphQLWsClient client = start([:])
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when:
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload('mutation { change(newValue: "B") { current } }')))
+        Message next = client.nextResponse()
+
+        then:
+        next instanceof NextMessage
+        ((NextMessage) next).payload == [data: [change: [current: "B"]]]
     }
 
     void "the server pings an acknowledged connection to keep it alive"() {
@@ -227,6 +343,41 @@ class GraphQLWsConnectionSpec extends Specification {
                 session.put("user", "alice")
                 return [user: "alice"] as Map<String, Object>
             })
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "status")
+    static class StatusInterceptor implements GraphQLWsConnectionInterceptor {
+        @Value('${spec.status}')
+        int status
+
+        @Value('${spec.message}')
+        String message
+
+        @Override
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
+            return Mono.error(new HttpStatusException(HttpStatus.valueOf(status), message))
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "hang")
+    static class HangingInterceptor implements GraphQLWsConnectionInterceptor {
+        static final AtomicBoolean CANCELLED = new AtomicBoolean()
+
+        @Override
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
+            return Mono.<Map<String, Object>> never().doOnCancel { CANCELLED.set(true) }
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "refuse-operation")
+    static class RefusingOperationInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            return CompletableFuture.failedFuture(new HttpStatusException(HttpStatus.FORBIDDEN, "Not for you"))
         }
     }
 

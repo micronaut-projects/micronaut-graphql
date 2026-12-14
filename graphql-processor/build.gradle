@@ -22,6 +22,8 @@ dependencies {
     testImplementation(mnSecurity.micronaut.security.annotations)
     // the API of MicroProfile GraphQL without the mappers of micronaut-graphql-microprofile
     testImplementation(libs.managed.microprofile.graphql.api)
+    // the Authentication of a resolver method parameter
+    testImplementation(mnSecurity.micronaut.security)
     // the Continuation of the stubs kapt writes for suspend functions, and the kotlin.Metadata
     // of a class that stands for one from a Kotlin library
     testImplementation("org.jetbrains.kotlin:kotlin-stdlib")

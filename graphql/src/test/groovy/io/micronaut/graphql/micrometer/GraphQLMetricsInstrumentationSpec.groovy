@@ -15,7 +15,6 @@
  */
 package io.micronaut.graphql.micrometer
 
-import graphql.ExecutionResult
 import graphql.GraphqlErrorBuilder
 import graphql.Scalars
 import graphql.execution.DataFetcherResult
@@ -26,6 +25,8 @@ import graphql.schema.DataFetchingEnvironmentImpl
 import graphql.schema.GraphQLFieldDefinition
 import graphql.schema.GraphQLObjectType
 import io.micrometer.core.instrument.MockClock
+import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.graphql.GraphQLRequestOutcome
 import io.micrometer.core.instrument.simple.SimpleConfig
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import spock.lang.Specification
@@ -41,8 +42,6 @@ class GraphQLMetricsInstrumentationSpec extends Specification {
 
     void "uses MeterRegistry clock and records DataFetcherResult errors as ERROR"() {
         given:
-        def state = instrumentation.createState(null)
-        def execContext = instrumentation.beginExecution(null, state)
         def field = GraphQLFieldDefinition.newFieldDefinition().name("title").type(Scalars.GraphQLString).build()
         def type = GraphQLObjectType.newObject().name("Book").field(field).build()
         def env = DataFetchingEnvironmentImpl.newDataFetchingEnvironment()
@@ -53,37 +52,34 @@ class GraphQLMetricsInstrumentationSpec extends Specification {
         def params = new InstrumentationFieldFetchParameters(null, { env }, null, false)
 
         when:
-        def fieldCtx = instrumentation.beginFieldFetching(params, state)
+        def fieldCtx = instrumentation.beginFieldFetching(params, null)
         clock.add(Duration.ofMillis(25))
         fieldCtx.onCompleted(DataFetcherResult.newResult().data("ok")
                 .error(GraphqlErrorBuilder.newError().message("partial error").build()).build(), null)
-        clock.add(Duration.ofMillis(10))
-        execContext.onCompleted(ExecutionResult.newExecutionResult().data([title: "ok"])
-                .addError(GraphqlErrorBuilder.newError().message("partial error").build()).build(), null)
 
         then:
         def dfTimer = registry.find(GraphQLMetrics.DATA_FETCHER).tag(GraphQLMetrics.OUTCOME_TAG, GraphQLMetrics.ERROR).timer()
         dfTimer != null
+        dfTimer.id.tags*.key as Set == ["graphql.field.name", "graphql.field.coordinate", "graphql.outcome", "graphql.error.type"] as Set
+        dfTimer.id.getTag("graphql.field.name") == "title"
+        dfTimer.id.getTag("graphql.field.coordinate") == "Book.title"
+        dfTimer.id.getTag("graphql.error.type") == "DataFetchingException"
         dfTimer.totalTime(TimeUnit.MILLISECONDS) == 25d
-        def reqTimer = registry.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, GraphQLMetrics.PARTIAL).timer()
-        reqTimer != null
-        reqTimer.totalTime(TimeUnit.MILLISECONDS) == 35d
     }
 
-    void "records aborted operation once via instrumentExecutionResult"() {
+    void "the observation of a request records its timer once it completes, with its outcome"() {
         given:
-        def state = instrumentation.createState(null)
-        def execContext = instrumentation.beginExecution(null, state)
-        def aborted = ExecutionResult.newExecutionResult()
-                .addError(GraphqlErrorBuilder.newError().message("max depth exceeded").build())
-                .build()
+        def observation = instrumentation.observe(GraphQLRequest.builder("{ title }").build())
 
         when:
-        clock.add(Duration.ofMillis(5))
-        instrumentation.instrumentExecutionResult(aborted, null, state).join()
-        execContext.onCompleted(aborted, null)
+        clock.add(Duration.ofMillis(35))
+        observation.complete(GraphQLRequestOutcome.TIMEOUT, null, null)
 
         then:
-        registry.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, GraphQLMetrics.REQUEST_ERROR).timer().count() == 1L
+        def timer = registry.find(GraphQLMetrics.REQUEST)
+                .tag("graphql.operation.type", "operation")
+                .tag("graphql.outcome", "TIMEOUT").timer()
+        timer.count() == 1L
+        timer.totalTime(TimeUnit.MILLISECONDS) == 35d
     }
 }

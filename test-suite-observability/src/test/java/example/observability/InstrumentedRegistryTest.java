@@ -68,10 +68,10 @@ class InstrumentedRegistryTest {
         assertEquals(Map.of("books", List.of(
                 Map.of("writer", Map.of("name", "Ursula"), "author", Map.of("name", "Ursula")),
                 Map.of("writer", Map.of("name", "Iain"), "author", Map.of("name", "Iain")))), response.get("data"));
-        Timer authors = registry.find("graphql.dataloader").tag("loader", "authors").timer();
+        Timer authors = registry.find("graphql.dataloader").tag("graphql.loader.name", "authors").timer();
         assertNotNull(authors, () -> registry.getMeters().stream().map(meter -> meter.getId().toString()).toList().toString());
         assertEquals(1, authors.count());
-        assertEquals(1, registry.find("graphql.dataloader").tag("loader", "Book.author").timer().count());
+        assertEquals(1, registry.find("graphql.dataloader").tag("graphql.loader.name", "Book.author").timer().count());
         List<SpanData> spans = SPANS.getFinishedSpanItems();
         SpanData operation = spans.stream().filter(span -> span.getName().equals("query")).findFirst().orElseThrow();
         List<SpanData> batches = spans.stream().filter(span -> span.getName().equals("dataloader authors")).toList();

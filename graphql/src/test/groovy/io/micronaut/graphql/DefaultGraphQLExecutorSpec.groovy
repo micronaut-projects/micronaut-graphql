@@ -52,6 +52,10 @@ class DefaultGraphQLExecutorSpec extends Specification {
     static volatile CountDownLatch ASYNC_EMIT = new CountDownLatch(1)
     static volatile CountDownLatch PROCEED = new CountDownLatch(1)
     static volatile CountDownLatch PROCEEDED = new CountDownLatch(1)
+    static volatile CountDownLatch INTERCEPTOR_RELEASE = new CountDownLatch(1)
+    static volatile CountDownLatch SLEEPING = new CountDownLatch(1)
+    static volatile CountDownLatch INTERRUPTED = new CountDownLatch(1)
+    static final AtomicInteger SECOND_FETCHES = new AtomicInteger()
     static final AtomicReference<CompletionStage<ExecutionResult>> PROCEEDED_STAGE = new AtomicReference<>()
 
     @AutoCleanup
@@ -69,6 +73,10 @@ class DefaultGraphQLExecutorSpec extends Specification {
         ASYNC_EMIT = new CountDownLatch(1)
         PROCEED = new CountDownLatch(1)
         PROCEEDED = new CountDownLatch(1)
+        INTERCEPTOR_RELEASE = new CountDownLatch(1)
+        SLEEPING = new CountDownLatch(1)
+        INTERRUPTED = new CountDownLatch(1)
+        SECOND_FETCHES.set(0)
         PROCEEDED_STAGE.set(null)
     }
 
@@ -174,6 +182,70 @@ class DefaultGraphQLExecutorSpec extends Specification {
         BLOCKING_RELEASE.countDown()
     }
 
+    void "the timeout counts from the start of the request, and covers #description"() {
+        given:
+        start(customizer, ["graphql.execution.timeout": "300ms"] + properties)
+
+        when:
+        CompletionStage<ExecutionResult> stage = executor().execute(GraphQLRequest.builder("{ hello }").httpRequest(HTTP_REQUEST).build())
+        ExecutionResult result = stage.toCompletableFuture().get(3, TimeUnit.SECONDS)
+
+        then: "the request times out, and is not executed"
+        result.errors*.errorType == [GraphQLErrorType.TIMEOUT]
+        FETCHES.get() == 0
+
+        cleanup:
+        INTERCEPTOR_RELEASE.countDown()
+
+        where:
+        description                       | customizer | properties
+        "an interceptor that blocks"      | "none"     | ["spec.interceptor": "blocking"]
+        "a customizer that never emits"   | "never"    | [:]
+    }
+
+    void "the timeout cancels an execution whose synchronous data fetcher still runs on the request's thread"() {
+        given:
+        start("passthrough", ["graphql.execution.timeout": "300ms"])
+
+        when:
+        ExecutionResult result = execute(GraphQLRequest.builder("{ blocking }").httpRequest(HTTP_REQUEST).build())
+
+        then: "the input is cancelled while the fetcher is still running"
+        result.errors*.errorType == [GraphQLErrorType.TIMEOUT]
+        LAST_INPUT.get().cancelled
+        BLOCKING_RELEASE.count == 1
+
+        cleanup:
+        BLOCKING_RELEASE.countDown()
+    }
+
+    void "a data fetcher that blocks is interrupted when the request #description, and the next data fetcher does not start"() {
+        given:
+        start("none", ["graphql.execution.timeout": timeout])
+
+        when:
+        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ sleeping second }").build()).toCompletableFuture()
+        SLEEPING.await(5, TimeUnit.SECONDS)
+        if (cancel) {
+            result.cancel(false)
+        }
+
+        then: "the blocked data fetcher is interrupted"
+        INTERRUPTED.await(5, TimeUnit.SECONDS)
+        cancel ? result.cancelled : result.get(5, TimeUnit.SECONDS).errors*.errorType == [GraphQLErrorType.TIMEOUT]
+
+        when: "the execution had the time to go on"
+        Thread.sleep(300)
+
+        then: "the next data fetcher did not start"
+        SECOND_FETCHES.get() == 0
+
+        where:
+        description     | timeout | cancel
+        "times out"     | "300ms" | false
+        "is cancelled"  | "30s"   | true
+    }
+
     void "a GraphQL bean that is not a singleton is resolved for each execution"() {
         given:
         start("none")
@@ -203,7 +275,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
     void "the document cache keys on the parser options and limits of the request, and skips requests with their own rules"() {
         given:
-        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(10)
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(10, 1_000_000, 65_536, false)
         AtomicInteger parses = new AtomicInteger()
         Function<ExecutionInput, PreparsedDocumentEntry> parse = { ExecutionInput input ->
             parses.incrementAndGet()
@@ -246,7 +318,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
     void "oversized documents are not cached and structurally equal settings share cache entries"() {
         given:
-        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(10, 20)
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(10, 1_000_000, 20, false)
         AtomicInteger parses = new AtomicInteger()
         Function<ExecutionInput, PreparsedDocumentEntry> parse = { ExecutionInput input ->
             parses.incrementAndGet()
@@ -298,22 +370,12 @@ class DefaultGraphQLExecutorSpec extends Specification {
         thrown(IllegalArgumentException)
 
         when:
-        exec.limits.setMaxDepth(0)
-        then:
-        thrown(IllegalArgumentException)
-
-        when:
-        exec.limits.setMaxComplexity(0)
-        then:
-        thrown(IllegalArgumentException)
-
-        when:
-        exec.limits.setMaxTokens(0)
-        then:
-        thrown(IllegalArgumentException)
-
-        when:
         exec.documentCache.setMaximumDocumentLength(0)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        exec.documentCache.setMaximumWeight(0)
         then:
         thrown(IllegalArgumentException)
 
@@ -321,6 +383,28 @@ class DefaultGraphQLExecutorSpec extends Specification {
         http.batching.setMaxSize(0)
         then:
         thrown(IllegalArgumentException)
+    }
+
+    void "a limit set to zero or less is disabled"() {
+        given:
+        GraphQLExecutionConfiguration.LimitsConfiguration limits = new GraphQLExecutionConfiguration().limits
+
+        when:
+        limits.maxDepth = value
+        limits.maxComplexity = value
+        limits.maxTokens = value
+        limits.maxDocumentLength = value
+        limits.maxErrors = value
+
+        then:
+        limits.maxDepth == null
+        limits.maxComplexity == null
+        limits.maxTokens == null
+        limits.maxDocumentLength == null
+        limits.maxErrors == null
+
+        where:
+        value << [0, -1, null]
     }
 
     private void start(String customizer, Map<String, Object> properties = [:]) {
@@ -344,14 +428,26 @@ class DefaultGraphQLExecutorSpec extends Specification {
         GraphQL graphQL() {
             INSTANCES.incrementAndGet()
             def registry = new SchemaParser().parse("""
-                type Query { hello: String, pending: String, blocking: String }
+                type Query { hello: String, pending: String, blocking: String, sleeping: String, second: String }
                 type Mutation { bump: Int }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { FETCHES.incrementAndGet(); "world" } as DataFetcher)
                             .dataFetcher("pending", { PENDING_STARTED.countDown(); new CompletableFuture<String>() } as DataFetcher)
-                            .dataFetcher("blocking", { BLOCKING_STARTED.countDown(); BLOCKING_RELEASE.await(30, TimeUnit.SECONDS); "done" } as DataFetcher))
+                            .dataFetcher("blocking", { BLOCKING_STARTED.countDown(); BLOCKING_RELEASE.await(30, TimeUnit.SECONDS); "done" } as DataFetcher)
+                            .dataFetcher("sleeping", {
+                                SLEEPING.countDown()
+                                try {
+                                    // e.g. a JDBC call that hangs
+                                    Thread.sleep(10_000)
+                                } catch (InterruptedException e) {
+                                    INTERRUPTED.countDown()
+                                    throw e
+                                }
+                                "awake"
+                            } as DataFetcher)
+                            .dataFetcher("second", { SECOND_FETCHES.incrementAndGet(); "second" } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Mutation")
                             .dataFetcher("bump", { MUTATIONS.incrementAndGet() } as DataFetcher))
                     .build()
@@ -366,6 +462,17 @@ class DefaultGraphQLExecutorSpec extends Specification {
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
             // a stage that depends on the one Chain.proceed returned: cancelling it does not cancel that one
             return chain.proceed(request).thenApply { it }
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "blocking")
+    static class BlockingInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            // blocks the thread that runs the chain, e.g. on a slow lookup
+            INTERCEPTOR_RELEASE.await(5, TimeUnit.SECONDS)
+            return chain.proceed(request)
         }
     }
 
@@ -415,6 +522,16 @@ class DefaultGraphQLExecutorSpec extends Specification {
         Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
                                             MutableHttpResponse<String> httpResponse) {
             return Publishers.empty()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.customizer", value = "never")
+    static class NeverCustomizer implements GraphQLExecutionInputCustomizer {
+        @Override
+        Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
+                                            MutableHttpResponse<String> httpResponse) {
+            return Mono.never()
         }
     }
 

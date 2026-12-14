@@ -166,7 +166,7 @@ final class GraphQLApiFactory {
         }
         // reads the fields that the processor bound to properties from them, unless a configurer
         // gives the wiring a default data fetcher of its own
-        DataFetcherFactory<Object> defaultDataFetcher = MicronautBeanPropertyDataFetcher.factory(beanContext.getClassLoader());
+        DataFetcherFactory<Object> defaultDataFetcher = MicronautBeanPropertyDataFetcher.factory(beanContext.getClassLoader(), rolesResolver);
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring()
                 .codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(defaultDataFetcher));
         // sets the constructor parameters and properties that the processor bound input fields to

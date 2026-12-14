@@ -8,7 +8,8 @@
     {"pattern":"\\QMETA-INF/micronaut/graphql/input-properties\\E"},
     {"pattern":"graphql/.*\\.(graphqls|gqls|graphql)"},
     {"pattern":"META-INF/graphql/.*\\.(graphqls|gqls|graphql)"},
-    {"pattern":"\\QMETA-INF/graphql/persisted-documents.json\\E"}
+    {"pattern":"graphql/.*\\.json"},
+    {"pattern":"META-INF/graphql/.*\\.json"}
   ]},
   "bundles":[]
 }
