@@ -34,6 +34,21 @@ class BookTest {
 
 A failed assertion throws an `AssertionError`, so the tester works with JUnit, Spock or any other test framework.
 
+==== Headers
+
+`header(name, value)` and `headers(map)` add headers to a request:
+
+[source,java]
+----
+tester.document("{ books { title } }")
+    .header("X-Tenant", "acme")
+    .executeAndVerify();
+----
+
+In process, a request with headers is given an HTTP request that carries them, a `POST` to `/graphql` that is not sent anywhere, so that the interceptors, the execution input customizers and the resolvers read them as they read those of a request that came over HTTP; `ServerRequestContext` gives it as the current request. A request without headers has no HTTP request, as one executed programmatically with the api:graphql.GraphQLExecutor[] has not. A custom api:graphql.test.GraphQLTransport[] that cannot send headers fails a request that has some, rather than sending it without them.
+
+==== Timeouts
+
 A request waits 30 seconds for its response, or as long as `withTimeout(Duration)` says. When no response comes in time, the request fails with an `AssertionError`, and the execution it waited for is cancelled, rather than left running: a data fetcher that is blocked is interrupted, and the execution stops fetching.
 
 ==== Errors

@@ -17,8 +17,14 @@ package io.micronaut.graphql.test;
 
 import graphql.ExecutionResult;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.MediaType;
+import io.micronaut.http.MutableHttpRequest;
+import io.micronaut.http.context.ServerRequestContext;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -27,10 +33,17 @@ import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Supplier;
 
 /**
  * Runs requests in process, with the {@link GraphQLExecutor}: through the interceptors and the
  * instrumentation of the application, but not its HTTP layer.
+ *
+ * <p>A request with headers is given an HTTP request that carries them, a {@code POST} to
+ * {@value GraphQLConfiguration#DEFAULT_PATH} that is not sent anywhere, so that the interceptors,
+ * the execution input customizers and the resolvers read them as they read those of a request
+ * that came over HTTP. A request without headers has no HTTP request, as one executed
+ * programmatically has not.</p>
  *
  * @since 6.0.0
  */
@@ -49,12 +62,56 @@ final class ExecutorGraphQLTransport implements GraphQLTransport {
     }
 
     @Override
+    public CompletionStage<Map<String, Object>> execute(GraphQLRequest request, Map<String, String> headers) {
+        GraphQLRequest simulated = simulate(request, headers);
+        return specification(inRequestContext(simulated, () -> executor.execute(simulated)));
+    }
+
+    @Override
     public Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request) {
-        return Mono.fromCompletionStage(() -> executor.execute(request))
+        return subscription(request);
+    }
+
+    @Override
+    public Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request, Map<String, String> headers) {
+        return subscription(simulate(request, headers));
+    }
+
+    private Publisher<Map<String, Object>> subscription(GraphQLRequest request) {
+        return Mono.fromCompletionStage(() -> inRequestContext(request, () -> executor.execute(request)))
             .flatMapMany(result -> result.getData() instanceof Publisher<?> events
                 // each event of a subscription is an execution result
                 ? Flux.from(events).map(event -> ((ExecutionResult) event).toSpecification())
                 : Flux.just(result.toSpecification()));
+    }
+
+    /**
+     * Gives a request the HTTP request it would have come with: one that carries the headers.
+     *
+     * @param request the request
+     * @param headers its headers
+     * @return the request, with an HTTP request and response if it has headers
+     */
+    private static GraphQLRequest simulate(GraphQLRequest request, Map<String, String> headers) {
+        if (headers.isEmpty()) {
+            return request;
+        }
+        MutableHttpRequest<?> httpRequest = HttpRequest.POST(GraphQLConfiguration.DEFAULT_PATH, null)
+            .contentType(MediaType.APPLICATION_JSON_TYPE);
+        headers.forEach(httpRequest::header);
+        return request.mutate()
+            .httpRequest(httpRequest)
+            .httpResponse(HttpResponse.ok())
+            .build();
+    }
+
+    /**
+     * Runs an execution with the request's HTTP request, if it has one, as the current request, as
+     * the HTTP layer would, for code that looks it up with {@link ServerRequestContext}.
+     */
+    private static <T> T inRequestContext(GraphQLRequest request, Supplier<T> execution) {
+        HttpRequest<?> httpRequest = request.getHttpRequest();
+        return httpRequest == null ? execution.get() : ServerRequestContext.with(httpRequest, execution);
     }
 
     /**

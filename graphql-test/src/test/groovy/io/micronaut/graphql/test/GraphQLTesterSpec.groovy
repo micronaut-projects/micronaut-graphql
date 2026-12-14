@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.test
 
+import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.GraphqlErrorBuilder
 import graphql.execution.DataFetcherResult
@@ -30,9 +31,11 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.propagation.PropagatedContextElement
 import io.micronaut.core.type.Argument
+import io.micronaut.graphql.GraphQLInterceptor
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.GraphQLRequestObserver
 import io.micronaut.graphql.GraphQLRequestOutcome
+import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Controller
@@ -722,6 +725,57 @@ class GraphQLTesterSpec extends Specification {
         requests.lastHeaders["X-Sub-Header"] == "gamma"
     }
 
+    void "headers are carried in process, on an HTTP request that interceptors and resolvers read"() {
+        when:
+        def response = inProcess.document("{ tenant header(name: \"X-Test-Header\") }")
+                .header("X-Tenant", "acme")
+                .header("X-Test-Header", "alpha")
+                .execute()
+
+        then:
+        response.path("tenant").entity(String).isEqualTo("acme")
+        response.path("header").entity(String).isEqualTo("alpha")
+
+        when: "a request without headers"
+        def plain = inProcess.document("{ tenant header(name: \"X-Test-Header\") }").execute()
+
+        then: "has no HTTP request, as one executed programmatically"
+        plain.path("tenant").entity(String).isEqualTo("none")
+        plain.path("header").valueIsNull()
+
+        when: "a subscription"
+        def events = inProcess.document("subscription { tenant }").header("X-Tenant", "acme").executeSubscription().take(1)
+
+        then:
+        events[0].path("tenant").entity(String).isEqualTo("acme")
+    }
+
+    void "a transport that cannot send headers fails the request rather than dropping them"() {
+        given:
+        def tester = GraphQLTester.create(new GraphQLTransport() {
+            @Override CompletionStage<Map<String, Object>> execute(GraphQLRequest request) { CompletableFuture.completedFuture([data: [books: []]]) }
+            @Override Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request) { Flux.just([data: [ticks: 1]]) }
+        }, jsonMapper)
+
+        when:
+        tester.document("{ books { title } }").header("X-Tenant", "acme").execute()
+
+        then:
+        IllegalStateException e = thrown()
+        e.cause instanceof UnsupportedOperationException
+        e.message.endsWith("cannot send headers, so the request is not sent without [X-Tenant]")
+
+        when:
+        tester.document("subscription { ticks }").header("X-Tenant", "acme").executeSubscription().take(1)
+
+        then:
+        UnsupportedOperationException streamed = thrown()
+        streamed.message.endsWith("cannot send headers, so the request is not sent without [X-Tenant]")
+
+        expect: "without headers, it is sent"
+        tester.document("{ books { title } }").execute().path("books").entityList(Book).hasSize(0)
+    }
+
     static final AtomicReference<CountDownLatch> INTERRUPTED = new AtomicReference<>(new CountDownLatch(1))
     static final AtomicReference<CountDownLatch> FETCHING = new AtomicReference<>(new CountDownLatch(1))
 
@@ -794,6 +848,17 @@ class GraphQLTesterSpec extends Specification {
 
     @Singleton
     @Requires(property = "spec.name", value = "GraphQLTesterSpec")
+    static class TenantInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            String tenant = request.httpRequest?.headers?.get("X-Tenant") ?: "none"
+            request.configureExecutionInput { it.graphQLContext([tenant: tenant]) }
+            return chain.proceed(request)
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLTesterSpec")
     static class Outcomes implements GraphQLRequestObserver {
         final Map<String, GraphQLRequestOutcome> byDocument = new java.util.concurrent.ConcurrentHashMap<>()
 
@@ -810,9 +875,9 @@ class GraphQLTesterSpec extends Specification {
         @Bean
         GraphQL graphQL() {
             def registry = new SchemaParser().parse('''
-                type Query { books(minPages: Int): [Book!]!, partial: String, slow: String, blocking: String, interruptible: String, contextual: String, hanging: String }
+                type Query { books(minPages: Int): [Book!]!, partial: String, slow: String, blocking: String, interruptible: String, contextual: String, hanging: String, tenant: String, header(name: String!): String }
                 type Book { title: String!, pages: Int! }
-                type Subscription { ticks: Int }
+                type Subscription { ticks: Int, tenant: String }
                 ''')
             def books = [[title: "Excession", pages: 451], [title: "The Dispossessed", pages: 387]]
             def wiring = RuntimeWiring.newRuntimeWiring()
@@ -839,6 +904,11 @@ class GraphQLTesterSpec extends Specification {
                             .dataFetcher("contextual", { env ->
                                 PropagatedContext.getOrEmpty().find(Marker).map { it.value() }.orElse("none")
                             } as DataFetcher)
+                            .dataFetcher("tenant", { env -> env.graphQlContext.get("tenant") } as DataFetcher)
+                            .dataFetcher("header", { env ->
+                                HttpRequest<?> request = env.graphQlContext.get(HttpRequest)
+                                request?.headers?.get(env.getArgument("name") as String)
+                            } as DataFetcher)
                             .dataFetcher("hanging", { env -> new CompletableFuture<String>() } as DataFetcher)
                             .dataFetcher("blocking", { env ->
                                 Thread.sleep(500)
@@ -849,7 +919,8 @@ class GraphQLTesterSpec extends Specification {
                                         java.util.concurrent.CompletableFuture.delayedExecutor(2, java.util.concurrent.TimeUnit.SECONDS))
                             } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Subscription")
-                            .dataFetcher("ticks", { Flux.just(1, 2, 3) } as DataFetcher))
+                            .dataFetcher("ticks", { Flux.just(1, 2, 3) } as DataFetcher)
+                            .dataFetcher("tenant", { env -> Flux.just(env.graphQlContext.get("tenant")) } as DataFetcher))
                     .build()
             GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         }

@@ -130,7 +130,10 @@ public interface GraphQLTester {
         Request extension(String name, @Nullable Object value);
 
         /**
-         * Adds a transport header to send with the request when supported by the transport.
+         * Adds a header to send with the request. Over HTTP it is a header of the HTTP request. In
+         * process, the request is given an HTTP request that carries the headers, which the
+         * interceptors, the execution input customizers and the resolvers read as they would those
+         * of a request that came over HTTP. A transport that cannot send headers fails the request.
          *
          * @param name  the header name
          * @param value the header value
@@ -140,7 +143,7 @@ public interface GraphQLTester {
         Request header(String name, String value);
 
         /**
-         * Adds transport headers to send with the request when supported by the transport.
+         * Adds headers to send with the request, as {@link #header(String, String)} does.
          *
          * @param headers the headers to add
          * @return this request

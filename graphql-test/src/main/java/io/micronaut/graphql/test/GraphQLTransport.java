@@ -17,6 +17,7 @@ package io.micronaut.graphql.test;
 
 import io.micronaut.graphql.GraphQLRequest;
 import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
 
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
@@ -37,7 +38,9 @@ public interface GraphQLTransport {
     CompletionStage<Map<String, Object>> execute(GraphQLRequest request);
 
     /**
-     * Runs a query or a mutation with additional transport headers.
+     * Runs a query or a mutation with headers. A transport that cannot send headers fails the
+     * request, rather than sending it without them, which is what this method does unless a
+     * transport implements it.
      *
      * @param request the request
      * @param headers the request headers to send
@@ -45,6 +48,9 @@ public interface GraphQLTransport {
      * @since 6.0.0
      */
     default CompletionStage<Map<String, Object>> execute(GraphQLRequest request, Map<String, String> headers) {
+        if (!headers.isEmpty()) {
+            throw cannotSendHeaders(this, headers);
+        }
         return execute(request);
     }
 
@@ -57,7 +63,9 @@ public interface GraphQLTransport {
     Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request);
 
     /**
-     * Runs a subscription with additional transport headers.
+     * Runs a subscription with headers. A transport that cannot send headers fails the
+     * subscription, rather than starting it without them, which is what this method does unless a
+     * transport implements it.
      *
      * @param request the request
      * @param headers the request headers to send
@@ -65,6 +73,14 @@ public interface GraphQLTransport {
      * @since 6.0.0
      */
     default Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request, Map<String, String> headers) {
+        if (!headers.isEmpty()) {
+            return Flux.error(cannotSendHeaders(this, headers));
+        }
         return executeSubscription(request);
+    }
+
+    private static UnsupportedOperationException cannotSendHeaders(GraphQLTransport transport, Map<String, String> headers) {
+        return new UnsupportedOperationException("The transport " + transport.getClass().getName()
+            + " cannot send headers, so the request is not sent without " + headers.keySet());
     }
 }
