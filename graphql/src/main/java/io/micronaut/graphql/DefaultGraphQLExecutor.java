@@ -75,6 +75,16 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(DefaultGraphQLExecutor.class);
     private static final long CLOSE_POLL_NANOS = TimeUnit.MICROSECONDS.toNanos(100);
+    /**
+     * Completes each result that closing ends on a virtual thread of its own: its callbacks may
+     * wait for another result, and many of them must not each need a native thread.
+     */
+    private static final Executor SHUTDOWN_COMPLETER = task -> Thread.ofVirtual().name("graphql-shutdown-completer").start(task);
+
+    /**
+     * Completes the results that closing ends, for tests.
+     */
+    volatile Executor shutdownCompleter = SHUTDOWN_COMPLETER;
 
     private final BeanContext beanContext;
     private final List<GraphQLInterceptor> interceptors;
@@ -615,24 +625,43 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         }
         // an operation that adds itself after this reads the map sees that the executor is closed
         List<Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>>> operations = new ArrayList<>(inFlight.entrySet());
-        // each result is completed on a thread of its own: completing it runs the callbacks of its
-        // caller, which may wait for another operation's result, and so must not hold up the rest
-        for (Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>> operation : operations) {
-            CompletableFuture<ExecutionResult> result = operation.getValue();
-            if (!result.isDone()) {
-                TimeoutSweeper.THREAD_PER_TASK.execute(() -> endWithShutdownError(result));
+        // the results that no thread could be started to complete
+        List<CompletableFuture<ExecutionResult>> undispatched = new ArrayList<>();
+        try {
+            // each result is completed on a thread of its own: completing it runs the callbacks of
+            // its caller, which may wait for another operation's result, and so must not hold up the rest
+            Executor completer = shutdownCompleter;
+            for (Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>> operation : operations) {
+                CompletableFuture<ExecutionResult> result = operation.getValue();
+                if (!result.isDone()) {
+                    try {
+                        completer.execute(() -> endWithShutdownError(result));
+                    } catch (RuntimeException | Error e) {
+                        // such as a thread that could not be created: the others are still ended
+                        LOG.warn("An operation could not be ended on a thread of its own as the executor closed", e);
+                        undispatched.add(result);
+                    }
+                }
+            }
+            // a result is done as soon as it is completed, before its callbacks run
+            long deadline = System.nanoTime() + TimeoutSweeper.DEFAULT_CLOSE_WAIT.toNanos();
+            for (Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>> operation : operations) {
+                while (!operation.getValue().isDone() && !undispatched.contains(operation.getValue())
+                        && System.nanoTime() < deadline) {
+                    LockSupport.parkNanos(CLOSE_POLL_NANOS);
+                }
+            }
+        } finally {
+            // cancelled once the results are complete, so that the cancellation is not what ends
+            // them; and whatever failed before, so that every operation of the snapshot stops
+            for (Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>> operation : operations) {
+                cancel(operation.getKey());
             }
         }
-        // a result is done as soon as it is completed, before its callbacks run
-        long deadline = System.nanoTime() + TimeoutSweeper.DEFAULT_CLOSE_WAIT.toNanos();
-        for (Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>> operation : operations) {
-            while (!operation.getValue().isDone() && System.nanoTime() < deadline) {
-                LockSupport.parkNanos(CLOSE_POLL_NANOS);
-            }
-        }
-        // cancelled once the results are complete, so that the cancellation is not what ends them
-        for (Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>> operation : operations) {
-            cancel(operation.getKey());
+        // last, on this thread, once every other operation is ended and cancelled: their callbacks
+        // may wait, but none of the operations is left running
+        for (CompletableFuture<ExecutionResult> result : undispatched) {
+            endWithShutdownError(result);
         }
     }
 

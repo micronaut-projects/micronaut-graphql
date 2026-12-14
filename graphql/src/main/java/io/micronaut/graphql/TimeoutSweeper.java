@@ -100,7 +100,7 @@ final class TimeoutSweeper implements AutoCloseable {
      * does for its async tasks when the common pool has a single worker, which a blocking
      * completion callback would otherwise hold for every later timeout.
      */
-    static final Executor THREAD_PER_TASK = task -> {
+    private static final Executor THREAD_PER_TASK = task -> {
         Thread thread = new Thread(task, "graphql-timeout-completer-" + COMPLETERS.incrementAndGet());
         thread.setDaemon(true);
         thread.start();

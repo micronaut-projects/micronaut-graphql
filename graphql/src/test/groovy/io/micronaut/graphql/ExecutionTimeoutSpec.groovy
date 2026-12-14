@@ -37,6 +37,7 @@ import org.reactivestreams.Publisher
 import reactor.core.publisher.Mono
 import spock.lang.AutoCleanup
 import spock.lang.Specification
+import java.util.concurrent.atomic.AtomicInteger
 import spock.util.concurrent.PollingConditions
 
 import java.lang.ref.WeakReference
@@ -333,6 +334,37 @@ class ExecutionTimeoutSpec extends Specification {
         elapsed < 3000
         first.get(1, TimeUnit.SECONDS).errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
         second.get(1, TimeUnit.SECONDS).errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+    }
+
+    void "closing the executor ends and cancels every operation, though a thread to end one cannot be started"() {
+        given:
+        context = ApplicationContext.run(["spec.name": ExecutionTimeoutSpec.simpleName])
+        DefaultGraphQLExecutor executor = executor()
+        CompletableFuture<ExecutionResult> first = executor.execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> second = executor.execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert executor.inFlight.size() == 2
+        }
+        List<ExecutionInput> inputs = new ArrayList<>(executor.inFlight.keySet())
+        def starts = new AtomicInteger()
+        // the first thread cannot be created, as when the native threads are exhausted
+        executor.shutdownCompleter = { Runnable task ->
+            if (starts.getAndIncrement() == 0) {
+                throw new OutOfMemoryError("unable to create native thread")
+            }
+            Thread.ofVirtual().start(task)
+        } as java.util.concurrent.Executor
+
+        when:
+        Thread closing = Thread.start { executor.close() }
+        closing.join(5000)
+
+        then: "closing returns, both results are ended, and both operations are cancelled"
+        !closing.alive
+        starts.get() == 2
+        first.get(1, TimeUnit.SECONDS).errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+        second.get(1, TimeUnit.SECONDS).errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+        inputs.every { it.cancelled }
     }
 
     void "operations that reach the executor while it closes, without a timeout, are all ended and release their registries"() {
