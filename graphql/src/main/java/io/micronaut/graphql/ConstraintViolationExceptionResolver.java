@@ -69,16 +69,36 @@ final class ConstraintViolationExceptionResolver implements GraphQLExceptionReso
 
     /**
      * @param path the path of a violation, from the method
-     * @return the path from the argument, such as {@code input.title}
+     * @return the path from the argument, such as {@code input.title} or
+     * {@code input.chapters[0].title}
      */
     private static String argumentPath(Path path) {
-        StringJoiner joiner = new StringJoiner(".");
+        StringBuilder builder = new StringBuilder();
         for (Path.Node node : path) {
-            if (node.getKind() == ElementKind.METHOD || node.getKind() == ElementKind.RETURN_VALUE || node.getName() == null) {
+            ElementKind kind = node.getKind();
+            if (kind == ElementKind.METHOD || kind == ElementKind.CONSTRUCTOR
+                    || kind == ElementKind.RETURN_VALUE || kind == ElementKind.CROSS_PARAMETER) {
                 continue;
             }
-            joiner.add(node.getIndex() == null ? node.getName() : node.getName() + "[" + node.getIndex() + "]");
+            // the index or key of an element belongs to the container the previous node names:
+            // a node within a list follows the list's node, as in chapters[0].title
+            if (node.isInIterable()) {
+                builder.append('[');
+                if (node.getIndex() != null) {
+                    builder.append(node.getIndex());
+                } else if (node.getKey() != null) {
+                    builder.append(node.getKey());
+                }
+                builder.append(']');
+            }
+            // a container element, such as <list element>, and a bean have no name of their own
+            if (kind != ElementKind.CONTAINER_ELEMENT && kind != ElementKind.BEAN && node.getName() != null) {
+                if (!builder.isEmpty()) {
+                    builder.append('.');
+                }
+                builder.append(node.getName());
+            }
         }
-        return joiner.toString();
+        return builder.toString();
     }
 }

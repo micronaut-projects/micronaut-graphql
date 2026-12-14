@@ -165,9 +165,9 @@ final class SchemaGenerator {
         this.fallback = fallback;
         TypeDefinitionRegistry external = new TypeDefinitionRegistry();
         SchemaParser parser = new SchemaParser();
-        for (String sdl : files.externalFiles().values()) {
+        for (SchemaFiles.Fragment fragment : files.externalFiles()) {
             try {
-                external.merge(parser.parse(sdl));
+                external.merge(parser.parse(fragment.content()));
             } catch (SchemaProblem e) {
                 // reported by the schema validator
             }

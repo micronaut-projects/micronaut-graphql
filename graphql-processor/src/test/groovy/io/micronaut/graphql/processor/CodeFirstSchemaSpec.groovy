@@ -20,25 +20,37 @@ import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.annotation.processing.test.JavaParser
 import spock.lang.TempDir
 
+import javax.tools.JavaFileObject
+import javax.tools.ToolProvider
 import java.nio.file.Files
 import java.nio.file.Path
 
 class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
 
-    static final String GENERATED = "META-INF/graphql/schema.graphqls"
+    /**
+     * The schema that a code-first dependency generated, as the processor writes it.
+     */
+    static final String GENERATED = "META-INF/micronaut/graphql/generated/dependency/schema.graphqls"
+
+    /**
+     * The annotation processor options of the compilation.
+     */
+    Map<String, String> options = [:]
+
+    /**
+     * The directories the compilations have on their classpath, besides that of the test.
+     */
+    List<Path> classpath = []
 
     @TempDir
-    Path emptySchemaDir
+    Path libraryDir
 
     void setup() {
         // no SDL files, so the schema is generated
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, emptySchemaDir.toString())
-    }
-
-    void cleanup() {
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+        options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
     }
 
     void "the schema is generated from the resolver methods and the types they reach"() {
@@ -448,11 +460,11 @@ enum Genre {
 
     void "a module that only resolves fields a dependency declares generates no schema"() {
         when:
-        ClassLoader loader = withDependency('''
+        String sdl = withDependency('''
                 type Query { book(id: ID!): Book }
                 type Book { title: String! }
                 ''', []) {
-            buildClassLoader('test.Api', '''
+            generate('''
                 package test;
 
                 import io.micronaut.core.annotation.Introspected;
@@ -470,7 +482,7 @@ enum Genre {
         }
 
         then: "the binding is validated against the dependency, and no empty schema is written"
-        loader.getResource(GENERATED) == null
+        sdl == null
     }
 
     void "an ordinary object of a dependency named Mutation becomes the mutation root"() {
@@ -523,11 +535,11 @@ enum Genre {
 
     void "a module that only resolves fields of a dependency's generated schema compiles"() {
         when: "the dependency generated its schema at the default path"
-        ClassLoader loader = withDependency('''
+        String sdl = withDependency('''
                 type Query { book(id: ID!): Book }
                 type Book { title: String! }
                 ''', [], GENERATED) {
-            buildClassLoader('test.Api', '''
+            generate('''
                 package test;
 
                 import io.micronaut.core.annotation.Introspected;
@@ -545,7 +557,7 @@ enum Genre {
         }
 
         then: "it compiles, and writes no schema that would hide the dependency's"
-        loader.getResource(GENERATED) == null
+        sdl == null
     }
 
     void "two uses of a generic class with different type arguments fail the build"() {
@@ -850,7 +862,7 @@ enum Genre {
 
     void "an iterable class mapped to a scalar is one value of it, as an output and an input"() {
         given:
-        System.setProperty(GraphQLApiVisitor.SCALARS_OPTION, "test.Path=Route")
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "test.Path=Route"
 
         when:
         String sdl = generate('''
@@ -893,8 +905,6 @@ enum Genre {
         sdl.contains('scalar Route\n')
         !sdl.contains('[Point]')
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCALARS_OPTION)
     }
 
     void "a resolver for a generated connection field replaces it rather than declaring it again"() {
@@ -926,7 +936,7 @@ enum Genre {
 
     void "supports @GraphQLScalar, scalar options, @GraphQLDeprecated reasons, and @GraphQLDirective"() {
         given:
-        System.setProperty(GraphQLApiVisitor.SCALARS_OPTION, "java.time.Duration=Duration")
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "java.time.Duration=Duration"
 
         when:
         String sdl = withDependency('''
@@ -969,37 +979,73 @@ enum Genre {
         sdl.contains('  legacyName: String @deprecated(reason: "Use displayName instead")\n')
         sdl.contains('  product: Product @tag(name: "catalog")\n')
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCALARS_OPTION)
     }
 
     /**
      * Compiles with a dependency on the classpath that has the given SDL and resolver bindings,
-     * as a library built with the processor has.
+     * as a library built with the processor has: the class that describes its module.
      */
     private <T> T withDependency(String sdl, List<String> bindings, Closure<T> build) {
         return withDependency(sdl, bindings, "graphql/library.graphqls", build)
     }
 
     private <T> T withDependency(String sdl, List<String> bindings, String sdlPath, Closure<T> build) {
-        Path library = Files.createTempDirectory("graphql-library")
-        Files.createDirectories(library.resolve("META-INF/micronaut/graphql"))
-        // the SDL is written, and indexed, at exactly the classpath path given
-        Files.createDirectories(library.resolve(sdlPath).parent)
-        Files.writeString(library.resolve(sdlPath), sdl)
-        Files.writeString(library.resolve("META-INF/micronaut/graphql/schema-files"), sdlPath + "\n")
-        Files.writeString(library.resolve("META-INF/micronaut/graphql/bindings"), bindings.join("\n") + "\n")
-        String classPath = System.getProperty("java.class.path")
-        // the test compiler has no -classpath option, so javac reads this property
-        System.setProperty("java.class.path", classPath + File.pathSeparator + library)
+        Path library = Files.createTempDirectory(libraryDir, "graphql-library")
+        Path source = library.resolve("GraphQLModule_dependency.java")
+        Files.writeString(source, """
+            package io.micronaut.graphql.generated;
+
+            import io.micronaut.graphql.annotation.GraphQLModule;
+
+            @GraphQLModule(name = "the dependency", files = ${literal(sdlPath)}, chunks = 1, schema = ${literal(sdl)},
+                    bindings = {${bindings.collect { literal(it) }.join(", ")}})
+            public final class GraphQLModule_dependency {}
+            """)
+        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-d", library.toString(),
+                "-classpath", System.getProperty("java.class.path"), source.toString())
+        assert result == 0
+        Files.delete(source)
+        classpath << library
         try {
             return build.call()
         } finally {
-            System.setProperty("java.class.path", classPath)
+            classpath.remove(library)
         }
     }
 
+    private static String literal(String text) {
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    }
+
+    /**
+     * @return the schema that the compilation of the source generated, or null if it generated none
+     */
     private String generate(String source) {
-        return buildAndReadResourceAsString(GENERATED, source)
+        def publicType = source =~ /public\s+(?:final\s+|abstract\s+)*(?:class|record|interface|enum)\s+(\w+)/
+        def anyType = source =~ /(?:class|record|interface|enum)\s+(\w+)/
+        def packageName = source =~ /package\s+([\w.]+)\s*;/
+        String simpleName = publicType.find() ? publicType.group(1) : (anyType.find() ? anyType.group(1) : "Api")
+        String className = (packageName.find() ? packageName.group(1) + "." : "") + simpleName
+        JavaFileObject file = newJavaParser().generate(className, source)
+                .find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/generated/[^/]+/schema\\.graphqls") }
+        return file?.getCharContent(true)?.toString()
+    }
+
+    @Override
+    protected JavaParser newJavaParser() {
+        Map<String, String> processorOptions = new LinkedHashMap<>(options)
+        List<Path> libraries = new ArrayList<>(classpath)
+        return new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                Set<String> compilerOptions = new LinkedHashSet<>(super.getCompilerOptions())
+                processorOptions.each { name, value -> compilerOptions << ("-A" + name + "=" + value).toString() }
+                if (libraries) {
+                    compilerOptions << "-classpath"
+                    compilerOptions << ([System.getProperty("java.class.path")] + libraries*.toString()).join(File.pathSeparator)
+                }
+                return compilerOptions
+            }
+        }
     }
 }

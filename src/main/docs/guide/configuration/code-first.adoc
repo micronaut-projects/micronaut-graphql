@@ -31,9 +31,9 @@ public record Book(@GraphQLId @NonNull String id, @NonNull String title, @Nullab
 public record BookInput(@NonNull String title, @Nullable Genre genre) { }
 ----
 
-The processor writes the schema to `META-INF/graphql/schema.graphqls`, which the runtime loads like any other SDL file:
+The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the name that the `micronaut.graphql.module` annotation processor option gives the module, or else a hash of the names of its `@GraphQLApi` classes. The module's index lists the file as its SDL, which the runtime loads like any other:
 
-.META-INF/graphql/schema.graphqls
+.META-INF/micronaut/graphql/generated/<module>/schema.graphqls
 [source,graphql]
 ----
 type Query {
@@ -168,6 +168,6 @@ public @NonNull Connection<Book> bookPage(@Nullable Integer first, @Nullable Str
 
 ==== Libraries
 
-A library can generate its schema too. Give its schema a path of its own with the `micronaut.graphql.schema.generated` annotation processor option, relative to `META-INF`, so that it does not hide the application's `META-INF/graphql/schema.graphqls`. An application that compiles against the library extends the library's root types and types, references its types by name, and fails the build if it would write a schema at the same path as the library's. A resolver of a field that the library's SDL already declares is bound to that declaration, which is not declared again. When the library's schema definition names no root type for an operation the application adds, such as a mutation, the generated schema adds it with `extend schema`. An application that only resolves fields the library declares generates no schema.
+A library can generate its schema too: as every module writes its schema at a path of its own, an application packaged as a single jar keeps the schema of every module. An application that compiles against the library reads the library's schema from the class that describes the library's module, extends the library's root types and types, and references its types by name. A resolver of a field that the library's SDL already declares is bound to that declaration, which is not declared again. When the library's schema definition names no root type for an operation the application adds, such as a mutation, the generated schema adds it with `extend schema`. An application that only resolves fields the library declares generates no schema.
 
-NOTE: A module whose SDL files are outside `src/main/resources/graphql`, and only found at runtime through `graphql.schema.locations`, must pass the `micronaut.graphql.schema.dir` option. Otherwise the processor finds no SDL files and generates a schema.
+NOTE: A module whose SDL files are outside `src/main/resources/graphql`, and only found at runtime through `graphql.schema.locations`, must pass the `micronaut.graphql.schema.dir` option. Otherwise the processor finds no SDL files and generates a schema. Set the `micronaut.graphql.schema.mode` option to `code-first` or `schema-first` to state which the module is: a module that sets neither option fails to compile when the processor cannot find its project directory, see <<annotated-resolvers, the options of the processor>>.

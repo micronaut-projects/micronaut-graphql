@@ -59,7 +59,7 @@ class CodeFirstTest {
 
     @Test
     void theSchemaIsGeneratedIntoTheBuildOutput() throws IOException {
-        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/graphql/schema.graphqls")) {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
             assertNotNull(in);
             String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(sdl.contains("books(genre: Genre): [Book!]!"), sdl);
@@ -73,7 +73,7 @@ class CodeFirstTest {
 
     @Test
     void anIterableMappedToAScalarIsOneValue() throws IOException {
-        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/graphql/schema.graphqls")) {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
             assertNotNull(in);
             String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(sdl.contains("midpoint(from: Point!, to: Point!): Point!"), sdl);
@@ -85,7 +85,7 @@ class CodeFirstTest {
 
     @Test
     void aCollectionMappedToAScalarIsTheValueItsCoercerGives() throws IOException {
-        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/graphql/schema.graphqls")) {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
             assertNotNull(in);
             String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(sdl.contains("spanLength(span: Span!): String!"), sdl);
@@ -100,7 +100,7 @@ class CodeFirstTest {
 
     @Test
     void aResolverAnswersTheGeneratedPageInfoField() throws IOException {
-        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/graphql/schema.graphqls")) {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
             assertNotNull(in);
             String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             assertEquals(1, sdl.split("pageInfo:", -1).length - 1, sdl);
