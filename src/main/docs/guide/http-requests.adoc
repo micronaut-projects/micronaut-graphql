@@ -3,7 +3,7 @@ The GraphQL HTTP endpoint implements the https://graphql.github.io/graphql-over-
 [[http-media-types]]
 == Response media types
 
-Responses use `application/graphql-response+json` by default, or `application/json` when the request's `Accept` header strictly prefers it. Requests with no `Accept` header or equal preference (`Accept: */*`) receive `application/graphql-response+json`; requests accepting neither receive `406 Not Acceptable`. Every response sets `charset=utf-8` and appends `Vary: Accept`.
+Responses use `application/graphql-response+json` by default, or `application/json` when the request's `Accept` header strictly prefers it. Requests with no `Accept` header or equal preference (`Accept: */*`) receive `application/graphql-response+json`, unless <<http-legacy-status-codes, legacy status codes>> are configured; requests accepting neither receive `406 Not Acceptable`. Every response sets `charset=utf-8` and appends `Vary: Accept`.
 
 Error responses with non-`200` status codes always use `application/graphql-response+json`, as required by the specification.
 
@@ -20,7 +20,7 @@ Responses containing execution `data` return `200 OK` (unless `graphql.http.part
 |Body is not valid JSON, or not a JSON object/array
 |`400 Bad Request`
 
-|Document fails syntax parsing or exceeds `graphql.execution.limits.max-tokens`
+|Document fails syntax parsing, is longer than `graphql.execution.limits.max-document-length`, or exceeds `graphql.execution.limits.max-tokens`
 |`400 Bad Request`
 
 |Missing `query`/`documentId`, or invalid `query`/`operationName`/`variables`/`extensions` type
@@ -49,9 +49,18 @@ Responses containing execution `data` return `200 OK` (unless `graphql.http.part
 
 |Operation uses `@defer` while `Accept` rejects both `multipart/mixed` and <<http-sse, server-sent events>> (when <<http-incremental-delivery, incremental delivery>> is enabled)
 |`406 Not Acceptable`
+
+|Body larger than `micronaut.server.max-request-size`
+|`413 Content Too Large`
+
+|Method other than `GET` or `POST`
+|`405 Method Not Allowed` (with an `Allow` header)
+
+|Response cannot be serialized, or another unexpected failure
+|`500 Internal Server Error`
 |===
 
-All HTTP GraphQL errors return a standard GraphQL error JSON envelope (`{"errors":[{"message":"..."}]}`).
+Every error response to a request to the GraphQL endpoint has a standard GraphQL error JSON envelope (`{"errors":[{"message":"..."}]}`) with the `application/graphql-response+json` media type. This includes error responses Micronaut builds itself, such as for a body over the maximum request size, an unhandled method, or an `HttpStatusException` thrown by a filter, whatever the configured `ErrorResponseProcessor`; their status and headers are kept. The message of an unexpected exception is not reported: a `500` response carries `graphql.execution.errors.default-message`. Error responses of other routes are unchanged.
 
 == Configuration
 
@@ -66,9 +75,20 @@ graphql:
 ----
 
 * `graphql.http.partial-success-status` can be set (for example to `294`) when clients understand a dedicated partial-success `2xx` status other than `200` (`204` and `205` are disallowed because they forbid bodies).
-* `graphql.http.legacy-status-codes: true` answers `Accept: application/json` requests with `200 OK` after execution errors (parse, validation, variable coercion) to match Micronaut GraphQL 5.x behavior, while keeping `400`/`415`/`422`/`405` for malformed requests.
+* `graphql.http.legacy-status-codes: true` answers requests as Micronaut GraphQL 5.x did, for clients that read errors only from a `200` response. See <<http-legacy-status-codes, Legacy status codes>>.
 
 include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration.adoc[]
+
+[[http-legacy-status-codes]]
+=== Legacy status codes
+
+With `graphql.http.legacy-status-codes: true`, the endpoint answers as versions before 6.0 did:
+
+* A request without an `Accept` header, or whose `Accept` header does not name `application/graphql-response+json` and accepts `application/json` at least as much (such as `Accept: \*/*` or `Accept: application/*`), gets `application/json`, as in 5.x. Most clients written for 5.x send such a header, or none. A request that names `application/graphql-response+json`, such as `Accept: application/graphql-response+json, \*/*`, still gets it, with the status codes above.
+* A request answered with `application/json` gets `200`, with its errors in the body, when it fails once executed: its document does not parse, has too many tokens, fails validation or is too deep or complex, the operation cannot be determined, its variables cannot be coerced, a `POST` request is for a subscription, or the operation times out.
+* A `POST` request without a `query`, or with a `null` one, gets `200` and the error `The query parameter is required`, where 5.x executed it as an empty document. This applies to the `operations` of a multipart request too.
+
+A request that is not a well-formed GraphQL over HTTP request keeps its 4xx status: a body that is not JSON or not a JSON object `400`, a batch while batching is off `400`, a `query`, `operationName`, `variables` or `extensions` of the wrong type `422`, an unsupported `Content-Type` `415`, an `Accept` header that allows neither media type `406`, a `GET` request without a `query` `422`, and a `GET` request for a mutation `405`. So do a refusal by an interceptor with an `HttpStatusException`, a body over the maximum request size, and an unexpected failure.
 
 [[http-requests-rules]]
 == Requests
@@ -112,7 +132,9 @@ include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpCon
 [[http-sse]]
 == Server-sent events
 
-A `POST` request with `Content-Type: application/json` and an `Accept` header preferring `text/event-stream` over JSON media types streams results via the distinct-connections mode of https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md[GraphQL over SSE]. Subscriptions run over HTTP this way, and queries or mutations emit a single `next` event before `complete`:
+A `POST` request with `Content-Type: application/json` and an `Accept` header preferring `text/event-stream` over JSON media types streams results via the distinct-connections mode of https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md[GraphQL over SSE]. Subscriptions run over HTTP this way, and queries or mutations emit a single `next` event before `complete`.
+
+A request that accepts `text/event-stream` exactly as much as the better JSON media type, such as `Accept: application/graphql-response+json, application/json, text/event-stream`, gets a stream for a subscription only, which a JSON response cannot carry, and a JSON response for a query or a mutation. The operation type is told from the body's `query` and `operationName`: a body without a document, such as one for a persisted document, gets a JSON response, so a client that sends one for a subscription should prefer `text/event-stream`.
 
 [source]
 ----
@@ -197,7 +219,7 @@ If an operation defers fragments while incremental delivery is enabled, and the 
 
 Over <<http-sse, server-sent events>> and <<graphql-ws, graphql-ws>>, the initial result and each incremental payload are delivered as `next` events or messages. Batched HTTP requests always disable incremental delivery because a batch returns a JSON array; a batch whose client accepts only `multipart/mixed` receives `406 Not Acceptable`.
 
-Deferred fields run through the operation's `DataLoaderRegistry`, obey configured <<errors, error masking>>, and emit spans and metrics for their data fetchers. The operation span, request timer, and `DataLoaderRegistry` remain active until the final incremental payload finishes (or is cancelled when the client disconnects or sends a WebSocket `complete` message). A deferred fragment that fails gives the request timer a `PARTIAL` outcome and the operation span an error status, even when the initial result has no errors. If an interceptor replaces an incremental result with one of its own, the payloads it dropped are discarded: their execution is cancelled and their `DataLoaderRegistry` released. `graphql.execution.timeout` is one deadline for the whole operation, from the start of its execution: it covers the initial execution and every incremental payload, however soon each follows the one before, and emits a masked `TIMEOUT` payload once it passes.
+Deferred fields run through the operation's `DataLoaderRegistry`, obey configured <<errors, error masking>>, and emit spans and metrics for their data fetchers. The operation span, request timer, and `DataLoaderRegistry` remain active until the final incremental payload finishes (or is cancelled when the client disconnects or sends a WebSocket `complete` message). Their outcome counts the errors of every payload: a deferred fragment that fails gives the request timer and the operation span the outcome of its error, such as `INTERNAL_ERROR` for a masked exception or `TIMEOUT`, and the span an error status, even when the initial result has no errors. If an interceptor replaces an incremental result with one of its own, the payloads it dropped are discarded: their execution is cancelled and their `DataLoaderRegistry` released. `graphql.execution.timeout` is one deadline for the whole request, from when it is received: it covers the initial execution and every incremental payload, however soon each follows the one before, and emits a masked `TIMEOUT` payload once it passes.
 
 In tests, call `executeIncremental()` on a api:graphql.test.GraphQLTester[] request to receive the initial result followed by each incremental payload:
 

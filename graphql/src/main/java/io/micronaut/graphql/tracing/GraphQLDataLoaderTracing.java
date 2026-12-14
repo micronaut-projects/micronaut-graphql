@@ -22,7 +22,6 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
-import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Context;
 import jakarta.inject.Singleton;
@@ -127,8 +126,7 @@ final class GraphQLDataLoaderTracing implements DataLoaderInstrumentation, Order
                     return;
                 }
                 if (error != null) {
-                    span.recordException(error);
-                    span.setStatus(StatusCode.ERROR);
+                    GraphQLTracingInstrumentation.failed(span, error);
                 }
                 span.end();
             }

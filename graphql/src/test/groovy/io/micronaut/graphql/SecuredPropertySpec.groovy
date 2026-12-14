@@ -1,0 +1,139 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql
+
+import graphql.ExecutionInput
+import graphql.ExecutionResult
+import graphql.GraphQL
+import graphql.schema.GraphQLCodeRegistry
+import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.SchemaGenerator
+import graphql.schema.idl.SchemaParser
+import io.micronaut.core.annotation.Introspected
+import io.micronaut.graphql.security.GraphQLRolesResolver
+import jakarta.annotation.security.PermitAll
+import jakarta.annotation.security.RolesAllowed
+import spock.lang.Specification
+
+import java.util.concurrent.atomic.AtomicInteger
+
+class SecuredPropertySpec extends Specification {
+
+    static final String SDL = '''
+        type Query { accounts: [Account] }
+        type Account { owner: String balance: Int }
+        '''
+
+    void "the access annotation of a property is checked, with the roles found once for the operation: #roles"() {
+        given:
+        AtomicInteger calls = new AtomicInteger()
+        GraphQL graphQL = graphQL({ request, context ->
+            calls.incrementAndGet()
+            roles
+        } as GraphQLRolesResolver, [new Account("alice", 1), new Account("bob", 2)])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: balances[0]], [owner: "bob", balance: balances[1]]]]
+        result.errors*.errorType == errors
+        result.errors*.path == errors.isEmpty() ? [] : [["accounts", 0, "balance"], ["accounts", 1, "balance"]]
+        calls.get() == 1
+
+        where:
+        roles     | balances     | errors
+        null      | [null, null] | [GraphQLErrorType.UNAUTHORIZED, GraphQLErrorType.UNAUTHORIZED]
+        ["USER"]  | [null, null] | [GraphQLErrorType.FORBIDDEN, GraphQLErrorType.FORBIDDEN]
+        ["ADMIN"] | [1, 2]       | []
+    }
+
+    void "the access annotation of a type applies to its properties, unless a property has one of its own"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> null } as GraphQLRolesResolver, [new LockedAccount("alice", 1)])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.UNAUTHORIZED]
+        result.errors*.path == [["accounts", 0, "balance"]]
+    }
+
+    void "without a roles resolver, a property with an access annotation is denied to every user"() {
+        given:
+        GraphQL graphQL = graphQL(null, [new Account("alice", 1)])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.UNAUTHORIZED]
+    }
+
+    private static GraphQL graphQL(GraphQLRolesResolver resolver, List<Object> accounts) {
+        RuntimeWiring wiring = RuntimeWiring.newRuntimeWiring()
+                .codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(resolver)))
+                .type("Query", builder -> builder.dataFetcher("accounts", env -> accounts))
+                .build()
+        return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(SDL), wiring)).build()
+    }
+
+    private static ExecutionInput input(String query) {
+        return ExecutionInput.newExecutionInput(query)
+                .graphQLContext([(GraphQLRequest): GraphQLRequest.builder(query).build()])
+                .build()
+    }
+
+    @Introspected
+    static class Account {
+        final String owner
+        private final Integer balance
+
+        Account(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @RolesAllowed("ADMIN")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    @RolesAllowed("ADMIN")
+    static class LockedAccount {
+        private final String owner
+        private final Integer balance
+
+        LockedAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @PermitAll
+        String getOwner() {
+            return owner
+        }
+
+        Integer getBalance() {
+            return balance
+        }
+    }
+}

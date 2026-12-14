@@ -1,0 +1,293 @@
+package io.micronaut.graphql
+
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
+import graphql.ExecutionResult
+import graphql.GraphQL
+import graphql.schema.DataFetcher
+import graphql.schema.DataFetchingEnvironment
+import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.SchemaGenerator
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeRuntimeWiring
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Bean
+import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Requires
+import jakarta.inject.Singleton
+import org.slf4j.LoggerFactory
+import spock.lang.AutoCleanup
+import spock.lang.Specification
+
+import java.util.concurrent.TimeUnit
+
+class GraphQLErrorsSpec extends Specification {
+
+    @AutoCleanup
+    ApplicationContext context
+
+    void "a masked error has the id that its exception was logged with"() {
+        given:
+        start()
+        Logger logger = (Logger) LoggerFactory.getLogger(GraphQLErrorMapper)
+        ListAppender<ILoggingEvent> appender = new ListAppender<>()
+        appender.start()
+        logger.addAppender(appender)
+
+        when:
+        ExecutionResult result = execute("{ failing }")
+
+        then: "the client gets the id, and not the message"
+        result.errors.size() == 1
+        result.errors[0].message == "Internal server error"
+        String errorId = result.errors[0].extensions.errorId
+        errorId ==~ /[0-9a-f-]{36}/
+        result.toSpecification().errors[0].extensions == [errorId: errorId, classification: "INTERNAL_ERROR"]
+
+        and: "the log has the id, with the exception"
+        ILoggingEvent event = appender.list.find { it.formattedMessage.contains(errorId) }
+        event != null
+        event.throwableProxy.message == "secret detail"
+
+        when: "another error is masked"
+        String otherId = execute("{ failing }").errors[0].extensions.errorId
+
+        then: "it has an id of its own"
+        otherId != errorId
+
+        cleanup:
+        logger.detachAppender(appender)
+    }
+
+    void "the exception handler of the most specific type handles an exception: #field"() {
+        given:
+        start(["spec.handlers": true])
+
+        when:
+        ExecutionResult result = execute("{ ${field} }")
+
+        then:
+        result.errors*.message == [message]
+        result.errors[0].path == [field]
+        result.errors[0].locations*.line == [1]
+
+        where:
+        field          | message
+        "notFound"     | "No such book: 1"                      // BookNotFoundException
+        "skipped"      | "Book error: skip"                     // its handler leaves it, to the BookException one
+        "bookError"    | "Book error: broken"                   // BookException
+        "failing"      | "Runtime: secret detail"               // RuntimeException, ahead of the resolver
+        "unsupported"  | "Unsupported, first"                   // two handlers of one type, in order
+    }
+
+    void "a resolver handles what no exception handler does"() {
+        given:
+        start(["spec.handlers": true])
+
+        when:
+        ExecutionResult result = execute("{ checked }")
+
+        then:
+        result.errors*.message == ["Resolved: checked"]
+    }
+
+    void "a @GraphQLError method handles the exceptions of its parameter's type: #field"() {
+        given:
+        start(["spec.methods": true])
+
+        when:
+        ExecutionResult result = execute(document)
+
+        then:
+        result.errors*.message == messages
+        result.errors.every { it.path != null }
+
+        where:
+        field         | document                     | messages
+        "notFound"    | "{ notFound }"               | ["No book 1 for notFound"]           // with the environment
+        "argument"    | '{ argument(id: "42") }'     | ["No book 42 for argument"]          // the environment's arguments
+        "bookError"   | "{ bookError }"              | ["Book error: broken", "at [bookError]"] // a list, with the error GraphQL Java made
+        "skipped"     | "{ skipped }"                | ["Book error: skip", "at [skipped]"] // a method that returns null leaves it
+        "unsupported" | "{ unsupported }"            | ["Internal server error"]            // no method of its type
+    }
+
+    void "a @GraphQLError method of a more specific type wins over an exception handler, and the other way round"() {
+        given:
+        start(["spec.methods": true, "spec.fallback": true])
+
+        expect: "the method of BookNotFoundException wins over the handler of RuntimeException"
+        execute("{ notFound }").errors*.message == ["No book 1 for notFound"]
+
+        and: "the handler of RuntimeException handles what no method does"
+        execute("{ unsupported }").errors*.message == ["Fallback"]
+    }
+
+    void "a @GraphQLError method with an invalid signature fails the startup"() {
+        when:
+        start(["spec.invalid": true])
+
+        then:
+        Exception e = thrown()
+        (e.cause ?: e).message.contains("@GraphQLError method")
+    }
+
+    void "the distance of a type to its supertypes counts superclasses and interfaces"() {
+        expect:
+        GraphQLErrorMapper.distance(BookNotFoundException, BookNotFoundException) == 0
+        GraphQLErrorMapper.distance(BookNotFoundException, BookException) == 1
+        GraphQLErrorMapper.distance(BookNotFoundException, RuntimeException) == 2
+        GraphQLErrorMapper.distance(BookNotFoundException, Serializable) == 5
+        GraphQLErrorMapper.distance(String, Number) == Integer.MAX_VALUE
+    }
+
+    private void start(Map<String, Object> properties = [:]) {
+        context = ApplicationContext.run(["spec.name": GraphQLErrorsSpec.simpleName] + properties)
+    }
+
+    private ExecutionResult execute(String document) {
+        return context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(document).build()).toCompletableFuture().get(10, TimeUnit.SECONDS)
+    }
+
+    @Factory
+    @Requires(property = "spec.name", value = "GraphQLErrorsSpec")
+    static class SchemaFactory {
+
+        @Bean
+        @Singleton
+        GraphQL graphQL() {
+            def registry = new SchemaParser().parse("""
+                type Query { failing: String, notFound: String, skipped: String, bookError: String, unsupported: String, checked: String, argument(id: ID): String }
+            """)
+            def wiring = RuntimeWiring.newRuntimeWiring()
+                    .type(TypeRuntimeWiring.newTypeWiring("Query")
+                            .dataFetcher("failing", { throw new IllegalStateException("secret detail") } as DataFetcher)
+                            .dataFetcher("notFound", { throw new BookNotFoundException("1") } as DataFetcher)
+                            .dataFetcher("argument", { env -> throw new BookNotFoundException(env.getArgument("id")) } as DataFetcher)
+                            .dataFetcher("skipped", { throw new BookNotFoundException("skip") } as DataFetcher)
+                            .dataFetcher("bookError", { throw new BookException("broken") } as DataFetcher)
+                            .dataFetcher("unsupported", { throw new UnsupportedOperationException() } as DataFetcher)
+                            .dataFetcher("checked", { throw new IOException("checked") } as DataFetcher))
+                    .build()
+            return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+        }
+    }
+
+    static class BookException extends RuntimeException {
+        BookException(String message) {
+            super(message)
+        }
+    }
+
+    static class BookNotFoundException extends BookException {
+        BookNotFoundException(String id) {
+            super(id)
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.handlers")
+    static class BookNotFoundHandler implements GraphQLExceptionHandler<BookNotFoundException> {
+        @Override
+        graphql.GraphQLError handle(BookNotFoundException exception, graphql.GraphQLError error) {
+            if (exception.message == "skip") {
+                return null
+            }
+            return graphql.GraphQLError.newError().message("No such book: " + exception.message).build()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.handlers")
+    static class BookHandler implements GraphQLExceptionHandler<BookException> {
+        @Override
+        graphql.GraphQLError handle(BookException exception, graphql.GraphQLError error) {
+            return graphql.GraphQLError.newError().message("Book error: " + exception.message).build()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.handlers")
+    static class RuntimeHandler implements GraphQLExceptionHandler<RuntimeException> {
+        @Override
+        graphql.GraphQLError handle(RuntimeException exception, graphql.GraphQLError error) {
+            return graphql.GraphQLError.newError().message("Runtime: " + exception.message).build()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.handlers")
+    static class SecondUnsupportedHandler implements GraphQLExceptionHandler<UnsupportedOperationException> {
+        @Override
+        graphql.GraphQLError handle(UnsupportedOperationException exception, graphql.GraphQLError error) {
+            return graphql.GraphQLError.newError().message("Unsupported, second").build()
+        }
+
+        @Override
+        int getOrder() {
+            return 2
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.handlers")
+    static class FirstUnsupportedHandler implements GraphQLExceptionHandler<UnsupportedOperationException> {
+        @Override
+        graphql.GraphQLError handle(UnsupportedOperationException exception, graphql.GraphQLError error) {
+            return graphql.GraphQLError.newError().message("Unsupported, first").build()
+        }
+
+        @Override
+        int getOrder() {
+            return 1
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.handlers")
+    static class Resolver implements GraphQLExceptionResolver {
+        @Override
+        graphql.GraphQLError resolve(Throwable exception, graphql.GraphQLError error) {
+            return graphql.GraphQLError.newError().message("Resolved: " + exception.message).path(error.path).build()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.methods")
+    static class BookErrors {
+
+        @GraphQLError
+        graphql.GraphQLError notFound(BookNotFoundException exception, DataFetchingEnvironment environment) {
+            if (exception.message == "skip") {
+                return null
+            }
+            String id = environment.getArgument("id") ?: exception.message
+            return graphql.GraphQLError.newError().message("No book ${id} for ${environment.field.name}").build()
+        }
+
+        @GraphQLError
+        List<graphql.GraphQLError> bookError(BookException exception, graphql.GraphQLError error) {
+            return [graphql.GraphQLError.newError().message("Book error: " + exception.message).build(),
+                    graphql.GraphQLError.newError().message("at " + error.path).build()]
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.fallback")
+    static class FallbackHandler implements GraphQLExceptionHandler<RuntimeException> {
+        @Override
+        graphql.GraphQLError handle(RuntimeException exception, graphql.GraphQLError error) {
+            return graphql.GraphQLError.newError().message("Fallback").build()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.invalid")
+    static class InvalidErrors {
+
+        @GraphQLError
+        graphql.GraphQLError invalid(String notAnException) {
+            return null
+        }
+    }
+}

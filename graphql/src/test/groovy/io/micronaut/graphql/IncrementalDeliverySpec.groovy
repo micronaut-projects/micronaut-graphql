@@ -806,7 +806,7 @@ class IncrementalDeliverySpec extends Specification {
 
     void "GraphQLErrorMapper masks errors inside StreamPayload as well as DeferPayload"() {
         given:
-        def errorMapper = new GraphQLErrorMapper([], new GraphQLExecutionConfiguration.ErrorsConfiguration())
+        def errorMapper = new GraphQLErrorMapper([], null, [], new GraphQLExecutionConfiguration.ErrorsConfiguration(), null)
         def fetchError = new ExceptionWhileDataFetching(
                 ResultPath.parse("/books/0"),
                 new IllegalStateException("secret"),
@@ -819,7 +819,7 @@ class IncrementalDeliverySpec extends Specification {
                 .build()
 
         when:
-        DelayedIncrementalPartialResult mapped = errorMapper.mapErrors(partial)
+        DelayedIncrementalPartialResult mapped = errorMapper.mapErrors(partial, null)
 
         then:
         mapped.incremental.size() == 2
@@ -827,6 +827,84 @@ class IncrementalDeliverySpec extends Specification {
         mapped.incremental[1] instanceof StreamPayload
         mapped.incremental[0].errors[0].message == "Internal server error"
         mapped.incremental[1].errors[0].message == "Internal server error"
+    }
+
+    void "the request timer and the operation span of an operation that defers fragments end once its last payload is delivered"() {
+        given:
+        start(true, ["spec.incremental-tracing": "true", "spec.incremental-metrics": "true"])
+        InMemorySpanExporter spans = embeddedServer.applicationContext.getBean(InMemorySpanExporter)
+        MeterRegistry meters = embeddedServer.applicationContext.getBean(MeterRegistry)
+        state.release = new CountDownLatch(1)
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+
+        when: "the initial result is delivered"
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+
+        then: "the request has not ended"
+        meters.find(GraphQLMetrics.REQUEST).timers().isEmpty()
+        !spans.finishedSpanItems.any { it.name == "query" }
+
+        when: "its last payload is delivered"
+        state.release.countDown()
+        List<Map> payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(5))*.toSpecification()
+
+        then:
+        payloads.last().hasNext == false
+        meters.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, "SUCCESS").timer().count() == 1
+        spans.finishedSpanItems.find { it.name == "query" }.attributes.get(io.opentelemetry.api.common.AttributeKey.stringKey("graphql.outcome")) == "SUCCESS"
+    }
+
+    void "the outcome of an operation that defers fragments counts the errors of its payloads"() {
+        given:
+        start(true, ["spec.incremental-metrics": "true"] + properties)
+        MeterRegistry meters = embeddedServer.applicationContext.getBean(MeterRegistry)
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+        state.release = new CountDownLatch(1)
+
+        when:
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(document).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        List<Map> payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(5))*.toSpecification()
+
+        then: "the initial result is clean, and a payload has errors"
+        result.errors.isEmpty()
+        payloads.last().incremental[0].errors.size() == 1
+        meters.find(GraphQLMetrics.REQUEST).timers().sum { it.count() } == 1
+        meters.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, outcome).timer().count() == 1
+
+        cleanup:
+        state?.release?.countDown()
+
+        where:
+        document                                             | properties                              | outcome
+        '{ book(id: "1") { title ... @defer { failing } } }' | [:]                                     | "INTERNAL_ERROR"
+        DEFERRED                                             | ["graphql.execution.timeout": "200ms"]  | "TIMEOUT"
+    }
+
+    void "cancelling the payloads of an operation that defers fragments ends its request as cancelled"() {
+        given:
+        start(true, ["spec.incremental-metrics": "true"])
+        MeterRegistry meters = embeddedServer.applicationContext.getBean(MeterRegistry)
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+        state.release = new CountDownLatch(1)
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+
+        when:
+        Flux.from(result.incrementalItemPublisher).subscribe(new BaseSubscriber<Object>() {
+            @Override
+            protected void hookOnSubscribe(Subscription subscription) {
+                cancel()
+            }
+        })
+
+        then:
+        meters.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, "CANCELLED").timer().count() == 1
+        eventually { state.inputs[0].isCancelled() && state.registries[0].closed }
+
+        cleanup:
+        state?.release?.countDown()
     }
 
     private void start(boolean enabled = true, Map<String, Object> properties = [:]) {

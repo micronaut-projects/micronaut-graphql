@@ -15,12 +15,14 @@
  */
 package io.micronaut.graphql.tracing
 
+import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQLContext
 import graphql.Scalars
 import graphql.execution.DataFetcherResult
 import graphql.execution.ExecutionStepInfo
 import graphql.execution.ResultPath
+import graphql.execution.instrumentation.parameters.InstrumentationExecutionParameters
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters
 import graphql.schema.DataFetcher
 import graphql.schema.DataFetchingEnvironmentImpl
@@ -28,7 +30,10 @@ import graphql.schema.GraphQLFieldDefinition
 import graphql.schema.GraphQLObjectType
 import groovy.transform.CompileStatic
 import io.opentelemetry.api.OpenTelemetry
+import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.graphql.GraphQLRequestOutcome
 import io.opentelemetry.api.baggage.Baggage
+import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanKind
 import io.opentelemetry.api.trace.StatusCode
@@ -41,6 +46,8 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
 import org.dataloader.BatchLoaderEnvironment
 import org.dataloader.DataLoader
 import spock.lang.Specification
+
+import java.util.concurrent.CompletionException
 
 class GraphQLTracingInstrumentationSpec extends Specification {
 
@@ -91,17 +98,20 @@ class GraphQLTracingInstrumentationSpec extends Specification {
 
         when:
         def scope = Baggage.builder().put("tenant", "acme").build().storeInContext(Context.current()).makeCurrent()
-        def execContext
+        def observation
         try {
-            execContext = opOnly.beginExecution(null, state)
+            observation = opOnly.observe(GraphQLRequest.builder("{ ticks }").build())
         } finally {
             scope.close()
         }
+        def execContext = opOnly.beginExecution(executionParameters(observation), state)
         def params = parameters()
         assert opOnly.beginFieldFetching(params, state) == null
         def instrumented = opOnly.instrumentDataFetcher(fetcher, params, state)
         instrumented.get(params.environment)
-        execContext.onCompleted(ExecutionResult.newExecutionResult().data("ok").build(), null)
+        def result = ExecutionResult.newExecutionResult().data("ok").build()
+        execContext.onCompleted(result, null)
+        observation.complete(GraphQLRequestOutcome.SUCCESS, result, null)
 
         then:
         observedBaggage == "acme"
@@ -127,21 +137,43 @@ class GraphQLTracingInstrumentationSpec extends Specification {
         spans.finishedSpanItems.find { it.name == "Subscription.ticks" }.status.statusCode == StatusCode.ERROR
     }
 
-    void "aborted execution completing through instrumentExecutionResult ends the span once"() {
+    void "the span of a request ends when its result completes, with its outcome"() {
         given:
-        def state = instrumentation.createState(null)
-        def execContext = instrumentation.beginExecution(null, state)
-        def aborted = ExecutionResult.newExecutionResult()
-                .addError(graphql.GraphqlErrorBuilder.newError().message("aborted").build())
-                .build()
+        def observation = instrumentation.observe(GraphQLRequest.builder("{ ticks }").build())
 
-        when:
-        instrumentation.instrumentExecutionResult(aborted, null, state).join()
-        execContext.onCompleted(aborted, null)
+        when: "the execution never ends, as when a resolver hangs"
+        instrumentation.beginExecution(executionParameters(observation), instrumentation.createState(null))
+        observation.complete(outcome, null, null)
 
         then:
         spans.finishedSpanItems.size() == 1
-        spans.finishedSpanItems[0].status.statusCode == StatusCode.ERROR
+        spans.finishedSpanItems[0].attributes.get(AttributeKey.stringKey("graphql.outcome")) == outcome.name()
+        spans.finishedSpanItems[0].status.statusCode == status
+
+        where:
+        outcome                            | status
+        GraphQLRequestOutcome.SUCCESS      | StatusCode.UNSET
+        GraphQLRequestOutcome.TIMEOUT      | StatusCode.ERROR
+        GraphQLRequestOutcome.REJECTED     | StatusCode.ERROR
+        GraphQLRequestOutcome.CANCELLED    | StatusCode.UNSET
+    }
+
+    void "a failed batch records the type of its exception, without its message"() {
+        given:
+        def loaderTracing = new GraphQLDataLoaderTracing(openTelemetry(spans), new GraphQLTracingConfiguration())
+        def loader = Stub(DataLoader) { getName() >> "authors" }
+
+        when:
+        def ctx = loaderTracing.beginBatchLoader(loader, ["k1"], BatchLoaderEnvironment.newBatchLoaderEnvironment().build())
+        ctx.onDispatched()
+        ctx.onCompleted(null, new CompletionException(new IllegalArgumentException("secret argument")))
+
+        then:
+        def batchSpan = spans.finishedSpanItems.find { it.name == "dataloader authors" }
+        batchSpan.status.statusCode == StatusCode.ERROR
+        batchSpan.status.description == ""
+        batchSpan.attributes.get(AttributeKey.stringKey("exception.type")) == IllegalArgumentException.name
+        batchSpan.events.isEmpty()
     }
 
     void "DataLoaderTracing propagates operation context and baggage and records batch span"() {
@@ -226,6 +258,11 @@ class GraphQLTracingInstrumentationSpec extends Specification {
     private static OpenTelemetry openTelemetry(InMemorySpanExporter spans) {
         SdkTracerProvider tracerProvider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(spans)).build()
         return OpenTelemetrySdk.builder().setTracerProvider(tracerProvider).build()
+    }
+
+    private static InstrumentationExecutionParameters executionParameters(Object observation) {
+        def input = ExecutionInput.newExecutionInput("{ ticks }").graphQLContext([(observation.getClass()): observation]).build()
+        return new InstrumentationExecutionParameters(input, null)
     }
 
     private static InstrumentationFieldFetchParameters parameters() {

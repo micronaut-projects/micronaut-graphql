@@ -15,28 +15,44 @@ graphql:
     keep-alive: 15s
     max-operations: 100
     idle-timeout: 5m
+    allowed-origins:
+      - https://app.example.com
+    mutations-enabled: true
 ----
 
 include::{includedir}configurationProperties/io.micronaut.graphql.ws.GraphQLWsConfiguration.adoc[]
 
 NOTE: `graphql.graphql-ws.path` can share the same path as `graphql.path` (`/graphql`): HTTP upgrade requests are routed separately from standard HTTP requests.
 
+`connection-init-wait-timeout` lasts until the connection is acknowledged, so it includes the time the connection interceptors take; a connection not acknowledged by then is closed with `4408`. `allowed-origins` and `mutations-enabled` are described in <<graphql-ws-origins, Origins and mutations>>.
+
+[[graphql-ws-origins]]
+== Origins and mutations
+
+A browser sends a site's cookies with a WebSocket upgrade request whatever page opens the connection, and the same-origin policy does not stop a page from reading a WebSocket's messages. If the application authenticates graphql-ws connections with a cookie, a page of another site could otherwise open a connection as the user and run operations, mutations included (cross-site WebSocket hijacking). An upgrade request whose `Origin` header names another origin is therefore refused with `403 Forbidden`, unless the origin is listed in `graphql.graphql-ws.allowed-origins`.
+
+The server's origin is the one whose host and port are those of the request's `Host` header, where a `Host` header without a port names the default port of the origin's scheme. Behind a proxy that rewrites the `Host` header, list the application's public origin. A request without an `Origin` header is not refused: browsers always send one, so such a request comes from a client no page controls, and carries no user cookies unless it was given them. `*` allows every origin, for an application that does not authenticate connections with cookies, for example one that sends a token in the `connection_init` payload, which a page of another site cannot read.
+
+Mutations are executed over graphql-ws by default (`graphql.graphql-ws.mutations-enabled: true`). The protocol carries every operation type, and common clients send all their operations over the socket, so disabling mutations by default would break them; the origin check above is what stops another site from using a connection. Set `mutations-enabled` to `false` when clients send mutations over HTTP and use graphql-ws for subscriptions only, as a further safeguard, in particular if `allowed-origins` is `*`. A mutation sent then is answered with an `error` message and is not executed.
+
 [[graphql-ws-init]]
 == Initializing a connection
 
-The `connection_init` message is passed to every api:graphql.ws.GraphQLWsConnectionInterceptor[] bean in order before the connection is acknowledged. Interceptors can authenticate the client from the `connection_init` payload and store state on the `WebSocketSession`. Entries returned in the publisher become the `connection_ack` payload. If an interceptor's publisher fails, the socket is rejected and closed with WebSocket code `4403`.
+The `connection_init` message is passed to every api:graphql.ws.GraphQLWsConnectionInterceptor[] bean in order before the connection is acknowledged. Interceptors can authenticate the client from the `connection_init` payload and store state on the `WebSocketSession`. Entries returned in the publisher become the `connection_ack` payload. If an interceptor's publisher fails, the socket is rejected and closed with WebSocket code `4403`. An interceptor chooses the close code by failing with an `HttpStatusException`: a `4xx` status closes the connection with `4000` plus the status, such as `4401` for `401 Unauthorized` and `4403` for `403 Forbidden`, any other status with `4500`, and the exception's message is the reason. Like a status code, the reason reaches the client, so it should not say more than the client may know.
 
 snippet::io.micronaut.graphql.docs.TokenInterceptor[project-base="docs-examples/guide", tags="clazz"]
 
 Both the `WebSocketSession` and the `connection_init` payload are placed in the `GraphQLContext` of every operation executed on that connection under `GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY` and `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY`, so resolvers can inject them with `@ContextValue`.
 
-A `subscribe` message sent before any `connection_init` message closes the socket with code `4401`. Once the client has sent `connection_init`, no further message is read until the interceptors have finished: a `subscribe` message sent meanwhile waits, and its operation runs after the `connection_ack`. If an interceptor rejects the connection, the socket is closed with `4403` and the waiting messages never run. A duplicate `connection_init` message closes it with `4429`.
+A client must negotiate the `graphql-transport-ws` subprotocol: a connection that did not is closed with `4406`. A message larger than 64 KiB closes the connection with `1009`.
+
+A `subscribe` message sent before any `connection_init` message closes the socket with code `4401`. Once the client has sent `connection_init`, no further message is read until the interceptors have finished: a `subscribe` message sent meanwhile waits, and its operation runs after the `connection_ack`. If an interceptor rejects the connection, the socket is closed and the waiting messages never run. If the interceptors have not finished when `connection-init-wait-timeout` elapses, the connection is closed with `4408` and the interceptors are cancelled. A duplicate `connection_init` message closes it with `4429`.
 
 == Operations
 
-Each WebSocket connection tracks its own active operations, so operation IDs only need to be unique per connection. Multiple operations (queries, mutations, and subscriptions) can run concurrently up to `graphql.graphql-ws.max-operations` (excess operations receive an `error` message while keeping the connection open). Sending `complete` cancels an operation immediately, and closing the connection cancels all active operations. When <<http-incremental-delivery, incremental delivery>> is enabled, an operation using `@defer` emits a `next` message for the initial result, a `next` message for each deferred payload, and then `complete`.
+Each WebSocket connection tracks its own active operations, so operation IDs only need to be unique per connection. Multiple operations (queries, mutations, and subscriptions) can run concurrently up to `graphql.graphql-ws.max-operations` (excess operations receive an `error` message while keeping the connection open). Sending `complete` cancels an operation immediately, and closing the connection cancels all active operations. The handler keeps this state itself, not in the attributes of the `WebSocketSession`: with Micronaut Session, those are the attributes of the HTTP session, which every connection of a browser shares, for example two tabs with one session cookie. For the same reason, an interceptor that puts what it learns of a connection in the session shares it with the HTTP session's other connections. When <<http-incremental-delivery, incremental delivery>> is enabled, an operation using `@defer` emits a `next` message for the initial result, a `next` message for each deferred payload, and then `complete`.
 
-Field errors that occur while producing data are emitted inside a `next` message alongside partial data. An `error` message is sent only when an operation fails before producing data (such as document validation failure).
+Field errors that occur while producing data are emitted inside a `next` message alongside partial data. An `error` message is sent only when an operation fails before producing data (such as document validation failure). An operation that a api:graphql.GraphQLInterceptor[] refuses with an `HttpStatusException`, thrown or failing its stage, is answered with an `error` message holding the exception's message, as an HTTP request is, and is not logged as an error. Any other operation failure is logged, and the client is told the default error message.
 
 IMPORTANT: *Authentication and token expiration*: Credentials verified during the WebSocket HTTP upgrade (including JWTs) or inside `GraphQLWsConnectionInterceptor` are bound to the session when the connection starts. A long-lived subscription does not automatically abort if a token expires after the connection is established; if you require periodic re-validation or session expiration, enforce it explicitly in your `GraphQLInterceptor`, resolver logic, or WebSocket session lifecycle.
 
