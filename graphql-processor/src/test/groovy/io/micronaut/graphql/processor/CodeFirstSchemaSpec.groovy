@@ -807,6 +807,82 @@ enum Genre {
         !sdl.contains('\n  name:')
     }
 
+    void "an iterable class mapped to a scalar is one value of it, as an output and an input"() {
+        given:
+        System.setProperty(GraphQLApiVisitor.SCALARS_OPTION, "test.Path=Route")
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.Iterator;
+            import java.util.List;
+
+            @GraphQLScalar("Point")
+            record Coordinates(double latitude, double longitude) implements Iterable<Double> {
+                public Iterator<Double> iterator() { return List.of(latitude, longitude).iterator(); }
+            }
+
+            record Path(List<Coordinates> stops) implements Iterable<Coordinates> {
+                public Iterator<Coordinates> iterator() { return stops.iterator(); }
+            }
+
+            @Introspected
+            record Place(String name, Coordinates location, Path route) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Place near(Coordinates at, Path along) { return null; }
+
+                @Query
+                @GraphQLScalar("Url")
+                List<String> links() { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('  near(at: Point, along: Route): Place\n')
+        sdl.contains('  location: Point\n')
+        sdl.contains('  route: Route\n')
+        sdl.contains('  links: [Url]\n')
+        sdl.contains('scalar Point\n')
+        sdl.contains('scalar Route\n')
+        !sdl.contains('[Point]')
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCALARS_OPTION)
+    }
+
+    void "a resolver for a generated connection field replaces it rather than declaring it again"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import io.micronaut.graphql.pagination.PageInfo;
+            import org.jspecify.annotations.NonNull;
+
+            @Introspected record Book(String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Field(type = "BookConnection", value = "pageInfo")
+                @NonNull PageInfo pageInfo(@Source Connection<Book> connection) { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type BookConnection {\n  edges: [BookEdge!]!\n  pageInfo: PageInfo!\n}')
+    }
+
     void "supports @GraphQLScalar, scalar options, @GraphQLDeprecated reasons, and @GraphQLDirective"() {
         given:
         System.setProperty(GraphQLApiVisitor.SCALARS_OPTION, "java.time.Duration=Duration")

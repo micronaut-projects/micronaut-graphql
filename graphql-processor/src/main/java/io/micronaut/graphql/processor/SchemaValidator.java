@@ -463,7 +463,9 @@ final class SchemaValidator {
         }
         String name = ((TypeName) schemaType).getName();
         TypeDefinition<?> definition = registry.getTypeOrNull(name);
-        if (JavaTypes.isCollection(javaType)) {
+        if (JavaTypes.isCollection(javaType)
+                && (!(definition instanceof ScalarTypeDefinition) || BUILT_IN_SCALARS.contains(name))) {
+            // a collection class bound to a custom scalar is one value, which its coercer builds
             context.fail(what + " is not a list in the schema, but " + javaType.getName() + " is a collection", at);
             return;
         }
