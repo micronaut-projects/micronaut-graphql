@@ -144,7 +144,8 @@ Or only declare the directory as an input, and let the processor find it from th
 [source,groovy]
 ----
 tasks.named("compileJava") {
-    inputs.dir("src/main/resources/graphql").withPropertyName("graphqlSchema").optional()
+    // a file tree, rather than inputs.dir, which fails a module that has no such directory
+    inputs.files(fileTree("src/main/resources/graphql")).withPropertyName("graphqlSchema").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 ----
 

@@ -171,7 +171,7 @@ abstract class AbstractSampleSpec extends Specification {
             }
             tasks.withType(JavaCompile).configureEach {
                 options.compilerArgs += ['-Amicronaut.processing.incremental=true', '-parameters']
-                inputs.dir('src/main/resources/graphql').withPropertyName('graphqlSchema').optional()
+                inputs.files(fileTree('src/main/resources/graphql')).withPropertyName('graphqlSchema').withPathSensitivity(PathSensitivity.RELATIVE)
             }
             ${extra}
             """
