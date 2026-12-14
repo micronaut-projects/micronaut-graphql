@@ -30,6 +30,7 @@ import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
+import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.annotations.Warmup;
 
 import java.util.Map;
@@ -86,6 +87,17 @@ public class DocumentCacheBenchmark {
 
     @Benchmark
     public ExecutionResult execute() {
+        return Apps.execute(executor, document);
+    }
+
+    /**
+     * Multi-threaded variant to exercise concurrent document cache reads and writes.
+     *
+     * @return the execution result
+     */
+    @Benchmark
+    @Threads(4)
+    public ExecutionResult executeContended() {
         return Apps.execute(executor, document);
     }
 }

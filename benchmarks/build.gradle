@@ -30,6 +30,7 @@ dependencies {
     implementation(mn.micronaut.http.server.netty)
     implementation(mn.micronaut.http.client)
     implementation(mnSerde.micronaut.serde.jackson)
+    implementation(mnMicrometer.micrometer.core)
     runtimeOnly(mnLogging.logback.classic)
 
     jmh(libs.jmh.core)

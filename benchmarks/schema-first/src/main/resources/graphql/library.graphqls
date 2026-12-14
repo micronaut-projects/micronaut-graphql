@@ -2,10 +2,19 @@
 # on the same API.
 type Query {
     ping: String!
+    fastPing: String!
+    securedPing: String!
     books(first: Int): [Book!]!
+    countBooks(filter: BookFilter!): Int!
     book(id: ID!): Book
     authors(first: Int): [Author!]!
     failing: String
+}
+
+input BookFilter {
+    prefix: String!
+    minPages: Int!
+    tags: [String!]!
 }
 
 type Book {

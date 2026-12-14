@@ -16,6 +16,7 @@
 package io.micronaut.graphql.benchmarks.codefirst;
 
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.core.annotation.NonBlocking;
 import io.micronaut.core.annotation.NonNull;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
@@ -43,6 +44,31 @@ public class LibraryApi {
     @Query
     public @NonNull String ping() {
         return "pong";
+    }
+
+    /**
+     * @return a constant, without offloading from the event loop
+     */
+    @Query
+    @NonBlocking
+    public @NonNull String fastPing() {
+        return "pong";
+    }
+
+    /**
+     * @param filter the book filter input
+     * @return matching book count
+     */
+    @Query
+    @NonBlocking
+    public int countBooks(@NonNull BookFilter filter) {
+        int count = 0;
+        for (Book book : Library.books(null)) {
+            if (book.pages() >= filter.minPages() && book.title().startsWith(filter.prefix())) {
+                count++;
+            }
+        }
+        return count + filter.tags().size() - filter.tags().size();
     }
 
     /**

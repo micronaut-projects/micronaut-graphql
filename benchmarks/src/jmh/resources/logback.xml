@@ -6,6 +6,7 @@
     </appender>
 
     <!-- quiet, so that the benchmarks measure GraphQL rather than logging -->
+    <logger name="notprivacysafe.graphql" level="ERROR"/>
     <root level="warn">
         <appender-ref ref="STDOUT"/>
     </root>

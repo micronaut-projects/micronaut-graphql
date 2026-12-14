@@ -49,6 +49,8 @@ import java.util.concurrent.TimeUnit;
  *     no Micronaut GraphQL type, so that they also run against 5.x: see the README.</li>
  *     <li>{@code schema-first}: the annotated API, whose resolver method runs on the blocking
  *     executor, as it does by default.</li>
+ *     <li>{@code schema-first-nonblocking}: the same annotated API calling {@code @NonBlocking}
+ *     {@code fastPing}, without offloading to the blocking executor.</li>
  * </ul>
  *
  * <p>Noisy: the client, the server's event loop and the executor share the machine with the
@@ -64,25 +66,37 @@ import java.util.concurrent.TimeUnit;
 @Measurement(iterations = 5, time = 2)
 public class HttpEndToEndBenchmark {
 
-    private static final String BODY = "{\"query\":\"{ ping }\"}";
-    private static final String EXPECTED = "{\"data\":{\"ping\":\"pong\"}}";
+    private static final String PING_BODY = "{\"query\":\"{ ping }\"}";
+    private static final String PING_EXPECTED = "{\"data\":{\"ping\":\"pong\"}}";
+    private static final String FAST_PING_BODY = "{\"query\":\"{ fastPing }\"}";
+    private static final String FAST_PING_EXPECTED = "{\"data\":{\"fastPing\":\"pong\"}}";
 
-    @Param({"ping", "schema-first"})
+    @Param({"ping", "schema-first", "schema-first-nonblocking"})
     String api;
+
+    @Param({"application/graphql-response+json", "application/json"})
+    String accept;
 
     private EmbeddedServer server;
     private HttpClient client;
     private BlockingHttpClient blocking;
+    private String requestBody;
+    private String expectedResponse;
+    private MediaType acceptMediaType;
 
     @Setup
     public void setup() {
         Map<String, Object> configuration = new HashMap<>();
         configuration.put("micronaut.server.port", -1);
-        configuration.put("benchmark.api", api);
-        if ("schema-first".equals(api)) {
+        boolean nonBlocking = "schema-first-nonblocking".equals(api);
+        configuration.put("benchmark.api", nonBlocking ? "schema-first" : api);
+        if (nonBlocking || "schema-first".equals(api)) {
             // both API modules index their SDL: load only this one's
             configuration.put("graphql.schema.locations", "classpath:graphql/library.graphqls");
         }
+        requestBody = nonBlocking ? FAST_PING_BODY : PING_BODY;
+        expectedResponse = nonBlocking ? FAST_PING_EXPECTED : PING_EXPECTED;
+        acceptMediaType = MediaType.of(accept);
         server = ApplicationContext.run(EmbeddedServer.class, configuration);
         client = server.getApplicationContext().createBean(HttpClient.class, server.getURL());
         blocking = client.toBlocking();
@@ -97,11 +111,11 @@ public class HttpEndToEndBenchmark {
 
     @Benchmark
     public String ping() {
-        String body = blocking.retrieve(HttpRequest.POST("/graphql", BODY)
+        String body = blocking.retrieve(HttpRequest.POST("/graphql", requestBody)
                 .contentType(MediaType.APPLICATION_JSON_TYPE)
-                .accept(MediaType.APPLICATION_JSON_TYPE), String.class);
-        if (!EXPECTED.equals(body)) {
-            throw new IllegalStateException("POST /graphql returned " + body + ", expected " + EXPECTED);
+                .accept(acceptMediaType), String.class);
+        if (!expectedResponse.equals(body)) {
+            throw new IllegalStateException("POST /graphql returned " + body + ", expected " + expectedResponse);
         }
         return body;
     }

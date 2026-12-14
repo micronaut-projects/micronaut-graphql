@@ -70,7 +70,22 @@ public class HandWrittenWiring {
         RuntimeWiring wiring = RuntimeWiring.newRuntimeWiring()
                 .type("Query", type -> type
                         .dataFetcher("ping", env -> "pong")
+                        .dataFetcher("fastPing", env -> "pong")
+                        .dataFetcher("securedPing", env -> "pong")
                         .dataFetcher("books", env -> Library.books(env.getArgument("first")))
+                        .dataFetcher("countBooks", env -> {
+                            Map<?, ?> filter = env.getArgument("filter");
+                            String prefix = (String) filter.get("prefix");
+                            int minPages = ((Number) filter.get("minPages")).intValue();
+                            List<?> tags = (List<?>) filter.get("tags");
+                            int count = 0;
+                            for (Book book : Library.books(null)) {
+                                if (book.pages() >= minPages && book.title().startsWith(prefix)) {
+                                    count++;
+                                }
+                            }
+                            return count + tags.size() - tags.size();
+                        })
                         .dataFetcher("book", env -> Library.book(env.getArgument("id")))
                         .dataFetcher("authors", env -> Library.authors(env.getArgument("first")))
                         .dataFetcher("failing", env -> {

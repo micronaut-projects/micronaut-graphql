@@ -23,7 +23,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -41,6 +40,8 @@ import java.util.function.Consumer;
  */
 public final class GraphQLRequest {
 
+    private static final Set<OperationDefinition.Operation> ALL_OPERATIONS = Set.of(OperationDefinition.Operation.values());
+
     private final String document;
     private final @Nullable String documentId;
     private final @Nullable String operationName;
@@ -51,7 +52,7 @@ public final class GraphQLRequest {
     private final @Nullable HttpRequest<?> httpRequest;
     private final @Nullable MutableHttpResponse<?> httpResponse;
     private final Transport transport;
-    private final List<Consumer<ExecutionInput.Builder>> executionInputConfigurers;
+    private @Nullable List<Consumer<ExecutionInput.Builder>> executionInputConfigurers;
 
     private GraphQLRequest(Builder builder) {
         this.document = Objects.requireNonNull(builder.document, "document");
@@ -59,12 +60,12 @@ public final class GraphQLRequest {
         this.operationName = builder.operationName == null || builder.operationName.isEmpty() ? null : builder.operationName;
         this.variables = builder.variables == null ? Collections.emptyMap() : builder.variables;
         this.extensions = builder.extensions == null ? Collections.emptyMap() : builder.extensions;
-        this.allowedOperations = Collections.unmodifiableSet(EnumSet.copyOf(builder.allowedOperations));
+        this.allowedOperations = Set.copyOf(builder.allowedOperations);
         this.locale = builder.locale;
         this.httpRequest = builder.httpRequest;
         this.httpResponse = builder.httpResponse;
         this.transport = builder.transport;
-        this.executionInputConfigurers = new ArrayList<>(builder.executionInputConfigurers);
+        this.executionInputConfigurers = builder.executionInputConfigurers;
     }
 
     /**
@@ -161,6 +162,9 @@ public final class GraphQLRequest {
      * @return this request
      */
     public GraphQLRequest configureExecutionInput(Consumer<ExecutionInput.Builder> configurer) {
+        if (executionInputConfigurers == null) {
+            executionInputConfigurers = new ArrayList<>(2);
+        }
         executionInputConfigurers.add(Objects.requireNonNull(configurer, "configurer"));
         return this;
     }
@@ -169,7 +173,7 @@ public final class GraphQLRequest {
      * @return the steps that configure the {@link ExecutionInput}, in the order they were added
      */
     public List<Consumer<ExecutionInput.Builder>> getExecutionInputConfigurers() {
-        return Collections.unmodifiableList(executionInputConfigurers);
+        return executionInputConfigurers == null ? List.of() : Collections.unmodifiableList(executionInputConfigurers);
     }
 
     /**
@@ -188,7 +192,9 @@ public final class GraphQLRequest {
                 .httpRequest(httpRequest)
                 .httpResponse(httpResponse)
                 .transport(transport);
-        builder.executionInputConfigurers.addAll(executionInputConfigurers);
+        if (executionInputConfigurers != null && !executionInputConfigurers.isEmpty()) {
+            builder.executionInputConfigurers = new ArrayList<>(executionInputConfigurers);
+        }
         return builder;
     }
 
@@ -226,12 +232,12 @@ public final class GraphQLRequest {
         private @Nullable String operationName;
         private @Nullable Map<String, Object> variables;
         private @Nullable Map<String, Object> extensions;
-        private Set<OperationDefinition.Operation> allowedOperations = EnumSet.allOf(OperationDefinition.Operation.class);
+        private Set<OperationDefinition.Operation> allowedOperations = ALL_OPERATIONS;
         private @Nullable Locale locale;
         private @Nullable HttpRequest<?> httpRequest;
         private @Nullable MutableHttpResponse<?> httpResponse;
         private Transport transport = Transport.OTHER;
-        private final List<Consumer<ExecutionInput.Builder>> executionInputConfigurers = new ArrayList<>(2);
+        private @Nullable List<Consumer<ExecutionInput.Builder>> executionInputConfigurers;
 
         private Builder(String document) {
             this.document = document;
