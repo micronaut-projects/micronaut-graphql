@@ -108,7 +108,7 @@ final class GraphQLErrorMapper {
     }
 
     /**
-     * @return whether a {@link io.micronaut.graphql.GraphQLError} method takes the environment of
+     * @return whether a {@link io.micronaut.graphql.annotation.GraphQLError} method takes the environment of
      * the field that failed, which an execution must then record in its {@link FetchEnvironments}
      */
     boolean needsEnvironments() {
@@ -405,7 +405,7 @@ final class GraphQLErrorMapper {
 
     /**
      * Turns an exception of a type into errors: a {@link GraphQLExceptionHandler} bean, or a
-     * {@link io.micronaut.graphql.GraphQLError} method.
+     * {@link io.micronaut.graphql.annotation.GraphQLError} method.
      */
     interface Handler {
 

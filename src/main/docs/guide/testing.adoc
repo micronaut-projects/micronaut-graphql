@@ -26,7 +26,9 @@ Use `executeSubscription()` to receive a subscription stream (`Subscription`) an
 
 snippet::io.micronaut.graphql.docs.SubscriptionTest[project-base="docs-examples/guide", tags="subscription"]
 
-Use `executeIncremental()` on a `GraphQLTester` request to assert on the initial result followed by each deferred payload when testing `@defer` operations; see <<http-incremental-delivery, Incremental delivery with @defer>>.
+`execute()` gives one response, so it does not run a subscription, whose responses are a stream: it throws an `IllegalStateException` that points at `executeSubscription()`, whichever transport the tester has. The operation is that of the document, or the one `operationName` picks.
+
+Use `executeIncremental()` on a `GraphQLTester` request to assert on the initial result followed by each deferred payload when testing `@defer` operations; see <<http-incremental-delivery, Incremental delivery with @defer>>. Over HTTP, it reads them as server-sent events; `execute()` and `executeSubscription()` fail a request whose response is incremental, with a message that points at `executeIncremental()`.
 
 == Testing over HTTP and sending headers
 
@@ -38,4 +40,39 @@ Use `.header(name, value)` or `.headers(Map)` on `GraphQLTester.Request` to pass
 
 snippet::io.micronaut.graphql.docs.BookHttpTest[project-base="docs-examples/guide", tags="headers"]
 
-Error HTTP responses whose payload is a GraphQL error envelope are surfaced cleanly for error assertions, while non-GraphQL transport errors (such as `404 Not Found`) fail the test immediately.
+In process, a request with headers is given an HTTP request that carries them, a `POST` to `/graphql` that is not sent anywhere, so that the interceptors, the execution input customizers and the resolvers read them as they read those of a request that came over HTTP; `ServerRequestContext` gives it as the current request. A request without headers or a user has no HTTP request, as one executed programmatically with the api:graphql.GraphQLExecutor[] has not. A custom api:graphql.test.GraphQLTransport[] that cannot send headers fails a request that has some, rather than sending it without them.
+
+A response with an error status whose body is a GraphQL response, such as that of a document that does not validate, is given with its errors, as one that the tester runs in process is. Any other response with an error status, such as a `404` of a path that is not the GraphQL endpoint, fails the request. The tester reads one result for each response of a query or a mutation, and for each event of a subscription: an incremental delivery response, which a server that supports `@defer` or `@stream` may send as a `multipart/mixed` response or as results that say whether more follow (`hasNext`), fails the request with an `IllegalStateException` that says so, rather than being read as a partial result. Implement api:graphql.test.GraphQLTransport[] to send requests another way.
+
+== Users
+
+A request that the tester runs in process has no HTTP request, so no user: a field with an access annotation such as `@RolesAllowed` or `@Secured` is denied to it. `withUser` gives a tester that runs requests as a user:
+
+[source,java]
+----
+tester.document("{ accounts }") // <1>
+    .execute()
+    .errors()
+    .expect(error -> "UNAUTHORIZED".equals(error.classification()));
+
+tester.withUser("root", "ADMIN") // <2>
+    .document("{ accounts }")
+    .execute()
+    .path("accounts").entity(Integer.class).isEqualTo(42);
+
+tester.withUser(Authentication.build("alice", List.of("USER"))) // <3>
+    .document("{ whoami }")
+    .execute()
+    .path("whoami").entity(String.class).isEqualTo("alice");
+----
+<1> Without a user, the field is denied.
+<2> A user with roles, an `Authentication` of Micronaut Security, which must be on the classpath of the tests.
+<3> Any `java.security.Principal`.
+
+The request is given an HTTP request whose principal is the user, as the security filter of the application would have made it, so that `HttpRequest.getUserPrincipal()`, a resolver parameter of type `Authentication` or `Principal`, and the roles resolver of access annotations, which reads the roles of the `Authentication`, all find it. The tester that `withUser` was called on still runs requests without a user.
+
+Over HTTP, the user is whoever the credentials of the request authenticate: send them with `header`, such as `.header("Authorization", "Basic " + credentials)`. A tester over HTTP fails a request it is asked to run with `withUser`.
+
+== Timeouts
+
+A request waits 30 seconds for its response, or as long as `withTimeout(Duration)` says. When no response comes in time, the request fails with an `AssertionError`, and the execution it waited for is cancelled, rather than left running: a data fetcher that is blocked is interrupted, and the execution stops fetching.

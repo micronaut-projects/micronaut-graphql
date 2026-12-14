@@ -88,8 +88,7 @@ class GraphQLTesterIncrementalSpec extends Specification {
         transport << ["in process", "over HTTP"]
     }
 
-    @Unroll
-    void "a request with headers runs as an incremental request of a transport of its own: #description"() {
+    void "a request runs as an incremental request of a transport of its own, which fails it with headers it cannot send"() {
         given:
         JsonMapper jsonMapper = server.applicationContext.getBean(JsonMapper)
         List<Map<String, String>> sent = new CopyOnWriteArrayList<>()
@@ -112,20 +111,20 @@ class GraphQLTesterIncrementalSpec extends Specification {
         GraphQLTester tester = GraphQLTester.create(transport, jsonMapper)
 
         when:
-        def document = tester.document('{ hello ... @defer { slow } }')
-        headers.each { name, value -> document = document.header(name, value) }
-        List<GraphQLTester.Response> responses = document.executeIncremental().take(1)
+        List<GraphQLTester.Response> responses = tester.document('{ hello ... @defer { slow } }').executeIncremental().take(1)
 
         then:
         responses*.toMap() == [[data: [via: "incremental"], hasNext: false]]
 
+        when: "the transport does not implement the method with headers"
+        tester.document('{ hello ... @defer { slow } }').header("X-Request-Id", "123").executeIncremental().take(1)
+
+        then: "the request is not sent without them"
+        UnsupportedOperationException e = thrown()
+        e.message.contains("cannot send headers")
+
         cleanup:
         state.release.countDown()
-
-        where:
-        description       | headers
-        "without headers" | [:]
-        "with a header"   | ["X-Request-Id": "123"]
     }
 
     void "a request with headers over HTTP sends them with its incremental request"() {

@@ -13,6 +13,7 @@ type Mutation {
     addBook(input: BookInput!): Book!
     updateBook(id: ID!, patch: BookPatch!): Book!
     rate(note: BookNote!): String!
+    addChapters(chapters: [ChapterInput!]!, shelf: ShelfInput): Int!
 }
 
 type Subscription {
@@ -64,4 +65,13 @@ input BookNote {
 input BookPatch {
     title: String
     pages: Int
+}
+
+input ChapterInput {
+    title: String!
+}
+
+input ShelfInput {
+    chapters: [ChapterInput!]!
+    tags: [String!]
 }
