@@ -28,6 +28,7 @@ class GraphQLWsHandlerSendSpec extends Specification {
         get(_, _) >> { args -> Optional.ofNullable(attributes[args[0]]) }
         isOpen() >> true
         getId() >> "session"
+        getSubprotocol() >> Optional.of("graphql-transport-ws")
         send(_) >> { args -> send(args[0] as Message) }
         close(_) >> { args -> closeReasons << (args[0] as CloseReason) }
     }
@@ -232,7 +233,7 @@ class GraphQLWsHandlerSendSpec extends Specification {
     }
 
     private GraphQLWsHandler.SessionState state() {
-        return attributes[GraphQLWsHandler.STATE_KEY] as GraphQLWsHandler.SessionState
+        return handler.state(session)
     }
 
     private static SubscribeMessage subscribe(String id) {

@@ -20,7 +20,7 @@ Clients supporting https://github.com/apollographql/apollo-link-persisted-querie
 {"extensions": {"persistedQuery": {"version": 1, "sha256Hash": "ecf4edb46db40b5132295c0291d62fb65d6759a9eedfa4d5d612dd5ec54a6b38"}}}
 ----
 
-When the server does not recognize the hash, it returns `PersistedQueryNotFound`; the client retries once with both the query and hash, and the server executes it. Once the execution has answered with data, or without errors, the server registers the document if it parses and validates against the schema, caching up to `graphql.persisted-documents.automatic.max-size` documents. A document sent for registration may have at most `max-document-length` characters (default `65536`); a longer one is rejected with a `BAD_REQUEST` error. The limit does not apply to trusted or already registered documents, or while registration is off. Disable dynamic registration with `graphql.persisted-documents.automatic.enabled: false`. When `graphql.persisted-documents.enabled` is `false`, requests sending only a hash receive `PersistedQueryNotSupported`.
+When the server does not recognize the hash, it returns `PersistedQueryNotFound`; the client retries once with both the query and hash, and the server executes it. Once the execution has answered with data, or without errors, the server registers the document if it parses and validates against the schema, caching up to `graphql.persisted-documents.automatic.max-size` documents. A document sent for registration may have at most `max-document-length` characters (default `65536`); a longer one is rejected with a `BAD_REQUEST` error. The limit does not apply to trusted or already registered documents, or while registration is off. Disable dynamic registration with `graphql.persisted-documents.automatic.enabled: false`. When `graphql.persisted-documents.enabled` is `false`, requests sending only a hash receive `PersistedQueryNotSupported`. So do they when clients cannot register documents, because registration is off, `max-size` is not positive, or only trusted documents may be executed: a hash that no store has gets `PersistedQueryNotSupported`, with the code `PERSISTED_QUERY_NOT_SUPPORTED`, rather than `PersistedQueryNotFound`, so Apollo Client stops sending hashes and sends the document, instead of sending each hash and then the document every time.
 
 include::{includedir}configurationProperties/io.micronaut.graphql.persisted.PersistedDocumentsConfiguration$AutomaticConfiguration.adoc[]
 
@@ -45,8 +45,25 @@ graphql:
     trusted-only: true
 ----
 
-Keys formatted as SHA-256 hashes (with or without `sha256:`) are verified against the query text, and manifest documents are validated against your schema at startup (`graphql.persisted-documents.validate: false` skips startup validation). When `trusted-only: true` is set, ad-hoc documents whose hash does not match a manifest entry are rejected with `PERSISTED_DOCUMENT_REQUIRED` across both HTTP and `graphql-ws`. `GET` requests remain restricted to queries even for persisted documents.
+In a native image, the JSON files on the classpath under `graphql/` and `META-INF/graphql/` are included as resources, so the manifests above are read; a `file:` manifest is read from the file system. Include a manifest elsewhere on the classpath with a resource configuration of the application, such as `src/main/resources/META-INF/native-image/com.example/app/resource-config.json`:
 
-To resolve trusted documents from a custom store (such as Redis or a database), implement a api:graphql.persisted.PersistedDocumentStore[] bean. Stores run in `Ordered` order and must avoid blocking event-loop threads. A store asked after another store's lookup completes runs on the thread that completed it, with the request's propagated context:
+[source,json]
+----
+{
+  "resources": {
+    "includes": [
+      {"pattern": "\\Qpersisted/web-client.json\\E"}
+    ]
+  }
+}
+----
+
+Keys formatted as SHA-256 hashes (with or without `sha256:`) are verified against the query text, and manifest documents are validated against your schema at startup (`graphql.persisted-documents.validate: false` skips startup validation). The validation parses the documents with `graphql.execution.limits.max-tokens`; a trusted document is still held to every limit when it executes, as a document a request sends is: one deeper or more complex than `max-depth` or `max-complexity` allows does not stop the application from starting, but fails each time it is requested.
+
+`trusted-only` turns persisted documents on, so `enabled` may be left out. It is never ignored: with `enabled: false` and `trusted-only: true`, the application fails to start.
+
+When `trusted-only: true` is set, ad-hoc documents whose hash does not match a manifest entry are rejected with `PERSISTED_DOCUMENT_REQUIRED` across both HTTP and `graphql-ws`. `GET` requests remain restricted to queries even for persisted documents.
+
+To resolve trusted documents from a custom store (such as Redis or a database), implement a api:graphql.persisted.PersistedDocumentStore[] bean. Stores run in `Ordered` order and must avoid blocking event-loop threads. A store asked after another store's lookup completes runs on the thread that completed it, with the request's propagated context. With `graphql.execution.timeout`, a lookup that has not completed within the timeout is cancelled, and the request is answered with an error classified `TIMEOUT` (`503 Service Unavailable` over HTTP), as an execution that runs longer is; the execution of the document a lookup finds has a timeout of its own:
 
 snippet::io.micronaut.graphql.docs.DatabaseDocumentStore[project-base="docs-examples/guide", tags="clazz"]

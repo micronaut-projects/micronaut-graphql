@@ -69,6 +69,8 @@ final class ManifestDocumentStore implements PersistedDocumentStore, Application
                           ResourceResolver resourceResolver,
                           GraphQLJsonSerializer serializer,
                           BeanContext beanContext) {
+        // created when the application starts, so that it fails to start rather than ignore trusted-only
+        configuration.requireEnabledIfTrustedOnly();
         this.configuration = configuration;
         this.beanContext = beanContext;
         this.maxTokens = executionConfiguration.getLimits().getMaxTokens();
