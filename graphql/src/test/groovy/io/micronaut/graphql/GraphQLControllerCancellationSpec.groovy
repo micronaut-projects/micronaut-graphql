@@ -215,6 +215,10 @@ class GraphQLControllerCancellationSpec extends Specification {
                     if (method.declaringClass == ServerHttpRequest) {
                         return method.name == "byteBody" ? byteBody : InvocationHandler.invokeDefault(proxy, method, args)
                     }
+                    if (method.name == "getBody" && !args) {
+                        // as a server request whose body no filter set: its body is its bytes
+                        return Optional.empty()
+                    }
                     return method.invoke(request, args)
                 } as InvocationHandler)
     }

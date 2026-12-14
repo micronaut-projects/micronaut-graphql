@@ -22,6 +22,9 @@ import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.MediaType
 import io.micronaut.http.MutableHttpRequest
+import io.micronaut.http.annotation.RequestFilter
+import io.micronaut.http.annotation.ServerFilter
+import org.jspecify.annotations.Nullable
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.exceptions.HttpStatusException
@@ -348,6 +351,24 @@ class GraphQLOverHttpSpec extends Specification {
         answer.body.errors[0].path == ["resolved"]
     }
 
+    void "a POST body that a filter replaced is the request that runs: #description"() {
+        when: "a filter replaces the document of the request with another one"
+        MutableHttpRequest<?> request = HttpRequest.POST("/graphql", [query: "{ hello }"])
+                .contentType(MediaType.APPLICATION_JSON_TYPE)
+                .header("X-Replace-Body", kind)
+        Answer answer = send(request)
+
+        then:
+        answer.status == 200
+        answer.body == [data: [echo: 7]]
+
+        where:
+        description     | kind
+        "a String"      | "string"
+        "bytes"         | "bytes"
+        "a Map"         | "map"
+    }
+
     void "an operation that runs longer than the timeout is cancelled"() {
         given:
         start(["graphql.execution.timeout": "200ms"])
@@ -663,6 +684,23 @@ class GraphQLOverHttpSpec extends Specification {
                             .dataFetcher("ticks", { reactor.core.publisher.Flux.just(1) } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+        }
+    }
+
+    @ServerFilter("/graphql")
+    @Requires(property = "spec.name", value = "GraphQLOverHttpSpec")
+    static class ReplacingFilter {
+        @RequestFilter
+        @Nullable HttpRequest<?> replace(HttpRequest<?> request) {
+            String kind = request.headers.get("X-Replace-Body")
+            if (kind == null) {
+                return null
+            }
+            String body = '{"query":"{ echo(n: 7) }"}'
+            Object replacement = kind == "bytes" ? body.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                    : kind == "map" ? [query: "{ echo(n: 7) }"]
+                    : body
+            return request.mutate().body(replacement)
         }
     }
 

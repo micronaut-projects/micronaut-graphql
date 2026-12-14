@@ -23,6 +23,8 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.HttpRequestWrapper;
+import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.ServerHttpRequest;
 import io.micronaut.http.annotation.Body;
@@ -226,8 +228,8 @@ public class GraphQLController {
         }, null);
     }
 
-    private static CompletionStage<byte[]> readBody(HttpRequest<?> httpRequest) {
-        if (httpRequest instanceof ServerHttpRequest<?> serverRequest) {
+    private CompletionStage<byte[]> readBody(HttpRequest<?> httpRequest) {
+        if (httpRequest instanceof ServerHttpRequest<?> serverRequest && !setsBody(httpRequest)) {
             // the body is decoded from the buffer it arrived in, without converting it to a String
             CompletableFuture<byte[]> bytes = new CompletableFuture<>();
             serverRequest.byteBody().buffer().whenComplete((body, e) -> {
@@ -249,7 +251,34 @@ public class GraphQLController {
             });
             return bytes;
         }
-        return CompletableFuture.completedFuture(httpRequest.getBody(byte[].class).orElse(new byte[0]));
+        // the body that a filter set, which replaces the bytes received, or the body of a request
+        // that is not a server request
+        Object body = httpRequest.getBody().orElse(null);
+        try {
+            if (body instanceof byte[] data) {
+                return CompletableFuture.completedFuture(data);
+            }
+            if (body instanceof CharSequence text) {
+                return CompletableFuture.completedFuture(text.toString().getBytes(httpRequest.getCharacterEncoding()));
+            }
+            if (body != null) {
+                // e.g. a Map: the JSON request it stands for
+                return CompletableFuture.completedFuture(graphQLJsonSerializer.serializeToBytes(body));
+            }
+            return CompletableFuture.completedFuture(httpRequest.getBody(byte[].class).orElse(new byte[0]));
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    /**
+     * Whether the request is one that a filter continued with, a mutable view or a wrapper of the
+     * request received, that has a body: the body it set, as the body binding of Micronaut uses it,
+     * and not the bytes received, which a mutable view of the request still gives.
+     */
+    private static boolean setsBody(HttpRequest<?> httpRequest) {
+        return (httpRequest instanceof MutableHttpRequest<?> || httpRequest instanceof HttpRequestWrapper<?>)
+                && httpRequest.getBody().isPresent();
     }
 
     /**

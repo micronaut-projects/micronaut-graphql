@@ -119,7 +119,7 @@ Cancelling the `CompletionStage` that `GraphQLExecutor` returns also stops the e
 [[document-cache]]
 === Document cache
 
-Parsed and validated documents are cached, so that a document sent again is neither parsed nor validated again. The cache holds the most recently used documents, and does not hold documents that fail to parse or validate. It is used only when the `GraphQL` bean has no `PreparsedDocumentProvider` of its own.
+Parsed and validated documents are cached, so that a document sent again is neither parsed nor validated again. The cache holds the most recently used documents, and does not hold documents that fail to parse or validate. It is used only when the `GraphQL` bean has no `PreparsedDocumentProvider` of its own, and no instrumentation that overrides `instrumentDocumentAndVariables`: GraphQL Java calls that method only when it parses a document, so a cached document would skip it.
 
 .src/main/resources/application.yml
 [configuration]
