@@ -74,8 +74,10 @@ jmh {
         warmup = '500ms'
         timeOnIteration = '500ms'
     }
-    listProperty("jmh.includes")?.with { includes = it }
-    listProperty("jmh.excludes")?.with { excludes = it }
+    // several names are given as one regular expression: the plugin matches nothing when it is
+    // given more than one
+    listProperty("jmh.includes")?.with { includes = [it.join('|')] }
+    listProperty("jmh.excludes")?.with { excludes = [it.join('|')] }
     listProperty("jmh.profilers")?.with { profilers = it }
     listProperty("jmh.jvmArgsAppend")?.with { jvmArgsAppend = it }
     stringProperty("jmh.fork")?.with { fork = it as int }
