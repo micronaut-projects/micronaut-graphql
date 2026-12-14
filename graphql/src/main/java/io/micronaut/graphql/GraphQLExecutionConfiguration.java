@@ -123,12 +123,18 @@ public class GraphQLExecutionConfiguration {
         public static final int DEFAULT_MAXIMUM_SIZE = 1000;
 
         /**
+         * The default maximum total length, in characters, of the cached documents.
+         */
+        public static final long DEFAULT_MAXIMUM_WEIGHT = 1_048_576;
+
+        /**
          * The default maximum length, in characters, of a document that may be cached.
          */
         public static final int DEFAULT_MAXIMUM_DOCUMENT_LENGTH = 65_536;
 
         private boolean enabled = true;
         private int maximumSize = DEFAULT_MAXIMUM_SIZE;
+        private long maximumWeight = DEFAULT_MAXIMUM_WEIGHT;
         private int maximumDocumentLength = DEFAULT_MAXIMUM_DOCUMENT_LENGTH;
 
         @Override
@@ -163,6 +169,30 @@ public class GraphQLExecutionConfiguration {
                 throw new IllegalArgumentException("graphql.execution.document-cache.maximum-size must be at least 1");
             }
             this.maximumSize = maximumSize;
+        }
+
+        /**
+         * @return the maximum total length, in characters, of the cached documents
+         * @since 6.0.0
+         */
+        public long getMaximumWeight() {
+            return maximumWeight;
+        }
+
+        /**
+         * Sets the maximum total length, in characters, of the cached documents; the least
+         * recently used are evicted first. A document shorter than the maximum weight divided by
+         * the {@link #getMaximumSize() maximum size} counts as that long, so that the cache never
+         * holds more than the maximum size either. Default {@value #DEFAULT_MAXIMUM_WEIGHT}.
+         *
+         * @param maximumWeight the maximum total length of the cached documents in characters
+         * @since 6.0.0
+         */
+        public void setMaximumWeight(long maximumWeight) {
+            if (maximumWeight < 1) {
+                throw new IllegalArgumentException("graphql.execution.document-cache.maximum-weight must be at least 1");
+            }
+            this.maximumWeight = maximumWeight;
         }
 
         /**

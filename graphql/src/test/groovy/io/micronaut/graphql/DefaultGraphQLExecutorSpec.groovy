@@ -202,7 +202,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
     void "the document cache keys on the parser options and limits of the request, and skips requests with their own rules"() {
         given:
-        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(10)
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(10, 1_000_000, 65_536, false)
         AtomicInteger parses = new AtomicInteger()
         Function<ExecutionInput, PreparsedDocumentEntry> parse = { ExecutionInput input ->
             parses.incrementAndGet()
@@ -245,7 +245,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
     void "oversized documents are not cached and structurally equal settings share cache entries"() {
         given:
-        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(10, 20)
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(10, 1_000_000, 20, false)
         AtomicInteger parses = new AtomicInteger()
         Function<ExecutionInput, PreparsedDocumentEntry> parse = { ExecutionInput input ->
             parses.incrementAndGet()
@@ -313,6 +313,11 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
         when:
         exec.documentCache.setMaximumDocumentLength(0)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        exec.documentCache.setMaximumWeight(0)
         then:
         thrown(IllegalArgumentException)
 
