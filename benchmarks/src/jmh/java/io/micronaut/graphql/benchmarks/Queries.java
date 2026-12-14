@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.benchmarks;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -57,23 +58,97 @@ final class Queries {
     static final String LIST = "{ books(first: 100) { id title pages isbn year price rating language available publisher } }";
 
     /**
-     * A larger document, with 20 aliases and 2 fragments, that returns little data, so that
-     * parsing and validation are a larger part of its cost.
+     * The 5 KB document: an operation as a client sends it, pretty-printed, that assembles a page
+     * from {@value #LARGE_ALIASES} aliased {@code book(id:)} fields in three shapes, named fragments
+     * nested in each other, field aliases, and a list of authors with their batched books. It is
+     * at least {@value #LARGE_MIN_BYTES} bytes, which the class checks when it loads, so that it
+     * cannot shrink unnoticed.
      */
     static final String LARGE;
 
+    /**
+     * The smallest size of {@link #LARGE} in UTF-8 bytes: 4.5 KB.
+     */
+    static final int LARGE_MIN_BYTES = 4608;
+
     private static final int AUTHORS = 100;
     private static final String[] LANGUAGES = {"en", "fr", "de"};
-    private static final int LARGE_ALIASES = 20;
+    private static final int LARGE_ALIASES = 39;
+    private static final int LARGE_TOP_AUTHORS = 5;
 
     static {
-        StringBuilder large = new StringBuilder("query Large {");
+        StringBuilder large = new StringBuilder("query LibraryDashboard {\n");
         for (int i = 0; i < LARGE_ALIASES; i++) {
-            large.append(" b").append(i).append(": books(first: 1) { ...BookFields }");
+            int book = largeBook(i);
+            large.append("  book").append(book).append(": book(id: \"b").append(book).append("\") {\n");
+            switch (i % 3) {
+                case 0 -> large.append("""
+                            ...BookCard
+                            pages
+                            publisher
+                            blurb: summary(maxLength: 40)
+                            author {
+                              ...AuthorCard
+                            }
+                        """);
+                case 1 -> large.append("""
+                            ...BookDetail
+                        """);
+                default -> large.append("""
+                            ...BookCard
+                            price
+                            available
+                            author {
+                              ...AuthorCard
+                              otherBooks: books {
+                                ...BookCard
+                              }
+                            }
+                        """);
+            }
+            large.append("  }\n");
         }
-        large.append(" } fragment BookFields on Book { id title pages summary(maxLength: 12) author { ...AuthorFields } }")
-                .append(" fragment AuthorFields on Author { id name }");
+        large.append("  topAuthors: authors(first: ").append(LARGE_TOP_AUTHORS).append(") {\n").append("""
+                    ...AuthorCard
+                    books {
+                      ...BookCard
+                      year
+                      rating
+                    }
+                  }
+                }
+
+                fragment BookCard on Book {
+                  bookId: id
+                  title
+                }
+
+                fragment BookDetail on Book {
+                  ...BookCard
+                  pages
+                  isbn
+                  year
+                  price
+                  rating
+                  language
+                  available
+                  publisher
+                  teaser: summary(maxLength: 12)
+                  author {
+                    ...AuthorCard
+                  }
+                }
+
+                fragment AuthorCard on Author {
+                  authorId: id
+                  name
+                }
+                """);
         LARGE = large.toString();
+        int size = LARGE.getBytes(StandardCharsets.UTF_8).length;
+        if (size < LARGE_MIN_BYTES) {
+            throw new IllegalStateException("The large document is " + size + " bytes, less than " + LARGE_MIN_BYTES);
+        }
     }
 
     private Queries() {
@@ -147,9 +222,74 @@ final class Queries {
     static Map<String, Object> largeData() {
         Map<String, Object> data = new LinkedHashMap<>();
         for (int i = 0; i < LARGE_ALIASES; i++) {
-            data.put("b" + i, books(1));
+            int book = largeBook(i);
+            Map<String, Object> fields = bookCard(book);
+            switch (i % 3) {
+                case 0 -> {
+                    fields.put("pages", 100 + book);
+                    fields.put("publisher", bookScalars(book).get("publisher"));
+                    fields.put("blurb", summary(book, 40));
+                    fields.put("author", authorCard(book % AUTHORS));
+                }
+                case 1 -> {
+                    Map<String, Object> scalars = bookScalars(book);
+                    scalars.remove("id");
+                    scalars.remove("title");
+                    fields.putAll(scalars);
+                    fields.put("teaser", summary(book, 12));
+                    fields.put("author", authorCard(book % AUTHORS));
+                }
+                default -> {
+                    fields.put("price", bookScalars(book).get("price"));
+                    fields.put("available", bookScalars(book).get("available"));
+                    Map<String, Object> author = authorCard(book % AUTHORS);
+                    List<Object> otherBooks = new ArrayList<>();
+                    for (int b = book % AUTHORS; b < 300; b += AUTHORS) {
+                        otherBooks.add(bookCard(b));
+                    }
+                    author.put("otherBooks", otherBooks);
+                    fields.put("author", author);
+                }
+            }
+            data.put("book" + book, fields);
         }
+        List<Object> authors = new ArrayList<>();
+        for (int a = 0; a < LARGE_TOP_AUTHORS; a++) {
+            Map<String, Object> author = authorCard(a);
+            List<Object> books = new ArrayList<>();
+            for (int b = a; b < 300; b += AUTHORS) {
+                Map<String, Object> book = bookCard(b);
+                book.put("year", bookScalars(b).get("year"));
+                book.put("rating", bookScalars(b).get("rating"));
+                books.add(book);
+            }
+            author.put("books", books);
+            authors.add(author);
+        }
+        data.put("topAuthors", authors);
         return data;
+    }
+
+    /**
+     * @param alias the index of an alias of {@link #LARGE}
+     * @return the number of the book it reads: spread over the 300 books
+     */
+    private static int largeBook(int alias) {
+        return alias * 7 % 300;
+    }
+
+    private static Map<String, Object> bookCard(int book) {
+        Map<String, Object> card = new LinkedHashMap<>();
+        card.put("bookId", "b" + book);
+        card.put("title", "Book " + book);
+        return card;
+    }
+
+    private static Map<String, Object> authorCard(int author) {
+        Map<String, Object> card = new LinkedHashMap<>();
+        card.put("authorId", "a" + author);
+        card.put("name", "Author " + author);
+        return card;
     }
 
     /**
