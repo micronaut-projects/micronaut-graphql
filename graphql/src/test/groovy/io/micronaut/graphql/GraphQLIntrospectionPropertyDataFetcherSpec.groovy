@@ -128,6 +128,17 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         dataFetcher.get(fieldDefinition("displayTitle"), new SecureBook("secret-value", "Renamed"), { null }) == "Renamed"
     }
 
+    void "a field resolves to the property renamed to it, though another property has the field's Java name"() {
+        given:
+        def dataFetcher = dataFetcher()
+        def book = new RetitledBook("Dune", "Dune (Ace edition)")
+
+        expect:
+        dataFetcher.get(fieldDefinition("title"), book, { null }) == "Dune (Ace edition)"
+        dataFetcher.get(fieldDefinition("originalTitle"), book, { null }) == "Dune"
+        dataFetcher.get(fieldDefinition("label"), book, { null }) == null
+    }
+
     void "self-renamed introspected property still resolves"() {
         given:
         def dataFetcher = dataFetcher()
@@ -242,6 +253,27 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         @GraphQLName("displayTitle")
         String getTitle() {
             return title
+        }
+    }
+
+    @Introspected
+    static class RetitledBook {
+        private final String title
+        private final String label
+
+        RetitledBook(String title, String label) {
+            this.title = title
+            this.label = label
+        }
+
+        @GraphQLName("originalTitle")
+        String getTitle() {
+            return title
+        }
+
+        @GraphQLName("title")
+        String getLabel() {
+            return label
         }
     }
 
