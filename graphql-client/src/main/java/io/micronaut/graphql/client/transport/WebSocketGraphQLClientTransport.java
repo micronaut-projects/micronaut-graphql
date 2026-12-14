@@ -40,7 +40,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -214,7 +213,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         SessionConnection connection = subscription.connection;
         if (connection != null) {
             connection.operations.remove(opId);
-            connection.sendComplete(opId);
+            connection.sendComplete(subscription);
             maybeCloseIdleConnection(connection);
         }
     }
@@ -335,6 +334,14 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         final FluxSink<JsonNode> sink;
         final AtomicBoolean done = new AtomicBoolean();
         volatile @Nullable SessionConnection connection;
+        // writes the subscribe and complete messages of the subscription one at a time, so that a
+        // cancellation cannot complete it before the subscribe message that is being written
+        final Object sendLock = new Object();
+        // the connection the subscription was sent on, guarded by sendLock: it is sent once on
+        // each connection, whether by the acknowledgement or by its registration, which can
+        // happen at the same time. It goes with the subscription, so a connection keeps nothing of
+        // the subscriptions that have ended
+        @Nullable SessionConnection sentOn;
 
         ActiveSubscription(String id, GraphQLClientRequest request, FluxSink<JsonNode> sink) {
             this.id = id;
@@ -349,9 +356,6 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         // the reconnections that led to this connection since the last acknowledged one
         private volatile int reconnects;
         private final ConcurrentHashMap<String, ActiveSubscription> operations = new ConcurrentHashMap<>();
-        // the subscriptions sent on this connection: each is sent once, whether by the
-        // acknowledgement or by its registration, which can happen at the same time
-        private final Set<String> sent = ConcurrentHashMap.newKeySet();
         private final AtomicBoolean acknowledged = new AtomicBoolean();
         private final AtomicBoolean connectionClosed = new AtomicBoolean();
         private final AtomicBoolean awaitingPong = new AtomicBoolean();
@@ -403,22 +407,37 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
             }
         }
 
-        void sendComplete(String opId) {
-            // only a subscription the service was sent
-            if (sent.contains(opId) && acknowledged.get() && !connectionClosed.get()) {
-                send(Map.of("id", opId, "type", "complete"));
+        /**
+         * Completes a cancelled subscription, if it was sent on this connection: after its
+         * subscribe message, which may be being written.
+         */
+        void sendComplete(ActiveSubscription subscription) {
+            synchronized (subscription.sendLock) {
+                if (subscription.sentOn == this && acknowledged.get() && !connectionClosed.get()) {
+                    send(Map.of("id", subscription.id, "type", "complete"));
+                }
+                subscription.sentOn = null;
             }
         }
 
         private void sendSubscribe(ActiveSubscription subscription) {
-            if (subscription.done.get() || !sent.add(subscription.id)) {
-                return;
+            synchronized (subscription.sendLock) {
+                if (subscription.done.get() || subscription.sentOn == this) {
+                    return;
+                }
+                Map<String, Object> msg = new LinkedHashMap<>();
+                msg.put("id", subscription.id);
+                msg.put("type", "subscribe");
+                msg.put("payload", subscription.request.toBody());
+                String json = write(msg);
+                // checked again once the message is written: a cancellation on this thread, while
+                // it was written, finds it not yet sent
+                if (json == null || subscription.done.get()) {
+                    return;
+                }
+                subscription.sentOn = this;
+                sendText(json);
             }
-            Map<String, Object> msg = new LinkedHashMap<>();
-            msg.put("id", subscription.id);
-            msg.put("type", "subscribe");
-            msg.put("payload", subscription.request.toBody());
-            send(msg);
         }
 
         private void scheduleAckTimeout() {
@@ -552,15 +571,27 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         }
 
         void send(Map<String, Object> message) {
-            GraphQLWsClientEndpoint ep = endpoint;
-            if (ep == null) {
+            if (endpoint == null) {
                 return;
             }
-            String json;
+            String json = write(message);
+            if (json != null) {
+                sendText(json);
+            }
+        }
+
+        private @Nullable String write(Map<String, Object> message) {
             try {
-                json = jsonMapper.writeValueAsString(message);
+                return jsonMapper.writeValueAsString(message);
             } catch (IOException e) {
                 handleDrop(e, CloseReason.INTERNAL_ERROR, false);
+                return null;
+            }
+        }
+
+        private void sendText(String json) {
+            GraphQLWsClientEndpoint ep = endpoint;
+            if (ep == null) {
                 return;
             }
             ep.send(json).whenComplete((sent, error) -> {

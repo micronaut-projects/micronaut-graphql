@@ -59,6 +59,21 @@ class GraphQLResponsesSpec extends Specification {
         "a path to the list"     | '{"incremental":[{"items":["b"],"path":["shelf","books"]}],"hasNext":true}'       | ["a", "b"]
     }
 
+    void "a @stream payload whose index is past the end of the list fails, rather than fill the gap"() {
+        given:
+        Map<String, Object> accumulated = [:]
+        GraphQLResponses.mergeIncremental(jsonMapper, accumulated, node('{"data":{"shelf":{"books":["a"]}},"hasNext":true}'))
+
+        when:
+        GraphQLResponses.mergeIncremental(jsonMapper, accumulated,
+            node('{"incremental":[{"items":["b"],"path":["shelf","books",2000000000]}],"hasNext":true}'))
+
+        then:
+        def e = thrown(IllegalStateException)
+        e.message.contains("index 2000000000 of a list of 1 items")
+        accumulated.data.shelf.books == ["a"]
+    }
+
     void "a @stream payload for a list in a list resolves the parent list"() {
         given:
         Map<String, Object> accumulated = [:]

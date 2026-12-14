@@ -81,6 +81,69 @@ class MultipartMixedParserSpec extends Specification {
         e.message.contains("exceeds 16 bytes")
     }
 
+    @Unroll
+    void "a part exactly at the limit is read when the boundary after it is split after #split bytes"() {
+        given:
+        byte[] bytes = BODY.getBytes(StandardCharsets.UTF_8)
+        int headerStart = indexOf(bytes, 'Content-Type')
+        int nextBoundary = indexOf(bytes, '--graphql\r\nContent-Type: application/json\r\n\r\n{"incremental"')
+        def parser = new MultipartMixedParser("graphql", nextBoundary - headerStart)
+
+        expect: "the part is read whole in one chunk"
+        new MultipartMixedParser("graphql", nextBoundary - headerStart).feed(bytes).size() == 2
+
+        and: "the start of the boundary in the first chunk does not count toward the part"
+        split(bytes, nextBoundary + split).collectMany { parser.feed(it) }.size() == 2
+
+        where:
+        split << (1..8)
+    }
+
+    void "a boundary line may end with transport padding"() {
+        given:
+        def parser = new MultipartMixedParser("graphql", 1024)
+
+        expect:
+        parser.feed(BODY.replace('--graphql\r\nContent', '--graphql \t\r\nContent').getBytes(StandardCharsets.UTF_8)).size() == 2
+    }
+
+    void "a boundary line that does not end is held to the limit"() {
+        given:
+        def parser = new MultipartMixedParser("graphql", 16)
+
+        when: "the line after the boundary never ends"
+        parser.feed("--graphql".getBytes(StandardCharsets.UTF_8))
+        3.times { parser.feed((" " * 10).getBytes(StandardCharsets.UTF_8)) }
+
+        then:
+        def e = thrown(IllegalStateException)
+        e.message.contains("exceeds 16 bytes")
+    }
+
+    void "a boundary line with more than padding after its boundary fails"() {
+        given:
+        def parser = new MultipartMixedParser("graphql", 1024)
+
+        when:
+        parser.feed('--graphqlx\r\nContent-Type: application/json\r\n\r\n{}\r\n'.getBytes(StandardCharsets.UTF_8))
+
+        then:
+        def e = thrown(IllegalStateException)
+        e.message.contains("more after its boundary than transport padding")
+    }
+
+    void "the closing delimiter is read when its dashes are split"() {
+        given:
+        def parser = new MultipartMixedParser("graphql", 1024)
+        byte[] bytes = BODY.getBytes(StandardCharsets.UTF_8)
+
+        when:
+        def payloads = split(bytes, indexOf(bytes, '--graphql--') + '--graphql-'.length()).collectMany { parser.feed(it) }
+
+        then:
+        payloads.size() == 2
+    }
+
     static int indexOf(byte[] bytes, String text) {
         byte[] target = text.getBytes(StandardCharsets.UTF_8)
         for (int i = 0; i <= bytes.length - target.length; i++) {

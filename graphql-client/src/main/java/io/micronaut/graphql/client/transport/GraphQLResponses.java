@@ -235,6 +235,8 @@ public final class GraphQLResponses {
      * Applies the items of a {@code @stream} payload. Its path ends with the index of the first
      * item in the list, which is the length of the list when no item was delivered twice; a path
      * without the index, of an older form, appends the items.
+     *
+     * @throws IllegalStateException if the index is past the end of the list
      */
     private static void applyItems(Map<String, Object> data, List<?> path, List<?> items) {
         if (!path.isEmpty() && path.get(path.size() - 1) instanceof Number index) {
@@ -243,11 +245,14 @@ public final class GraphQLResponses {
             if (list == null || start < 0) {
                 return;
             }
+            if (start > list.size()) {
+                // the items of a stream follow the items already delivered: an index past the end
+                // of the list would leave a gap, which a service could make as large as it likes
+                throw new IllegalStateException("The GraphQL service streamed items at index " + start
+                    + " of a list of " + list.size() + " items, which would leave a gap in it");
+            }
             for (int i = 0; i < items.size(); i++) {
                 int position = start + i;
-                while (list.size() < position) {
-                    list.add(null);
-                }
                 if (position < list.size()) {
                     list.set(position, items.get(i));
                 } else {

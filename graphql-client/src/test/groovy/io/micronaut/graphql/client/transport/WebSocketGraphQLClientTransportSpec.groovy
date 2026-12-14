@@ -20,6 +20,7 @@ import io.micronaut.json.JsonMapper
 import io.micronaut.websocket.CloseReason
 import io.micronaut.websocket.WebSocketClient
 import org.reactivestreams.Publisher
+import org.reactivestreams.Subscription
 import reactor.core.Disposable
 import reactor.core.publisher.Mono
 import spock.lang.AutoCleanup
@@ -29,6 +30,8 @@ import spock.lang.Specification
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Supplier
 
 class WebSocketGraphQLClientTransportSpec extends Specification {
@@ -143,6 +146,90 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
         then:
         endpoints[0].sent.findAll { it.type == "complete" }.isEmpty()
         endpoints[0].subscribed().collect { it.payload.query } == ["subscription { second }"]
+
+        cleanup:
+        transport.close()
+    }
+
+    void "short subscriptions that end on a long-lived connection leave nothing on it"() {
+        given:
+        def transport = transport()
+        subscriptions << transport.executeSubscription(request("long"), [:]).subscribe()
+        FakeEndpoint endpoint = endpoints[0]
+        endpoint.acknowledge()
+
+        when: "fifty short subscriptions end in each way a subscription ends, while the long one runs"
+        50.times { i ->
+            def shortLived = transport.executeSubscription(request("short" + i), [:]).subscribe()
+            String id = endpoint.subscribed().last().id
+            switch (i % 3) {
+                case 0 -> endpoint.listener.onMessage('{"type":"complete","id":"' + id + '"}')
+                case 1 -> endpoint.listener.onMessage('{"type":"error","id":"' + id + '","payload":[{"message":"boom"}]}')
+                default -> shortLived.dispose()
+            }
+        }
+
+        then: "they shared the one connection, which holds only the long subscription"
+        endpoints.size() == 1
+        endpoint.subscribed().size() == 51
+        def connection = transport.connections.values().first()
+        connection.operations.keySet() == [endpoint.subscribed().first().id] as Set
+        transport.operations.size() == 1
+
+        and: "no collection of the connection keeps the ended subscriptions"
+        connection.class.declaredFields
+                .findAll { Collection.isAssignableFrom(it.type) || Map.isAssignableFrom(it.type) }
+                .collectEntries { field ->
+                    field.accessible = true
+                    def value = field.get(connection)
+                    [(field.name): value instanceof Map ? value.size() : ((Collection) value).size()]
+                }
+                .every { name, size -> size <= 1 }
+
+        and: "only the cancelled ones were completed by the client"
+        endpoint.sent.findAll { it.type == "complete" }.size() == 16
+
+        cleanup:
+        transport.close()
+    }
+
+    void "a subscription cancelled while its subscribe message is written is never completed before it"() {
+        given: "a long subscription keeps the connection open"
+        def transport = transport()
+        subscriptions << transport.executeSubscription(request("long"), [:]).subscribe()
+        FakeEndpoint endpoint = endpoints[0]
+        endpoint.acknowledge()
+        def victim = new AtomicReference<Subscription>()
+        Thread canceller
+        def cancelling = new CountDownLatch(1)
+        // writing the variables of the subscribe message cancels the subscription on another thread
+        Map<String, Object> variables = new LinkedHashMap<String, Object>([n: 1]) {
+            @Override
+            Set<Map.Entry<String, Object>> entrySet() {
+                if (canceller == null) {
+                    canceller = Thread.start {
+                        cancelling.countDown()
+                        victim.get().cancel()
+                    }
+                    cancelling.await()
+                    // the cancellation completes now, unless it waits for the subscribe message
+                    canceller.join(300)
+                }
+                return super.entrySet()
+            }
+        }
+
+        when:
+        subscriptions << transport.executeSubscription(new GraphQLClientRequest("subscription { victim }", null, variables, Map.of()), [:])
+                .doOnSubscribe { victim.set(it) }
+                .subscribe()
+        canceller.join(5000)
+
+        then: "the service never starts an operation the client discarded: either it is never subscribed, or it is completed after its subscribe message"
+        String victimId = String.valueOf(Long.parseLong(endpoint.subscribed().first().id as String) + 1)
+        def frames = endpoint.sent.findAll { it.id == victimId }*.type
+        frames == [] || frames == ["subscribe", "complete"]
+        transport.operations.size() == 1
 
         cleanup:
         transport.close()

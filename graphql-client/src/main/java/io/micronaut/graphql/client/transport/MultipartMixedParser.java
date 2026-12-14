@@ -29,6 +29,8 @@ import java.util.List;
  */
 final class MultipartMixedParser {
 
+    private static final int WAIT = -1;
+
     private final byte[] boundaryMarker;
     private final int maxPartSize;
     private byte[] buffer = new byte[256];
@@ -63,15 +65,19 @@ final class MultipartMixedParser {
                 finished = true;
                 break;
             }
-            int headerStart = skipLineBreak(afterMarker);
-            if (headerStart < 0) {
+            int headerStart = skipDelimiterLineEnd(afterMarker);
+            if (headerStart == WAIT) {
+                // the rest of the boundary line is still to come: it counts toward the part, so a
+                // line that never ends cannot grow the buffer without bound
+                checkSize(length - afterMarker);
                 discard(firstBoundary);
                 break;
             }
             int nextBoundary = indexOfBoundary(headerStart);
             if (nextBoundary < 0) {
-                // keep the part from its boundary on, until the next boundary arrives
-                checkSize(length - headerStart);
+                // keep the part from its boundary on, until the next boundary arrives. The end of
+                // the buffer may be the start of that boundary, which the part does not include
+                checkSize(length - headerStart - partialMarkerLength(headerStart));
                 discard(firstBoundary);
                 break;
             }
@@ -127,21 +133,52 @@ final class MultipartMixedParser {
         return true;
     }
 
-    private int skipLineBreak(int pos) {
+    /**
+     * @return the length of the longest end of the buffer, after the given index, that may be the
+     * start of a boundary marker: one that starts a line, and is shorter than the marker
+     */
+    private int partialMarkerLength(int fromIndex) {
+        for (int size = Math.min(boundaryMarker.length - 1, length - fromIndex); size > 0; size--) {
+            int idx = length - size;
+            if ((buffer[idx - 1] == '\n' || buffer[idx - 1] == '\r')
+                    && Arrays.equals(buffer, idx, length, boundaryMarker, 0, size)) {
+                return size;
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * Skips the end of a boundary line: any transport padding, of spaces and tabs, and the line
+     * break.
+     *
+     * @return the index after the line break, or {@link #WAIT} if the line has not ended yet
+     * @throws IllegalStateException if the line has anything else after the boundary
+     */
+    private int skipDelimiterLineEnd(int afterMarker) {
+        int pos = afterMarker;
+        while (pos < length && (buffer[pos] == ' ' || buffer[pos] == '\t')) {
+            pos++;
+        }
         if (pos >= length) {
-            return -1;
+            return WAIT;
         }
         if (buffer[pos] == '\r') {
             if (pos + 1 >= length) {
                 // the line feed may be in the next chunk
-                return -1;
+                return WAIT;
             }
             return buffer[pos + 1] == '\n' ? pos + 2 : pos + 1;
         }
         if (buffer[pos] == '\n') {
             return pos + 1;
         }
-        return -1;
+        if (pos == afterMarker && buffer[pos] == '-' && pos + 1 == length) {
+            // the first dash of the closing delimiter, whose second is in the next chunk
+            return WAIT;
+        }
+        throw new IllegalStateException("An incremental GraphQL multipart response has a boundary line with more after its"
+            + " boundary than transport padding");
     }
 
     private static String extractBody(String part) {
