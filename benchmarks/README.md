@@ -10,6 +10,7 @@ of 6.0 has. The module is not published, is not part of `check`, and Sonar skips
 | `benchmarks/` | `:benchmarks` | The JMH benchmarks, in `src/jmh/java`, and in `src/portable/java` the classes that use no Micronaut GraphQL type, so that `benchmarks/v5` compiles them against 5.x: `HttpEndToEndBenchmark`, its `GraphQL` bean `PortableGraphQLFactory`, and `Queries`, the documents and their expected data. |
 | `benchmarks/schema-first/` | `:benchmarks-schema-first` | The API schema first: the SDL in `src/main/resources/graphql/library.graphqls`, the annotated `LibraryApi`, and `HandWrittenWiring`, which wires the same SDL with `DataFetcher`s and `DataLoader`s. |
 | `benchmarks/code-first/` | `:benchmarks-code-first` | The same API code first. The annotation processor generates `META-INF/graphql/schema.graphqls`, which is the same schema as `library.graphqls`. |
+| `benchmarks/app/` | `:benchmarks-app` | The application of the startup harness, which runs on the JVM or as a native image, and the harness, `StartupHarness`, in `src/harness/java`. See [Startup and memory](#startup-and-memory). |
 
 The two styles have to be separate modules, because the annotation processor decides between
 schema first and code first for each module, by whether it has SDL files. Each benchmark starts an
@@ -80,6 +81,51 @@ Some guidance:
   the distribution, not only the mean.
 - Record the JDK and the JIT. Oracle GraalVM compiles with Graal and other JDKs with C2, and
   the results differ.
+
+## Startup and memory
+
+`StartupBenchmark` measures the start of an application context inside a JVM that is already
+running. The startup harness measures what a user sees: the time from starting the application's
+process to its first response, and the process's memory, on the JVM or as a native image.
+
+`:benchmarks-app` (`benchmarks/app/`) is an application with one of the APIs over HTTP, with the
+default configuration: `schema-first` (the default), `code-first` or `hand-written`, chosen by
+`BENCHMARK_API`. Its `harness` source set has `StartupHarness`, which is plain Java and not part of
+the application. For each run it starts the application as a new process on a free port, sends
+`POST /graphql` with the 100-item list until it answers with its data, and records:
+
+- `timeToFirstResponseMs`: from starting the process to the first response with the data, so that
+  it includes the start of the JVM, or of the native image;
+- `rssKb`: the resident set size of the process right after that response, from
+  `/proc/<pid>/status` on Linux and from `ps -o rss=` elsewhere, such as on macOS;
+- `rssAfterLoadKb`: the RSS after `--load` more requests (1000 by default).
+
+It writes each run, and the minimum, median, p90, maximum and mean of each figure, as JSON. On the
+JVM:
+
+```
+./gradlew :benchmarks-app:installDist :benchmarks-app:harnessClasses
+java -cp benchmarks/app/build/classes/java/harness io.micronaut.graphql.benchmarks.app.StartupHarness \
+    --runs 20 --api schema-first --out startup-jvm.json \
+    -- java -cp 'benchmarks/app/build/install/benchmarks-app/lib/*' io.micronaut.graphql.benchmarks.app.Application
+```
+
+The harness starts `java` itself rather than the start script, so that the process it measures is
+the JVM's. JVM options, such as `-Xmx`, change the RSS: record the ones you use.
+
+As a native image, which needs a GraalVM JDK with `native-image` (with SDKMAN, `sdk use java
+<version>-graal`; `sdk list java` shows the GraalVM releases that are installed):
+
+```
+./gradlew :benchmarks-app:nativeCompile :benchmarks-app:harnessClasses
+java -cp benchmarks/app/build/classes/java/harness io.micronaut.graphql.benchmarks.app.StartupHarness \
+    --runs 20 --api schema-first --out startup-native.json \
+    -- benchmarks/app/build/native/nativeCompile/benchmarks-app
+```
+
+The harness options are `--runs` (20), `--discard` (1: runs made first and left out, which warm the
+file system cache), `--load` (1000), `--api` and `--label`. Close other applications: the first
+response of a JVM depends on the free cores, and the RSS on the memory.
 
 ## What these benchmarks can't measure fairly
 

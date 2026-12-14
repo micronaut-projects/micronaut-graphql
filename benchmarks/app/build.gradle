@@ -1,0 +1,45 @@
+plugins {
+    id 'io.micronaut.build.internal.graphql-base'
+    id 'io.micronaut.application'
+}
+
+// The application whose startup the startup harness measures, on the JVM or as a native image:
+//   benchmarks/scripts/record.sh startup-jvm <label>
+//   benchmarks/scripts/record.sh startup-native <label>     (needs GraalVM native-image)
+// The harness, in src/harness, is plain Java: it starts the application as a process of its own, so
+// it is not part of the application or of its native image. See README.md.
+description = "Micronaut GraphQL benchmarks: the application of the startup harness"
+
+micronaut {
+    importMicronautPlatform = false
+    runtime("netty")
+}
+
+configurations.configureEach {
+    resolutionStrategy {
+        preferProjectModules()
+    }
+}
+
+application {
+    mainClass = "io.micronaut.graphql.benchmarks.app.Application"
+}
+
+sourceSets {
+    harness
+}
+
+dependencies {
+    // the plugin adds the serde processor without a version, since the platform is not imported
+    annotationProcessor(mnSerde.micronaut.serde.processor)
+    implementation(projects.benchmarksSchemaFirst)
+    implementation(projects.benchmarksCodeFirst)
+    implementation(mnSerde.micronaut.serde.jackson)
+    runtimeOnly(mnLogging.logback.classic)
+    // the API modules refer to Blackhole, the simulated cost of a backend call, which is off here
+    runtimeOnly(libs.jmh.core)
+}
+
+tasks.named("check") {
+    dependsOn("harnessClasses")
+}
