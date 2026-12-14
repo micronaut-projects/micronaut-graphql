@@ -26,6 +26,7 @@ import graphql.schema.GraphQLList;
 import graphql.schema.GraphQLTypeUtil;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.annotation.ContextValue;
@@ -91,7 +92,7 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                 : ResolverMethod.ResultAdapter.field(
                         GraphQLTypeUtil.unwrapNonNull(environment.getFieldType()) instanceof GraphQLList,
                         singleValued);
-        Object result = method.invoke(arguments, adapter);
+        Object result = method.invoke(arguments, adapter, environment.getGraphQlContext().get(PropagatedContext.class));
         return formatter == null ? result : format(result);
     }
 
@@ -136,14 +137,14 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                 .orElseGet(() -> InputConverter.graphQLName(annotationMetadata, argument.getName()));
         return environment -> {
             GraphQLArgument definition = environment.getFieldDefinition().getArgument(name);
-            Object value = converter.convert(environment.containsArgument(name), environment.getArgument(name), argument,
+            Object value = converter.convertArgument(name, environment.containsArgument(name), environment.getArgument(name), argument,
                     definition == null ? null : definition.getType());
             if (value == null && type.isPrimitive() && definition != null && definition.hasSetDefaultValue()) {
                 // a nullable argument with a default value, such as MicroProfile GraphQL declares, sent as an
                 // explicit null: a primitive takes the default value
                 Object defaultValue = ValuesResolver.valueToInternalValue(definition.getArgumentDefaultValue(),
                         definition.getType(), environment.getGraphQlContext(), environment.getLocale());
-                return converter.convert(true, defaultValue, argument, definition.getType());
+                return converter.convertArgument(name, true, defaultValue, argument, definition.getType());
             }
             return value;
         };

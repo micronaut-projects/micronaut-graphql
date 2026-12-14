@@ -44,8 +44,8 @@ public @interface Field {
     String value() default "";
 
     /**
-     * @return the GraphQL type the field belongs to, or empty to use the GraphQL name of the
-     * {@link Source} parameter's type
+     * @return the GraphQL object type the field belongs to, or empty to use the GraphQL name of
+     * the {@link Source} parameter's type. It cannot be an interface
      */
     String type() default "";
 }

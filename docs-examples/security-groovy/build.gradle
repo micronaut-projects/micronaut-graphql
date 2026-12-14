@@ -30,6 +30,9 @@ dependencies {
 
 tasks.named("compileTestGroovy") {
     groovyOptions.parameters = true
+    // the Groovy compiler has no annotation processor options: Micronaut reads them from its system properties.
+    // The module has no SDL files
+    groovyOptions.forkOptions.jvmArgs += ["-Dmicronaut.graphql.schema.mode=code-first"]
 }
 
 tasks.withType(Test).configureEach {

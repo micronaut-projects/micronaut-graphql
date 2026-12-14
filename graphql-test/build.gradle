@@ -8,6 +8,7 @@ dependencies {
     api(projects.micronautGraphql)
     api(mn.micronaut.json.core)
     compileOnly(mn.micronaut.http.client.core)
+    compileOnly(mnSecurity.micronaut.security)
 
     testAnnotationProcessor(mn.micronaut.inject.java)
     testAnnotationProcessor(projects.micronautGraphqlProcessor)

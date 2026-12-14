@@ -42,7 +42,7 @@ The books come from a repository. A Micronaut Data repository would do; this one
 
 snippet::io.micronaut.graphql.docs.BookRepository[project-base="docs-examples/code-first", tags="imports,clazz"]
 
-Then write a `@GraphQLApi` controller with `@Query`, `@Mutation`, and `@Field` methods. With no `.graphqls` files on the schema path, the annotation processor derives the schema automatically from your types and resolver signatures and writes it to `META-INF/graphql/schema.graphqls` at build time:
+Then write a `@GraphQLApi` controller with `@Query`, `@Mutation`, and `@Field` methods. With no `.graphqls` files on the schema path, the annotation processor derives the schema automatically from your types and resolver signatures and writes it to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls` at build time:
 
 snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-first", tags="imports,clazz"]
 
