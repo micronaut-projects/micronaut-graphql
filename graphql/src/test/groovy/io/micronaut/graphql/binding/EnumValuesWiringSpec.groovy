@@ -19,6 +19,7 @@ import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.exceptions.ConfigurationException
+import io.micronaut.graphql.annotation.GraphQLModule
 import spock.lang.Specification
 import spock.lang.TempDir
 
@@ -69,8 +70,13 @@ class EnumValuesWiringSpec extends Specification {
         List<URL> urls = []
         indexes.eachWithIndex { List<String> lines, int i ->
             Path module = dir.resolve("module" + i)
-            Files.createDirectories(module.resolve("META-INF/micronaut/graphql"))
-            Files.writeString(module.resolve("META-INF/micronaut/graphql/enum-values"), lines.join("\n") + "\n")
+            String className = GraphQLModule.PACKAGE + "." + GraphQLModule.CLASS_PREFIX + "module" + i
+            Path entry = module.resolve("META-INF/micronaut/" + GraphQLModule.name + "/" + className)
+            Files.createDirectories(entry.parent)
+            Files.writeString(entry, "")
+            Path index = module.resolve(GraphQLModule.RESOURCES + "module" + i + "/index")
+            Files.createDirectories(index.parent)
+            Files.writeString(index, lines.collect { "enum " + it }.join("\n") + "\n")
             urls << module.toUri().toURL()
         }
         return new URLClassLoader(urls as URL[], (ClassLoader) null)

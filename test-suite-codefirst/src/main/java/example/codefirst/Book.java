@@ -18,6 +18,7 @@ package example.codefirst;
 import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.annotation.NonNull;
 import io.micronaut.graphql.annotation.GraphQLDescription;
+import io.micronaut.graphql.annotation.GraphQLDirective;
 import io.micronaut.graphql.annotation.GraphQLId;
 import org.jspecify.annotations.Nullable;
 
@@ -26,6 +27,7 @@ import java.util.List;
 
 @Introspected
 @GraphQLDescription("A published book")
+@GraphQLDirective("@key(fields: \"id\")")
 public record Book(@GraphQLId @NonNull String id,
                    @NonNull String title,
                    @Nullable Genre genre,

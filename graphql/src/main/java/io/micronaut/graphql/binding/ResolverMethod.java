@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.NonBlocking;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.propagation.PropagatedContextElement;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ReturnType;
 import io.micronaut.core.util.KotlinUtils;
@@ -29,6 +30,7 @@ import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
@@ -38,6 +40,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
+import java.util.concurrent.FutureTask;
 import java.util.function.Supplier;
 
 /**
@@ -123,18 +126,51 @@ final class ResolverMethod {
     }
 
     /**
-     * Invokes the method, on the executor when it blocks.
+     * The context that the operation started in, with the elements that the data fetcher added
+     * to the current one, such as the span of its field, which come last and so take precedence.
      *
-     * @param arguments the arguments
-     * @param adapter   adapts a result that is neither {@code null} nor a {@link CompletionStage}
+     * @param propagatedContext the context the operation started in, or {@code null}
+     * @return the context to call the method in, or {@code null} to use the current one
+     */
+    static @Nullable PropagatedContext withCurrent(@Nullable PropagatedContext propagatedContext) {
+        if (propagatedContext == null) {
+            return null;
+        }
+        PropagatedContext current = PropagatedContext.getOrEmpty();
+        List<PropagatedContextElement> started = propagatedContext.getAllElements();
+        PropagatedContext context = propagatedContext;
+        for (PropagatedContextElement element : current.getAllElements()) {
+            if (!started.contains(element)) {
+                context = context.plus(element);
+            }
+        }
+        return context;
+    }
+
+    /**
+     * Invokes the method, on the executor when it blocks, within the context the operation
+     * started in: data fetchers run on whichever thread completed the value of the parent field,
+     * which may have none, or another.
+     *
+     * @param arguments         the arguments
+     * @param adapter           adapts a result that is neither {@code null} nor a {@link CompletionStage}
+     * @param propagatedContext the context the operation started in, or {@code null} to use the
+     *                          current one
      * @return the result, or a {@link CompletionStage} of it
      */
-    @Nullable Object invoke(Object[] arguments, ResultAdapter adapter) {
+    @Nullable Object invoke(Object[] arguments, ResultAdapter adapter, @Nullable PropagatedContext propagatedContext) {
+        propagatedContext = withCurrent(propagatedContext);
         if (executor == null) {
-            return adaptInvocation(call(arguments), adapter);
+            if (propagatedContext == null) {
+                return adaptInvocation(call(arguments), adapter);
+            }
+            try (PropagatedContext.Scope ignore = propagatedContext.propagate()) {
+                return adaptInvocation(call(arguments), adapter);
+            }
         }
+        PropagatedContext context = propagatedContext == null ? PropagatedContext.getOrEmpty() : propagatedContext;
         CompletableFuture<Object> future = new CompletableFuture<>();
-        executor.execute(PropagatedContext.wrapCurrent(() -> {
+        FutureTask<@Nullable Void> task = new FutureTask<>(context.wrap(() -> {
             try {
                 Object result = adaptInvocation(call(arguments), adapter);
                 if (result instanceof CompletionStage<?> stage) {
@@ -150,7 +186,15 @@ final class ResolverMethod {
             } catch (Throwable e) {
                 future.completeExceptionally(e);
             }
-        }));
+        }), null);
+        // cancelling the result, when the operation is cancelled or times out, interrupts the
+        // method if it runs, and stops it from running if it has not started
+        future.whenComplete((r, e) -> {
+            if (e instanceof CancellationException) {
+                task.cancel(true);
+            }
+        });
+        executor.execute(task);
         return future;
     }
 
