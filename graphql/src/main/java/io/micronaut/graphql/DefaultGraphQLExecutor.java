@@ -40,6 +40,8 @@ import jakarta.inject.Singleton;
 import org.dataloader.DataLoaderRegistry;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -55,8 +57,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -69,6 +71,8 @@ import java.util.concurrent.atomic.AtomicReference;
 @SuppressWarnings("deprecation")
 public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
 
+    private static final Logger LOG = LoggerFactory.getLogger(DefaultGraphQLExecutor.class);
+
     private final BeanContext beanContext;
     private final List<GraphQLInterceptor> interceptors;
     private final GraphQLExecutionInputCustomizer executionInputCustomizer;
@@ -77,8 +81,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     private final @Nullable GraphQLRolesResolver rolesResolver;
     private final GraphQLErrorMapper errorMapper;
     private final @Nullable ParserOptions parserOptions;
-    private final ExecutorService timeoutExecutor;
-    private final Set<ExecutionInput> inFlight = ConcurrentHashMap.newKeySet();
+    private final Executor timeoutExecutor;
+    /**
+     * The result of each operation in flight, by its input, which closing the executor completes
+     * and cancels.
+     */
+    private final Map<ExecutionInput, CompletableFuture<ExecutionResult>> inFlight = new ConcurrentHashMap<>();
     private volatile @Nullable GraphQL graphQL;
     private volatile @Nullable Boolean refreshable;
     private final Object timeoutLock = new Object();
@@ -104,7 +112,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                                   List<DataLoaderRegistrar> dataLoaderRegistrars,
                                   GraphQLExecutionConfiguration configuration) {
         this(beanContext, interceptors, exceptionResolvers, executionInputCustomizer, dataLoaderRegistry, dataLoaderRegistrars,
-                configuration, null, ForkJoinPool.commonPool());
+                configuration, null, null);
     }
 
     /**
@@ -127,7 +135,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                                   GraphQLExecutionConfiguration configuration,
                                   @Nullable GraphQLRolesResolver rolesResolver) {
         this(beanContext, interceptors, exceptionResolvers, executionInputCustomizer, dataLoaderRegistry, dataLoaderRegistrars,
-                configuration, rolesResolver, ForkJoinPool.commonPool());
+                configuration, rolesResolver, null);
     }
 
     /**
@@ -167,7 +175,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         this.errorMapper = new GraphQLErrorMapper(sorted(exceptionResolvers), configuration.getErrors());
         Integer maxTokens = configuration.getLimits().getMaxTokens();
         this.parserOptions = maxTokens == null ? null : ParserOptions.getDefaultOperationParserOptions().transform(b -> b.maxTokens(maxTokens));
-        this.timeoutExecutor = timeoutExecutor != null ? timeoutExecutor : ForkJoinPool.commonPool();
+        this.timeoutExecutor = timeoutExecutor != null ? timeoutExecutor : TimeoutSweeper.defaultCompleter();
     }
 
     /**
@@ -414,7 +422,16 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             release.run();
             return result;
         }
-        inFlight.add(executionInput);
+        inFlight.put(executionInput, result);
+        if (closed) {
+            // the executor closed after the deadline was set, perhaps before it ended the
+            // operations in flight: this one is ended, and not started. Both the map and the flag
+            // are read and written in the other order by close(), so one of them ends it
+            inFlight.remove(executionInput);
+            shutDown(result, executionInput);
+            release.run();
+            return result;
+        }
         result.whenComplete((r, e) -> {
             inFlight.remove(executionInput);
             if (deadline != null) {
@@ -446,7 +463,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                 return;
             }
             ExecutionResult mapped = null;
-            Throwable failure = null;
+            @Nullable Throwable failure = null;
             try {
                 mapped = e != null
                         ? errorMapper.failed(GraphQLErrorMapper.unwrap(e))
@@ -460,6 +477,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             } catch (Throwable mappingFailure) {
                 failure = mappingFailure;
             }
+            // the registry is released before the result completes, and before the outcome is
+            // claimed, so that the sweeper can still time the operation out while a destruction
+            // hook of the registry runs; releasing it again later does nothing
+            if (failure != null || !isSubscription(mapped)) {
+                release.run();
+            }
             // claimed only once the errors are mapped, by exception resolvers that may take a
             // while, so that until then the sweeper can still time the operation out; once the
             // sweeper has claimed it, the sweeper completes the result
@@ -467,12 +490,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                 return;
             }
             if (failure != null) {
-                release.run();
                 result.completeExceptionally(failure);
             } else {
-                if (!isSubscription(mapped)) {
-                    release.run();
-                }
                 result.complete(mapped);
             }
         });
@@ -492,8 +511,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
      */
     private TimeoutSweeper.@Nullable Entry deadline(CompletableFuture<ExecutionResult> result, ExecutionInput executionInput) {
         if (closed) {
-            executionInput.cancel();
-            result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT, TimeoutSweeper.SHUTDOWN_MESSAGE));
+            shutDown(result, executionInput);
             return null;
         }
         Duration timeout = configuration.getTimeout();
@@ -502,11 +520,27 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         }
         TimeoutSweeper sweeper = timeoutSweeper();
         if (sweeper == null) {
-            executionInput.cancel();
-            result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT, TimeoutSweeper.SHUTDOWN_MESSAGE));
+            shutDown(result, executionInput);
             return null;
         }
         return sweeper.register(result, executionInput, timeout);
+    }
+
+    /**
+     * Ends an operation because the executor closed: completes its result with an error
+     * classified {@link GraphQLErrorType#TIMEOUT}, unless it is complete, and cancels it.
+     */
+    private static void shutDown(CompletableFuture<ExecutionResult> result, ExecutionInput executionInput) {
+        try {
+            result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT, TimeoutSweeper.SHUTDOWN_MESSAGE));
+        } catch (RuntimeException e) {
+            LOG.error("An operation could not be ended as the executor closed", e);
+        }
+        try {
+            executionInput.cancel();
+        } catch (RuntimeException e) {
+            LOG.error("An operation could not be cancelled as the executor closed", e);
+        }
     }
 
     /**
@@ -529,8 +563,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
 
     /**
      * Stops the sweeper that times out operations, with the application context. Operations
-     * still running are completed with an error classified {@link GraphQLErrorType#TIMEOUT} and
-     * cancelled, which releases their data loader registries.
+     * still running, with or without a timeout, are completed with an error classified
+     * {@link GraphQLErrorType#TIMEOUT} and cancelled, which releases their data loader
+     * registries, even if a data fetcher never completes its stage.
      */
     @Override
     @PreDestroy
@@ -544,9 +579,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         if (sweeper != null) {
             sweeper.close();
         }
-        for (ExecutionInput input : inFlight) {
-            input.cancel();
-        }
+        // an operation that adds itself after this reads the map sees that the executor is closed
+        inFlight.forEach((input, result) -> shutDown(result, input));
     }
 
     private GraphQL graphQL() {

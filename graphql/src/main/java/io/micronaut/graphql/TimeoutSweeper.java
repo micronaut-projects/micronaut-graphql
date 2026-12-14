@@ -78,6 +78,10 @@ final class TimeoutSweeper implements AutoCloseable {
      * The message of the error that ends an operation still in flight when the sweeper closes.
      */
     static final String SHUTDOWN_MESSAGE = "The operation was stopped because the application is shutting down";
+    /**
+     * How long {@link #close()} waits for the sweeper to hand over the operations in flight.
+     */
+    static final Duration DEFAULT_CLOSE_WAIT = Duration.ofSeconds(1);
 
     private static final Logger LOG = LoggerFactory.getLogger(TimeoutSweeper.class);
     private static final long MAX_TICK = TimeUnit.MILLISECONDS.toNanos(MAX_TICK_MILLIS);
@@ -88,13 +92,26 @@ final class TimeoutSweeper implements AutoCloseable {
     private static final long MAX_TIMEOUT = Long.MAX_VALUE / 4;
     private static final Duration LONGEST = Duration.ofNanos(MAX_TIMEOUT);
     private static final Duration MOST_NEGATIVE = Duration.ofNanos(-MAX_TIMEOUT);
-    /**
-     * How long {@link #close()} waits for the sweeper to hand over the operations in flight.
-     */
-    private static final long CLOSE_WAIT = TimeUnit.SECONDS.toNanos(1);
     private static final AtomicInteger THREADS = new AtomicInteger();
+    private static final AtomicInteger COMPLETERS = new AtomicInteger();
+    /**
+     * Completes each operation that times out on a thread of its own, as {@link CompletableFuture}
+     * does for its async tasks when the common pool has a single worker, which a blocking
+     * completion callback would otherwise hold for every later timeout.
+     */
+    private static final Executor THREAD_PER_TASK = task -> {
+        Thread thread = new Thread(task, "graphql-timeout-completer-" + COMPLETERS.incrementAndGet());
+        thread.setDaemon(true);
+        thread.start();
+    };
+
+    /**
+     * Runs once the walk has read the tail it goes as far as, for tests.
+     */
+    volatile @Nullable Runnable afterSnapshot;
 
     private final long linger;
+    private final long closeWait;
     private final Executor completer;
     private final ScheduledThreadPoolExecutor scheduler;
     private final Runnable sweep = this::sweep;
@@ -127,6 +144,10 @@ final class TimeoutSweeper implements AutoCloseable {
      * The shortest tick that the entries kept by the current walk need.
      */
     private long keptTick = MAX_TICK;
+    /**
+     * The tail that the current walk goes as far as.
+     */
+    private @Nullable Entry walkedTail;
 
     TimeoutSweeper() {
         this(DEFAULT_LINGER);
@@ -136,7 +157,7 @@ final class TimeoutSweeper implements AutoCloseable {
      * @param linger how long the sweeper keeps ticking once the list is empty
      */
     TimeoutSweeper(Duration linger) {
-        this(linger, ForkJoinPool.commonPool());
+        this(linger, defaultCompleter());
     }
 
     /**
@@ -144,7 +165,17 @@ final class TimeoutSweeper implements AutoCloseable {
      * @param completer the executor that completes and cancels the operations that time out
      */
     TimeoutSweeper(Duration linger, Executor completer) {
+        this(linger, completer, DEFAULT_CLOSE_WAIT);
+    }
+
+    /**
+     * @param linger    how long the sweeper keeps ticking once the list is empty
+     * @param completer the executor that completes and cancels the operations that time out
+     * @param closeWait how long {@link #close()} waits for the sweeper to end the operations in flight
+     */
+    TimeoutSweeper(Duration linger, Executor completer, Duration closeWait) {
         this.linger = linger.toNanos();
+        this.closeWait = closeWait.toNanos();
         this.completer = completer;
         Entry stub = new Entry();
         this.head = stub;
@@ -162,6 +193,23 @@ final class TimeoutSweeper implements AutoCloseable {
         // a sweep rescheduled sooner leaves no cancelled task behind, and none runs after close
         scheduler.setRemoveOnCancelPolicy(true);
         scheduler.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+    }
+
+    /**
+     * @return the executor that completes and cancels the operations that time out when none is
+     * given: the common pool, unless it has a single worker
+     */
+    static Executor defaultCompleter() {
+        return defaultCompleter(ForkJoinPool.getCommonPoolParallelism());
+    }
+
+    /**
+     * @param parallelism the parallelism of the common pool
+     * @return the common pool, or with a single worker, which an operation whose completion
+     * callback blocks would hold, an executor that runs each task on a thread of its own
+     */
+    static Executor defaultCompleter(int parallelism) {
+        return parallelism > 1 ? ForkJoinPool.commonPool() : THREAD_PER_TASK;
     }
 
     /**
@@ -255,13 +303,14 @@ final class TimeoutSweeper implements AutoCloseable {
         } catch (RejectedExecutionException e) {
             // already shut down
         }
+        // the drain runs once a sweep that is still running ends, however long that takes: the
+        // executor is never shut down now, which would drop it, and its thread is a daemon
         scheduler.shutdown();
         try {
-            if (!scheduler.awaitTermination(CLOSE_WAIT, TimeUnit.NANOSECONDS)) {
-                scheduler.shutdownNow();
+            if (!scheduler.awaitTermination(closeWait, TimeUnit.NANOSECONDS)) {
+                LOG.debug("A sweep was still running when the timeouts of operations closed: the operations in flight are ended once it ends");
             }
         } catch (InterruptedException e) {
-            scheduler.shutdownNow();
             Thread.currentThread().interrupt();
         }
     }
@@ -318,14 +367,28 @@ final class TimeoutSweeper implements AutoCloseable {
         }
     }
 
-    private void reschedule(long started, long needed) {
+    private void reschedule(long started, long needed, @Nullable Entry walked) {
         synchronized (lock) {
             if (closed) {
                 return;
             }
             // relax the tick to what remaining operations need, keeping any shorter tick queued
             // concurrently via start()/shorten() while this sweep walked
-            tick = Math.min(needed, pendingTick);
+            long previous = tick;
+            long next = Math.min(needed, pendingTick);
+            if (next > previous) {
+                tick = next;
+                // an operation that registered after the walk read the tail is not in what the
+                // walk kept, and did not shorten the tick if it needed no shorter tick than the
+                // previous one: the tick is kept until a walk sees it. Both the tail and the tick
+                // are volatile, so either this sees its entry, or it sees the longer tick and
+                // shortens it once this releases the lock
+                if (tail.get() != walked) {
+                    tick = previous;
+                }
+            } else {
+                tick = next;
+            }
             // the tick counts from the start of the sweep, so the time spent walking is not added
             scheduleLocked(Math.max(0, tick - (System.nanoTime() - started)));
         }
@@ -370,15 +433,16 @@ final class TimeoutSweeper implements AutoCloseable {
         long started = System.nanoTime();
         boolean active = true;
         keptTick = MAX_TICK;
+        walkedTail = null;
         try {
             active = walk(started) || tail.get() != head;
         } finally {
             // the sweeper keeps ticking whatever happens to one walk
             if (active) {
                 lastActive = started;
-                reschedule(started, keptTick);
+                reschedule(started, keptTick, walkedTail);
             } else if (started - lastActive < linger) {
-                reschedule(started, MAX_TICK);
+                reschedule(started, MAX_TICK, walkedTail);
             } else {
                 stop();
             }
@@ -394,6 +458,11 @@ final class TimeoutSweeper implements AutoCloseable {
      */
     private boolean walk(long now) {
         Entry last = tail.get();
+        walkedTail = last;
+        Runnable hook = afterSnapshot;
+        if (hook != null) {
+            hook.run();
+        }
         Entry previous = head;
         if (last == previous) {
             return false;

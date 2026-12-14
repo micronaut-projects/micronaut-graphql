@@ -59,6 +59,8 @@ class ExecutionTimeoutSpec extends Specification {
     static final AtomicReference<CompletableFuture<ExecutionInput>> CUSTOMIZING = new AtomicReference<>()
     static final AtomicReference<CountDownLatch> RESOLVING = new AtomicReference<>()
     static final AtomicReference<CountDownLatch> RESOLVED = new AtomicReference<>()
+    static final AtomicReference<CountDownLatch> RELEASING = new AtomicReference<>()
+    static final AtomicReference<CountDownLatch> RELEASED = new AtomicReference<>()
 
     @AutoCleanup
     ApplicationContext context
@@ -69,6 +71,8 @@ class ExecutionTimeoutSpec extends Specification {
         CUSTOMIZING.set(null)
         RESOLVING.set(new CountDownLatch(1))
         RESOLVED.set(new CountDownLatch(1))
+        RELEASING.set(new CountDownLatch(1))
+        RELEASED.set(new CountDownLatch(1))
         REGISTRIES.clear()
     }
 
@@ -255,7 +259,7 @@ class ExecutionTimeoutSpec extends Specification {
         executor().@timeoutSweeper == null
     }
 
-    void "closing the executor cancels active operations without a timeout and releases their registries"() {
+    void "closing the executor ends and cancels active operations without a timeout, and releases their registries"() {
         given:
         context = ApplicationContext.run([
                 "spec.name"      : ExecutionTimeoutSpec.simpleName,
@@ -271,15 +275,86 @@ class ExecutionTimeoutSpec extends Specification {
         }
         !pending.done
 
-        when:
+        when: "the executor closes, though the fetcher never completes its stage"
         executor().close()
-        pending.cancel(false)
 
         then:
+        ExecutionResult result = pending.get(5, TimeUnit.SECONDS)
+        result.errors[0].errorType == GraphQLErrorType.TIMEOUT
+        result.errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
         LAST_INPUT.get().cancelled
         new PollingConditions(timeout: 5, delay: 0.01).eventually {
             assert REGISTRIES[0].closed
         }
+    }
+
+    void "operations that reach the executor while it closes, without a timeout, are all ended and release their registries"() {
+        given:
+        context = ApplicationContext.run([
+                "spec.name"    : ExecutionTimeoutSpec.simpleName,
+                "spec.registry": "prototype"
+        ])
+        DefaultGraphQLExecutor executor = executor()
+        int threads = 4
+        int perThread = 200
+        List<CompletableFuture<ExecutionResult>> stages = new CopyOnWriteArrayList<>()
+        List<Throwable> failures = new CopyOnWriteArrayList<>()
+        CountDownLatch go = new CountDownLatch(1)
+        CountDownLatch halfway = new CountDownLatch(threads)
+
+        when: "the executor closes while threads keep sending operations whose fetchers never complete"
+        List<Thread> sending = (0..<threads).collect {
+            Thread.start {
+                try {
+                    go.await()
+                    for (int i = 0; i < perThread; i++) {
+                        stages.add(executor.execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture())
+                        if (i == perThread / 2) {
+                            halfway.countDown()
+                        }
+                    }
+                } catch (Throwable e) {
+                    failures.add(e)
+                }
+            }
+        }
+        go.countDown()
+        assert halfway.await(10, TimeUnit.SECONDS)
+        executor.close()
+        sending*.join()
+
+        then: "every one is ended with the shutdown error, and releases its registry"
+        failures.empty
+        stages.size() == threads * perThread
+        new PollingConditions(timeout: 10, delay: 0.05).eventually {
+            assert stages.every { it.done }
+            assert REGISTRIES.size() == threads * perThread
+            assert REGISTRIES.every { it.closed }
+        }
+        stages.every { it.get().errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE }
+    }
+
+    void "an operation whose registry blocks while it is released is still timed out at its deadline"() {
+        given:
+        start("200ms", [("spec.registry"): "blocking"])
+        CompletableFuture<String> fetched = new CompletableFuture<>()
+        CONTROLLED.set(fetched)
+
+        when: "the fetch completes on another thread, which then releases the registry, whose destruction blocks"
+        long started = System.nanoTime()
+        CompletableFuture<ExecutionResult> stage = executor().execute(GraphQLRequest.builder("{ controlled }").build()).toCompletableFuture()
+        Thread.start { fetched.complete("done") }
+        assert RELEASING.get().await(5, TimeUnit.SECONDS)
+        ExecutionResult result = stage.get(5, TimeUnit.SECONDS)
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+
+        then: "the operation times out while the registry's destruction still blocks"
+        RELEASED.get().count == 1
+        result.errors[0].errorType == GraphQLErrorType.TIMEOUT
+        elapsed < 200 + 20 + 500
+
+        cleanup:
+        RELEASED.get().countDown()
     }
 
     /**
@@ -315,6 +390,13 @@ class ExecutionTimeoutSpec extends Specification {
         }
     }
 
+    static class BlockingRegistry extends DataLoaderRegistry {
+        void close() {
+            RELEASING.get().countDown()
+            RELEASED.get().await(30, TimeUnit.SECONDS)
+        }
+    }
+
     @Factory
     @Requires(property = "spec.name", value = "ExecutionTimeoutSpec")
     static class TimeoutFactory {
@@ -339,6 +421,13 @@ class ExecutionTimeoutSpec extends Specification {
             def registry = new ClosingRegistry()
             REGISTRIES.add(registry)
             return registry
+        }
+
+        @Prototype
+        @Bean(preDestroy = "close")
+        @Requires(property = "spec.registry", value = "blocking")
+        BlockingRegistry blockingRegistry() {
+            return new BlockingRegistry()
         }
     }
 

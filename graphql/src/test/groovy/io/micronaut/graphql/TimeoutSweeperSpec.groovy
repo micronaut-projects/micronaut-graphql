@@ -26,8 +26,11 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.ForkJoinPool
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class TimeoutSweeperSpec extends Specification {
 
@@ -84,19 +87,25 @@ class TimeoutSweeperSpec extends Specification {
         int perThread = 5_000
         List<List<Operation>> operations = (0..<threads).collect { [] }
         CountDownLatch go = new CountDownLatch(1)
+        Queue<Throwable> failures = new ConcurrentLinkedQueue<>()
 
         when:
         List<Thread> registering = (0..<threads).collect { int t ->
             Thread.start {
-                go.await()
-                for (int i = 0; i < perThread; i++) {
-                    Operation operation = new Operation()
-                    operation.register(sweeper, Duration.ofMillis(100))
-                    if (i % 10 != 0) {
-                        // loses to the sweeper if this thread pauses past the timeout
-                        operation.won = operation.complete(ExecutionResult.newExecutionResult().data(i).build())
+                try {
+                    go.await()
+                    for (int i = 0; i < perThread; i++) {
+                        Operation operation = new Operation()
+                        operation.register(sweeper, Duration.ofMillis(100))
+                        if (i % 10 != 0) {
+                            // loses to the sweeper if this thread pauses past the timeout
+                            operation.won = operation.complete(ExecutionResult.newExecutionResult().data(i).build())
+                        }
+                        operations[t].add(operation)
                     }
-                    operations[t].add(operation)
+                } catch (Throwable e) {
+                    // join() does not pass on what a thread throws
+                    failures.add(e)
                 }
             }
         }
@@ -104,7 +113,11 @@ class TimeoutSweeperSpec extends Specification {
         registering*.join()
         List<Operation> all = operations.flatten() as List<Operation>
 
-        then: "every operation completes, and every one whose own completion did not win is timed out and cancelled after"
+        then: "every thread registered all its operations"
+        failures.empty
+        all.size() == threads * perThread
+
+        and: "every operation completes, and every one whose own completion did not win is timed out and cancelled after"
         all.count { it.won } <= threads * perThread * 9 / 10
         new PollingConditions(timeout: 10, delay: 0.1).eventually {
             assert all.every { it.result.done }
@@ -166,8 +179,9 @@ class TimeoutSweeperSpec extends Specification {
         }
     }
 
-    void "an operation whose completion blocks does not hold up the timeout of another"() {
+    void "an operation whose completion blocks does not hold up the timeout of another, with #completer"() {
         given:
+        TimeoutSweeper sweeper = new TimeoutSweeper(Duration.ofMillis(50), executor)
         CountDownLatch release = new CountDownLatch(1)
         CountDownLatch blocking = new CountDownLatch(1)
         Operation blocked = new Operation()
@@ -185,6 +199,86 @@ class TimeoutSweeperSpec extends Specification {
         then: "the second operation times out while the first one's callback is still running"
         other.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
         release.count == 1
+
+        cleanup:
+        release.countDown()
+        sweeper.close()
+
+        where:
+        completer                                                   | executor
+        "the default completer"                                     | TimeoutSweeper.defaultCompleter()
+        "the default completer of a common pool with one worker"    | TimeoutSweeper.defaultCompleter(1)
+    }
+
+    void "the default completer is the common pool, unless it has a single worker"() {
+        expect:
+        TimeoutSweeper.defaultCompleter(2).is(ForkJoinPool.commonPool())
+        !TimeoutSweeper.defaultCompleter(1).is(ForkJoinPool.commonPool())
+    }
+
+    void "an operation that registers after a walk read the tail keeps the short tick, though the walk finds no short operation"() {
+        given: "once the first walk has read the tail, the short operation that shortened the tick completes, and another short operation registers, which needs no shorter tick than the sweeper has"
+        Operation first = new Operation()
+        Operation late = new Operation()
+        AtomicLong registeredAt = new AtomicLong()
+        AtomicLong tickWhenRegistering = new AtomicLong()
+        CountDownLatch registered = new CountDownLatch(1)
+        sweeper.afterSnapshot = {
+            sweeper.afterSnapshot = null
+            while (first.entry == null) {
+                // the first walk can start before register returns
+                Thread.onSpinWait()
+            }
+            first.complete(ExecutionResult.newExecutionResult().data("first").build())
+            tickWhenRegistering.set(sweeper.tickNanos())
+            registeredAt.set(System.nanoTime())
+            late.register(sweeper, Duration.ofMillis(5))
+            registered.countDown()
+        }
+        first.register(sweeper, Duration.ofMillis(5))
+
+        when:
+        assert registered.await(5, TimeUnit.SECONDS)
+        ExecutionResult timedOut = late.result.get(5, TimeUnit.SECONDS)
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - registeredAt.get())
+
+        then: "it times out within a few short ticks, not after the longest tick"
+        tickWhenRegistering.get() == TimeUnit.MILLISECONDS.toNanos(TimeoutSweeper.MIN_TICK_MILLIS)
+        timedOut.errors[0].errorType == GraphQLErrorType.TIMEOUT
+        elapsed < TimeoutSweeper.MAX_TICK_MILLIS - 10
+    }
+
+    void "closing while a sweep is still running ends the operations in flight once the sweep ends"() {
+        given: "a completer that takes no task, so that the sweep ends operations itself, and an operation whose completion blocks"
+        TimeoutSweeper inline = new TimeoutSweeper(Duration.ofMillis(50), { Runnable task -> throw new RejectedExecutionException() } as Executor,
+                Duration.ofMillis(50))
+        CountDownLatch release = new CountDownLatch(1)
+        CountDownLatch blocking = new CountDownLatch(1)
+        Operation waiting = new Operation()
+        waiting.register(inline, Duration.ofSeconds(30))
+        Operation blocked = new Operation()
+        blocked.result.whenComplete { r, e ->
+            blocking.countDown()
+            release.await(30, TimeUnit.SECONDS)
+        }
+        blocked.register(inline, Duration.ofMillis(5))
+        assert blocking.await(5, TimeUnit.SECONDS)
+
+        when: "the sweeper closes while the sweep blocks"
+        inline.close()
+
+        then: "closing has waited, and the operation in flight is not ended yet"
+        !waiting.result.done
+
+        when:
+        release.countDown()
+
+        then: "it is ended once the sweep ends"
+        waiting.result.get(5, TimeUnit.SECONDS).errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert waiting.input.cancelled
+            assert inline.terminated
+        }
 
         cleanup:
         release.countDown()
@@ -403,7 +497,7 @@ class TimeoutSweeperSpec extends Specification {
     static class Operation {
         final CompletableFuture<ExecutionResult> result = new CompletableFuture<>()
         final ExecutionInput input = ExecutionInput.newExecutionInput().query("{ hello }").build()
-        TimeoutSweeper.Entry entry
+        volatile TimeoutSweeper.Entry entry
         /**
          * Whether the operation's own completion won over the sweeper.
          */
