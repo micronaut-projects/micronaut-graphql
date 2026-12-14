@@ -18,7 +18,9 @@
  *
  * @since 6.0.0
  */
+@NullMarked
 @Internal
 package io.micronaut.graphql.client.transport;
 
 import io.micronaut.core.annotation.Internal;
+import org.jspecify.annotations.NullMarked;

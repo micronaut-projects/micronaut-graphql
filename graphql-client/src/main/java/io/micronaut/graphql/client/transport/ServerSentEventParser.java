@@ -31,7 +31,9 @@ import java.util.List;
  */
 final class ServerSentEventParser {
 
-    private final ByteArrayOutputStream line = new ByteArrayOutputStream();
+    private static final int MAX_RETAINED_LINE_SIZE = 4096;
+
+    private ByteArrayOutputStream line = new ByteArrayOutputStream();
     private final int maxEventSize;
     private int eventSize;
     private boolean afterCarriageReturn;
@@ -74,11 +76,16 @@ final class ServerSentEventParser {
                 // every line of the event counts, whatever its field, up to the blank line that ends it
                 eventSize += line.size();
                 line(line.toString(StandardCharsets.UTF_8), events);
-                line.reset();
+                if (line.size() > MAX_RETAINED_LINE_SIZE) {
+                    // shrink buffer back after a large event line so peak size is not retained forever
+                    line = new ByteArrayOutputStream();
+                } else {
+                    line.reset();
+                }
             } else {
                 if (eventSize + line.size() >= maxEventSize) {
                     throw new IllegalStateException("A server-sent event of the GraphQL subscription is longer than " + maxEventSize
-                        + " bytes, the maximum that micronaut.graphql.client.max-event-size sets");
+                        + " bytes, the maximum that graphql.client.max-event-size sets");
                 }
                 line.write(b);
             }
@@ -89,7 +96,7 @@ final class ServerSentEventParser {
     private void line(String text, List<ServerSentEvent> events) {
         if (firstLine) {
             firstLine = false;
-            if (text.startsWith("﻿")) {
+            if (text.startsWith("\uFEFF")) {
                 text = text.substring(1);
             }
         }

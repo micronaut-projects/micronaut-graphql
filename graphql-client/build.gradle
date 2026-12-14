@@ -5,10 +5,12 @@ plugins {
 description = "A declarative GraphQL client: @GraphQLClient interfaces whose operations are validated against the schema when the application compiles"
 
 dependencies {
+    annotationProcessor(mnSerde.micronaut.serde.processor)
     api(mn.micronaut.aop)
-    api(mn.micronaut.http.client.core)
-    api(mn.micronaut.json.core)
-    implementation(mn.reactor)
+    api(mn.reactor)
+    compileOnly(mnSerde.micronaut.serde.api)
+    implementation(mn.micronaut.http.client.core)
+    implementation(mn.micronaut.json.core)
     // the WebSocket client is the Netty HTTP client's, which brings micronaut-websocket
     compileOnly(mn.micronaut.websocket)
 

@@ -16,13 +16,22 @@
 package io.micronaut.graphql.client.transport;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
 import org.jspecify.annotations.Nullable;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
 /**
- * What the transports know of GraphQL responses.
+ * What the transports know of GraphQL responses, including incremental delivery ({@code @defer} / {@code @stream}).
  *
  * @since 6.0.0
  */
@@ -39,12 +48,15 @@ public final class GraphQLResponses {
      */
     public static final String REQUIREMENTS = "it needs data, an object or null, or errors, a non-empty list of errors with messages";
 
+    private static final Argument<Map<String, Object>> MAP = Argument.mapOf(String.class, Object.class);
+
     private GraphQLResponses() {
     }
 
     /**
-     * A GraphQL response is an object with data, an object or null, or errors, or both. Its
-     * errors, if any, are a non-empty list of errors, each with a message.
+     * A GraphQL response is an object with data, an object or null, or errors, or both,
+     * or an incremental delivery payload with {@code hasNext} / {@code incremental}.
+     * Its errors, if any, are a non-empty list of errors, each with a message.
      *
      * @param response the body of a response
      * @return whether it is a GraphQL response
@@ -53,11 +65,34 @@ public final class GraphQLResponses {
         if (response == null || !response.isObject()) {
             return false;
         }
-        JsonNode data = response.get("data");
+        if (response.get("errors") != null && !isValidErrors(response.get("errors"))) {
+            return false;
+        }
+        if (isIncrementalResponse(response)) {
+            JsonNode data = response.get("data");
+            return data == null || data.isNull() || data.isObject();
+        }
         if (response.get("errors") != null) {
             return isErrorResponse(response);
         }
+        JsonNode data = response.get("data");
         return data != null && (data.isNull() || data.isObject());
+    }
+
+    /**
+     * Whether the payload is a GraphQL incremental delivery chunk carrying {@code hasNext}
+     * (boolean) or {@code incremental} (array).
+     *
+     * @param response the body of a response
+     * @return whether it is an incremental delivery payload
+     */
+    public static boolean isIncrementalResponse(@Nullable JsonNode response) {
+        if (response == null || !response.isObject()) {
+            return false;
+        }
+        JsonNode hasNext = response.get("hasNext");
+        JsonNode incremental = response.get("incremental");
+        return (hasNext != null && hasNext.isBoolean()) || (incremental != null && incremental.isArray());
     }
 
     /**
@@ -72,7 +107,14 @@ public final class GraphQLResponses {
         if (response == null || !response.isObject()) {
             return false;
         }
-        JsonNode errors = response.get("errors");
+        if (!isValidErrors(response.get("errors"))) {
+            return false;
+        }
+        JsonNode data = response.get("data");
+        return data == null || data.isNull() || data.isObject();
+    }
+
+    private static boolean isValidErrors(@Nullable JsonNode errors) {
         if (errors == null || !errors.isArray() || errors.size() == 0) {
             return false;
         }
@@ -82,8 +124,150 @@ public final class GraphQLResponses {
                 return false;
             }
         }
-        JsonNode data = response.get("data");
-        return data == null || data.isNull() || data.isObject();
+        return true;
+    }
+
+    /**
+     * Merges an incremental {@code @defer}/{@code @stream} payload into an accumulated response map
+     * and returns the resulting response snapshot as a {@link JsonNode}.
+     *
+     * @param jsonMapper  mapper for tree conversions
+     * @param accumulated mutable accumulated response state
+     * @param chunk       next payload from the server
+     * @return snapshot {@link JsonNode} after merging {@code chunk}
+     */
+    @SuppressWarnings("unchecked")
+    public static JsonNode mergeIncremental(JsonMapper jsonMapper, Map<String, Object> accumulated, JsonNode chunk) {
+        Map<String, Object> incoming = toMap(jsonMapper, chunk);
+        Object initialData = incoming.get("data");
+        if (initialData instanceof Map<?, ?> dataMap) {
+            Map<String, Object> target = ensureDataMap(accumulated);
+            deepMergeMaps(target, (Map<String, Object>) dataMap);
+        } else if (incoming.containsKey("data") && !accumulated.containsKey("data")) {
+            accumulated.put("data", initialData);
+        }
+        appendErrors(accumulated, incoming.get("errors"));
+        mergeExtensions(accumulated, incoming.get("extensions"));
+
+        Object incremental = incoming.get("incremental");
+        if (incremental instanceof List<?> patches) {
+            for (Object itemObj : patches) {
+                if (!(itemObj instanceof Map<?, ?> item)) {
+                    continue;
+                }
+                List<?> path = item.get("path") instanceof List<?> p ? p : List.of();
+                Object patchData = item.get("data");
+                if (patchData instanceof Map<?, ?> patchMap) {
+                    Map<String, Object> target = navigateToMap(ensureDataMap(accumulated), path);
+                    if (target != null) {
+                        deepMergeMaps(target, (Map<String, Object>) patchMap);
+                    }
+                } else if (item.get("items") instanceof List<?> items) {
+                    List<Object> targetList = navigateToList(ensureDataMap(accumulated), path);
+                    if (targetList != null) {
+                        targetList.addAll(items);
+                    }
+                }
+                appendErrors(accumulated, item.get("errors"));
+                mergeExtensions(accumulated, item.get("extensions"));
+            }
+        }
+        try {
+            return jsonMapper.writeValueToTree(accumulated);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static Map<String, Object> toMap(JsonMapper jsonMapper, JsonNode node) {
+        try {
+            return jsonMapper.readValueFromTree(node, MAP);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> ensureDataMap(Map<String, Object> accumulated) {
+        Object existing = accumulated.get("data");
+        if (existing instanceof Map<?, ?> map) {
+            return (Map<String, Object>) map;
+        }
+        Map<String, Object> created = new LinkedHashMap<>();
+        accumulated.put("data", created);
+        return created;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static @Nullable Map<String, Object> navigateToMap(Map<String, Object> root, List<?> path) {
+        Object current = root;
+        for (Object segment : path) {
+            if (segment instanceof String key && current instanceof Map<?, ?> map) {
+                Map<String, Object> parent = (Map<String, Object>) map;
+                current = parent.computeIfAbsent(key, ignored -> new LinkedHashMap<>());
+            } else if (segment instanceof Number index && current instanceof List<?> list) {
+                int idx = index.intValue();
+                if (idx < 0 || idx >= list.size()) {
+                    return null;
+                }
+                current = list.get(idx);
+            } else {
+                return null;
+            }
+        }
+        return current instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static @Nullable List<Object> navigateToList(Map<String, Object> root, List<?> path) {
+        Object current = root;
+        for (int i = 0; i < path.size(); i++) {
+            Object segment = path.get(i);
+            boolean last = i == path.size() - 1;
+            if (segment instanceof String key && current instanceof Map<?, ?> map) {
+                Map<String, Object> parent = (Map<String, Object>) map;
+                current = last ? parent.computeIfAbsent(key, ignored -> new ArrayList<>()) : parent.get(key);
+            } else if (segment instanceof Number index && current instanceof List<?> list) {
+                int idx = index.intValue();
+                if (idx < 0 || idx >= list.size()) {
+                    return null;
+                }
+                current = list.get(idx);
+            } else {
+                return null;
+            }
+        }
+        return current instanceof List<?> list ? (List<Object>) list : null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void deepMergeMaps(Map<String, Object> target, Map<String, Object> patch) {
+        for (Map.Entry<String, Object> entry : patch.entrySet()) {
+            String key = entry.getKey();
+            Object incoming = entry.getValue();
+            Object existing = target.get(key);
+            if (existing instanceof Map<?, ?> existingMap && incoming instanceof Map<?, ?> incomingMap) {
+                deepMergeMaps((Map<String, Object>) existingMap, (Map<String, Object>) incomingMap);
+            } else {
+                target.put(key, incoming);
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void appendErrors(Map<String, Object> accumulated, @Nullable Object errorsObj) {
+        if (errorsObj instanceof List<?> incoming && !incoming.isEmpty()) {
+            List<Object> target = (List<Object>) accumulated.computeIfAbsent("errors", ignored -> new ArrayList<>());
+            target.addAll(incoming);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void mergeExtensions(Map<String, Object> accumulated, @Nullable Object extensionsObj) {
+        if (extensionsObj instanceof Map<?, ?> incoming && !incoming.isEmpty()) {
+            Map<String, Object> target = (Map<String, Object>) accumulated.computeIfAbsent("extensions", ignored -> new LinkedHashMap<>());
+            target.putAll((Map<String, Object>) incoming);
+        }
     }
 
     /**

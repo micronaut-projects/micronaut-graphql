@@ -15,16 +15,24 @@
  */
 package io.micronaut.graphql.client.it;
 
+import io.micronaut.core.annotation.Nullable;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Controller;
+import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Post;
+import io.micronaut.http.annotation.QueryValue;
 import io.micronaut.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Answers GraphQL requests with canned responses, chosen by the variable {@code kind}.
@@ -33,13 +41,56 @@ import java.util.Map;
 public class CannedApi {
 
     private final JsonMapper jsonMapper;
+    private final Set<String> registeredHashes = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger apqRequests = new AtomicInteger();
 
     CannedApi(JsonMapper jsonMapper) {
         this.jsonMapper = jsonMapper;
     }
 
+    @Get(produces = {MediaType.APPLICATION_JSON, MediaType.TEXT_EVENT_STREAM})
+    HttpResponse<String> getRespond(@Nullable @QueryValue String query,
+                                    @Nullable @QueryValue String operationName,
+                                    @Nullable @QueryValue String variables,
+                                    @Nullable @QueryValue String extensions,
+                                    HttpHeaders headers) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (query != null) {
+            body.put("query", query);
+        }
+        if (operationName != null) {
+            body.put("operationName", operationName);
+        }
+        if (variables != null) {
+            body.put("variables", readMap(variables));
+        }
+        if (extensions != null) {
+            body.put("extensions", readMap(extensions));
+        }
+        return handle(body, headers, "GET");
+    }
+
     @Post(consumes = MediaType.APPLICATION_JSON, produces = {MediaType.APPLICATION_JSON, MediaType.TEXT_EVENT_STREAM})
-    HttpResponse<String> respond(@Body Map<String, Object> body) {
+    HttpResponse<String> respond(@Body Map<String, Object> body, HttpHeaders headers) {
+        return handle(body, headers, "POST");
+    }
+
+    int getApqRequests() {
+        return apqRequests.get();
+    }
+
+    private HttpResponse<String> handle(Map<String, Object> body, HttpHeaders headers, String httpMethod) {
+        if (body.get("extensions") instanceof Map<?, ?> ext
+            && ext.get("persistedQuery") instanceof Map<?, ?> pq) {
+            apqRequests.incrementAndGet();
+            String hash = String.valueOf(pq.get("sha256Hash"));
+            Object query = body.get("query");
+            if (query != null) {
+                registeredHashes.add(hash);
+            } else if (!registeredHashes.contains(hash)) {
+                return json("{\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PersistedQueryNotFound\"}}]}");
+            }
+        }
         Object kind = body.get("variables") instanceof Map<?, ?> variables ? variables.get("kind") : null;
         return switch (String.valueOf(kind)) {
             case "extensions" -> json("{\"data\":{\"value\":\"v\"},\"extensions\":{\"trace\":null}}");
@@ -52,6 +103,26 @@ public class CannedApi {
             case "null-value" -> json("{\"data\":{\"value\":null}}");
             // the variables as they were sent, as JSON, so that their types are kept
             case "variables" -> json("{\"data\":{\"value\":" + write(body.get("variables")) + "}}");
+            case "method" -> json("{\"data\":{\"value\":\"" + httpMethod + "\"}}");
+            case "headers" -> {
+                Map<String, String> echoed = new LinkedHashMap<>();
+                echoed.put("X-Client", headers.get("X-Client"));
+                echoed.put("X-Method", headers.get("X-Method"));
+                echoed.put("X-Param", headers.get("X-Param"));
+                echoed.put("X-Provider", headers.get("X-Provider"));
+                yield json("{\"data\":{\"value\":" + write(echoed) + "}}");
+            }
+            case "defer-sse" -> events(
+                "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
+                    + "event: next\ndata: {\"incremental\":[{\"data\":{\"detail\":\"Deferred\"},\"path\":[]}],\"hasNext\":false}\n\n"
+                    + "event: complete\ndata:\n\n");
+            case "defer-multipart" -> HttpResponse.ok(
+                    "--graphql\r\nContent-Type: application/json\r\n\r\n"
+                        + "{\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\r\n"
+                        + "--graphql\r\nContent-Type: application/json\r\n\r\n"
+                        + "{\"incremental\":[{\"data\":{\"detail\":\"Multipart\"},\"path\":[]}],\"hasNext\":false}\r\n"
+                        + "--graphql--\r\n")
+                .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
             case "secret" -> json("{\"data\":{\"value\":{\"secret\":\"s3cr3t-payload\"}}}");
             case "empty-event" -> events("event: next\ndata: {}\n\n");
             case "empty-errors-event" -> events("event: next\ndata: {\"errors\":[]}\n\n");
@@ -59,6 +130,15 @@ public class CannedApi {
             case "oversized-event" -> events("event: next\ndata: " + "x".repeat(200_000));
             default -> HttpResponse.badRequest();
         };
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> readMap(String json) {
+        try {
+            return jsonMapper.readValue(json, Map.class);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private String write(Object value) {

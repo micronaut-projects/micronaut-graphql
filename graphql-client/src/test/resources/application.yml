@@ -1,8 +1,6 @@
 graphql:
   graphql-ws:
     enabled: true
-micronaut:
-  graphql:
-    client:
-      max-buffered-events: 32
-      max-event-size: 65536
+  client:
+    max-buffered-events: 32
+    max-event-size: 65536

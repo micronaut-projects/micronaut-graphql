@@ -33,15 +33,20 @@ class CatalogApiTest {
             .use { it.readAllBytes().toString(Charsets.UTF_8) }
         assertTrue(sdl.contains("book(id: ID!): Book"), sdl)
         assertTrue(sdl.contains("bookPage(first: Int, after: String): BookConnection!"), sdl)
+        assertTrue(sdl.contains("recentBooks(limit: Int! = 2): [Book]! @deprecated(reason: \"Use books instead\")"), sdl)
         assertTrue(sdl.contains("\"A published book\"\ntype Book {"), sdl)
         assertTrue(sdl.contains("type Book {\n  id: ID!\n"), sdl)
     }
 
     @Test
     fun theMethodsResolveTheSchema() {
-        tester.document("{ books(genre: SCIENCE_FICTION) { title summary } }")
+        tester.document("{ books(genre: SCIENCE_FICTION) { title summary label } }")
             .execute()
             .path("books[1].summary").entity(String::class.java).isEqualTo("Ancillary Justice (300000 sold)")
+
+        tester.document("{ recentBooks { title } }")
+            .execute()
+            .path("recentBooks").entityList(Any::class.java).hasSize(2)
 
         tester.document("{ bookPage(first: 1) { edges { node { title } cursor } pageInfo { hasNextPage endCursor } } }")
             .execute()

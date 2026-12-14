@@ -85,7 +85,7 @@ class ServerSentEventParserSpec extends Specification {
         then:
         IllegalStateException e = thrown()
         e.message == "A server-sent event of the GraphQL subscription is longer than 64 bytes, the maximum that" +
-            " micronaut.graphql.client.max-event-size sets"
+            " graphql.client.max-event-size sets"
 
         where:
         description                | chunks
@@ -125,5 +125,21 @@ class ServerSentEventParserSpec extends Specification {
         "the name first"   | "event: next\n: note\ndata: " + "x" * 41 + "\n\n"
         "the data first"   | "data: " + "x" * 41 + "\n: note\nevent: next\n\n"
         "the comment last" | "data: " + "x" * 41 + "\nevent: next\n: note\n\n"
+    }
+
+    void "a large event line shrinks the internal line buffer afterwards"() {
+        given:
+        def parser = new ServerSentEventParser()
+        String bigLine = "data: " + "a" * 8192 + "\n\n"
+        String smallLine = "data: ok\n\n"
+
+        when:
+        def first = parser.feed(bigLine.getBytes(StandardCharsets.UTF_8))
+        def second = parser.feed(smallLine.getBytes(StandardCharsets.UTF_8))
+
+        then:
+        first.size() == 1
+        first[0].data().length() == 8192
+        second*.data() == ["ok"]
     }
 }

@@ -481,4 +481,104 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
             }
             ''')
     }
+
+    void "@SerdeImport allows unannotated external DTOs on client operations"() {
+        when:
+        def beanDef = buildBeanDefinition('test.ImportedClient$Intercepted', '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.SerdeImport;
+
+            @Introspected
+            record ImportedTitle(String title) {}
+
+            @SerdeImport(ImportedTitle.class)
+            @GraphQLClient("https://example.com")
+            interface ImportedClient {
+                @GraphQLOperation("{ books { title } }")
+                java.util.List<ImportedTitle> books();
+            }
+            ''')
+
+        then:
+        beanDef != null
+    }
+
+    void "@Header parameters skip GraphQL variable binding and static headers are recorded"() {
+        when:
+        def beanDef = buildBeanDefinition('test.HeaderClient$Intercepted', '''
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.http.annotation.Header;
+            import io.micronaut.serde.annotation.Serdeable;
+
+            @Serdeable
+            record Title(String title) {}
+
+            @Header(name = "X-Client", value = "one")
+            @GraphQLClient("https://example.com")
+            interface HeaderClient {
+                @Header(name = "X-Method", value = "two")
+                @GraphQLOperation(value = "{ books { title } }", useGet = true)
+                java.util.List<Title> books(@Header("X-Tenant") String tenant);
+            }
+            ''')
+        ExecutableMethod method = beanDef.getRequiredMethod("books", String)
+        def prepared = method.getAnnotation(PreparedOperation)
+
+        then:
+        prepared.stringValues("variables") as List == [""]
+        prepared.stringValues("headerParameters") as List == ["X-Tenant"]
+        prepared.booleanValue("useGet").orElse(false)
+        prepared.stringValues("headers") as List == ["X-Client\u0000one", "X-Method\u0000two"]
+    }
+
+    void "@GraphQLOperation(useGet = true) on a mutation fails compilation"() {
+        when:
+        buildBeanDefinition('test.InvalidGetClient', TYPES + '''
+            @io.micronaut.graphql.client.annotation.GraphQLClient("https://example.com")
+            interface InvalidGetClient {
+                @io.micronaut.graphql.client.annotation.GraphQLOperation(value = "mutation ($input: BookInput!) { addBook(input: $input) { title } }", useGet = true)
+                Title addBook(BookInput input);
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@GraphQLOperation(useGet = true) is only supported for query operations, not mutation")
+    }
+
+    void "@defer marks deferred fields conditional and records defer = true"() {
+        given:
+        Files.writeString(clientDir.resolve("defer.graphqls"), SCHEMA + "\ndirective @defer(if: Boolean = true, label: String) on FRAGMENT_SPREAD | INLINE_FRAGMENT\n")
+
+        when:
+        def beanDef = buildBeanDefinition('test.DeferClient$Intercepted', '''
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+            import org.jspecify.annotations.Nullable;
+            import reactor.core.publisher.Flux;
+
+            @Serdeable
+            record DeferredAuthor(String name) {}
+
+            @Serdeable
+            record DeferredBook(String id, String title, @Nullable DeferredAuthor author) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "defer.graphqls")
+            interface DeferClient {
+                @GraphQLOperation("query ($id: ID!) { book(id: $id) { id title ... @defer { author { name } } } }")
+                Flux<DeferredBook> book(String id);
+            }
+            ''')
+        def prepared = beanDef.getRequiredMethod("book", String).getAnnotation(PreparedOperation)
+
+        then:
+        prepared.booleanValue("defer").orElse(false)
+    }
 }

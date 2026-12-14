@@ -31,7 +31,7 @@ import java.util.Map;
  * @since 6.0.0
  */
 @Internal
-public record GraphQLClientRequest(String document,
+public record GraphQLClientRequest(@Nullable String document,
                                    @Nullable String operationName,
                                    Map<String, @Nullable Object> variables,
                                    Map<String, @Nullable Object> extensions) {
@@ -42,7 +42,9 @@ public record GraphQLClientRequest(String document,
      */
     public Map<String, Object> toBody() {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("query", document);
+        if (document != null) {
+            body.put("query", document);
+        }
         if (operationName != null) {
             body.put("operationName", operationName);
         }

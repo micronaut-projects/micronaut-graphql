@@ -18,6 +18,7 @@ package io.micronaut.graphql.client.it;
 import io.micronaut.graphql.client.GraphQLResponse;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.annotation.GraphQLOperation;
+import io.micronaut.http.annotation.Header;
 import io.micronaut.serde.annotation.Serdeable;
 import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Flux;
@@ -31,6 +32,7 @@ import java.util.OptionalInt;
  * A client of canned responses, without a schema.
  */
 @GraphQLClient(value = "/", path = "/canned", schema = "")
+@Header(name = "X-Client", value = "canned")
 public interface CannedClient {
 
     @GraphQLOperation("query ($kind: String!) { value }")
@@ -38,6 +40,16 @@ public interface CannedClient {
 
     @GraphQLOperation("query ($kind: String!) { value }")
     @Nullable String value(String kind);
+
+    @GraphQLOperation(value = "query ($kind: String!) { value }", useGet = true)
+    @Nullable String valueViaGet(String kind);
+
+    @GraphQLOperation("query ($kind: String!) { value }")
+    @Header(name = "X-Method", value = "method-val")
+    @Nullable Map<String, Object> withHeaders(String kind, @Header("X-Param") String param);
+
+    @GraphQLOperation("query ($kind: String!) { id title ... @defer { detail } }")
+    Flux<DeferredBook> deferred(String kind);
 
     @GraphQLOperation("query ($kind: String!) { value }")
     @Nullable Integer number(String kind);
@@ -48,6 +60,17 @@ public interface CannedClient {
     @GraphQLOperation("query ($kind: String!, $counts: [Int], $titles: [String], $input: Counts, $map: Counts) { value }")
     @Nullable Map<String, Object> optionals(String kind, List<OptionalInt> counts, List<Optional<String>> titles, Counts input,
                                             Map<String, OptionalInt> map);
+
+    /**
+     * Progressive deferred result payload.
+     *
+     * @param id     id
+     * @param title  title
+     * @param detail deferred detail field
+     */
+    @Serdeable
+    record DeferredBook(String id, String title, @Nullable String detail) {
+    }
 
     /**
      * An input object with optional properties.

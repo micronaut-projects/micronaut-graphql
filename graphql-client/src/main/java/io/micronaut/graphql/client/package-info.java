@@ -20,4 +20,7 @@
  *
  * @since 6.0.0
  */
+@NullMarked
 package io.micronaut.graphql.client;
+
+import org.jspecify.annotations.NullMarked;

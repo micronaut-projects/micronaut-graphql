@@ -16,6 +16,7 @@
 package io.micronaut.graphql.tracing;
 
 import io.micronaut.context.annotation.ConfigurationProperties;
+import io.micronaut.core.util.Toggleable;
 import io.micronaut.graphql.GraphQLConfiguration;
 
 /**
@@ -24,7 +25,7 @@ import io.micronaut.graphql.GraphQLConfiguration;
  * @since 6.0.0
  */
 @ConfigurationProperties(GraphQLTracingConfiguration.PREFIX)
-public class GraphQLTracingConfiguration {
+public class GraphQLTracingConfiguration implements Toggleable {
 
     /**
      * The prefix of the tracing configuration properties.

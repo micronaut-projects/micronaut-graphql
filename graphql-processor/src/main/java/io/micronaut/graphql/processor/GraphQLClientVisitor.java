@@ -16,11 +16,19 @@
 package io.micronaut.graphql.processor;
 
 import graphql.ParseAndValidate;
+import graphql.language.Directive;
+import graphql.language.DirectivesContainer;
 import graphql.language.Document;
 import graphql.language.OperationDefinition;
+import graphql.language.Selection;
+import graphql.language.SelectionSet;
+import graphql.language.Field;
+import graphql.language.FragmentDefinition;
+import graphql.language.InlineFragment;
 import graphql.language.SourceLocation;
 import graphql.schema.GraphQLSchema;
 import graphql.validation.ValidationError;
+import io.micronaut.core.annotation.AnnotationClassValue;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
@@ -31,8 +39,13 @@ import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.annotation.Annotation;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -68,12 +81,17 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
     static final String GRAPHQL_PATH = "io.micronaut.graphql.client.annotation.GraphQLPath";
     static final String GRAPHQL_RESPONSE = "io.micronaut.graphql.client.GraphQLResponse";
     static final String PREPARED_OPERATION = "io.micronaut.graphql.client.interceptor.PreparedOperation";
+    static final String HTTP_HEADER = "io.micronaut.http.annotation.Header";
+    static final String HTTP_HEADERS = "io.micronaut.http.annotation.Headers";
+    static final String SERDE_IMPORT = "io.micronaut.serde.annotation.SerdeImport";
+    static final String SERDE_IMPORT_REPEATED = "io.micronaut.serde.annotation.SerdeImport$Repeated";
 
+    private final Set<String> serdeImports = new HashSet<>();
     private @Nullable ClientFiles files;
 
     @Override
-    public String getClassType() {
-        return GRAPHQL_CLIENT;
+    public Set<String> getSupportedAnnotationNames() {
+        return Set.of(GRAPHQL_CLIENT, SERDE_IMPORT, SERDE_IMPORT_REPEATED);
     }
 
     @Override
@@ -90,6 +108,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
 
     @Override
     public void visitClass(ClassElement element, VisitorContext context) {
+        collectSerdeImports(element);
         if (!element.hasStereotype(GRAPHQL_CLIENT)) {
             return;
         }
@@ -112,9 +131,28 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         if (schema == null) {
             return;
         }
+        List<String> classHeaders = collectHeaders(element);
         for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS.onlyAbstract().onlyInstance())) {
-            compile(method, schema.schema(), context);
+            compile(method, schema.schema(), classHeaders, context);
         }
+    }
+
+    private void collectSerdeImports(ClassElement element) {
+        for (AnnotationValue<Annotation> av : element.getAnnotationMetadata().getAnnotationValuesByName(SERDE_IMPORT)) {
+            av.get("value", AnnotationClassValue.class).ifPresent(cls -> serdeImports.add(cls.getName()));
+        }
+    }
+
+    private static List<String> collectHeaders(io.micronaut.inject.ast.Element element) {
+        List<String> headers = new ArrayList<>();
+        for (AnnotationValue<Annotation> av : element.getAnnotationMetadata().getAnnotationValuesByName(HTTP_HEADER)) {
+            String name = av.stringValue("name").filter(s -> !s.isBlank()).orElse(null);
+            String value = av.stringValue("value").filter(s -> !s.isEmpty()).orElse(null);
+            if (name != null && value != null) {
+                headers.add(name + '\0' + value);
+            }
+        }
+        return headers;
     }
 
     /**
@@ -155,7 +193,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         return directory;
     }
 
-    private void compile(MethodElement method, @Nullable GraphQLSchema schema, VisitorContext context) {
+    private void compile(MethodElement method, @Nullable GraphQLSchema schema, List<String> classHeaders, VisitorContext context) {
         AnnotationValue<Annotation> operationAnnotation = method.getAnnotation(GRAPHQL_OPERATION);
         if (operationAnnotation == null) {
             context.fail("A method of a @GraphQLClient runs a GraphQL operation, which @GraphQLOperation gives: "
@@ -208,13 +246,36 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
                 return;
             }
         }
-        ClientOperationChecker checker = new ClientOperationChecker(context, schema, parsed, operation, method);
+        boolean useGet = operationAnnotation.booleanValue("useGet").orElse(false);
+        if (useGet && operation.getOperation() != OperationDefinition.Operation.QUERY) {
+            context.fail("@GraphQLOperation(useGet = true) is only supported for query operations, not "
+                + operation.getOperation().name().toLowerCase(Locale.ROOT), method);
+            return;
+        }
+        ClientOperationChecker checker = new ClientOperationChecker(context, schema, parsed, operation, method, serdeImports);
         ClientOperationChecker.Result result = checker.check();
         if (result == null) {
             return;
         }
         // a document of several operations names the one to run
         String sentName = operations.size() > 1 ? operation.getName() : null;
+        java.util.Map<String, String> mergedHeaders = new java.util.LinkedHashMap<>();
+        for (String entry : classHeaders) {
+            int sep = entry.indexOf('\0');
+            if (sep > 0) {
+                mergedHeaders.put(entry.substring(0, sep), entry.substring(sep + 1));
+            }
+        }
+        for (String entry : collectHeaders(method)) {
+            int sep = entry.indexOf('\0');
+            if (sep > 0) {
+                mergedHeaders.put(entry.substring(0, sep), entry.substring(sep + 1));
+            }
+        }
+        List<String> allHeaders = new ArrayList<>(mergedHeaders.size());
+        mergedHeaders.forEach((k, v) -> allHeaders.add(k + '\0' + v));
+        String sha256 = sha256(document);
+        boolean defer = hasIncrementalDirective(parsed);
         method.annotate(PREPARED_OPERATION, builder -> {
             builder.member("document", document);
             if (sentName != null) {
@@ -225,7 +286,58 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
             builder.member("defaulted", result.defaulted());
             builder.member("path", result.path());
             builder.member("elements", result.elements());
+            builder.member("sha256", sha256);
+            builder.member("useGet", useGet);
+            builder.member("defer", defer);
+            if (!allHeaders.isEmpty()) {
+                builder.member("headers", allHeaders.toArray(String[]::new));
+            }
+            builder.member("headerParameters", result.headerParameters());
         });
+    }
+
+    private static String sha256(String document) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(document.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static boolean hasIncrementalDirective(Document document) {
+        for (OperationDefinition op : document.getDefinitionsOfType(OperationDefinition.class)) {
+            if (hasIncrementalSelection(op.getSelectionSet())) {
+                return true;
+            }
+        }
+        for (FragmentDefinition frag : document.getDefinitionsOfType(FragmentDefinition.class)) {
+            if (hasIncrementalSelection(frag.getSelectionSet())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasIncrementalSelection(@Nullable SelectionSet selectionSet) {
+        if (selectionSet == null) {
+            return false;
+        }
+        for (Selection<?> selection : selectionSet.getSelections()) {
+            if (selection instanceof DirectivesContainer<?> container) {
+                for (Directive directive : container.getDirectives()) {
+                    if ("defer".equals(directive.getName()) || "stream".equals(directive.getName())) {
+                        return true;
+                    }
+                }
+            }
+            if (selection instanceof Field field && hasIncrementalSelection(field.getSelectionSet())) {
+                return true;
+            } else if (selection instanceof InlineFragment inline && hasIncrementalSelection(inline.getSelectionSet())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static @Nullable OperationDefinition operation(List<OperationDefinition> operations, @Nullable String name,

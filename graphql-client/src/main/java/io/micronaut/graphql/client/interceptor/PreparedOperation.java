@@ -74,4 +74,29 @@ public @interface PreparedOperation {
      * so a value that is not one is given as a single element.
      */
     boolean elements() default false;
+
+    /**
+     * @return SHA-256 hex digest of the document for Automatic Persisted Queries
+     */
+    String sha256() default "";
+
+    /**
+     * @return whether to send the operation using HTTP {@code GET}
+     */
+    boolean useGet() default false;
+
+    /**
+     * @return whether the document uses {@code @defer} or {@code @stream} incremental delivery
+     */
+    boolean defer() default false;
+
+    /**
+     * @return flattened {@code name\0value} static header entries declared on the client or method
+     */
+    String[] headers() default {};
+
+    /**
+     * @return for each method parameter, the header name bound via {@code @Header}, or empty
+     */
+    String[] headerParameters() default {};
 }

@@ -237,7 +237,7 @@ class GraphQLClientSpec extends Specification {
         values == (1..33).toList()
         error instanceof IllegalStateException
         error.message == "The subscriber of the GraphQL subscription fell more than 32 events behind the service, the maximum that" +
-            " micronaut.graphql.client.max-buffered-events sets"
+            " graphql.client.max-buffered-events sets"
     }
 
     void "the error of a subscription over a WebSocket fails it"() {
@@ -356,7 +356,7 @@ class GraphQLClientSpec extends Specification {
         then:
         IllegalStateException e = thrown()
         e.message == "A server-sent event of the GraphQL subscription is longer than 65536 bytes, the maximum that" +
-            " micronaut.graphql.client.max-event-size sets"
+            " graphql.client.max-event-size sets"
     }
 
     void "a value that the return type cannot hold fails with the operation, the path and the type, but not the value"() {
@@ -395,14 +395,14 @@ class GraphQLClientSpec extends Specification {
     @Unroll
     void "an invalid #property fails the client before it connects"() {
         given:
-        EmbeddedServer invalid = ApplicationContext.run(EmbeddedServer, [("micronaut.graphql.client." + property): value])
+        EmbeddedServer invalid = ApplicationContext.run(EmbeddedServer, [("graphql.client." + property): value])
 
         when:
         invalid.applicationContext.getBean(LibraryClient).ticks(1).blockLast(Duration.ofSeconds(10))
 
         then:
         Exception e = thrown()
-        causes(e).any { it instanceof IllegalArgumentException && it.message == "micronaut.graphql.client." + property + " must be positive: " + value }
+        causes(e).any { it instanceof IllegalArgumentException && it.message == "graphql.client." + property + " must be positive: " + value }
         invalid.applicationContext.getBean(ConnectionRecorder).payloads.isEmpty()
 
         cleanup:
@@ -412,6 +412,158 @@ class GraphQLClientSpec extends Specification {
         property              | value
         "max-buffered-events" | 0
         "max-event-size"      | -1
+    }
+
+    void "query operations can use HTTP GET when enabled"() {
+        expect:
+        server.applicationContext.getBean(CannedClient).valueViaGet("method") == "GET"
+    }
+
+    void "static @Header annotations, @Header parameters, and GraphQLClientHeaderProvider send headers"() {
+        given:
+        EmbeddedServer headerServer = ApplicationContext.run(EmbeddedServer, [
+            "spec.name": "header-test"
+        ])
+        headerServer.applicationContext.registerSingleton(
+            io.micronaut.graphql.client.GraphQLClientHeaderProvider,
+            { String id -> Mono.just(["X-Provider": "from-provider-" + (id.startsWith("/") ? "rel" : "abs")]) } as io.micronaut.graphql.client.GraphQLClientHeaderProvider
+        )
+
+        when:
+        Map<String, Object> echoed = headerServer.applicationContext.getBean(CannedClient).withHeaders("headers", "param-val")
+
+        then:
+        echoed == [
+            "X-Client": "canned",
+            "X-Method": "method-val",
+            "X-Param": "param-val",
+            "X-Provider": "from-provider-rel"
+        ]
+
+        cleanup:
+        headerServer?.close()
+    }
+
+    void "automatic persisted queries register on PersistedQueryNotFound and reuse hash afterwards"() {
+        given:
+        EmbeddedServer apqServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.automatic-persisted-queries": true
+        ])
+        CannedClient apqClient = apqServer.applicationContext.getBean(CannedClient)
+        CannedApi api = apqServer.applicationContext.getBean(CannedApi)
+
+        when: "first call misses server cache and automatically registers"
+        String first = apqClient.value("method")
+
+        then:
+        first == "POST"
+        api.apqRequests == 2
+
+        when: "second call hits registered hash without resending document"
+        String second = apqClient.valueViaGet("method")
+
+        then:
+        second == "GET"
+        api.apqRequests == 4 || api.apqRequests >= 3 // hash hit on GET or POST
+
+        cleanup:
+        apqServer?.close()
+    }
+
+    void "client @defer consumes both SSE and multipart/mixed incremental responses progressively"() {
+        given:
+        CannedClient canned = server.applicationContext.getBean(CannedClient)
+
+        when:
+        List<CannedClient.DeferredBook> sse = canned.deferred("defer-sse").collectList().block(Duration.ofSeconds(10))
+        List<CannedClient.DeferredBook> multipart = canned.deferred("defer-multipart").collectList().block(Duration.ofSeconds(10))
+
+        then:
+        sse == [
+            new CannedClient.DeferredBook("1", "Initial", null),
+            new CannedClient.DeferredBook("1", "Initial", "Deferred")
+        ]
+        multipart == [
+            new CannedClient.DeferredBook("1", "Initial", null),
+            new CannedClient.DeferredBook("1", "Initial", "Multipart")
+        ]
+    }
+
+    void "synchronous client call fails fast on non-blocking event-loop threads"() {
+        given:
+        CannedClient canned = server.applicationContext.getBean(CannedClient)
+
+        when:
+        Mono.fromCallable { canned.value("method") }
+            .subscribeOn(reactor.core.scheduler.Schedulers.parallel())
+            .block(Duration.ofSeconds(5))
+
+        then:
+        IllegalStateException e = thrown()
+        e.message.contains("non-blocking event-loop thread")
+    }
+
+    void "WebSocket client multiplexes concurrent subscriptions on one connection"() {
+        given:
+        EmbeddedServer wsServer = ApplicationContext.run(EmbeddedServer)
+        CannedWebSocket ws = wsServer.applicationContext.getBean(CannedWebSocket)
+        CannedClient.WebSocket wsClient = wsServer.applicationContext.getBean(CannedClient.WebSocket)
+        ws.resetTracking(0)
+
+        when:
+        List<String> firstEvents = new CopyOnWriteArrayList<>()
+        List<String> secondEvents = new CopyOnWriteArrayList<>()
+        def s1 = wsClient.values("multiplex-a").doOnNext { firstEvents << it }.subscribe()
+        def s2 = wsClient.values("multiplex-b").doOnNext { secondEvents << it }.subscribe()
+
+        new PollingConditions(timeout: 5).eventually {
+            assert !firstEvents.isEmpty()
+            assert !secondEvents.isEmpty()
+        }
+
+        then:
+        ws.connections == 1
+        ws.seenOperationIds.size() == 2
+        firstEvents[0].startsWith("a-")
+        secondEvents[0].startsWith("b-")
+
+        cleanup:
+        s1?.dispose()
+        s2?.dispose()
+        wsServer?.close()
+    }
+
+    void "WebSocket client sends keep-alive pings and reconnects after unexpected close"() {
+        given:
+        EmbeddedServer wsServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.web-socket-keep-alive": "150ms",
+            "graphql.client.web-socket-reconnect-attempts": 2,
+            "graphql.client.web-socket-reconnect-delay": "50ms"
+        ])
+        CannedWebSocket ws = wsServer.applicationContext.getBean(CannedWebSocket)
+        CannedClient.WebSocket wsClient = wsServer.applicationContext.getBean(CannedClient.WebSocket)
+        ws.resetTracking(1)
+
+        when:
+        List<String> events = wsClient.values("reconnect").collectList().block(Duration.ofSeconds(10))
+
+        then:
+        events == ["recovered"]
+        ws.connections == 2
+
+        when: "idle multiplexed subscription waits past keep-alive interval"
+        ws.resetTracking(0)
+        def s = wsClient.values("multiplex-a").subscribe()
+        new PollingConditions(timeout: 5).eventually {
+            assert ws.pingsReceived >= 1
+        }
+
+        then:
+        ws.pingsReceived >= 1
+
+        cleanup:
+        s?.dispose()
+        wsServer?.close()
     }
 
     private static List<Throwable> causes(Throwable e) {

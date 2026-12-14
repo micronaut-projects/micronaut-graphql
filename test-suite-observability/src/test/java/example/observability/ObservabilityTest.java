@@ -84,6 +84,16 @@ class ObservabilityTest {
     }
 
     @Test
+    void anAbortedOperationStillRecordsItsMetricAndFinishesItsSpan() {
+        execute("{ __schema { types { fields { type { ofType { ofType { ofType { ofType { ofType { ofType { ofType { ofType { ofType { ofType { ofType { ofType { name } } } } } } } } } } } } } } } }");
+
+        assertEquals(1, timer("graphql.request", "operation", "unknown", "outcome", "REQUEST_ERROR").count());
+        SpanData operation = SPANS.getFinishedSpanItems().stream()
+                .filter(span -> span.getName().equals("GraphQL Operation")).findFirst().orElseThrow();
+        assertEquals(StatusCode.ERROR, operation.getStatus().getStatusCode());
+    }
+
+    @Test
     void resolverMethodsAreTimedAndTrivialPropertiesAreNot() {
         execute("{ books { id title author { name } } }");
         execute("{ failing }");
@@ -120,14 +130,21 @@ class ObservabilityTest {
         // named after the type alone, which bounds the names of spans
         SpanData operation = spans.get("query");
         assertNotNull(operation, spans::toString);
-        assertEquals(SpanKind.SERVER, operation.getKind());
+        assertEquals(SpanKind.INTERNAL, operation.getKind());
         assertEquals("Books", operation.getAttributes().get(AttributeKey.stringKey("graphql.operation.name")));
         assertEquals(parent.getSpanContext().getSpanId(), operation.getParentSpanId());
         assertEquals("query", operation.getAttributes().asMap().entrySet().stream()
                 .filter(entry -> entry.getKey().getKey().equals("graphql.operation.type")).findFirst().orElseThrow().getValue());
         assertEquals(operation.getSpanId(), spans.get("Query.books").getParentSpanId());
         assertEquals(operation.getSpanId(), spans.get("Book.author").getParentSpanId());
+        assertEquals(operation.getSpanId(), spans.get("dataloader Book.author").getParentSpanId());
         assertNull(spans.get("Book.title"));
+
+        SPANS.reset();
+        execute("{ books { title } }");
+        SpanData rootOperation = SPANS.getFinishedSpanItems().stream()
+                .filter(span -> span.getName().equals("query")).findFirst().orElseThrow();
+        assertEquals(SpanKind.SERVER, rootOperation.getKind());
     }
 
     @Test

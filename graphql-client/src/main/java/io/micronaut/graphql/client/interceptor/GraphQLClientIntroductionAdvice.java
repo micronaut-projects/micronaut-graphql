@@ -29,6 +29,7 @@ import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.client.GraphQLClientConfiguration;
 import io.micronaut.graphql.client.GraphQLClientException;
+import io.micronaut.graphql.client.GraphQLClientHeaderProvider;
 import io.micronaut.graphql.client.GraphQLResponse;
 import io.micronaut.graphql.client.GraphQLResponseError;
 import io.micronaut.graphql.client.GraphQLWsConnectionParams;
@@ -36,16 +37,19 @@ import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.transport.GraphQLClientRequest;
 import io.micronaut.graphql.client.transport.HttpGraphQLClientTransport;
 import io.micronaut.graphql.client.transport.SubscriptionBuffer;
+import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.inject.ExecutableMethod;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
+import jakarta.annotation.PreDestroy;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -60,6 +64,7 @@ import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * Implements the methods of {@link GraphQLClient} interfaces: each sends the operation that the
@@ -70,16 +75,21 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @InterceptorBean(GraphQLClient.class)
 @Internal
-public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<Object, Object> {
+public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<Object, Object>, AutoCloseable {
 
     private static final String WEBSOCKET_CLIENT = "io.micronaut.websocket.WebSocketClient";
+    private static final @Nullable Class<?> NETTY_EVENT_LOOP_THREAD = ClassUtils
+        .forName("io.netty.util.concurrent.FastThreadLocalThread", GraphQLClientIntroductionAdvice.class.getClassLoader())
+        .orElse(null);
     private static final Argument<Map<String, Object>> MAP = Argument.mapOf(String.class, Object.class);
+    private static final String PERSISTED_QUERY_NOT_FOUND = "PersistedQueryNotFound";
 
     private final HttpClientRegistry<?> clientRegistry;
     private final JsonMapper jsonMapper;
     private final ConversionService conversionService;
     private final GraphQLClientConfiguration configuration;
     private final BeanProvider<GraphQLWsConnectionParams> connectionParams;
+    private final List<GraphQLClientHeaderProvider> headerProviders;
     private final Map<ExecutableMethod<?, ?>, Operation> operations = new ConcurrentHashMap<>();
     private final Map<Endpoint, Transports> transports = new ConcurrentHashMap<>();
 
@@ -89,17 +99,29 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
      * @param conversionService converts the results to the return types
      * @param configuration     the configuration of the clients
      * @param connectionParams  gives the payload of {@code connection_init} messages
+     * @param headerProviders   optional beans supplying dynamic request headers
      */
     public GraphQLClientIntroductionAdvice(HttpClientRegistry<?> clientRegistry,
                                            JsonMapper jsonMapper,
                                            ConversionService conversionService,
                                            GraphQLClientConfiguration configuration,
-                                           BeanProvider<GraphQLWsConnectionParams> connectionParams) {
+                                           BeanProvider<GraphQLWsConnectionParams> connectionParams,
+                                           List<GraphQLClientHeaderProvider> headerProviders) {
         this.clientRegistry = clientRegistry;
         this.jsonMapper = jsonMapper;
         this.conversionService = conversionService;
         this.configuration = configuration;
         this.connectionParams = connectionParams;
+        this.headerProviders = List.copyOf(headerProviders);
+    }
+
+    @PreDestroy
+    @Override
+    public void close() {
+        for (Transports value : transports.values()) {
+            value.close();
+        }
+        transports.clear();
     }
 
     @Override
@@ -116,11 +138,11 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         Operation operation = operations.computeIfAbsent(context.getExecutableMethod(), method -> prepare(context));
         InterceptedMethod interceptedMethod = InterceptedMethod.of(context, conversionService);
         try {
-            GraphQLClientRequest request = new GraphQLClientRequest(operation.document(), operation.operationName(),
-                variables(operation, context.getParameterValues()), Map.of());
-            Flux<JsonNode> responses = operation.subscription()
-                ? Flux.defer(() -> operation.transports().subscribe(request))
-                : Flux.from(Mono.defer(() -> operation.transports().execute(request)));
+            @Nullable Object[] arguments = context.getParameterValues();
+            GraphQLClientRequest baseRequest = new GraphQLClientRequest(operation.document(), operation.operationName(),
+                variables(operation, arguments), Map.of());
+            Map<String, String> staticHeaders = resolveCallHeaders(operation, arguments);
+            Flux<JsonNode> responses = executeOperation(operation, baseRequest, staticHeaders);
             return switch (interceptedMethod.resultType()) {
                 case PUBLISHER -> {
                     Flux<Object> values = values(operation, responses, interceptedMethod.returnTypeValue());
@@ -133,6 +155,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
                 case COMPLETION_STAGE -> interceptedMethod.handleResult(
                     values(operation, responses, interceptedMethod.returnTypeValue()).next().toFuture());
                 case SYNCHRONOUS -> {
+                    assertNotEventLoop(operation.name());
                     Argument<?> returnType = context.getReturnType().asArgument();
                     Object value = values(operation, responses, returnType).next().block();
                     if (value == null && returnType.isPrimitive() && !returnType.isVoid()) {
@@ -144,6 +167,140 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             };
         } catch (Exception e) {
             return interceptedMethod.handleException(e);
+        }
+    }
+
+    private Flux<JsonNode> executeOperation(Operation operation, GraphQLClientRequest request, Map<String, String> callHeaders) {
+        return resolveAllHeaders(operation.transports().endpoint().id(), callHeaders)
+            .flatMapMany(resolvedHeaders -> {
+                Consumer<MutableHttpRequest<?>> customizer = httpReq -> resolvedHeaders.forEach(httpReq::header);
+                if (operation.subscription()) {
+                    return operation.transports().subscribe(request, customizer);
+                }
+                boolean useGet = "query".equals(operation.type())
+                    && (operation.useGet() || configuration.isUseGetForQueries());
+                if (operation.defer()) {
+                    return executeWithApqFallbackIncremental(operation, request, customizer, useGet);
+                }
+                return executeWithApqFallback(operation, request, customizer, useGet);
+            });
+    }
+
+    private Flux<JsonNode> executeWithApqFallback(Operation operation,
+                                                GraphQLClientRequest request,
+                                                Consumer<MutableHttpRequest<?>> customizer,
+                                                boolean useGet) {
+        if (!configuration.isAutomaticPersistedQueries() || operation.sha256().isEmpty()) {
+            return Flux.from(operation.transports().execute(request, customizer, useGet));
+        }
+        Map<String, @Nullable Object> apqExtensions = apqExtensions(request.extensions(), operation.sha256());
+        GraphQLClientRequest hashOnly = new GraphQLClientRequest(null, request.operationName(), request.variables(), apqExtensions);
+        return Flux.from(operation.transports().execute(hashOnly, customizer, useGet))
+            .flatMap(response -> {
+                if (isPersistedQueryNotFound(response)) {
+                    GraphQLClientRequest register = new GraphQLClientRequest(
+                        operation.document(), request.operationName(), request.variables(), apqExtensions);
+                    return operation.transports().execute(register, customizer, useGet);
+                }
+                return Mono.just(response);
+            });
+    }
+
+    private Flux<JsonNode> executeWithApqFallbackIncremental(Operation operation,
+                                                           GraphQLClientRequest request,
+                                                           Consumer<MutableHttpRequest<?>> customizer,
+                                                           boolean useGet) {
+        if (!configuration.isAutomaticPersistedQueries() || operation.sha256().isEmpty()) {
+            return operation.transports().executeIncremental(request, customizer, useGet);
+        }
+        Map<String, @Nullable Object> apqExtensions = apqExtensions(request.extensions(), operation.sha256());
+        GraphQLClientRequest hashOnly = new GraphQLClientRequest(null, request.operationName(), request.variables(), apqExtensions);
+        return operation.transports().executeIncremental(hashOnly, customizer, useGet)
+            .switchOnFirst((signal, flux) -> {
+                if (signal.hasValue() && isPersistedQueryNotFound(signal.get())) {
+                    GraphQLClientRequest register = new GraphQLClientRequest(
+                        operation.document(), request.operationName(), request.variables(), apqExtensions);
+                    return operation.transports().executeIncremental(register, customizer, useGet);
+                }
+                return flux;
+            });
+    }
+
+    private static Map<String, @Nullable Object> apqExtensions(Map<String, @Nullable Object> existing, String sha256) {
+        Map<String, @Nullable Object> extensions = new LinkedHashMap<>(existing);
+        extensions.put("persistedQuery", Map.of("version", 1, "sha256Hash", sha256));
+        return extensions;
+    }
+
+    private static boolean isPersistedQueryNotFound(@Nullable JsonNode response) {
+        if (response == null || !response.isObject()) {
+            return false;
+        }
+        JsonNode errors = response.get("errors");
+        if (errors == null || !errors.isArray()) {
+            return false;
+        }
+        for (JsonNode error : errors.values()) {
+            if (!error.isObject()) {
+                continue;
+            }
+            JsonNode msg = error.get("message");
+            if (msg != null && msg.isString() && PERSISTED_QUERY_NOT_FOUND.equals(msg.getStringValue())) {
+                return true;
+            }
+            JsonNode ext = error.get("extensions");
+            if (ext != null && ext.isObject()) {
+                JsonNode code = ext.get("code");
+                if (code != null && code.isString() && PERSISTED_QUERY_NOT_FOUND.equals(code.getStringValue())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private Mono<Map<String, String>> resolveAllHeaders(String clientId, Map<String, String> staticHeaders) {
+        if (headerProviders.isEmpty()) {
+            return Mono.just(staticHeaders);
+        }
+        return Flux.fromIterable(headerProviders)
+            .concatMap(provider -> provider.headers(clientId))
+            .collectList()
+            .map(maps -> {
+                Map<String, String> merged = new LinkedHashMap<>();
+                for (Map<String, String> supplied : maps) {
+                    if (supplied != null) {
+                        merged.putAll(supplied);
+                    }
+                }
+                // Call-site / method / parameter headers override global header providers
+                merged.putAll(staticHeaders);
+                return merged;
+            });
+    }
+
+    private static Map<String, String> resolveCallHeaders(Operation operation, @Nullable Object[] arguments) {
+        Map<String, String> resolved = new LinkedHashMap<>(operation.headers());
+        String[] headerParams = operation.headerParameters();
+        for (int i = 0; i < headerParams.length && i < arguments.length; i++) {
+            String headerName = headerParams[i];
+            if (headerName.isEmpty()) {
+                continue;
+            }
+            Object value = unwrapOptional(arguments[i]);
+            if (value != null) {
+                resolved.put(headerName, String.valueOf(value));
+            }
+        }
+        return resolved;
+    }
+
+    private static void assertNotEventLoop(String operationName) {
+        Thread current = Thread.currentThread();
+        if (Schedulers.isInNonBlockingThread() || (NETTY_EVENT_LOOP_THREAD != null && NETTY_EVENT_LOOP_THREAD.isInstance(current))) {
+            throw new IllegalStateException("Cannot execute synchronous blocking GraphQL client operation " + operationName
+                + " on non-blocking event-loop thread " + current.getName()
+                + ". Return a reactive type (Mono, Flux, Publisher, or CompletionStage) instead.");
         }
     }
 
@@ -159,14 +316,28 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             metadata.enumValue(GraphQLClient.class, "subscriptionTransport", GraphQLClient.SubscriptionTransport.class)
                 .orElse(GraphQLClient.SubscriptionTransport.WEBSOCKET));
         String operationName = metadata.stringValue(PreparedOperation.class, "operationName").filter(s -> !s.isEmpty()).orElse(null);
+        String type = metadata.stringValue(PreparedOperation.class, "type").orElse("query");
+        Map<String, String> headers = new LinkedHashMap<>();
+        for (String entry : metadata.stringValues(PreparedOperation.class, "headers")) {
+            int sep = entry.indexOf('\0');
+            if (sep > 0 && sep + 1 <= entry.length()) {
+                headers.put(entry.substring(0, sep), entry.substring(sep + 1));
+            }
+        }
         return new Operation(describe(context),
             metadata.stringValue(PreparedOperation.class, "document").orElseThrow(),
             operationName,
-            "subscription".equals(metadata.stringValue(PreparedOperation.class, "type").orElse("query")),
+            type,
+            "subscription".equals(type),
             metadata.stringValues(PreparedOperation.class, "variables"),
             Set.of(metadata.stringValues(PreparedOperation.class, "defaulted")),
             metadata.stringValues(PreparedOperation.class, "path"),
             metadata.booleanValue(PreparedOperation.class, "elements").orElse(false),
+            metadata.stringValue(PreparedOperation.class, "sha256").orElse(""),
+            metadata.booleanValue(PreparedOperation.class, "useGet").orElse(false),
+            metadata.booleanValue(PreparedOperation.class, "defer").orElse(false),
+            Map.copyOf(headers),
+            metadata.stringValues(PreparedOperation.class, "headerParameters"),
             transports.computeIfAbsent(endpoint, this::transports));
     }
 
@@ -175,6 +346,19 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             endpoint.id(), null);
         return new Transports(endpoint, client, new HttpGraphQLClientTransport(client, endpoint.path(), jsonMapper,
             configuration.getMaxEventSize()));
+    }
+
+    private static @Nullable Object unwrapOptional(@Nullable Object value) {
+        if (value instanceof Optional<?> optional) {
+            return optional.orElse(null);
+        } else if (value instanceof OptionalInt optional) {
+            return optional.isPresent() ? optional.getAsInt() : null;
+        } else if (value instanceof OptionalLong optional) {
+            return optional.isPresent() ? optional.getAsLong() : null;
+        } else if (value instanceof OptionalDouble optional) {
+            return optional.isPresent() ? optional.getAsDouble() : null;
+        }
+        return value;
     }
 
     private static Map<String, @Nullable Object> variables(Operation operation, @Nullable Object[] arguments) {
@@ -186,16 +370,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             if (name.isEmpty()) {
                 continue;
             }
-            Object value = arguments[i];
-            if (value instanceof Optional<?> optional) {
-                value = optional.orElse(null);
-            } else if (value instanceof OptionalInt optional) {
-                value = optional.isPresent() ? optional.getAsInt() : null;
-            } else if (value instanceof OptionalLong optional) {
-                value = optional.isPresent() ? optional.getAsLong() : null;
-            } else if (value instanceof OptionalDouble optional) {
-                value = optional.isPresent() ? optional.getAsDouble() : null;
-            }
+            Object value = unwrapOptional(arguments[i]);
             if (value == null && operation.defaulted().contains(name)) {
                 // the default value of the document applies
                 continue;
@@ -339,31 +514,43 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     /**
      * The compiled operation of a method.
      *
-     * @param name          the method, for messages
-     * @param document      the document
-     * @param operationName the operation to run, or null
-     * @param subscription  whether it is a subscription
-     * @param variables     the variable each parameter binds, or an empty string
-     * @param defaulted     the variables with a default value
-     * @param path          the response keys of the value that the method returns
-     * @param elements      whether the method returns the elements of a list
-     * @param transports    the transports of the service
+     * @param name             method name for error messages
+     * @param document         GraphQL document text
+     * @param operationName    operation name, or null
+     * @param type             operation type ({@code query}, {@code mutation}, {@code subscription})
+     * @param subscription     whether the operation is a subscription
+     * @param variables        variable names per parameter index
+     * @param defaulted        variable names with default values
+     * @param path             selection path keys
+     * @param elements         whether multi-publisher unpacks list elements
+     * @param sha256           SHA-256 hex digest of the document
+     * @param useGet           whether HTTP GET was requested
+     * @param defer            whether the document uses incremental delivery
+     * @param headers          static headers declared on client or method
+     * @param headerParameters header names per parameter index
+     * @param transports       transports for the target endpoint
      */
     private record Operation(String name,
                              String document,
                              @Nullable String operationName,
+                             String type,
                              boolean subscription,
                              String[] variables,
                              Set<String> defaulted,
                              String[] path,
                              boolean elements,
+                             String sha256,
+                             boolean useGet,
+                             boolean defer,
+                             Map<String, String> headers,
+                             String[] headerParameters,
                              Transports transports) {
     }
 
     /**
      * The transports of a service.
      */
-    private final class Transports {
+    private final class Transports implements AutoCloseable {
 
         private final Endpoint endpoint;
         private final HttpClient client;
@@ -376,6 +563,10 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             this.http = http;
         }
 
+        Endpoint endpoint() {
+            return endpoint;
+        }
+
         /**
          * @return whether subscriptions are given their events as the service sends them, rather
          * than as the subscriber requests them
@@ -384,13 +575,17 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             return endpoint.subscriptionTransport() == GraphQLClient.SubscriptionTransport.WEBSOCKET;
         }
 
-        Mono<JsonNode> execute(GraphQLClientRequest request) {
-            return http.execute(request);
+        Mono<JsonNode> execute(GraphQLClientRequest request, Consumer<MutableHttpRequest<?>> customize, boolean useGet) {
+            return http.execute(request, customize, useGet);
         }
 
-        Publisher<JsonNode> subscribe(GraphQLClientRequest request) {
+        Flux<JsonNode> executeIncremental(GraphQLClientRequest request, Consumer<MutableHttpRequest<?>> customize, boolean useGet) {
+            return http.executeIncremental(request, customize, useGet);
+        }
+
+        Publisher<JsonNode> subscribe(GraphQLClientRequest request, Consumer<MutableHttpRequest<?>> customize) {
             if (endpoint.subscriptionTransport() == GraphQLClient.SubscriptionTransport.SSE) {
-                return http.executeSubscription(request);
+                return http.executeSubscription(request, customize);
             }
             Object transport = webSocket;
             if (transport == null) {
@@ -407,7 +602,16 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
                 }
                 webSocket = transport;
             }
-            return WebSockets.subscribe(transport, request);
+            return WebSockets.subscribe(transport, request, customize);
+        }
+
+        @Override
+        public void close() {
+            Object transport = webSocket;
+            if (transport != null) {
+                WebSockets.close(transport);
+                webSocket = null;
+            }
         }
     }
 }

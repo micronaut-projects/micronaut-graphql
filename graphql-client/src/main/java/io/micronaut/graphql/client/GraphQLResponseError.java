@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.client;
 
+import io.micronaut.core.annotation.Introspected;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -33,6 +34,7 @@ import java.util.Map;
  * @param extensions the extensions of the error
  * @since 6.0.0
  */
+@Introspected
 public record GraphQLResponseError(String message,
                                    List<Location> locations,
                                    @Nullable List<Object> path,
@@ -91,6 +93,7 @@ public record GraphQLResponseError(String message,
      * @param line   the line, from 1
      * @param column the column, from 1
      */
+    @Introspected
     public record Location(int line, int column) {
     }
 }

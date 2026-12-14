@@ -62,4 +62,9 @@ public @interface GraphQLOperation {
      * needs
      */
     String operationName() default "";
+
+    /**
+     * @return whether to send query operations over HTTP {@code GET} instead of {@code POST}
+     */
+    boolean useGet() default false;
 }

@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.client;
 
+import io.micronaut.core.annotation.Introspected;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Collections;
@@ -35,6 +36,7 @@ import java.util.Map;
  * @param <T>        the type of the data
  * @since 6.0.0
  */
+@Introspected
 public record GraphQLResponse<T>(@Nullable T data, List<GraphQLResponseError> errors, Map<String, Object> extensions) {
 
     /**

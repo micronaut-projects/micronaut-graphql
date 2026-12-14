@@ -20,6 +20,7 @@ import io.micronaut.graphql.client.GraphQLClientConfiguration;
 import io.micronaut.graphql.client.GraphQLWsConnectionParams;
 import io.micronaut.graphql.client.transport.GraphQLClientRequest;
 import io.micronaut.graphql.client.transport.WebSocketGraphQLClientTransport;
+import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
@@ -27,6 +28,8 @@ import io.micronaut.websocket.WebSocketClient;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Mono;
+
+import java.util.function.Consumer;
 
 /**
  * The WebSocket transport, in a class of its own, which is only loaded when the WebSocket client
@@ -45,11 +48,24 @@ final class WebSockets {
         if (!(client instanceof WebSocketClient webSocketClient)) {
             return null;
         }
-        return new WebSocketGraphQLClientTransport(webSocketClient, path, jsonMapper, configuration.getConnectionAckTimeout(),
-            () -> connectionParams.isPresent() ? connectionParams.get().connectionParams(clientId) : Mono.empty());
+        return new WebSocketGraphQLClientTransport(
+            webSocketClient,
+            path,
+            jsonMapper,
+            configuration.getConnectionAckTimeout(),
+            () -> connectionParams.isPresent() ? connectionParams.get().connectionParams(clientId) : Mono.empty(),
+            configuration.getWebSocketKeepAlive(),
+            configuration.getWebSocketReconnectAttempts(),
+            configuration.getWebSocketReconnectDelay()
+        );
     }
 
-    static Publisher<JsonNode> subscribe(Object transport, GraphQLClientRequest request) {
-        return ((WebSocketGraphQLClientTransport) transport).executeSubscription(request, r -> { });
+    static Publisher<JsonNode> subscribe(Object transport, GraphQLClientRequest request,
+                                         Consumer<MutableHttpRequest<?>> customize) {
+        return ((WebSocketGraphQLClientTransport) transport).executeSubscription(request, customize);
+    }
+
+    static void close(Object transport) {
+        ((WebSocketGraphQLClientTransport) transport).close();
     }
 }

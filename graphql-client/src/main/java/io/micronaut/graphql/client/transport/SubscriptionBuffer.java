@@ -45,6 +45,6 @@ public final class SubscriptionBuffer {
         return events.onBackpressureBuffer(maxBufferedEvents)
             .onErrorMap(Exceptions::isOverflow, e -> new IllegalStateException("The subscriber of the GraphQL subscription fell more"
                 + " than " + maxBufferedEvents + " events behind the service, the maximum that"
-                + " micronaut.graphql.client.max-buffered-events sets", e));
+                + " graphql.client.max-buffered-events sets", e));
     }
 }

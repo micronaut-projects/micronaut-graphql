@@ -16,6 +16,7 @@
 package io.micronaut.graphql.client;
 
 import io.micronaut.context.annotation.ConfigurationProperties;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 
@@ -31,7 +32,7 @@ public class GraphQLClientConfiguration {
     /**
      * The prefix of the configuration.
      */
-    public static final String PREFIX = "micronaut.graphql.client";
+    public static final String PREFIX = "graphql.client";
 
     /**
      * The default time to wait for the {@code connection_ack} message of a
@@ -49,9 +50,19 @@ public class GraphQLClientConfiguration {
      */
     public static final int DEFAULT_MAX_BUFFERED_EVENTS = 1024;
 
+    /**
+     * The default initial delay before attempting to reconnect a dropped WebSocket connection.
+     */
+    public static final Duration DEFAULT_WEBSOCKET_RECONNECT_DELAY = Duration.ofSeconds(1);
+
     private Duration connectionAckTimeout = DEFAULT_CONNECTION_ACK_TIMEOUT;
     private int maxEventSize = DEFAULT_MAX_EVENT_SIZE;
     private int maxBufferedEvents = DEFAULT_MAX_BUFFERED_EVENTS;
+    private boolean useGetForQueries;
+    private boolean automaticPersistedQueries;
+    private @Nullable Duration webSocketKeepAlive;
+    private int webSocketReconnectAttempts;
+    private Duration webSocketReconnectDelay = DEFAULT_WEBSOCKET_RECONNECT_DELAY;
 
     /**
      * @return how long a subscription over a WebSocket waits for the service to acknowledge the
@@ -105,6 +116,99 @@ public class GraphQLClientConfiguration {
      */
     public void setMaxBufferedEvents(int maxBufferedEvents) {
         this.maxBufferedEvents = positive("max-buffered-events", maxBufferedEvents);
+    }
+
+    /**
+     * @return whether queries default to HTTP {@code GET} instead of {@code POST}
+     */
+    public boolean isUseGetForQueries() {
+        return useGetForQueries;
+    }
+
+    /**
+     * Whether query operations default to HTTP {@code GET} instead of {@code POST}. Mutations
+     * always use {@code POST}. Default {@code false}.
+     *
+     * @param useGetForQueries whether queries use HTTP {@code GET}
+     */
+    public void setUseGetForQueries(boolean useGetForQueries) {
+        this.useGetForQueries = useGetForQueries;
+    }
+
+    /**
+     * @return whether Automatic Persisted Queries (APQ) are enabled
+     */
+    public boolean isAutomaticPersistedQueries() {
+        return automaticPersistedQueries;
+    }
+
+    /**
+     * Whether Automatic Persisted Queries (APQ) are enabled for client operations. When enabled,
+     * requests first send only the SHA-256 document hash and automatically register the document
+     * if the server returns {@code PersistedQueryNotFound}. Default {@code false}.
+     *
+     * @param automaticPersistedQueries whether APQ is enabled
+     */
+    public void setAutomaticPersistedQueries(boolean automaticPersistedQueries) {
+        this.automaticPersistedQueries = automaticPersistedQueries;
+    }
+
+    /**
+     * @return the keep-alive ping interval for WebSocket connections, or null when disabled
+     */
+    public @Nullable Duration getWebSocketKeepAlive() {
+        return webSocketKeepAlive;
+    }
+
+    /**
+     * How often a multiplexed WebSocket connection sends a client {@code ping} message. Default
+     * null (disabled).
+     *
+     * @param webSocketKeepAlive the ping interval, or null / zero to disable
+     */
+    public void setWebSocketKeepAlive(@Nullable Duration webSocketKeepAlive) {
+        this.webSocketKeepAlive = webSocketKeepAlive;
+    }
+
+    /**
+     * @return the maximum reconnect attempts after an unexpected WebSocket disconnect
+     */
+    public int getWebSocketReconnectAttempts() {
+        return webSocketReconnectAttempts;
+    }
+
+    /**
+     * Maximum number of reconnect attempts when an active WebSocket connection closes
+     * unexpectedly. {@code 0} disables automatic reconnect. Default {@code 0}.
+     *
+     * @param webSocketReconnectAttempts non-negative attempt count
+     */
+    public void setWebSocketReconnectAttempts(int webSocketReconnectAttempts) {
+        if (webSocketReconnectAttempts < 0) {
+            throw new IllegalArgumentException(PREFIX + ".web-socket-reconnect-attempts must be non-negative: "
+                + webSocketReconnectAttempts);
+        }
+        this.webSocketReconnectAttempts = webSocketReconnectAttempts;
+    }
+
+    /**
+     * @return the delay before attempting a WebSocket reconnect
+     */
+    public Duration getWebSocketReconnectDelay() {
+        return webSocketReconnectDelay;
+    }
+
+    /**
+     * Delay before attempting a WebSocket reconnect after an unexpected disconnect. Default 1 second.
+     *
+     * @param webSocketReconnectDelay a positive duration
+     */
+    public void setWebSocketReconnectDelay(Duration webSocketReconnectDelay) {
+        if (webSocketReconnectDelay.isZero() || webSocketReconnectDelay.isNegative()) {
+            throw new IllegalArgumentException(PREFIX + ".web-socket-reconnect-delay must be positive: "
+                + webSocketReconnectDelay);
+        }
+        this.webSocketReconnectDelay = webSocketReconnectDelay;
     }
 
     private static int positive(String property, int value) {

@@ -18,11 +18,16 @@ package io.micronaut.graphql.client.it;
 import io.micronaut.http.MediaType;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
+import io.micronaut.websocket.CloseReason;
 import io.micronaut.websocket.WebSocketSession;
 import io.micronaut.websocket.annotation.OnMessage;
+import io.micronaut.websocket.annotation.OnOpen;
 import io.micronaut.websocket.annotation.ServerWebSocket;
 
 import java.io.IOException;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * A {@code graphql-transport-ws} endpoint that acknowledges the connection and answers a
@@ -32,31 +37,79 @@ import java.io.IOException;
 public class CannedWebSocket {
 
     private final JsonMapper jsonMapper;
+    private final AtomicInteger connections = new AtomicInteger();
+    private final AtomicInteger dropsRemaining = new AtomicInteger();
+    private final AtomicInteger pingsReceived = new AtomicInteger();
+    private final Set<String> seenOperationIds = ConcurrentHashMap.newKeySet();
 
     public CannedWebSocket(JsonMapper jsonMapper) {
         this.jsonMapper = jsonMapper;
     }
 
-    @OnMessage
-    public void onMessage(String text, WebSocketSession session) throws IOException {
-        session.sendSync(reply(text), MediaType.TEXT_PLAIN_TYPE);
+    public int getConnections() {
+        return connections.get();
     }
 
-    private String reply(String text) throws IOException {
+    public int getPingsReceived() {
+        return pingsReceived.get();
+    }
+
+    public Set<String> getSeenOperationIds() {
+        return seenOperationIds;
+    }
+
+    public void resetTracking(int dropsToSimulate) {
+        connections.set(0);
+        pingsReceived.set(0);
+        seenOperationIds.clear();
+        dropsRemaining.set(dropsToSimulate);
+    }
+
+    @OnOpen
+    public void onOpen() {
+        connections.incrementAndGet();
+    }
+
+    @OnMessage
+    public void onMessage(String text, WebSocketSession session) throws IOException {
         JsonNode message = jsonMapper.readValue(text, JsonNode.class);
         String type = message.get("type").getStringValue();
+        if ("ping".equals(type)) {
+            pingsReceived.incrementAndGet();
+            session.sendSync("{\"type\":\"pong\"}", MediaType.TEXT_PLAIN_TYPE);
+            return;
+        }
+        String reply = reply(message, type, session);
+        if (reply != null) {
+            session.sendSync(reply, MediaType.TEXT_PLAIN_TYPE);
+        }
+    }
+
+    private String reply(JsonNode message, String type, WebSocketSession session) {
         if (type.equals("connection_init")) {
             return "{\"type\":\"connection_ack\"}";
         } else if (!type.equals("subscribe")) {
-            return "{\"type\":\"pong\"}";
+            return null;
         }
         String id = message.get("id").getStringValue();
+        seenOperationIds.add(id);
         String kind = message.get("payload").get("variables").get("kind").getStringValue();
         return switch (kind) {
             case "empty-error" -> "{\"type\":\"error\",\"id\":\"" + id + "\",\"payload\":[]}";
             case "error-without-message" -> "{\"type\":\"error\",\"id\":\"" + id + "\",\"payload\":[{\"path\":[\"value\"]}]}";
             case "error" -> "{\"type\":\"error\",\"id\":\"" + id + "\",\"payload\":[{\"message\":\"Not valid\"}]}";
             case "data-not-an-object" -> "{\"type\":\"next\",\"id\":\"" + id + "\",\"payload\":{\"data\":\"text\"}}";
+            case "multiplex-a" -> "{\"type\":\"next\",\"id\":\"" + id + "\",\"payload\":{\"data\":{\"value\":\"a-" + id + "\"}}}";
+            case "multiplex-b" -> "{\"type\":\"next\",\"id\":\"" + id + "\",\"payload\":{\"data\":{\"value\":\"b-" + id + "\"}}}";
+            case "reconnect" -> {
+                if (dropsRemaining.getAndDecrement() > 0) {
+                    session.close(CloseReason.GOING_AWAY);
+                    yield null;
+                }
+                session.sendSync("{\"type\":\"next\",\"id\":\"" + id + "\",\"payload\":{\"data\":{\"value\":\"recovered\"}}}",
+                    MediaType.TEXT_PLAIN_TYPE);
+                yield "{\"type\":\"complete\",\"id\":\"" + id + "\"}";
+            }
             default -> throw new IllegalArgumentException(kind);
         };
     }

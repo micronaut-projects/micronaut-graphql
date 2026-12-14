@@ -27,9 +27,11 @@ import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.CloseableAvailableByteBody;
+import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.RawHttpClient;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.http.uri.UriBuilder;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
 import org.jspecify.annotations.Nullable;
@@ -39,7 +41,10 @@ import reactor.core.publisher.Mono;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URI;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Consumer;
 
 /**
@@ -62,6 +67,8 @@ public final class HttpGraphQLClientTransport {
     private static final Argument<JsonNode> RESPONSE = Argument.of(JsonNode.class);
     private static final ByteBodyFactory BODIES = ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE);
     private static final MediaType GRAPHQL_RESPONSE = MediaType.of(GraphQLResponses.APPLICATION_GRAPHQL_RESPONSE_JSON);
+    private static final MediaType MULTIPART_MIXED = MediaType.of("multipart/mixed");
+    private static final MediaType MULTIPART_MIXED_DEFER = MediaType.of("multipart/mixed;deferSpec=20220824");
 
     private final HttpClient client;
     private final String path;
@@ -108,10 +115,23 @@ public final class HttpGraphQLClientTransport {
      * @return the response, as the specification defines it
      */
     public Mono<JsonNode> execute(GraphQLClientRequest request, Consumer<MutableHttpRequest<?>> customize) {
+        return execute(request, customize, false);
+    }
+
+    /**
+     * Runs a query or a mutation using HTTP {@code POST} or {@code GET}.
+     *
+     * @param request   the request
+     * @param customize customizes the HTTP request, such as with headers
+     * @param useGet    whether to issue an HTTP {@code GET} request (queries only)
+     * @return the response, as the specification defines it
+     */
+    public Mono<JsonNode> execute(GraphQLClientRequest request, Consumer<MutableHttpRequest<?>> customize, boolean useGet) {
         return Mono.defer(() -> {
-            MutableHttpRequest<?> httpRequest = HttpRequest.POST(path, request.toBody())
-                .contentType(MediaType.APPLICATION_JSON_TYPE)
-                .accept(GRAPHQL_RESPONSE, MediaType.APPLICATION_JSON_TYPE);
+            MutableHttpRequest<?> httpRequest = useGet
+                ? HttpRequest.GET(getUri(request))
+                : HttpRequest.POST(path, request.toBody()).contentType(MediaType.APPLICATION_JSON_TYPE);
+            httpRequest.accept(GRAPHQL_RESPONSE, MediaType.APPLICATION_JSON_TYPE);
             customize.accept(httpRequest);
             return Mono.from(client.exchange(httpRequest, RESPONSE, RESPONSE))
                 .<JsonNode>handle((response, sink) -> {
@@ -127,6 +147,64 @@ public final class HttpGraphQLClientTransport {
                     .map(Mono::just)
                     .orElseGet(() -> Mono.error(GraphQLResponses.notGraphQL(e.getResponse(), e))));
         });
+    }
+
+    /**
+     * Runs a query expecting incremental delivery ({@code @defer}/{@code @stream}) or a standard single response.
+     * Emits progressively merged response snapshots as chunks arrive.
+     *
+     * @param request   the request
+     * @param customize customizes the HTTP request, such as with headers
+     * @param useGet    whether to issue an HTTP {@code GET} request
+     * @return progressively enriched GraphQL response snapshots
+     */
+    public Flux<JsonNode> executeIncremental(GraphQLClientRequest request, Consumer<MutableHttpRequest<?>> customize, boolean useGet) {
+        if (!(client instanceof RawHttpClient rawClient)) {
+            return Flux.from(execute(request, customize, useGet));
+        }
+        return Flux.defer(() -> {
+            MutableHttpRequest<?> httpRequest;
+            CloseableByteBody bodyPayload;
+            if (useGet) {
+                httpRequest = HttpRequest.GET(getUri(request));
+                bodyPayload = BODIES.createEmpty();
+            } else {
+                byte[] json;
+                try {
+                    json = jsonMapper.writeValueAsBytes(request.toBody());
+                } catch (IOException e) {
+                    return Flux.error(new UncheckedIOException(e));
+                }
+                httpRequest = HttpRequest.POST(path, null).contentType(MediaType.APPLICATION_JSON_TYPE);
+                bodyPayload = BODIES.adapt(json);
+            }
+            httpRequest.accept(MULTIPART_MIXED_DEFER, MediaType.TEXT_EVENT_STREAM_TYPE, GRAPHQL_RESPONSE, MediaType.APPLICATION_JSON_TYPE);
+            customize.accept(httpRequest);
+            Map<String, Object> accumulated = new LinkedHashMap<>();
+            return Flux.from(rawClient.exchange(httpRequest, bodyPayload, null))
+                .concatMap(response -> incrementalResults(response, accumulated));
+        });
+    }
+
+    private URI getUri(GraphQLClientRequest request) {
+        UriBuilder builder = UriBuilder.of(path);
+        if (request.document() != null) {
+            builder.queryParam("query", request.document());
+        }
+        if (request.operationName() != null) {
+            builder.queryParam("operationName", request.operationName());
+        }
+        try {
+            if (!request.variables().isEmpty()) {
+                builder.queryParam("variables", jsonMapper.writeValueAsString(request.variables()));
+            }
+            if (!request.extensions().isEmpty()) {
+                builder.queryParam("extensions", jsonMapper.writeValueAsString(request.extensions()));
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return builder.build();
     }
 
     /**
@@ -183,6 +261,44 @@ public final class HttpGraphQLClientTransport {
                 .map(event -> read(event.data()))
                 .doFinally(signal -> bodyResponse.close());
         }
+        return singleJsonResult(response, bodyResponse, body, false);
+    }
+
+    private Publisher<JsonNode> incrementalResults(HttpResponse<?> response, Map<String, Object> accumulated) {
+        if (!(response instanceof ByteBodyHttpResponse<?> bodyResponse)) {
+            return Flux.error(new IllegalStateException("The response has no body to read: " + response));
+        }
+        ByteBody body = bodyResponse.byteBody();
+        Optional<MediaType> contentType = response.getContentType();
+        if (response.getStatus().getCode() < 300 && contentType.isPresent()) {
+            MediaType mediaType = contentType.get();
+            if (MediaType.TEXT_EVENT_STREAM_TYPE.matches(mediaType)) {
+                ServerSentEventParser parser = new ServerSentEventParser(maxEventSize);
+                return Flux.from(body.toByteArrayPublisher())
+                    .concatMapIterable(parser::feed)
+                    .takeWhile(event -> !"complete".equals(event.name()))
+                    .filter(event -> "next".equals(event.name()))
+                    .map(event -> readAndMerge(event.data(), accumulated))
+                    .doFinally(signal -> bodyResponse.close());
+            }
+            if (MULTIPART_MIXED.matches(mediaType)) {
+                String boundary = mediaType.getParameters().get("boundary").orElse("");
+                if (!boundary.isEmpty()) {
+                    MultipartMixedParser parser = new MultipartMixedParser(boundary, maxEventSize);
+                    return Flux.from(body.toByteArrayPublisher())
+                        .concatMapIterable(parser::feed)
+                        .map(payload -> readAndMerge(payload, accumulated))
+                        .doFinally(signal -> bodyResponse.close());
+                }
+            }
+        }
+        return singleJsonResult(response, bodyResponse, body, response.getStatus().getCode() < 300);
+    }
+
+    private Mono<JsonNode> singleJsonResult(HttpResponse<?> response,
+                                            ByteBodyHttpResponse<?> bodyResponse,
+                                            ByteBody body,
+                                            boolean acceptRegularResponse) {
         // a request that the server did not execute, answered with a JSON response: its errors are
         // the only result, as long as it is a GraphQL response
         return Mono.fromCompletionStage(body::buffer)
@@ -193,13 +309,22 @@ public final class HttpGraphQLClientTransport {
             })
             .<JsonNode>handle((bytes, sink) -> {
                 JsonNode result = bytes.length == 0 ? null : readOrNull(bytes);
-                if (GraphQLResponses.isErrorResponse(result)) {
+                boolean valid = acceptRegularResponse ? GraphQLResponses.isResponse(result) : GraphQLResponses.isErrorResponse(result);
+                if (valid && result != null) {
                     sink.next(result);
                 } else {
                     sink.error(GraphQLResponses.notGraphQL(response, null));
                 }
             })
             .doFinally(signal -> bodyResponse.close());
+    }
+
+    private JsonNode readAndMerge(String json, Map<String, Object> accumulated) {
+        JsonNode chunk = read(json);
+        if (!GraphQLResponses.isIncrementalResponse(chunk) && accumulated.isEmpty()) {
+            return chunk;
+        }
+        return GraphQLResponses.mergeIncremental(jsonMapper, accumulated, chunk);
     }
 
     private JsonNode read(String json) {

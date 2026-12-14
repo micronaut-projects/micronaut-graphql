@@ -24,6 +24,8 @@ import graphql.parser.ParserOptions;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.OrderUtil;
+import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.util.clhm.ConcurrentLinkedHashMap;
 import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLInterceptor;
@@ -33,7 +35,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
@@ -65,12 +66,14 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
     private static final String NOT_FOUND = "PersistedQueryNotFound";
     private static final String NOT_FOUND_CODE = "PERSISTED_QUERY_NOT_FOUND";
     private static final String SHA256_HASH = "sha256Hash";
+    private static final int MAX_DESCRIBED_ID = 64;
 
     private final List<PersistedDocumentStore> stores;
     private final BeanProvider<GraphQL> graphQL;
     private final boolean trustedOnly;
-    private final @Nullable Map<String, String> registered;
+    private final int maxDocumentLength;
     private final ParserOptions parserOptions;
+    private final @Nullable Map<String, String> registered;
 
     PersistedDocumentInterceptor(List<PersistedDocumentStore> stores,
                                  BeanProvider<GraphQL> graphQL,
@@ -86,7 +89,13 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         this.graphQL = graphQL;
         this.trustedOnly = configuration.isTrustedOnly();
         PersistedDocumentsConfiguration.AutomaticConfiguration automatic = configuration.getAutomatic();
-        this.registered = trustedOnly || !automatic.isEnabled() ? null : lru(Math.max(automatic.getMaxSize(), 0));
+        this.maxDocumentLength = automatic.getMaxDocumentLength();
+        int maxSize = automatic.getMaxSize();
+        this.registered = trustedOnly || !automatic.isEnabled() || maxSize <= 0
+                ? null
+                : new ConcurrentLinkedHashMap.Builder<String, String>()
+                        .maximumWeightedCapacity(maxSize)
+                        .build();
     }
 
     @Override
@@ -105,7 +114,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                 return error(GraphQLErrorType.BAD_REQUEST, "A request cannot have both a document and a documentId", null);
             }
             return then(trusted(DocumentIds.canonical(documentId)), found -> found == null
-                    ? error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND, "No persisted document has the identifier " + documentId, null)
+                    ? error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND, "No persisted document has the identifier " + describe(documentId), null)
                     : chain.proceed(request.mutate().document(found).build()));
         }
         if (persistedQuery == null) {
@@ -123,6 +132,10 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                         : chain.proceed(request.mutate().document(resolved).build());
             });
         }
+        if (document.length() > maxDocumentLength) {
+            return error(GraphQLErrorType.BAD_REQUEST,
+                    "The persistedQuery document exceeds the maximum length of " + maxDocumentLength, null);
+        }
         String mismatch = DocumentIds.mismatch(hash, document);
         if (mismatch != null) {
             return error(GraphQLErrorType.BAD_REQUEST, "The persistedQuery sha256Hash does not match the document. " + mismatch, null);
@@ -130,8 +143,33 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         if (trustedOnly) {
             return ifTrusted(hash, request, chain);
         }
-        register(hash, document);
-        return chain.proceed(request);
+        return proceedAndRegister(hash, document, request, chain);
+    }
+
+    private CompletionStage<ExecutionResult> proceedAndRegister(String hash, String document, GraphQLRequest request, Chain chain) {
+        if (registered == null || registered.containsKey(hash)) {
+            return chain.proceed(request);
+        }
+        CompletionStage<ExecutionResult> stage = chain.proceed(request);
+        CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
+        stage.whenComplete((executionResult, error) -> {
+            if (error != null) {
+                result.completeExceptionally(error);
+                return;
+            }
+            if (executionResult != null
+                    && (executionResult.isDataPresent() || executionResult.getErrors().isEmpty())
+                    && isValidDocument(document)) {
+                registered.putIfAbsent(hash, document);
+            }
+            result.complete(executionResult);
+        });
+        result.whenComplete((r, e) -> {
+            if (e instanceof CancellationException) {
+                stage.toCompletableFuture().cancel(false);
+            }
+        });
+        return result;
     }
 
     /**
@@ -143,33 +181,8 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                 : error(GraphQLErrorType.PERSISTED_DOCUMENT_REQUIRED, "Only persisted documents may be executed", null));
     }
 
-    /**
-     * Registers a document that parses and validates against the schema, which the request that
-     * sends it is not relied on to confirm: an interceptor or a customizer can answer it first.
-     */
-    private void register(String hash, String document) {
-        if (registered == null || registered(hash) != null) {
-            return;
-        }
-        // within the limits that the execution parses documents with
-        ExecutionInput input = ExecutionInput.newExecutionInput(document)
-                .graphQLContext(Map.of(ParserOptions.class, parserOptions))
-                .build();
-        if (ParseAndValidate.parseAndValidate(graphQL.get().getGraphQLSchema(), input).isFailure()) {
-            return;
-        }
-        synchronized (registered) {
-            registered.put(hash, document);
-        }
-    }
-
     private @Nullable String registered(String hash) {
-        if (registered == null) {
-            return null;
-        }
-        synchronized (registered) {
-            return registered.get(hash);
-        }
+        return registered == null ? null : registered.get(hash);
     }
 
     /**
@@ -233,33 +246,36 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
             // the stage of the execution itself, as for a request that names no persisted document
             return next.apply(found.join());
         }
+        PropagatedContext propagated = PropagatedContext.getOrEmpty();
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         AtomicReference<@Nullable CompletionStage<ExecutionResult>> following = new AtomicReference<>();
         found.whenComplete((document, error) -> {
-            if (error != null) {
-                result.completeExceptionally(error);
-                return;
-            }
-            if (result.isDone()) {
-                return;
-            }
-            CompletionStage<ExecutionResult> stage;
-            try {
-                stage = next.apply(document);
-            } catch (RuntimeException e) {
-                result.completeExceptionally(e);
-                return;
-            }
-            following.set(stage);
-            stage.whenComplete((executionResult, e) -> {
-                if (e != null) {
-                    result.completeExceptionally(e);
-                } else {
-                    result.complete(executionResult);
+            try (PropagatedContext.Scope ignored = propagated.propagate()) {
+                if (error != null) {
+                    result.completeExceptionally(error);
+                    return;
                 }
-            });
-            if (result.isCancelled()) {
-                stage.toCompletableFuture().cancel(false);
+                if (result.isDone()) {
+                    return;
+                }
+                CompletionStage<ExecutionResult> stage;
+                try {
+                    stage = next.apply(document);
+                } catch (RuntimeException e) {
+                    result.completeExceptionally(e);
+                    return;
+                }
+                following.set(stage);
+                stage.whenComplete((executionResult, e) -> {
+                    if (e != null) {
+                        result.completeExceptionally(e);
+                    } else {
+                        result.complete(executionResult);
+                    }
+                });
+                if (result.isCancelled()) {
+                    stage.toCompletableFuture().cancel(false);
+                }
             }
         });
         result.whenComplete((r, e) -> {
@@ -302,12 +318,14 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         return CompletableFuture.completedFuture(ExecutionResult.newExecutionResult().addError(error.build()).build());
     }
 
-    private static Map<String, String> lru(int maxSize) {
-        return new LinkedHashMap<>(16, 0.75f, true) {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
-                return size() > maxSize;
-            }
-        };
+    private boolean isValidDocument(String document) {
+        ExecutionInput input = ExecutionInput.newExecutionInput(document)
+                .graphQLContext(Map.of(ParserOptions.class, parserOptions))
+                .build();
+        return !ParseAndValidate.parseAndValidate(graphQL.get().getGraphQLSchema(), input).isFailure();
+    }
+
+    private static String describe(String id) {
+        return id.length() > MAX_DESCRIBED_ID ? id.substring(0, MAX_DESCRIBED_ID) + "..." : id;
     }
 }
