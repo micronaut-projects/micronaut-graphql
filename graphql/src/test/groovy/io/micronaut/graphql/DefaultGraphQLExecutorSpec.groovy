@@ -53,6 +53,9 @@ class DefaultGraphQLExecutorSpec extends Specification {
     static volatile CountDownLatch PROCEED = new CountDownLatch(1)
     static volatile CountDownLatch PROCEEDED = new CountDownLatch(1)
     static volatile CountDownLatch INTERCEPTOR_RELEASE = new CountDownLatch(1)
+    static volatile CountDownLatch SLEEPING = new CountDownLatch(1)
+    static volatile CountDownLatch INTERRUPTED = new CountDownLatch(1)
+    static final AtomicInteger SECOND_FETCHES = new AtomicInteger()
     static final AtomicReference<CompletionStage<ExecutionResult>> PROCEEDED_STAGE = new AtomicReference<>()
 
     @AutoCleanup
@@ -71,6 +74,9 @@ class DefaultGraphQLExecutorSpec extends Specification {
         PROCEED = new CountDownLatch(1)
         PROCEEDED = new CountDownLatch(1)
         INTERCEPTOR_RELEASE = new CountDownLatch(1)
+        SLEEPING = new CountDownLatch(1)
+        INTERRUPTED = new CountDownLatch(1)
+        SECOND_FETCHES.set(0)
         PROCEEDED_STAGE.set(null)
     }
 
@@ -210,6 +216,33 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
         cleanup:
         BLOCKING_RELEASE.countDown()
+    }
+
+    void "a data fetcher that blocks is interrupted when the request #description, and the next data fetcher does not start"() {
+        given:
+        start("none", ["graphql.execution.timeout": timeout])
+
+        when:
+        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ sleeping second }").build()).toCompletableFuture()
+        SLEEPING.await(5, TimeUnit.SECONDS)
+        if (cancel) {
+            result.cancel(false)
+        }
+
+        then: "the blocked data fetcher is interrupted"
+        INTERRUPTED.await(5, TimeUnit.SECONDS)
+        cancel ? result.cancelled : result.get(5, TimeUnit.SECONDS).errors*.errorType == [GraphQLErrorType.TIMEOUT]
+
+        when: "the execution had the time to go on"
+        Thread.sleep(300)
+
+        then: "the next data fetcher did not start"
+        SECOND_FETCHES.get() == 0
+
+        where:
+        description     | timeout | cancel
+        "times out"     | "300ms" | false
+        "is cancelled"  | "30s"   | true
     }
 
     void "a GraphQL bean that is not a singleton is resolved for each execution"() {
@@ -387,14 +420,26 @@ class DefaultGraphQLExecutorSpec extends Specification {
         GraphQL graphQL() {
             INSTANCES.incrementAndGet()
             def registry = new SchemaParser().parse("""
-                type Query { hello: String, pending: String, blocking: String }
+                type Query { hello: String, pending: String, blocking: String, sleeping: String, second: String }
                 type Mutation { bump: Int }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { FETCHES.incrementAndGet(); "world" } as DataFetcher)
                             .dataFetcher("pending", { PENDING_STARTED.countDown(); new CompletableFuture<String>() } as DataFetcher)
-                            .dataFetcher("blocking", { BLOCKING_STARTED.countDown(); BLOCKING_RELEASE.await(5, TimeUnit.SECONDS); "done" } as DataFetcher))
+                            .dataFetcher("blocking", { BLOCKING_STARTED.countDown(); BLOCKING_RELEASE.await(5, TimeUnit.SECONDS); "done" } as DataFetcher)
+                            .dataFetcher("sleeping", {
+                                SLEEPING.countDown()
+                                try {
+                                    // e.g. a JDBC call that hangs
+                                    Thread.sleep(10_000)
+                                } catch (InterruptedException e) {
+                                    INTERRUPTED.countDown()
+                                    throw e
+                                }
+                                "awake"
+                            } as DataFetcher)
+                            .dataFetcher("second", { SECOND_FETCHES.incrementAndGet(); "second" } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Mutation")
                             .dataFetcher("bump", { MUTATIONS.incrementAndGet() } as DataFetcher))
                     .build()

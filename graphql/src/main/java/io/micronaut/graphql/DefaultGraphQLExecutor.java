@@ -61,7 +61,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public class DefaultGraphQLExecutor implements GraphQLExecutor {
 
     /**
-     * Starts an operation that has a deadline, on a virtual thread of its own.
+     * Starts a task of a request that has a deadline, on a virtual thread of its own, which is
+     * interrupted when the deadline passes or the request is cancelled.
      */
     private static final Executor EXECUTION_STARTER = task -> Thread.ofVirtual().name("graphql-execution").start(task);
 
@@ -128,7 +129,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         result.completeOnTimeout(timedOut, timeout.toMillis(), TimeUnit.MILLISECONDS);
         AtomicReference<@Nullable CompletionStage<ExecutionResult>> chained = new AtomicReference<>();
         // timing out, or cancelling the result, for example because the client went away, cancels
-        // the interceptor, the customizer or the execution in progress
+        // the interceptor, the customizer or the execution in progress, and then interrupts the
+        // request's threads, e.g. a data fetcher blocked on I/O: GraphQL Java starts no further
+        // data fetcher of a cancelled execution
         result.whenComplete((r, e) -> {
             if (r == timedOut || e instanceof CancellationException) {
                 threads.stop();
@@ -136,6 +139,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 if (stage != null) {
                     cancelQuietly(stage);
                 }
+                threads.interrupt();
             }
         });
         try {
@@ -516,6 +520,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     }
                 } finally {
                     running.remove(thread);
+                    // an interrupt that arrives as the task ends is not left to the end of the thread
+                    Thread.interrupted();
                 }
             }));
         }
@@ -554,6 +560,16 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             }
             for (Runnable action : actions) {
                 action.run();
+            }
+        }
+
+        /**
+         * Interrupts the threads that run a task of the request. They are the request's own, and
+         * run nothing else.
+         */
+        void interrupt() {
+            for (Thread thread : running) {
+                thread.interrupt();
             }
         }
     }
