@@ -103,6 +103,13 @@ public class HandWrittenWiring {
                         .dataFetcher("id", accessor(Book::id))
                         .dataFetcher("title", accessor(Book::title))
                         .dataFetcher("pages", accessor(Book::pages))
+                        .dataFetcher("isbn", accessor(Book::isbn))
+                        .dataFetcher("year", accessor(Book::year))
+                        .dataFetcher("price", accessor(Book::price))
+                        .dataFetcher("rating", accessor(Book::rating))
+                        .dataFetcher("language", accessor(Book::language))
+                        .dataFetcher("available", accessor(Book::available))
+                        .dataFetcher("publisher", accessor(Book::publisher))
                         .dataFetcher("summary", env -> Library.summary(env.getSource(), env.getArgument("maxLength")))
                         .dataFetcher("author", env -> env.<Book, Author>getDataLoader(AUTHOR_LOADER).load(env.getSource())))
                 .type("Author", type -> type

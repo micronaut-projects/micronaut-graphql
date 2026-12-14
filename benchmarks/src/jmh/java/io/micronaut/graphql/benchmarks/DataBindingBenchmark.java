@@ -48,7 +48,6 @@ import java.util.concurrent.TimeUnit;
 @Measurement(iterations = 5, time = 2)
 public class DataBindingBenchmark {
 
-    private static final String PROPERTY_FETCH_QUERY = "{ books(first: 100) { id title pages } }";
     private static final String INPUT_CONVERSION_QUERY = "query Count($filter: BookFilter!) { countBooks(filter: $filter) }";
     private static final Map<String, Object> INPUT_VARIABLES = Map.of(
             "filter", Map.of(
@@ -69,7 +68,7 @@ public class DataBindingBenchmark {
         context = Apps.start(style, Map.of());
         executor = context.getBean(GraphQLExecutor.class);
         // the values, not only the number of books: both styles must read each property itself
-        Apps.check("fetchProperties", fetchProperties(), Queries.propertiesData());
+        Apps.check("fetchProperties", fetchProperties(), Queries.listData());
         Apps.check("inputConversion", convertInput(), Map.of("countBooks", 100));
     }
 
@@ -80,7 +79,7 @@ public class DataBindingBenchmark {
 
     @Benchmark
     public ExecutionResult fetchProperties() {
-        return Apps.execute(executor, PROPERTY_FETCH_QUERY);
+        return Apps.execute(executor, Queries.LIST);
     }
 
     @Benchmark

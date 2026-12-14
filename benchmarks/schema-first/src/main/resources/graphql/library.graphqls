@@ -21,6 +21,13 @@ type Book {
     id: ID!
     title: String!
     pages: Int!
+    isbn: String!
+    year: Int!
+    price: Float!
+    rating: Float!
+    language: String!
+    available: Boolean!
+    publisher: String!
     summary(maxLength: Int): String!
     author: Author!
 }

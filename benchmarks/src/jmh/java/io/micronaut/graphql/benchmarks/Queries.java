@@ -23,7 +23,8 @@ import java.util.Map;
 /**
  * The documents of the benchmarks, and the data each returns, computed from the definition of
  * the data rather than by the code under test: book {@code bN} has the title {@code Book N},
- * {@code 100 + N} pages and the author {@code a(N % 100)}, whose name is {@code Author (N % 100)}.
+ * {@code 100 + N} pages, the other scalars of {@link #bookScalars(int)} and the author
+ * {@code a(N % 100)}, whose name is {@code Author (N % 100)}.
  */
 final class Queries {
 
@@ -50,12 +51,19 @@ final class Queries {
     static final String RESOLVERS = "{ books(first: 100) { id title pages summary(maxLength: 12) author { id name } } }";
 
     /**
+     * The 100-item list: 100 books, each with its 10 scalar properties, read by the property
+     * fetcher.
+     */
+    static final String LIST = "{ books(first: 100) { id title pages isbn year price rating language available publisher } }";
+
+    /**
      * A larger document, with 20 aliases and 2 fragments, that returns little data, so that
      * parsing and validation are a larger part of its cost.
      */
     static final String LARGE;
 
     private static final int AUTHORS = 100;
+    private static final String[] LANGUAGES = {"en", "fr", "de"};
     private static final int LARGE_ALIASES = 20;
 
     static {
@@ -102,15 +110,34 @@ final class Queries {
     }
 
     /**
-     * @return the data of {@code { books(first: 100) { id title pages } }}: the properties of each
-     * book, so that a fetcher that reads one property for another fails the check
+     * @return the data of {@link #LIST}: the properties of each book, so that a fetcher that reads
+     * one property for another fails the check
      */
-    static Map<String, Object> propertiesData() {
+    static Map<String, Object> listData() {
         List<Object> books = new ArrayList<>();
         for (int b = 0; b < 100; b++) {
-            books.add(Map.of("id", "b" + b, "title", "Book " + b, "pages", 100 + b));
+            books.add(bookScalars(b));
         }
         return Map.of("books", books);
+    }
+
+    /**
+     * @param book the number of a book
+     * @return its 10 scalar properties, in the order of {@link #LIST}
+     */
+    static Map<String, Object> bookScalars(int book) {
+        Map<String, Object> scalars = new LinkedHashMap<>();
+        scalars.put("id", "b" + book);
+        scalars.put("title", "Book " + book);
+        scalars.put("pages", 100 + book);
+        scalars.put("isbn", "978-0-" + (10000 + book));
+        scalars.put("year", 1950 + book % 70);
+        scalars.put("price", 5.5 + book % 40);
+        scalars.put("rating", 1.0 + (book % 9) * 0.5);
+        scalars.put("language", LANGUAGES[book % 3]);
+        scalars.put("available", book % 4 != 0);
+        scalars.put("publisher", "Publisher " + book % 7);
+        return scalars;
     }
 
     static Map<String, Object> resolversData() {

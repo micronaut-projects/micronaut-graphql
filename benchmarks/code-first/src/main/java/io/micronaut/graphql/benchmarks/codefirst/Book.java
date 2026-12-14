@@ -21,13 +21,35 @@ import io.micronaut.graphql.annotation.GraphQLId;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 
 /**
- * A book.
+ * A book, with the 10 scalar properties of the list benchmarks.
  *
- * @param id       the id
- * @param title    the title
- * @param pages    the number of pages
- * @param authorId the id of the author, which the schema exposes as the author field
+ * @param id        the id
+ * @param title     the title
+ * @param pages     the number of pages
+ * @param isbn      the ISBN
+ * @param year      the year of publication
+ * @param price     the price
+ * @param rating    the average rating
+ * @param language  the language code
+ * @param available whether it is in stock
+ * @param publisher the publisher
+ * @param authorId  the id of the author, which the schema exposes as the author field
  */
 @Introspected
-public record Book(@GraphQLId @NonNull String id, @NonNull String title, int pages, @GraphQLIgnore @NonNull String authorId) {
+public record Book(@GraphQLId @NonNull String id, @NonNull String title, int pages, @NonNull String isbn, int year,
+                   double price, double rating, @NonNull String language, boolean available, @NonNull String publisher,
+                   @GraphQLIgnore @NonNull String authorId) {
+
+    private static final String[] LANGUAGES = {"en", "fr", "de"};
+
+    /**
+     * @param number the number of the book
+     * @param author the id of its author
+     * @return book {@code b<number>}, whose properties are computed from its number
+     */
+    static Book of(int number, String author) {
+        return new Book("b" + number, "Book " + number, 100 + number, "978-0-" + (10000 + number), 1950 + number % 70,
+                5.5 + number % 40, 1.0 + (number % 9) * 0.5, LANGUAGES[number % 3], number % 4 != 0,
+                "Publisher " + number % 7, author);
+    }
 }

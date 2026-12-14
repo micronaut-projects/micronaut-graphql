@@ -17,7 +17,7 @@ application context with one API, chosen by `benchmark.api`, and sets `graphql.s
 to that API's SDL: both modules index their SDL, and the benchmark jar keeps only one of the two
 index files.
 
-The data is 100 authors with 3 books each. The methods that load related data stand for calls to
+The data is 100 authors with 3 books each. A book has 10 scalar properties (`id`, `title`, `pages`, `isbn`, `year`, `price`, `rating`, `language`, `available`, `publisher`). The methods that load related data stand for calls to
 a backend. Each call is counted and costs a configurable amount of CPU.
 
 ## The benchmarks
@@ -36,7 +36,7 @@ returns its result to JMH's blackhole.
 | `StartupBenchmark` | How long from a cold JVM to the first result, in each style? It covers the context start, the `GraphQL` bean and one query, with one invocation in each of many forks. The score stops at the first result: checking it and closing the context happen in an untimed `@TearDown(Level.Invocation)`, which fails the run if the result is wrong. | `style`, as above |
 | `DocumentCacheBenchmark` | What does the document cache (`graphql.execution.document-cache.enabled`) save on a repeated query, both single-threaded (`execute`) and under 4-thread contention (`executeContended`)? `@Setup` checks that the `GraphQL` bean really has the cache on or off. | `cache`: `true`, `false`. `query`: `trivial`, `nested`, `large` (20 aliases and 2 fragments that return little data, so that parsing and validation dominate) |
 | `HttpEndToEndBenchmark` | How many trivial queries per second does an application serve over HTTP? It sends `POST /graphql` through the embedded Netty server with the Micronaut HTTP client, over loopback, with the default configuration. **Noisy**: see below. | `api`: `ping` (`PingGraphQLFactory`, a `GraphQL` bean of the application's own with only `ping`, which also runs on 5.x), `schema-first` (blocking resolver offloaded by default), `schema-first-nonblocking` (`@NonBlocking` `fastPing`). `accept`: `application/graphql-response+json`, `application/json` |
-| `DataBindingBenchmark` | What do compile-time property fetching (`MicronautBeanPropertyDataFetcher` on `books(first: 100)`) and input object conversion (`InputConverter` on `countBooks(filter: ...)`) cost compared with hand-written resolvers, whose baseline reads `id`, `title` and `pages` with accessors of its own? | `style`: `schema-first`, `hand-written` |
+| `DataBindingBenchmark` | What do compile-time property fetching (`MicronautBeanPropertyDataFetcher` on the 100-item list, `books(first: 100)` with 10 scalars per book) and input object conversion (`InputConverter` on `countBooks(filter: ...)`) cost compared with hand-written resolvers, whose baseline reads the 10 properties with accessors of its own? | `style`: `schema-first`, `hand-written` |
 | `PipelineFeaturesBenchmark` | What is the steady-state cost of Automatic Persisted Queries (`apq`), Micrometer metrics (`metrics`), and `@RolesAllowed` / `SecuredDataFetcher` checks (`secured`) on a trivial `@NonBlocking` query compared with the baseline? | `feature`: `baseline`, `apq`, `metrics`, `secured` |
 
 ## Running

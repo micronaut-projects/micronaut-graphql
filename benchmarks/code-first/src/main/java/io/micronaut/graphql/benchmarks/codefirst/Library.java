@@ -53,7 +53,7 @@ public final class Library {
             AUTHORS_BY_ID.put(author.id(), author);
         }
         for (int i = 0; i < AUTHORS * BOOKS_PER_AUTHOR; i++) {
-            Book book = new Book("b" + i, "Book " + i, 100 + i, "a" + (i % AUTHORS));
+            Book book = Book.of(i, "a" + (i % AUTHORS));
             BOOK_LIST.add(book);
             BOOKS_BY_ID.put(book.id(), book);
             BOOKS_BY_AUTHOR.computeIfAbsent(book.authorId(), id -> new ArrayList<>()).add(book);
