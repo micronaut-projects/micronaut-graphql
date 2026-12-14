@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.docs
 
+// tag::imports[]
 import groovy.transform.CompileStatic
 import io.micronaut.data.model.Page
 import io.micronaut.data.model.Pageable
@@ -23,7 +24,9 @@ import org.jspecify.annotations.Nullable
 
 import java.time.LocalDate
 import java.util.concurrent.CopyOnWriteArrayList
+// end::imports[]
 
+// tag::clazz[]
 /**
  * The books of the examples, in memory, as a Micronaut Data repository would give them.
  */
@@ -55,3 +58,4 @@ class BookRepository {
         book
     }
 }
+// end::clazz[]
