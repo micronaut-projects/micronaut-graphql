@@ -17,6 +17,9 @@ package io.micronaut.graphql.test;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -30,9 +33,28 @@ import java.util.Map;
  * @since 6.0.0
  */
 public record ResponseError(String message,
-                            @Nullable List<Object> path,
+                            @Nullable List<@Nullable Object> path,
                             List<Map<String, Object>> locations,
                             Map<String, Object> extensions) {
+
+    /**
+     * Creates an immutable {@link ResponseError} with defensive copies of its collections.
+     */
+    public ResponseError {
+        path = path == null ? null : Collections.unmodifiableList(new ArrayList<>(path));
+        if (locations == null || locations.isEmpty()) {
+            locations = List.of();
+        } else {
+            List<Map<String, Object>> copiedLocations = new ArrayList<>(locations.size());
+            for (Map<String, Object> location : locations) {
+                copiedLocations.add(Collections.unmodifiableMap(new LinkedHashMap<>(location)));
+            }
+            locations = Collections.unmodifiableList(copiedLocations);
+        }
+        extensions = extensions == null || extensions.isEmpty()
+            ? Map.of()
+            : Collections.unmodifiableMap(new LinkedHashMap<>(extensions));
+    }
 
     /**
      * @return the {@code classification} extension, or null

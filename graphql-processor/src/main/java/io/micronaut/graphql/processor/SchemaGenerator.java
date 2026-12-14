@@ -42,15 +42,16 @@ import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.errors.SchemaProblem;
 import io.micronaut.graphql.annotation.Argument;
-import io.micronaut.graphql.annotation.GraphQLDescription;
 import io.micronaut.graphql.annotation.GraphQLId;
 import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.graphql.annotation.GraphQLScalar;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.ast.WildcardElement;
 import io.micronaut.inject.visitor.VisitorContext;
@@ -66,7 +67,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.TreeSet;
 
 import static java.util.Map.entry;
 
@@ -74,24 +74,9 @@ import static java.util.Map.entry;
  * Derives the schema of a module that has no SDL files from its resolver methods and every Java
  * type reachable from them: the code-first schema. A type that cannot be mapped fails the build,
  * reported on the element that reaches it. The schema is built as the syntax tree of GraphQL Java
- * and printed by it, so that names, descriptions and values are always written as valid SDL.
- *
- * <ul>
- *     <li>The {@code @Query}, {@code @Mutation} and {@code @Subscription} methods are the fields of
- *     the root types, and {@code @Field} methods add fields to the type of their source.</li>
- *     <li>A class or record maps to an object type of its readable properties, and to an input
- *     type of its constructor parameters and writable properties, named with an {@code Input}
- *     suffix. Both must be introspected.</li>
- *     <li>An enum maps to an enum type, a sealed type with properties to an interface that its
- *     permitted subtypes implement, and a sealed type without properties to a union of them.</li>
- *     <li>A {@code Connection<T>} maps to the connection, edge and {@code PageInfo} types of the
- *     GraphQL Cursor Connections specification.</li>
- *     <li>Java types the built-in scalars do not cover map to the scalars of
- *     {@code BuiltInScalars}: {@code Long}, {@code BigInteger}, {@code BigDecimal}, {@code Date},
- *     {@code Time}, {@code LocalDateTime} and {@code DateTime}.</li>
- *     <li>A value is nullable unless it is primitive or annotated non-null ({@code @NonNull},
- *     {@code @NotNull} or {@code @Nonnull}, of any package).</li>
- * </ul>
+ * and printed by it, so that descriptions are escaped and default values are written as the values
+ * they were parsed to. Names are written as they are: the validation of the generated schema rejects
+ * an invalid one.
  *
  * @since 6.0.0
  */
@@ -100,8 +85,6 @@ final class SchemaGenerator {
     static final String CONNECTION = "io.micronaut.graphql.pagination.Connection";
 
     private static final String CONTINUATION = "kotlin.coroutines.Continuation";
-
-    private static final String DEPRECATED = "deprecated";
 
     private static final Map<String, String> SCALARS = Map.ofEntries(
             entry("java.lang.String", "String"),
@@ -138,6 +121,7 @@ final class SchemaGenerator {
 
     private final VisitorContext context;
     private final List<ResolverBinding> bindings;
+    private final Map<String, String> configuredScalars;
     private final Element fallback;
     private final Set<String> externalTypes = new HashSet<>();
     /**
@@ -156,18 +140,25 @@ final class SchemaGenerator {
     private final Map<String, Map<String, ResolverBinding>> fieldBindings = new LinkedHashMap<>();
     private final Map<String, SDLDefinition<?>> definitions = new TreeMap<>();
     private final Map<String, ObjectType> objects = new TreeMap<>();
-    private final Set<String> scalars = new TreeSet<>();
+    private final Map<String, List<Directive>> customScalars = new TreeMap<>();
+    private final Map<String, Set<String>> externalInterfaces = new TreeMap<>();
     private boolean failed;
 
     /**
-     * @param context  the visitor context
-     * @param bindings the resolver methods of the module
-     * @param files    the SDL files of the classpath, which the generated schema extends
-     * @param fallback the element to report errors on that no Java element causes
+     * @param context           the visitor context
+     * @param bindings          the resolver methods of the module
+     * @param files             the SDL files of the classpath, which the generated schema extends
+     * @param configuredScalars custom scalars configured through processor options
+     * @param fallback          the element to report errors on that no Java element causes
      */
-    SchemaGenerator(VisitorContext context, List<ResolverBinding> bindings, SchemaFiles files, Element fallback) {
+    SchemaGenerator(VisitorContext context,
+                    List<ResolverBinding> bindings,
+                    SchemaFiles files,
+                    Map<String, String> configuredScalars,
+                    Element fallback) {
         this.context = context;
         this.bindings = bindings;
+        this.configuredScalars = configuredScalars;
         this.fallback = fallback;
         TypeDefinitionRegistry external = new TypeDefinitionRegistry();
         SchemaParser parser = new SchemaParser();
@@ -262,9 +253,23 @@ final class SchemaGenerator {
                 }
             }
         }
-        for (String scalar : scalars) {
-            if (!externalTypes.contains(scalar)) {
-                definitions.put(scalar, ScalarTypeDefinition.newScalarTypeDefinition().name(scalar).build());
+        for (Map.Entry<String, List<Directive>> scalar : customScalars.entrySet()) {
+            if (!externalTypes.contains(scalar.getKey())) {
+                definitions.put(scalar.getKey(), ScalarTypeDefinition.newScalarTypeDefinition()
+                        .name(scalar.getKey())
+                        .directives(scalar.getValue())
+                        .build());
+            }
+        }
+        for (Map.Entry<String, Set<String>> ext : externalInterfaces.entrySet()) {
+            String typeName = ext.getKey();
+            SDLDefinition<?> existing = definitions.get(typeName);
+            if (existing instanceof ObjectTypeExtensionDefinition objectExt) {
+                definitions.put(typeName, objectExt.transform(b -> ext.getValue().forEach(i -> b.implementz(new TypeName(i)))));
+            } else {
+                ObjectTypeExtensionDefinition.Builder builder = ObjectTypeExtensionDefinition.newObjectTypeExtensionDefinition().name(typeName);
+                ext.getValue().forEach(i -> builder.implementz(new TypeName(i)));
+                definitions.put(typeName, builder.build());
             }
         }
         for (ObjectType object : objects.values()) {
@@ -399,16 +404,19 @@ final class SchemaGenerator {
         MethodElement method = binding.method();
         String what = "The field " + typeName + "." + binding.fieldName();
         ClassElement type = method.getGenericReturnType();
+        boolean nullMarked = JavaTypes.isNullMarked(method);
         boolean nonNull;
         if (method.isSuspend()) {
             type = suspendResult(method);
-            nonNull = JavaTypes.isNonNullType(type);
+            nonNull = !JavaTypes.isNullable(method, type) && !JavaTypes.isNullableType(type)
+                    && (JavaTypes.isNonNullType(type) || nullMarked);
         } else {
-            nonNull = !JavaTypes.isNullable(method, type) && (type.isPrimitive() && !type.isArray() || JavaTypes.isNonNull(method, type));
+            nonNull = !JavaTypes.isNullable(method, type)
+                    && (type.isPrimitive() && !type.isArray() || JavaTypes.isNonNull(method, type));
         }
         if (binding.kind() == ResolverBinding.Kind.SUBSCRIPTION) {
             type = JavaTypes.elementType(type);
-            nonNull = JavaTypes.isNonNullType(type);
+            nonNull = !JavaTypes.isNullableType(type) && (JavaTypes.isNonNullType(type) || nullMarked);
         }
         if (JavaTypes.isSingle(type)) {
             type = GraphQLApiVisitor.unwrapSingle(type);
@@ -418,17 +426,17 @@ final class SchemaGenerator {
         if (binding.batched()) {
             List<ClassElement> arguments = JavaTypes.typeArguments(type);
             type = JavaTypes.isMap(type) ? arguments.size() > 1 ? arguments.get(1) : ClassElement.of(Object.class) : JavaTypes.elementType(type);
-            nonNull = JavaTypes.isNonNullType(type);
+            nonNull = !JavaTypes.isNullableType(type) && (JavaTypes.isNonNullType(type) || nullMarked);
         }
         if (type.getName().equals("void") || type.getName().equals("java.lang.Void") || type.getName().equals("kotlin.Unit")) {
             fail(what + " has no value: its resolver returns " + type.getName(), method);
             return null;
         }
-        Type<?> ref = outputRef(type, nonNull, method.hasAnnotation(GraphQLId.class), method, what);
+        Type<?> ref = outputRef(type, nonNull, isId(method, type), customScalarName(method, type), method, what);
         if (ref == null) {
             return null;
         }
-        return field(binding.fieldName(), ref, method).inputValueDefinitions(arguments(typeName, binding)).build();
+        return field(binding.fieldName(), ref, method, context).inputValueDefinitions(arguments(typeName, binding)).build();
     }
 
     /**
@@ -459,7 +467,8 @@ final class SchemaGenerator {
                 InputValueDefinition.Builder input = InputValueDefinition.newInputValueDefinition()
                         .name(argument.name())
                         .type(ref)
-                        .description(description(parameter));
+                        .description(SchemaFormatting.description(parameter))
+                        .directives(SchemaFormatting.directives(parameter, context));
                 // a constant GraphQL value, whose type the schema validator checks with the rest of the schema
                 String defaultValue = defaultValue(parameter);
                 if (defaultValue != null) {
@@ -476,28 +485,44 @@ final class SchemaGenerator {
         return arguments;
     }
 
-    private @Nullable Type<?> outputRef(ClassElement declared, boolean nonNull, boolean id, Element at, String what) {
+    private @Nullable Type<?> outputRef(ClassElement declared, boolean nonNull, boolean id,
+                                        @Nullable String scalarOverride, Element at, String what) {
         ClassElement type = declared;
         boolean required = nonNull;
         if (type.getName().equals(JavaTypes.OPTIONAL)) {
             type = JavaTypes.elementType(type);
             required = false;
+            id = id || JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLId.class);
+            if (scalarOverride == null) {
+                scalarOverride = customScalarName(null, type);
+            }
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
+            type = PrimitiveElement.INT;
+            required = false;
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
+            type = PrimitiveElement.LONG;
+            required = false;
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
+            type = PrimitiveElement.DOUBLE;
+            required = false;
         }
-        Type<?> named = outputType(type, id, at, what);
+        Type<?> named = outputType(type, id, scalarOverride, at, what);
         return named == null ? null : required ? new NonNullType(named) : named;
     }
 
-    private @Nullable Type<?> outputType(ClassElement type, boolean id, Element at, String what) {
+    private @Nullable Type<?> outputType(ClassElement type, boolean id, @Nullable String scalarOverride, Element at, String what) {
         if (JavaTypes.isCollection(type) || JavaTypes.isMulti(type)) {
             ClassElement element = JavaTypes.elementType(type);
-            Type<?> inner = outputType(element, id, at, what + " element");
-            return inner == null ? null : new ListType(isRequired(element) ? new NonNullType(inner) : inner);
+            boolean elementId = id || JavaTypes.typeAnnotationMetadata(element).hasAnnotation(GraphQLId.class);
+            String elementScalar = customScalarName(null, element);
+            if (elementScalar == null) {
+                elementScalar = scalarOverride;
+            }
+            Type<?> inner = outputType(element, elementId, elementScalar, at, what + " element");
+            return inner == null ? null : new ListType(isRequired(element, at) ? new NonNullType(inner) : inner);
         }
-        if (id) {
-            return new TypeName("ID");
-        }
-        if (SCALARS.containsKey(type.getName())) {
-            return named(scalar(type, at, what));
+        if (scalarOverride != null) {
+            return named(customScalar(scalarOverride, type, at, what));
         }
         if (JavaTypes.isMap(type)) {
             fail(what + " is a Map, which has no GraphQL type. Use a class or record", at);
@@ -506,6 +531,12 @@ final class SchemaGenerator {
         if (JavaTypes.isUntyped(type)) {
             fail(what + " has no GraphQL type: " + type.getName() + " stands for any value. Declare a concrete type", at);
             return null;
+        }
+        if (id) {
+            return new TypeName("ID");
+        }
+        if (SCALARS.containsKey(type.getName())) {
+            return named(scalar(type, at, what));
         }
         if (type.isEnum()) {
             return named(enumType(type, at, what));
@@ -523,13 +554,23 @@ final class SchemaGenerator {
         return name == null ? null : new TypeName(name);
     }
 
+    private @Nullable String customScalar(String scalar, ClassElement type, Element at, String what) {
+        if (!BUILT_IN_SCALARS.contains(scalar)) {
+            if (claim(scalar, "the scalar " + scalar, at, what) == Claim.CONFLICT) {
+                return null;
+            }
+            customScalars.putIfAbsent(scalar, SchemaFormatting.directives(type, context));
+        }
+        return scalar;
+    }
+
     private @Nullable String scalar(ClassElement type, Element at, String what) {
         String scalar = SCALARS.get(type.getName());
         if (!BUILT_IN_SCALARS.contains(scalar)) {
             if (claim(scalar, "the scalar " + scalar, at, what) == Claim.CONFLICT) {
                 return null;
             }
-            scalars.add(scalar);
+            customScalars.putIfAbsent(scalar, List.of());
         }
         return scalar;
     }
@@ -545,7 +586,7 @@ final class SchemaGenerator {
                     + " but it is not annotated with @Introspected or @Serdeable", at);
             return null;
         }
-        ObjectType object = new ObjectType(name, description(type));
+        ObjectType object = new ObjectType(name, SchemaFormatting.description(type), SchemaFormatting.directives(type, context));
         objects.put(name, object);
         object.fields.addAll(outputFields(name, type, true));
         if (object.fields.isEmpty()) {
@@ -570,10 +611,10 @@ final class SchemaGenerator {
             ClassElement propertyType = property.getGenericType();
             boolean nonNull = !JavaTypes.isNullable(property, propertyType)
                     && (propertyType.isPrimitive() && !propertyType.isArray() || JavaTypes.isNonNull(property, propertyType));
-            Type<?> ref = outputRef(propertyType, nonNull, property.hasAnnotation(GraphQLId.class), property,
-                    "The field " + typeName + "." + name);
+            Type<?> ref = outputRef(propertyType, nonNull, isId(property, propertyType), customScalarName(property, propertyType),
+                    property, "The field " + typeName + "." + name);
             if (ref != null) {
-                fields.add(field(name, ref, property).build());
+                fields.add(field(name, ref, property, context).build());
             }
         }
         for (ResolverBinding binding : resolved.values()) {
@@ -596,7 +637,10 @@ final class SchemaGenerator {
         if (claim != Claim.NEW) {
             return claim == Claim.EXISTING ? name : null;
         }
-        List<ClassElement> members = JavaTypes.concreteSubtypes(type);
+        List<ClassElement> members = collectConcreteSubtypes(type, what);
+        if (members == null) {
+            return null;
+        }
         if (members.isEmpty()) {
             fail(type.getName() + " has no concrete permitted subtypes, so the GraphQL type " + name + " would have no members", at);
             return null;
@@ -608,6 +652,15 @@ final class SchemaGenerator {
         }
         List<String> memberNames = new ArrayList<>();
         for (ClassElement member : members) {
+            String memberGraphQLName = JavaTypes.graphQLName(member);
+            if (externalTypes.contains(memberGraphQLName)) {
+                memberNames.add(memberGraphQLName);
+                owners.putIfAbsent(memberGraphQLName, "the class " + JavaTypes.describe(member));
+                if (!fields.isEmpty()) {
+                    externalInterfaces.computeIfAbsent(memberGraphQLName, ignored -> new LinkedHashSet<>()).add(name);
+                }
+                continue;
+            }
             String memberName = objectType(member, type, "The permitted subtype " + member.getName() + " of " + type.getName());
             if (memberName != null) {
                 memberNames.add(memberName);
@@ -618,17 +671,48 @@ final class SchemaGenerator {
             }
         }
         if (fields.isEmpty()) {
-            UnionTypeDefinition.Builder union = UnionTypeDefinition.newUnionTypeDefinition().name(name).description(description(type));
+            UnionTypeDefinition.Builder union = UnionTypeDefinition.newUnionTypeDefinition()
+                    .name(name)
+                    .description(SchemaFormatting.description(type))
+                    .directives(SchemaFormatting.directives(type, context));
             memberNames.forEach(member -> union.memberType(new TypeName(member)));
             definitions.put(name, union.build());
         } else {
             definitions.put(name, InterfaceTypeDefinition.newInterfaceTypeDefinition()
                     .name(name)
-                    .description(description(type))
+                    .description(SchemaFormatting.description(type))
+                    .directives(SchemaFormatting.directives(type, context))
                     .definitions(fields)
                     .build());
         }
         return name;
+    }
+
+    private @Nullable List<ClassElement> collectConcreteSubtypes(ClassElement root, String what) {
+        Map<String, ClassElement> subtypes = new LinkedHashMap<>();
+        if (!collectConcreteSubtypes(root, root, what, subtypes)) {
+            return null;
+        }
+        return new ArrayList<>(subtypes.values());
+    }
+
+    private boolean collectConcreteSubtypes(ClassElement root, ClassElement current, String what,
+                                            Map<String, ClassElement> subtypes) {
+        for (ClassElement subtype : current.getPermittedSubclasses()) {
+            if (subtype.isInterface() || subtype.isAbstract()) {
+                if (!subtype.isSealed()) {
+                    fail(what + " permits " + subtype.getName() + ", which is not sealed, so the classes that implement it"
+                            + " cannot be known when the application compiles. Make it sealed", root);
+                    return false;
+                }
+                if (!collectConcreteSubtypes(root, subtype, what, subtypes)) {
+                    return false;
+                }
+            } else {
+                subtypes.putIfAbsent(subtype.getName(), subtype);
+            }
+        }
+        return true;
     }
 
     private @Nullable String enumType(ClassElement type, Element at, String what) {
@@ -637,15 +721,16 @@ final class SchemaGenerator {
         if (claim != Claim.NEW) {
             return claim == Claim.EXISTING ? name : null;
         }
-        EnumTypeDefinition.Builder enumType = EnumTypeDefinition.newEnumTypeDefinition().name(name).description(description(type));
+        EnumTypeDefinition.Builder enumType = EnumTypeDefinition.newEnumTypeDefinition()
+                .name(name)
+                .description(SchemaFormatting.description(type))
+                .directives(SchemaFormatting.directives(type, context));
         if (type instanceof EnumElement enumElement) {
             for (EnumConstantElement constant : enumElement.elements()) {
                 EnumValueDefinition.Builder value = EnumValueDefinition.newEnumValueDefinition()
-                        .name(constant.stringValue(GraphQLName.class).orElse(constant.getName()))
-                        .description(description(constant));
-                if (isDeprecated(constant)) {
-                    value.directive(new Directive(DEPRECATED));
-                }
+                        .name(constant.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(constant.getName()))
+                        .description(SchemaFormatting.description(constant))
+                        .directives(SchemaFormatting.directives(constant, context));
                 enumType.enumValueDefinition(value.build());
             }
         }
@@ -659,7 +744,7 @@ final class SchemaGenerator {
             fail(what + " is a Connection without a node type. Declare it as Connection<T> of a concrete type", at);
             return null;
         }
-        Type<?> nodeType = outputType(node, false, at, what + " node");
+        Type<?> nodeType = outputType(node, false, customScalarName(null, node), at, what + " node");
         if (nodeType == null) {
             return null;
         }
@@ -671,9 +756,16 @@ final class SchemaGenerator {
         String connection = nodeName + "Connection";
         String edge = nodeName + "Edge";
         if (claim(connection, "the Connection of " + nodeName, at, what) == Claim.NEW) {
-            definitions.put(connection, objectDefinition(connection,
-                    field("edges", new NonNullType(new ListType(new NonNullType(new TypeName(edge))))),
-                    field("pageInfo", new NonNullType(new TypeName("PageInfo")))));
+            ObjectType connectionType = new ObjectType(connection, null, List.of());
+            connectionType.fields.add(field("edges", new NonNullType(new ListType(new NonNullType(new TypeName(edge))))));
+            connectionType.fields.add(field("pageInfo", new NonNullType(new TypeName("PageInfo"))));
+            for (ResolverBinding binding : fieldBindings.getOrDefault(connection, Map.of()).values()) {
+                FieldDefinition field = bindingField(connection, binding);
+                if (field != null) {
+                    connectionType.fields.add(field);
+                }
+            }
+            objects.put(connection, connectionType);
         }
         if (claim(edge, "the Connection of " + nodeName, at, what) == Claim.NEW) {
             definitions.put(edge, objectDefinition(edge,
@@ -692,37 +784,61 @@ final class SchemaGenerator {
 
     private @Nullable Type<?> inputRef(ClassElement declared, Element element, String what) {
         ClassElement type = declared;
+        boolean id = isId(element, type);
+        String scalarOverride = customScalarName(element, type);
         boolean required = !JavaTypes.isNullable(element, type) && (type.isPrimitive() && !type.isArray() || JavaTypes.isNonNull(element, type));
         if (type.getName().equals(JavaTypes.OPTIONAL) || type.getName().equals(JavaTypes.INPUT_VALUE)) {
             type = JavaTypes.elementType(type);
             required = false;
+            id = id || JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLId.class);
+            if (scalarOverride == null) {
+                scalarOverride = customScalarName(null, type);
+            }
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
+            type = PrimitiveElement.INT;
+            required = false;
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
+            type = PrimitiveElement.LONG;
+            required = false;
+        } else if (type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
+            type = PrimitiveElement.DOUBLE;
+            required = false;
         }
-        Type<?> named = inputType(type, element.hasAnnotation(GraphQLId.class), element, what);
+        Type<?> named = inputType(type, id, scalarOverride, element, what);
         return named == null ? null : required ? new NonNullType(named) : named;
     }
 
-    private @Nullable Type<?> inputType(ClassElement type, boolean id, Element at, String what) {
+    private @Nullable Type<?> inputType(ClassElement type, boolean id, @Nullable String scalarOverride, Element at, String what) {
         if (JavaTypes.isCollection(type)) {
             ClassElement element = JavaTypes.elementType(type);
-            Type<?> inner = inputType(element, id, at, what + " element");
-            return inner == null ? null : new ListType(isRequired(element) ? new NonNullType(inner) : inner);
+            boolean elementId = id || JavaTypes.typeAnnotationMetadata(element).hasAnnotation(GraphQLId.class);
+            String elementScalar = customScalarName(null, element);
+            if (elementScalar == null) {
+                elementScalar = scalarOverride;
+            }
+            Type<?> inner = inputType(element, elementId, elementScalar, at, what + " element");
+            return inner == null ? null : new ListType(isRequired(element, at) ? new NonNullType(inner) : inner);
         }
-        if (id) {
-            return new TypeName("ID");
-        }
-        if (SCALARS.containsKey(type.getName())) {
-            return named(scalar(type, at, what));
+        if (scalarOverride != null) {
+            return named(customScalar(scalarOverride, type, at, what));
         }
         if (JavaTypes.isMap(type) || JavaTypes.isUntyped(type)) {
             fail(what + " has the type " + type.getName() + ", which has no GraphQL input type. Use a class or record", at);
             return null;
         }
-        if (type.isEnum()) {
-            return named(enumType(type, at, what));
-        }
-        if (type.isInterface() || type.isAbstract() || type.getName().equals(CONNECTION) || JavaTypes.isMulti(type)) {
+        boolean scalarType = SCALARS.containsKey(type.getName());
+        if (!scalarType && (type.isInterface() || type.isAbstract() || type.getName().equals(CONNECTION) || JavaTypes.isMulti(type))) {
             fail(what + " has the type " + type.getName() + ". An input must be a concrete class or record", at);
             return null;
+        }
+        if (id) {
+            return new TypeName("ID");
+        }
+        if (scalarType) {
+            return named(scalar(type, at, what));
+        }
+        if (type.isEnum()) {
+            return named(enumType(type, at, what));
         }
         return named(inputObject(type, at, what));
     }
@@ -739,28 +855,35 @@ final class SchemaGenerator {
             return null;
         }
         Map<String, InputValueDefinition> fields = new LinkedHashMap<>();
+        Set<String> constructedJavaNames = new HashSet<>();
         MethodElement constructor = type.getPrimaryConstructor().orElse(null);
         if (constructor != null) {
             for (ParameterElement parameter : constructor.getParameters()) {
+                constructedJavaNames.add(parameter.getName());
                 if (JavaTypes.isIgnored(type, parameter.getName())) {
                     // the schema validator reports one the input cannot be built without
                     continue;
                 }
-                String fieldName = JavaTypes.graphQLName(parameter, parameter.getName());
+                String fieldName = JavaTypes.inputName(parameter, parameter.getName());
                 Type<?> ref = inputRef(parameter.getGenericType(), parameter, "The input field " + name + "." + fieldName);
                 if (ref != null) {
-                    fields.put(fieldName, inputField(fieldName, ref, description(parameter, type, parameter.getName())));
+                    fields.put(fieldName, inputField(fieldName, ref,
+                            SchemaFormatting.description(parameter, type, parameter.getName()),
+                            SchemaFormatting.directives(parameter, context)));
                 }
             }
         }
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
-            String fieldName = JavaTypes.graphQLName(property, property.getName());
-            if (property.isReadOnly() || JavaTypes.isIgnoredInput(property) || fields.containsKey(fieldName)) {
+            String fieldName = JavaTypes.inputName(property, property.getName());
+            if (property.isReadOnly() || constructedJavaNames.contains(property.getName())
+                    || JavaTypes.isIgnoredInput(property) || fields.containsKey(fieldName)) {
                 continue;
             }
             Type<?> ref = inputRef(property.getGenericType(), property, "The input field " + name + "." + fieldName);
             if (ref != null) {
-                fields.put(fieldName, inputField(fieldName, ref, description(property)));
+                fields.put(fieldName, inputField(fieldName, ref,
+                        SchemaFormatting.description(property),
+                        SchemaFormatting.directives(property, context)));
             }
         }
         if (fields.isEmpty()) {
@@ -770,14 +893,36 @@ final class SchemaGenerator {
         }
         definitions.put(name, InputObjectTypeDefinition.newInputObjectDefinition()
                 .name(name)
-                .description(description(type))
+                .description(SchemaFormatting.description(type))
+                .directives(SchemaFormatting.directives(type, context))
                 .inputValueDefinitions(new ArrayList<>(fields.values()))
                 .build());
         return name;
     }
 
-    private static boolean isRequired(ClassElement element) {
-        return element.isPrimitive() && !element.isArray() || JavaTypes.isNonNullType(element);
+    private @Nullable String customScalarName(@Nullable Element at, ClassElement type) {
+        if (at != null && at.hasAnnotation(GraphQLScalar.class)) {
+            return at.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+        }
+        if (JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLScalar.class)) {
+            return JavaTypes.typeAnnotationMetadata(type).stringValue(GraphQLScalar.class)
+                    .filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+        }
+        if (type.hasAnnotation(GraphQLScalar.class)) {
+            return type.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+        }
+        return configuredScalars.get(type.getName());
+    }
+
+    private static boolean isId(Element at, ClassElement type) {
+        return at.hasAnnotation(GraphQLId.class) || JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLId.class);
+    }
+
+    private static boolean isRequired(ClassElement element, Element owner) {
+        return !JavaTypes.isNullableType(element)
+                && (element.isPrimitive() && !element.isArray()
+                || JavaTypes.isNonNullType(element)
+                || JavaTypes.isNullMarked(owner));
     }
 
     /**
@@ -806,51 +951,28 @@ final class SchemaGenerator {
     }
 
     /**
-     * The description of an element, printed as an escaped string rather than a block string,
-     * which the printer of GraphQL Java writes as it is, so that no text can end it early.
+     * A field of a Java element: with its description and directives.
      */
-    private static @Nullable Description description(Element element) {
-        return element.stringValue(GraphQLDescription.class).map(text -> new Description(text, null, false)).orElse(null);
-    }
-
-    /**
-     * The description of a constructor parameter, or else of the record component or property
-     * of the same name.
-     */
-    private static @Nullable Description description(ParameterElement parameter, ClassElement type, String name) {
-        Description description = description((Element) parameter);
-        if (description != null) {
-            return description;
-        }
-        for (PropertyElement property : JavaTypes.beanProperties(type)) {
-            if (property.getName().equals(name)) {
-                return description(property);
-            }
-        }
-        return null;
-    }
-
-    private static boolean isDeprecated(Element element) {
-        return element.hasAnnotation(Deprecated.class) || element.hasAnnotation("kotlin.Deprecated");
-    }
-
-    /**
-     * A field of a Java element: with its description, and deprecated if the element is.
-     */
-    private static FieldDefinition.Builder field(String name, Type<?> type, Element element) {
-        FieldDefinition.Builder field = FieldDefinition.newFieldDefinition().name(name).type(type).description(description(element));
-        if (isDeprecated(element)) {
-            field.directive(new Directive(DEPRECATED));
-        }
-        return field;
+    private static FieldDefinition.Builder field(String name, Type<?> type, Element element, VisitorContext context) {
+        return FieldDefinition.newFieldDefinition()
+                .name(name)
+                .type(type)
+                .description(SchemaFormatting.description(element))
+                .directives(SchemaFormatting.directives(element, context));
     }
 
     private static FieldDefinition field(String name, Type<?> type) {
         return FieldDefinition.newFieldDefinition().name(name).type(type).build();
     }
 
-    private static InputValueDefinition inputField(String name, Type<?> type, @Nullable Description description) {
-        return InputValueDefinition.newInputValueDefinition().name(name).type(type).description(description).build();
+    private static InputValueDefinition inputField(String name, Type<?> type, @Nullable Description description,
+                                                   List<Directive> directives) {
+        return InputValueDefinition.newInputValueDefinition()
+                .name(name)
+                .type(type)
+                .description(description)
+                .directives(directives)
+                .build();
     }
 
     private static ObjectTypeDefinition objectDefinition(String name, FieldDefinition... fields) {
@@ -877,18 +999,21 @@ final class SchemaGenerator {
 
         private final String name;
         private final @Nullable Description description;
+        private final List<Directive> directives;
         private final List<FieldDefinition> fields = new ArrayList<>();
         private final Set<String> interfaces = new LinkedHashSet<>();
 
-        private ObjectType(String name, @Nullable Description description) {
+        private ObjectType(String name, @Nullable Description description, List<Directive> directives) {
             this.name = name;
             this.description = description;
+            this.directives = directives;
         }
 
         private ObjectTypeDefinition definition() {
             ObjectTypeDefinition.Builder definition = ObjectTypeDefinition.newObjectTypeDefinition()
                     .name(name)
                     .description(description)
+                    .directives(directives)
                     .fieldDefinitions(fields);
             interfaces.forEach(implemented -> definition.implementz(new TypeName(implemented)));
             return definition.build();

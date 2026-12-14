@@ -59,9 +59,9 @@ final class BuiltInScalars {
      * The scalars, by name.
      */
     static final Map<String, GraphQLScalarType> SCALARS = Map.of(
-            "Long", number("Long", "A 64-bit integer", BuiltInScalars::toLong),
-            "BigInteger", number("BigInteger", "An integer of any size", BuiltInScalars::toBigInteger),
-            "BigDecimal", number("BigDecimal", "A decimal number of any precision", BuiltInScalars::toBigDecimal),
+            "Long", number("Long", "A 64-bit integer", BuiltInScalars::toLong, false),
+            "BigInteger", number("BigInteger", "An integer of any size", BuiltInScalars::toBigInteger, false),
+            "BigDecimal", number("BigDecimal", "A decimal number of any precision", BuiltInScalars::toBigDecimal, true),
             "Date", temporal("Date", "An ISO-8601 date, such as 2026-12-11", LocalDate::parse, LocalDate.class),
             "Time", temporal("Time", "An ISO-8601 local time, such as 10:15:30", LocalTime::parse, LocalTime.class),
             "LocalDateTime", temporal("LocalDateTime", "An ISO-8601 date and time without an offset, such as 2026-12-11T10:15:30",
@@ -80,7 +80,8 @@ final class BuiltInScalars {
     private BuiltInScalars() {
     }
 
-    private static GraphQLScalarType number(String name, String description, Function<Object, @Nullable Object> convert) {
+    private static GraphQLScalarType number(String name, String description, Function<Object, @Nullable Object> convert,
+                                            boolean allowFloatLiteral) {
         return GraphQLScalarType.newScalar()
                 .name(name)
                 .description(description)
@@ -107,7 +108,7 @@ final class BuiltInScalars {
                     public Object parseLiteral(Value<?> input, CoercedVariables variables, GraphQLContext context, Locale locale) {
                         Object literal = switch (input) {
                             case IntValue intValue -> intValue.getValue();
-                            case FloatValue floatValue -> floatValue.getValue();
+                            case FloatValue floatValue -> allowFloatLiteral ? floatValue.getValue() : null;
                             case StringValue stringValue -> stringValue.getValue();
                             default -> null;
                         };
@@ -149,6 +150,11 @@ final class BuiltInScalars {
 
                     @Override
                     public Object parseValue(Object input, GraphQLContext context, Locale locale) {
+                        for (Class<?> type : types) {
+                            if (type.isInstance(input)) {
+                                return input;
+                            }
+                        }
                         if (input instanceof String string) {
                             return parse(string, CoercingParseValueException::new);
                         }
@@ -172,7 +178,8 @@ final class BuiltInScalars {
                         try {
                             return parse.apply(value);
                         } catch (DateTimeParseException e) {
-                            throw error.apply("Expected an ISO-8601 " + name + " but was " + value);
+                            String snippet = value.length() > MAX_DESCRIBED ? value.substring(0, MAX_DESCRIBED) + "..." : value;
+                            throw error.apply("Expected an ISO-8601 " + name + " but was " + snippet);
                         }
                     }
                 })
@@ -180,6 +187,12 @@ final class BuiltInScalars {
     }
 
     private static @Nullable Object toLong(Object value) {
+        if (value instanceof Long l) {
+            return l;
+        }
+        if (value instanceof Integer || value instanceof Short || value instanceof Byte) {
+            return ((Number) value).longValue();
+        }
         BigDecimal decimal = toBigDecimal(value);
         if (decimal == null || integerDigits(decimal) > 19) {
             return null;

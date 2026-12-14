@@ -15,36 +15,31 @@
  */
 package io.micronaut.graphql;
 
-import graphql.ExceptionWhileDataFetching;
 import graphql.ExecutionInput;
 import graphql.ExecutionResult;
 import graphql.GraphQL;
 import graphql.GraphQLContext;
-import graphql.GraphQLError;
 import graphql.GraphqlErrorBuilder;
 import graphql.introspection.Introspection;
 import graphql.language.OperationDefinition;
 import graphql.parser.ParserOptions;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
-import io.micronaut.context.BeanRegistration;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
-import io.micronaut.inject.BeanDefinition;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.context.ServerRequestContext;
+import io.micronaut.inject.BeanDefinition;
+import io.micronaut.scheduling.TaskExecutors;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
+import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import org.dataloader.DataLoaderRegistry;
-import org.dataloader.instrumentation.DataLoaderInstrumentation;
-import org.dataloader.instrumentation.ChainedDataLoaderInstrumentation;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -58,9 +53,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -71,28 +67,20 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @Singleton
 @SuppressWarnings("deprecation")
-public class DefaultGraphQLExecutor implements GraphQLExecutor {
-
-    private static final Logger LOG = LoggerFactory.getLogger(DefaultGraphQLExecutor.class);
-    private static final Runnable NOTHING = () -> { };
-    private static final Object CALLER_PROVIDER = new Object();
+public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
 
     private final BeanContext beanContext;
     private final List<GraphQLInterceptor> interceptors;
-    private final List<GraphQLExceptionResolver> exceptionResolvers;
     private final GraphQLExecutionInputCustomizer executionInputCustomizer;
-    private final @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry;
-    private final List<DataLoaderRegistrar> dataLoaderRegistrars;
+    private final OperationDataLoaderSupport dataLoaderSupport;
     private final GraphQLExecutionConfiguration configuration;
     private final @Nullable GraphQLRolesResolver rolesResolver;
+    private final GraphQLErrorMapper errorMapper;
     private final @Nullable ParserOptions parserOptions;
+    private final ExecutorService timeoutExecutor;
+    private final Set<ExecutionInput> inFlight = ConcurrentHashMap.newKeySet();
     private volatile @Nullable GraphQL graphQL;
     private volatile @Nullable Boolean refreshable;
-    private volatile @Nullable List<DataLoaderInstrumentation> dataLoaderInstrumentations;
-    /**
-     * The bean definition of the registry provider, or {@link #CALLER_PROVIDER} for a provider that has none.
-     */
-    private volatile @Nullable Object dataLoaderRegistryDefinition;
     private final Object timeoutLock = new Object();
     private volatile @Nullable TimeoutSweeper timeoutSweeper;
     private volatile boolean closed;
@@ -116,7 +104,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                                   List<DataLoaderRegistrar> dataLoaderRegistrars,
                                   GraphQLExecutionConfiguration configuration) {
         this(beanContext, interceptors, exceptionResolvers, executionInputCustomizer, dataLoaderRegistry, dataLoaderRegistrars,
-                configuration, null);
+                configuration, null, ForkJoinPool.commonPool());
     }
 
     /**
@@ -130,7 +118,6 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * @param rolesResolver            finds the roles of a request's user, for introspection roles
      * @since 6.0.0
      */
-    @Inject
     public DefaultGraphQLExecutor(BeanContext beanContext,
                                   List<GraphQLInterceptor> interceptors,
                                   List<GraphQLExceptionResolver> exceptionResolvers,
@@ -139,6 +126,32 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                                   List<DataLoaderRegistrar> dataLoaderRegistrars,
                                   GraphQLExecutionConfiguration configuration,
                                   @Nullable GraphQLRolesResolver rolesResolver) {
+        this(beanContext, interceptors, exceptionResolvers, executionInputCustomizer, dataLoaderRegistry, dataLoaderRegistrars,
+                configuration, rolesResolver, ForkJoinPool.commonPool());
+    }
+
+    /**
+     * @param beanContext              the bean context the {@link GraphQL} bean is resolved from
+     * @param interceptors             the interceptors
+     * @param exceptionResolvers       the exception resolvers
+     * @param executionInputCustomizer the legacy execution input customizer
+     * @param dataLoaderRegistry       the data loader registry, if any
+     * @param dataLoaderRegistrars     the registrars that add data loaders to each request's registry
+     * @param configuration            the execution configuration
+     * @param rolesResolver            finds the roles of a request's user, for introspection roles
+     * @param timeoutExecutor          the executor that completes and cancels operations on timeout
+     * @since 6.0.0
+     */
+    @Inject
+    public DefaultGraphQLExecutor(BeanContext beanContext,
+                                  List<GraphQLInterceptor> interceptors,
+                                  List<GraphQLExceptionResolver> exceptionResolvers,
+                                  GraphQLExecutionInputCustomizer executionInputCustomizer,
+                                  @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry,
+                                  List<DataLoaderRegistrar> dataLoaderRegistrars,
+                                  GraphQLExecutionConfiguration configuration,
+                                  @Nullable GraphQLRolesResolver rolesResolver,
+                                  @Nullable @Named(TaskExecutors.BLOCKING) ExecutorService timeoutExecutor) {
         GraphQLExecutionConfiguration.IntrospectionConfiguration introspection = configuration.getIntrospection();
         if (introspection.isEnabled() && !introspection.getRoles().isEmpty() && rolesResolver == null) {
             // introspection would be open to anyone, unlike what the configuration says
@@ -148,13 +161,13 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         this.rolesResolver = rolesResolver;
         this.beanContext = beanContext;
         this.interceptors = sorted(interceptors);
-        this.exceptionResolvers = sorted(exceptionResolvers);
         this.executionInputCustomizer = executionInputCustomizer;
-        this.dataLoaderRegistry = dataLoaderRegistry;
-        this.dataLoaderRegistrars = List.copyOf(dataLoaderRegistrars);
+        this.dataLoaderSupport = new OperationDataLoaderSupport(beanContext, dataLoaderRegistry, dataLoaderRegistrars);
         this.configuration = configuration;
+        this.errorMapper = new GraphQLErrorMapper(sorted(exceptionResolvers), configuration.getErrors());
         Integer maxTokens = configuration.getLimits().getMaxTokens();
         this.parserOptions = maxTokens == null ? null : ParserOptions.getDefaultOperationParserOptions().transform(b -> b.maxTokens(maxTokens));
+        this.timeoutExecutor = timeoutExecutor != null ? timeoutExecutor : ForkJoinPool.commonPool();
     }
 
     /**
@@ -183,7 +196,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             return CompletableFuture.failedFuture(e);
         }
         if (restricted == null) {
-            return CompletableFuture.completedFuture(notExecuted(GraphQLErrorType.OPERATION_NOT_ALLOWED,
+            return CompletableFuture.completedFuture(GraphQLErrorMapper.notExecuted(GraphQLErrorType.OPERATION_NOT_ALLOWED,
                     "This request cannot execute any operation"));
         }
         if (index == interceptors.size()) {
@@ -227,15 +240,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     .build();
         }
         if (request.getDocumentId() != null) {
-            return notExecuted(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED, "Persisted documents are not supported");
+            return GraphQLErrorMapper.notExecuted(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED,
+                    "Persisted documents are not supported");
         }
         return null;
-    }
-
-    static ExecutionResult notExecuted(GraphQLErrorType errorType, String message) {
-        return ExecutionResult.newExecutionResult()
-                .addError(GraphqlErrorBuilder.newError().message(message).errorType(errorType).build())
-                .build();
     }
 
     private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request) {
@@ -245,9 +253,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 return CompletableFuture.completedFuture(unsupported);
             }
         }
-        OperationRegistry operationRegistry;
+        OperationDataLoaderSupport.OperationRegistry operationRegistry;
         try {
-            operationRegistry = operationRegistry();
+            operationRegistry = dataLoaderSupport.operationRegistry();
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(e);
         }
@@ -267,64 +275,17 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         return result != null && result.isDataPresent() && result.getData() instanceof Publisher<?>;
     }
 
-    /**
-     * The registry bean of an operation, and what releases it when the operation ends: the
-     * registration of a bean that was created for the operation and has a lifecycle of its own,
-     * such as a {@code @Prototype}, is destroyed, with the beans it depends on, so that their
-     * pre-destroy methods, such as {@code close}, run. A singleton, a bean that a scope holds, a
-     * scoped proxy, and a registry from a provider of the caller's own, which has no bean
-     * definition, outlive the operation and are not released.
-     */
-    private OperationRegistry operationRegistry() {
-        BeanProvider<DataLoaderRegistry> provider = dataLoaderRegistry;
-        if (provider == null) {
-            return OperationRegistry.NONE;
-        }
-        Object definition = dataLoaderRegistryDefinition;
-        if (definition == null) {
-            try {
-                definition = provider.getDefinition();
-            } catch (UnsupportedOperationException e) {
-                // a provider of the caller's own, such as a lambda
-                definition = CALLER_PROVIDER;
-            }
-            dataLoaderRegistryDefinition = definition;
-        }
-        if (!(definition instanceof BeanDefinition<?> beanDefinition) || beanDefinition.isSingleton()) {
-            return new OperationRegistry(provider.get(), NOTHING);
-        }
-        @SuppressWarnings("unchecked")
-        BeanRegistration<DataLoaderRegistry> registration = beanContext.getBeanRegistration((BeanDefinition<DataLoaderRegistry>) beanDefinition);
-        if (!registration.hasOwnLifecycle()) {
-            return new OperationRegistry(registration.bean(), NOTHING);
-        }
-        AtomicBoolean released = new AtomicBoolean();
-        return new OperationRegistry(registration.bean(), () -> {
-            if (released.compareAndSet(false, true)) {
-                try {
-                    beanContext.destroyBean(registration);
-                } catch (RuntimeException e) {
-                    LOG.warn("The data loader registry of an operation could not be destroyed", e);
-                }
-            }
-        });
-    }
-
     private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request, @Nullable DataLoaderRegistry beanRegistry,
                                                             Runnable release) {
         ExecutionInput executionInput;
-        boolean mayIntrospect;
         try {
             executionInput = executionInput(request, beanRegistry);
-            // decided once, here, for the input before and after a customizer changes it
-            mayIntrospect = mayIntrospect(request, executionInput.getGraphQLContext());
-            enforceLimits(executionInput, request, mayIntrospect);
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(e);
         }
         if (executionInputCustomizer.getClass() == DefaultGraphQLExecutionInputCustomizer.class) {
             // the built-in customizer returns the input unchanged
-            return execute(executionInput, request, mayIntrospect, release);
+            return execute(executionInput, request, release);
         }
         @SuppressWarnings("unchecked")
         MutableHttpResponse<String> httpResponse = (MutableHttpResponse<String>) request.getHttpResponse();
@@ -340,12 +301,13 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         }
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         AtomicReference<@Nullable ExecutionInput> executing = new AtomicReference<>();
+        AtomicReference<@Nullable CompletableFuture<ExecutionResult>> executionFuture = new AtomicReference<>();
         customized.whenComplete((input, error) -> {
             if (error != null) {
-                result.completeExceptionally(unwrap(error));
+                result.completeExceptionally(GraphQLErrorMapper.unwrap(error));
             } else if (input == null) {
                 // a customizer that completes empty stops the request, as it did before 6.0
-                result.complete(notExecuted(GraphQLErrorType.BAD_REQUEST, "The request was not executed"));
+                result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.BAD_REQUEST, "The request was not executed"));
             } else {
                 // the input is known before GraphQL Java runs, which can run synchronous data
                 // fetchers on this thread, so that cancelling the result meanwhile reaches it
@@ -354,13 +316,24 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     input.cancel();
                     return;
                 }
-                execute(input, request, mayIntrospect, release).whenComplete((executionResult, e) -> complete(result, executionResult, e));
+                CompletableFuture<ExecutionResult> inner = execute(input, request, release);
+                executionFuture.set(inner);
+                if (result.isCancelled()) {
+                    inner.cancel(false);
+                    input.cancel();
+                    return;
+                }
+                inner.whenComplete((executionResult, e) -> complete(result, executionResult, e));
             }
         });
         // cancelling the result cancels the stage in progress: the customizer, or the execution
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
                 customized.cancel(false);
+                CompletableFuture<ExecutionResult> inner = executionFuture.get();
+                if (inner != null) {
+                    inner.cancel(false);
+                }
                 ExecutionInput input = executing.get();
                 if (input != null) {
                     input.cancel();
@@ -387,10 +360,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         if (request.getLocale() != null) {
             builder.locale(request.getLocale());
         }
-        DataLoaderRegistry registry = dataLoaderRegistry(request, beanRegistry);
-        if (registry != null) {
-            builder.dataLoaderRegistry(registry);
-        }
+        dataLoaderSupport.configure(builder, request, beanRegistry);
         Map<Object, Object> context = new HashMap<>(4);
         context.put(GraphQLRequest.class, request);
         if (request.getHttpRequest() != null) {
@@ -401,52 +371,6 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             configurer.accept(builder);
         }
         return builder.build();
-    }
-
-    /**
-     * The request's data loader registry: the application's registry bean, with the loaders of
-     * the registrars added to a registry of their own, so that a registry bean that is not
-     * request scoped is never changed.
-     */
-    private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request, @Nullable DataLoaderRegistry registry) {
-        if (dataLoaderRegistrars.isEmpty() && registry != null) {
-            // used as it is, so that a registry such as a ScheduledDataLoaderRegistry keeps how
-            // it dispatches; its own instrumentation is set when it is built
-            return registry;
-        }
-        DataLoaderInstrumentation instrumentation = dataLoaderInstrumentation();
-        if (dataLoaderRegistrars.isEmpty() && instrumentation == null) {
-            return null;
-        }
-        DataLoaderRegistry registered = instrumentation == null
-                ? new DataLoaderRegistry()
-                // the loaders of the request, including those registered on first use, are instrumented
-                : DataLoaderRegistry.newRegistry().instrumentation(instrumentation).build();
-        for (DataLoaderRegistrar registrar : dataLoaderRegistrars) {
-            registrar.registerDataLoaders(registered, request);
-        }
-        if (registry != null) {
-            // as DataLoaderRegistry.combine does, the loaders of the registry bean win
-            registry.getDataLoadersMap().forEach(registered::register);
-        }
-        return registered;
-    }
-
-    /**
-     * @return the data loader instrumentation beans, chained, or {@code null} if there are none
-     */
-    private @Nullable DataLoaderInstrumentation dataLoaderInstrumentation() {
-        List<DataLoaderInstrumentation> instrumentations = dataLoaderInstrumentations;
-        if (instrumentations == null) {
-            List<DataLoaderInstrumentation> beans = new ArrayList<>(beanContext.getBeansOfType(DataLoaderInstrumentation.class));
-            OrderUtil.sort(beans);
-            instrumentations = List.copyOf(beans);
-            dataLoaderInstrumentations = instrumentations;
-        }
-        if (instrumentations.isEmpty()) {
-            return null;
-        }
-        return instrumentations.size() == 1 ? instrumentations.get(0) : new ChainedDataLoaderInstrumentation(instrumentations);
     }
 
     /**
@@ -480,18 +404,23 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         return roles != null && roles.stream().anyMatch(introspection.getRoles()::contains);
     }
 
-    private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request, boolean mayIntrospect,
-                                                       Runnable release) {
+    private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request, Runnable release) {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         // the deadline starts before execution, which runs synchronous data fetchers on this thread
         TimeoutSweeper.Entry deadline = deadline(result, executionInput);
         if (result.isDone() || deadline != null && deadline.isTimedOut()) {
             // the executor closed before the operation started, perhaps while an input customizer
             // ran: it is ended, and not started
+            release.run();
             return result;
         }
+        inFlight.add(executionInput);
         result.whenComplete((r, e) -> {
+            inFlight.remove(executionInput);
             if (deadline != null) {
+                if (e instanceof CancellationException) {
+                    deadline.complete();
+                }
                 // the sweeper no longer holds the result
                 deadline.done();
             }
@@ -502,26 +431,33 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         });
         CompletableFuture<ExecutionResult> execution;
         try {
+            // evaluated after customization so customizers that populate auth context are honored
+            boolean mayIntrospect = mayIntrospect(request, executionInput.getGraphQLContext());
             enforceLimits(executionInput, request, mayIntrospect);
             execution = graphQL().executeAsync(executionInput);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             execution = CompletableFuture.failedFuture(e);
         }
         execution.whenComplete((executionResult, e) -> {
+            inFlight.remove(executionInput);
             // the sweeper may own the timeout before its completer completes the result: the
             // errors are then not mapped, which would run the exception resolvers for nothing
             if (result.isDone() || deadline != null && deadline.isTimedOut()) {
                 return;
             }
             ExecutionResult mapped = null;
-            RuntimeException failure = null;
+            Throwable failure = null;
             try {
-                mapped = e != null ? failed(unwrap(e)) : mapErrors(executionResult);
-                if (isSubscription(mapped)) {
-                    Flux<?> events = Flux.from((Publisher<?>) mapped.getData()).doFinally(signal -> release.run());
-                    mapped = mapped.transform(builder -> builder.data(events));
+                mapped = e != null
+                        ? errorMapper.failed(GraphQLErrorMapper.unwrap(e))
+                        : errorMapper.mapErrors(executionResult);
+                if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
+                    Flux<?> cancellable = Flux.from(events)
+                            .doOnCancel(executionInput::cancel)
+                            .doFinally(signal -> release.run());
+                    mapped = mapped.transform(builder -> builder.data(cancellable));
                 }
-            } catch (RuntimeException mappingFailure) {
+            } catch (Throwable mappingFailure) {
                 failure = mappingFailure;
             }
             // claimed only once the errors are mapped, by exception resolvers that may take a
@@ -539,106 +475,6 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         return result;
     }
 
-    private ExecutionResult failed(Throwable e) {
-        if (e instanceof GraphQLError graphQLError) {
-            return ExecutionResult.newExecutionResult().addError(graphQLError).build();
-        }
-        if (e instanceof RuntimeException runtimeException) {
-            throw runtimeException;
-        }
-        throw new CompletionException(e);
-    }
-
-    private static Throwable unwrap(Throwable e) {
-        Throwable cause = e;
-        while (cause instanceof CompletionException && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        return cause;
-    }
-
-    private ExecutionResult mapErrors(ExecutionResult executionResult) {
-        ExecutionResult mapped = executionResult;
-        List<GraphQLError> errors = executionResult.getErrors();
-        if (!errors.isEmpty()) {
-            List<GraphQLError> mappedErrors = null;
-            for (int i = 0; i < errors.size(); i++) {
-                GraphQLError error = errors.get(i);
-                if (error instanceof ExceptionWhileDataFetching fetchError) {
-                    if (mappedErrors == null) {
-                        mappedErrors = new ArrayList<>(errors.subList(0, i));
-                    }
-                    mappedErrors.add(resolve(fetchError.getException(), fetchError));
-                } else if (mappedErrors != null) {
-                    mappedErrors.add(error);
-                }
-            }
-            if (mappedErrors != null) {
-                List<GraphQLError> finalErrors = mappedErrors;
-                mapped = executionResult.transform(builder -> builder.errors(finalErrors));
-            }
-        }
-        if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
-            // a subscription: map the errors of each event
-            Flux<ExecutionResult> mappedEvents = Flux.from(events).map(event ->
-                    event instanceof ExecutionResult eventResult ? mapErrors(eventResult) : unexpectedEvent(event));
-            return mapped.transform(builder -> builder.data(mappedEvents));
-        }
-        return mapped;
-    }
-
-    private static ExecutionResult unexpectedEvent(Object event) {
-        throw new IllegalArgumentException("Subscription data is an invalid type " + event.getClass().getName() + " - expected to be an ExecutionResult");
-    }
-
-    private GraphQLError resolve(Throwable exception, GraphQLError error) {
-        for (GraphQLExceptionResolver resolver : exceptionResolvers) {
-            GraphQLError resolved = resolver.resolve(exception, error);
-            if (resolved != null) {
-                return resolved;
-            }
-        }
-        if (exception instanceof GraphQLError graphQLError) {
-            return GraphqlErrorBuilder.newError()
-                    .message(graphQLError.getMessage())
-                    .errorType(graphQLError.getErrorType())
-                    .extensions(graphQLError.getExtensions())
-                    .path(error.getPath())
-                    .locations(error.getLocations())
-                    .build();
-        }
-        GraphQLExecutionConfiguration.ErrorsConfiguration errors = configuration.getErrors();
-        if (exception.getMessage() != null
-                && matches(exception, errors.getShowMessagesFor())
-                && !matches(exception, errors.getHideMessagesFor())) {
-            return GraphqlErrorBuilder.newError()
-                    .message(exception.getMessage())
-                    .errorType(graphql.ErrorType.DataFetchingException)
-                    .path(error.getPath())
-                    .locations(error.getLocations())
-                    .build();
-        }
-        LOG.error("Exception while fetching data ({}): {}", error.getPath(), exception.getMessage(), exception);
-        return GraphqlErrorBuilder.newError()
-                .message(errors.getDefaultMessage())
-                .errorType(GraphQLErrorType.INTERNAL_ERROR)
-                .path(error.getPath())
-                .locations(error.getLocations())
-                .build();
-    }
-
-    private static boolean matches(Throwable exception, List<String> classNames) {
-        if (classNames.isEmpty()) {
-            return false;
-        }
-        for (Class<?> type = exception.getClass(); type != null; type = type.getSuperclass()) {
-            if (classNames.contains(type.getName())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     /**
      * Applies {@code graphql.execution.timeout} to an operation: when it passes, the sweeper
      * completes the result with an error classified {@link GraphQLErrorType#TIMEOUT} and cancels
@@ -651,6 +487,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * executor is closed
      */
     private TimeoutSweeper.@Nullable Entry deadline(CompletableFuture<ExecutionResult> result, ExecutionInput executionInput) {
+        if (closed) {
+            executionInput.cancel();
+            result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT, TimeoutSweeper.SHUTDOWN_MESSAGE));
+            return null;
+        }
         Duration timeout = configuration.getTimeout();
         if (timeout == null) {
             return null;
@@ -658,7 +499,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         TimeoutSweeper sweeper = timeoutSweeper();
         if (sweeper == null) {
             executionInput.cancel();
-            result.complete(notExecuted(GraphQLErrorType.TIMEOUT, TimeoutSweeper.SHUTDOWN_MESSAGE));
+            result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT, TimeoutSweeper.SHUTDOWN_MESSAGE));
             return null;
         }
         return sweeper.register(result, executionInput, timeout);
@@ -674,7 +515,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             synchronized (timeoutLock) {
                 sweeper = timeoutSweeper;
                 if (sweeper == null && !closed) {
-                    sweeper = new TimeoutSweeper();
+                    sweeper = new TimeoutSweeper(TimeoutSweeper.DEFAULT_LINGER, timeoutExecutor);
                     timeoutSweeper = sweeper;
                 }
             }
@@ -687,8 +528,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * still running are completed with an error classified {@link GraphQLErrorType#TIMEOUT} and
      * cancelled, which releases their data loader registries.
      */
+    @Override
     @PreDestroy
-    void closeTimeoutSweeper() {
+    public void close() {
         TimeoutSweeper sweeper;
         synchronized (timeoutLock) {
             closed = true;
@@ -697,6 +539,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         }
         if (sweeper != null) {
             sweeper.close();
+        }
+        for (ExecutionInput input : inFlight) {
+            input.cancel();
         }
     }
 
@@ -727,13 +572,5 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         List<T> sorted = new ArrayList<>(beans);
         OrderUtil.sort(sorted);
         return List.copyOf(sorted);
-    }
-
-    /**
-     * @param registry the registry bean of an operation, if any
-     * @param release  what releases it when the operation ends
-     */
-    private record OperationRegistry(@Nullable DataLoaderRegistry registry, Runnable release) {
-        static final OperationRegistry NONE = new OperationRegistry(null, NOTHING);
     }
 }

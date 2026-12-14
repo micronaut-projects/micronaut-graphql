@@ -21,6 +21,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Configuration of how GraphQL requests are executed, whatever their transport.
@@ -62,6 +63,9 @@ public class GraphQLExecutionConfiguration {
      * @param timeout the timeout
      */
     public void setTimeout(@Nullable Duration timeout) {
+        if (timeout != null && (timeout.isZero() || timeout.isNegative())) {
+            throw new IllegalArgumentException("graphql.execution.timeout must be positive");
+        }
         this.timeout = timeout;
     }
 
@@ -141,8 +145,14 @@ public class GraphQLExecutionConfiguration {
          */
         public static final int DEFAULT_MAXIMUM_SIZE = 1000;
 
+        /**
+         * The default maximum length, in characters, of a document that may be cached.
+         */
+        public static final int DEFAULT_MAXIMUM_DOCUMENT_LENGTH = 65_536;
+
         private boolean enabled = true;
         private int maximumSize = DEFAULT_MAXIMUM_SIZE;
+        private int maximumDocumentLength = DEFAULT_MAXIMUM_DOCUMENT_LENGTH;
 
         @Override
         public boolean isEnabled() {
@@ -177,6 +187,29 @@ public class GraphQLExecutionConfiguration {
             }
             this.maximumSize = maximumSize;
         }
+
+        /**
+         * @return the maximum length, in characters, of a document that may be cached
+         * @since 6.0.0
+         */
+        public int getMaximumDocumentLength() {
+            return maximumDocumentLength;
+        }
+
+        /**
+         * Sets the maximum length, in characters, of a document that may be cached. Longer
+         * documents are still parsed and validated, but not kept in memory.
+         * Default {@value #DEFAULT_MAXIMUM_DOCUMENT_LENGTH}.
+         *
+         * @param maximumDocumentLength the maximum document length in characters
+         * @since 6.0.0
+         */
+        public void setMaximumDocumentLength(int maximumDocumentLength) {
+            if (maximumDocumentLength < 1) {
+                throw new IllegalArgumentException("graphql.execution.document-cache.maximum-document-length must be at least 1");
+            }
+            this.maximumDocumentLength = maximumDocumentLength;
+        }
     }
 
     /**
@@ -190,8 +223,18 @@ public class GraphQLExecutionConfiguration {
          */
         public static final String PREFIX = "limits";
 
-        private @Nullable Integer maxDepth;
-        private @Nullable Integer maxComplexity;
+        /**
+         * The default maximum depth of a selection.
+         */
+        public static final int DEFAULT_MAX_DEPTH = 15;
+
+        /**
+         * The default maximum complexity of a document.
+         */
+        public static final int DEFAULT_MAX_COMPLEXITY = 500;
+
+        private @Nullable Integer maxDepth = DEFAULT_MAX_DEPTH;
+        private @Nullable Integer maxComplexity = DEFAULT_MAX_COMPLEXITY;
         private @Nullable Integer maxTokens;
 
         /**
@@ -203,11 +246,14 @@ public class GraphQLExecutionConfiguration {
 
         /**
          * Sets the maximum depth of a selection. A deeper document fails before it executes.
-         * Default none.
+         * Default {@value #DEFAULT_MAX_DEPTH}.
          *
          * @param maxDepth the maximum depth
          */
         public void setMaxDepth(@Nullable Integer maxDepth) {
+            if (maxDepth != null && maxDepth < 1) {
+                throw new IllegalArgumentException("graphql.execution.limits.max-depth must be at least 1");
+            }
             this.maxDepth = maxDepth;
         }
 
@@ -220,11 +266,14 @@ public class GraphQLExecutionConfiguration {
 
         /**
          * Sets the maximum complexity of a document, where each field counts one. A more complex
-         * document fails before it executes. Default none.
+         * document fails before it executes. Default {@value #DEFAULT_MAX_COMPLEXITY}.
          *
          * @param maxComplexity the maximum complexity
          */
         public void setMaxComplexity(@Nullable Integer maxComplexity) {
+            if (maxComplexity != null && maxComplexity < 1) {
+                throw new IllegalArgumentException("graphql.execution.limits.max-complexity must be at least 1");
+            }
             this.maxComplexity = maxComplexity;
         }
 
@@ -242,6 +291,9 @@ public class GraphQLExecutionConfiguration {
          * @param maxTokens the maximum number of tokens
          */
         public void setMaxTokens(@Nullable Integer maxTokens) {
+            if (maxTokens != null && maxTokens < 1) {
+                throw new IllegalArgumentException("graphql.execution.limits.max-tokens must be at least 1");
+            }
             this.maxTokens = maxTokens;
         }
     }
@@ -316,7 +368,7 @@ public class GraphQLExecutionConfiguration {
          * @param defaultMessage the message
          */
         public void setDefaultMessage(String defaultMessage) {
-            this.defaultMessage = defaultMessage;
+            this.defaultMessage = Objects.requireNonNull(defaultMessage, "defaultMessage");
         }
     }
 

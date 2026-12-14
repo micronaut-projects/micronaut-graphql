@@ -16,9 +16,10 @@
 package io.micronaut.graphql.persisted;
 
 import io.micronaut.context.annotation.ConfigurationProperties;
-import io.micronaut.core.annotation.Nullable;
 import io.micronaut.core.util.Toggleable;
+import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLConfiguration;
+import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 
@@ -61,6 +62,8 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     }
 
     /**
+     * Sets whether persisted documents are turned on. Default {@code false}.
+     *
      * @param enabled whether persisted documents are turned on
      */
     public void setEnabled(boolean enabled) {
@@ -77,6 +80,8 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     }
 
     /**
+     * Sets the manifests of the documents the application trusts. Each configured location must exist.
+     *
      * @param manifests the manifests of the documents the application trusts, each of which must exist
      */
     public void setManifests(@Nullable List<String> manifests) {
@@ -93,6 +98,9 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     }
 
     /**
+     * Sets whether requests may execute only trusted documents from the configured manifests.
+     * Default {@code false}.
+     *
      * @param trustedOnly whether a request may only execute a document of the manifests
      */
     public void setTrustedOnly(boolean trustedOnly) {
@@ -108,6 +116,9 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     }
 
     /**
+     * Sets whether the documents of the manifests are validated against the schema on startup.
+     * Default {@code true}.
+     *
      * @param validate whether the documents of the manifests are validated when the application starts
      */
     public void setValidate(boolean validate) {
@@ -122,6 +133,8 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     }
 
     /**
+     * Sets the automatic persisted queries configuration.
+     *
      * @param automatic the configuration of automatic persisted queries
      */
     public void setAutomatic(AutomaticConfiguration automatic) {
@@ -140,8 +153,15 @@ public class PersistedDocumentsConfiguration implements Toggleable {
          */
         public static final int DEFAULT_MAX_SIZE = 1000;
 
+        /**
+         * The default maximum document length eligible for automatic persisted query registration.
+         */
+        public static final int DEFAULT_MAX_DOCUMENT_LENGTH =
+                GraphQLExecutionConfiguration.DocumentCacheConfiguration.DEFAULT_MAXIMUM_DOCUMENT_LENGTH;
+
         private boolean enabled = true;
         private int maxSize = DEFAULT_MAX_SIZE;
+        private int maxDocumentLength = DEFAULT_MAX_DOCUMENT_LENGTH;
 
         /**
          * @return whether clients may register documents. Default true, and always
@@ -153,6 +173,9 @@ public class PersistedDocumentsConfiguration implements Toggleable {
         }
 
         /**
+         * Sets whether automatic persisted queries may register documents dynamically.
+         * Default {@code true} (always {@code false} when {@code trusted-only} is {@code true}).
+         *
          * @param enabled whether clients may register documents
          */
         public void setEnabled(boolean enabled) {
@@ -168,10 +191,34 @@ public class PersistedDocumentsConfiguration implements Toggleable {
         }
 
         /**
+         * Sets the maximum number of dynamically registered APQ documents to keep in memory.
+         * Non-positive values disable in-memory APQ caching. Default {@value #DEFAULT_MAX_SIZE}.
+         *
          * @param maxSize how many registered documents are kept
          */
         public void setMaxSize(int maxSize) {
             this.maxSize = maxSize;
+        }
+
+        /**
+         * @return the maximum length of a document registered via automatic persisted queries.
+         * Default 65536
+         */
+        public int getMaxDocumentLength() {
+            return maxDocumentLength;
+        }
+
+        /**
+         * Sets the maximum length in characters of a document registered via automatic persisted queries.
+         * Default 65536.
+         *
+         * @param maxDocumentLength the maximum document length
+         */
+        public void setMaxDocumentLength(int maxDocumentLength) {
+            if (maxDocumentLength <= 0) {
+                throw new IllegalArgumentException("graphql.persisted-documents.automatic.max-document-length must be positive");
+            }
+            this.maxDocumentLength = maxDocumentLength;
         }
     }
 }

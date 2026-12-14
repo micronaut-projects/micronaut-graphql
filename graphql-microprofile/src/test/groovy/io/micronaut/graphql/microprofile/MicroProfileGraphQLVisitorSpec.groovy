@@ -45,11 +45,26 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
             @Query
             public boolean isReady() { return true; }
 
+            @Query
+            public String isStatus() { return ""; }
+
+            @Query
+            public Boolean isAvailable() { return Boolean.TRUE; }
+
             @Mutation
             public String setStatus(String status) { return status; }
 
             @Query
             public String getLocation(@Source Book book) { return ""; }
+
+            @Query
+            public java.util.List<String> getNames(@Source java.util.List<Book> books) { return null; }
+
+            @Query
+            public String setCount() { return ""; }
+
+            @Mutation
+            public String getToken() { return ""; }
             ''')
 
         then:
@@ -61,14 +76,25 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         !method(definition, "length").hasAnnotation(Batched)
         method(definition, "titles").hasAnnotation(Batched)
         method(definition, "isReady").stringValue(Query).get() == "ready"
+        method(definition, "isStatus").stringValue(Query).get() == "isStatus"
+        method(definition, "isAvailable").stringValue(Query).get() == "available"
         method(definition, "setStatus").stringValue(Mutation).get() == "status"
 
         and: "a query with a source is both a root field and a field of the source's type"
         method(definition, "getLocation").stringValue(Query).get() == "location"
         method(definition, "getLocation").stringValue(Field).get() == "location"
+
+        and: "with a list of sources, the field of the source's type is batched, and the root field takes the list"
+        method(definition, "getNames").stringValue(Query).get() == "names"
+        method(definition, "getNames").stringValue(Field).get() == "names"
+        method(definition, "getNames").hasAnnotation(Batched)
+
+        and: "a query is named as a getter is, and a mutation as a setter is"
+        method(definition, "setCount").stringValue(Query).get() == "setCount"
+        method(definition, "getToken").stringValue(Mutation).get() == "getToken"
     }
 
-    void "a model class is named for output and input apart, and @Ignore applies where it is placed"() {
+    void "a model class is named for output and input apart, and @Name and @Ignore apply where they are placed"() {
         given: "no schema files, so the schema is generated"
         System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
@@ -93,12 +119,28 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
                 public String getOwner() { return owner; }
                 @Ignore
                 public void setOwner(String owner) { this.owner = owner; }
+                private String label;
+                @Name("caption")
+                public String getLabel() { return label; }
+                public void setLabel(String label) { this.label = label; }
+                private String code;
+                public String getCode() { return code; }
+                @Name("codeIn")
+                public void setCode(String code) { this.code = code; }
+                @Name("tagged")
+                private String tag;
+                @Name("tagOut")
+                public String getTag() { return tag; }
+                public void setTag(String tag) { this.tag = tag; }
             }
 
             @GraphQLApi
             class Api {
                 @Mutation
                 public Draft save(Draft draft) { return draft; }
+
+                @Mutation
+                public String getStatus(@Source Draft draft) { return ""; }
 
                 @Query
                 public String version() { return ""; }
@@ -107,8 +149,11 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
         then:
         sdl.contains("save(draft: DraftInput): Sketch")
-        sdl.contains("type Sketch {\n  owner: String\n}")
-        sdl.contains("input DraftInput {\n  note: String\n}")
+        sdl.contains("type Sketch {\n  owner: String\n  caption: String\n  code: String\n  tagOut: String\n  status: String\n}")
+        sdl.contains("input DraftInput {\n  note: String\n  label: String\n  codeIn: String\n  tagged: String\n}")
+
+        and: "a mutation with a source is named as a setter is, and its field of the source's type as a getter is"
+        sdl.contains("getStatus(draft: DraftInput): String")
 
         cleanup:
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
@@ -126,8 +171,63 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         description                  | resolvers                                                                          | message
         "@DateFormat"                | '@Query public String date(@DateFormat("yyyy") java.time.LocalDate date) { return ""; }' | "@DateFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
         "@NumberFormat"              | '@Query @NumberFormat("#.0") public double number() { return 0; }'                   | "@NumberFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
-        "a JSON default value"       | '@Query public String books(@DefaultValue("{}") Book book) { return ""; }'           | "@DefaultValue of MicroProfile GraphQL is supported for strings, numbers, booleans and enums"
+        "malformed JSON default"     | '@Query public String books(@DefaultValue("{bad") Book book) { return ""; }'        | "@DefaultValue of MicroProfile GraphQL has invalid JSON"
         "a default value on a method" | '@Query @DefaultValue("1") public String one() { return ""; }'                     | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only"
+    }
+
+    void "broadened @DefaultValue types and @Type vs @Name precedence are supported"() {
+        given:
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
+
+        when:
+        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+            import java.time.LocalDate;
+            import java.util.*;
+
+            enum Kind { A, B }
+
+            @io.micronaut.core.annotation.Introspected
+            @Type("Primary")
+            @Name("Secondary")
+            class FilterInput {
+                private String title;
+                private Kind kind;
+                public String getTitle() { return title; }
+                public void setTitle(String title) { this.title = title; }
+                public Kind getKind() { return kind; }
+                public void setKind(Kind kind) { this.kind = kind; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                public FilterInput check(
+                        @DefaultValue("2026-01-01") LocalDate date,
+                        @DefaultValue("123e4567-e89b-12d3-a456-426614174000") UUID id,
+                        @DefaultValue("7") Optional<Integer> limit,
+                        @DefaultValue("[1, 2]") List<Integer> ids,
+                        @DefaultValue("[\\"A\\", \\"B\\"]") List<Kind> kinds,
+                        @DefaultValue("{\\"title\\": \\"Hi\\", \\"kind\\": \\"B\\"}") FilterInput filter) {
+                    return filter;
+                }
+            }
+            ''')
+
+        then:
+        sdl.contains("type Primary {")
+        sdl.contains("input Secondary {")
+        sdl.contains('date: Date = "2026-01-01"')
+        sdl.contains('id: ID = "123e4567-e89b-12d3-a456-426614174000"')
+        sdl.contains('limit: Int = 7')
+        sdl.contains('ids: [Int] = [1, 2]')
+        sdl.contains('kinds: [Kind] = [A, B]')
+        sdl.contains('filter: Secondary = {title : "Hi", kind : B}')
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     @spock.lang.Unroll

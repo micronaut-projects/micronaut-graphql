@@ -26,6 +26,7 @@ import java.lang.invoke.VarHandle;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -33,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * Times out the operations of a {@link DefaultGraphQLExecutor}, with a cost per operation of a
@@ -110,6 +112,7 @@ final class TimeoutSweeper implements AutoCloseable {
     private final Object lock = new Object();
     private volatile boolean closed;
     private volatile long tick = MAX_TICK;
+    private long pendingTick = MAX_TICK;
     private @Nullable ScheduledFuture<?> scheduled;
     /**
      * An entry that is no longer in the list and before its first entry. Only the sweeper reads
@@ -133,9 +136,7 @@ final class TimeoutSweeper implements AutoCloseable {
      * @param linger how long the sweeper keeps ticking once the list is empty
      */
     TimeoutSweeper(Duration linger) {
-        // the executor of CompletableFuture's async methods: the common pool, or a thread for each
-        // task when the common pool has a single thread
-        this(linger, new CompletableFuture<Void>().defaultExecutor());
+        this(linger, ForkJoinPool.commonPool());
     }
 
     /**
@@ -256,8 +257,11 @@ final class TimeoutSweeper implements AutoCloseable {
         }
         scheduler.shutdown();
         try {
-            scheduler.awaitTermination(CLOSE_WAIT, TimeUnit.NANOSECONDS);
+            if (!scheduler.awaitTermination(CLOSE_WAIT, TimeUnit.NANOSECONDS)) {
+                scheduler.shutdownNow();
+            }
         } catch (InterruptedException e) {
+            scheduler.shutdownNow();
             Thread.currentThread().interrupt();
         }
     }
@@ -287,6 +291,7 @@ final class TimeoutSweeper implements AutoCloseable {
                 return;
             }
             tick = Math.min(tick, needed);
+            pendingTick = Math.min(pendingTick, needed);
             // the first sweep walks at once, and sets the tick that the operations in the list
             // need: one that registered as the sweeper stopped may need a shorter tick than the
             // operation that starts it
@@ -304,6 +309,7 @@ final class TimeoutSweeper implements AutoCloseable {
                 return;
             }
             tick = needed;
+            pendingTick = Math.min(pendingTick, needed);
             ScheduledFuture<?> next = scheduled;
             // a sweep that is running reschedules itself with the new tick
             if (next != null && next.getDelay(TimeUnit.NANOSECONDS) > needed && next.cancel(false)) {
@@ -317,9 +323,9 @@ final class TimeoutSweeper implements AutoCloseable {
             if (closed) {
                 return;
             }
-            // the entries in the list may need a shorter tick than an operation reported, if it
-            // registered while the sweeper was stopping
-            tick = Math.min(tick, needed);
+            // relax the tick to what remaining operations need, keeping any shorter tick queued
+            // concurrently via start()/shorten() while this sweep walked
+            tick = Math.min(needed, pendingTick);
             // the tick counts from the start of the sweep, so the time spent walking is not added
             scheduleLocked(Math.max(0, tick - (System.nanoTime() - started)));
         }
@@ -335,6 +341,7 @@ final class TimeoutSweeper implements AutoCloseable {
             }
             // the next start picks the tick again
             tick = MAX_TICK;
+            pendingTick = MAX_TICK;
             scheduled = null;
             running.set(false);
         }
@@ -354,8 +361,11 @@ final class TimeoutSweeper implements AutoCloseable {
     }
 
     private void sweep() {
-        if (closed) {
-            return;
+        synchronized (lock) {
+            if (closed) {
+                return;
+            }
+            pendingTick = MAX_TICK;
         }
         long started = System.nanoTime();
         boolean active = true;
@@ -423,9 +433,16 @@ final class TimeoutSweeper implements AutoCloseable {
         Entry entry = head;
         while (entry != last) {
             Entry next = entry.next();
+            int spins = 0;
             while (next == null) {
                 // an operation between swapping the tail and linking its entry, a few instructions
-                Thread.onSpinWait();
+                if (++spins < 64) {
+                    Thread.onSpinWait();
+                } else if (spins < 256) {
+                    Thread.yield();
+                } else {
+                    LockSupport.parkNanos(10_000L);
+                }
                 next = entry.next();
             }
             settle(next, SHUTDOWN_MESSAGE);
@@ -481,7 +498,7 @@ final class TimeoutSweeper implements AutoCloseable {
 
     private static void timeOut(CompletableFuture<ExecutionResult> future, @Nullable ExecutionInput input, String message) {
         try {
-            future.complete(DefaultGraphQLExecutor.notExecuted(GraphQLErrorType.TIMEOUT, message));
+            future.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT, message));
         } catch (RuntimeException e) {
             LOG.error("An operation could not be timed out", e);
         }
@@ -522,8 +539,8 @@ final class TimeoutSweeper implements AutoCloseable {
         private final long deadline;
         private final long tick;
         private final @Nullable Duration timeout;
-        private @Nullable CompletableFuture<ExecutionResult> result;
-        private @Nullable ExecutionInput input;
+        private volatile @Nullable CompletableFuture<ExecutionResult> result;
+        private volatile @Nullable ExecutionInput input;
 
         private Entry() {
             this(0, MAX_TICK, null, null, null);

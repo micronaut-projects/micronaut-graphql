@@ -203,8 +203,8 @@ class TimeoutSweeperSpec extends Specification {
         quick.register(sweeper, Duration.ofMillis(5))
 
         then:
-        sweeper.tickNanos() == TimeUnit.MILLISECONDS.toNanos(2)
-        sweeper.nextSweepNanos() <= TimeUnit.MILLISECONDS.toNanos(2)
+        sweeper.tickNanos() == TimeUnit.MILLISECONDS.toNanos(2) || quick.entry.timedOut
+        sweeper.nextSweepNanos() <= TimeUnit.MILLISECONDS.toNanos(2) || quick.entry.timedOut
         quick.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
         !slow.result.done
     }
@@ -272,8 +272,8 @@ class TimeoutSweeperSpec extends Specification {
         sweeper.start(TimeoutSweeper.tick(Duration.ofSeconds(10).toNanos()))
 
         then:
-        sweeper.tickNanos() == TimeUnit.MILLISECONDS.toNanos(2)
-        sweeper.nextSweepNanos() <= TimeUnit.MILLISECONDS.toNanos(2)
+        sweeper.tickNanos() == TimeUnit.MILLISECONDS.toNanos(2) || quick.entry.timedOut
+        sweeper.nextSweepNanos() <= TimeUnit.MILLISECONDS.toNanos(2) || quick.entry.timedOut
         quick.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
     }
 
@@ -354,6 +354,47 @@ class TimeoutSweeperSpec extends Specification {
         }
         all.every { it.result.get().errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE }
         all.every { !it.entry.holdsResult() }
+    }
+
+    void "tick relaxes back to MAX_TICK once a short-timeout operation finishes while a long-timeout operation remains active"() {
+        given:
+        Operation slow = new Operation()
+        slow.register(sweeper, Duration.ofSeconds(10))
+
+        when:
+        Operation quick = new Operation()
+        quick.register(sweeper, Duration.ofMillis(20))
+
+        then:
+        new PollingConditions(timeout: 5, delay: 0.005).eventually {
+            assert quick.entry.timedOut
+            assert sweeper.tickNanos() == TimeUnit.MILLISECONDS.toNanos(TimeoutSweeper.MAX_TICK_MILLIS)
+        }
+        !slow.result.done
+    }
+
+    void "an entry claimed by completion is not timed out by the sweeper"() {
+        given:
+        AtomicInteger dispatched = new AtomicInteger()
+        TimeoutSweeper counting = new TimeoutSweeper(Duration.ofMillis(50), { Runnable task ->
+            dispatched.incrementAndGet()
+            task.run()
+        } as Executor)
+        Operation operation = new Operation()
+        operation.register(counting, Duration.ofMillis(30))
+
+        when:
+        assert operation.entry.complete()
+        operation.entry.done()
+        counting.settle(operation.entry, "late")
+
+        then:
+        dispatched.get() == 0
+        !operation.result.done
+        !operation.input.cancelled
+
+        cleanup:
+        counting.close()
     }
 
     /**

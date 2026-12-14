@@ -15,7 +15,10 @@
  */
 package io.micronaut.graphql.tracing
 
+import graphql.ExecutionResult
+import graphql.GraphQLContext
 import graphql.Scalars
+import graphql.execution.DataFetcherResult
 import graphql.execution.ExecutionStepInfo
 import graphql.execution.ResultPath
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters
@@ -25,11 +28,17 @@ import graphql.schema.GraphQLFieldDefinition
 import graphql.schema.GraphQLObjectType
 import groovy.transform.CompileStatic
 import io.opentelemetry.api.OpenTelemetry
+import io.opentelemetry.api.baggage.Baggage
 import io.opentelemetry.api.trace.Span
+import io.opentelemetry.api.trace.SpanKind
+import io.opentelemetry.api.trace.StatusCode
+import io.opentelemetry.context.Context
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
+import org.dataloader.BatchLoaderEnvironment
+import org.dataloader.DataLoader
 import spock.lang.Specification
 
 class GraphQLTracingInstrumentationSpec extends Specification {
@@ -64,6 +73,100 @@ class GraphQLTracingInstrumentationSpec extends Specification {
 
         then:
         spans.finishedSpanItems*.spanId == [firstSpan, secondSpan]
+    }
+
+    void "data-fetchers=false still propagates operation span and baggage without creating field spans"() {
+        given:
+        def config = new GraphQLTracingConfiguration(dataFetchers: false)
+        def opOnly = new GraphQLTracingInstrumentation(openTelemetry(spans), config)
+        def state = opOnly.createState(null)
+        String observedSpan = null
+        String observedBaggage = null
+        def fetcher = { env ->
+            observedSpan = Span.current().spanContext.spanId
+            observedBaggage = Baggage.current().getEntryValue("tenant")
+            "ok"
+        } as DataFetcher<String>
+
+        when:
+        def scope = Baggage.builder().put("tenant", "acme").build().storeInContext(Context.current()).makeCurrent()
+        def execContext
+        try {
+            execContext = opOnly.beginExecution(null, state)
+        } finally {
+            scope.close()
+        }
+        def params = parameters()
+        assert opOnly.beginFieldFetching(params, state) == null
+        def instrumented = opOnly.instrumentDataFetcher(fetcher, params, state)
+        instrumented.get(params.environment)
+        execContext.onCompleted(ExecutionResult.newExecutionResult().data("ok").build(), null)
+
+        then:
+        observedBaggage == "acme"
+        spans.finishedSpanItems.size() == 1
+        spans.finishedSpanItems[0].spanId == observedSpan
+        spans.finishedSpanItems[0].kind == SpanKind.SERVER
+    }
+
+    void "DataFetcherResult with errors marks the field span as ERROR"() {
+        given:
+        def state = instrumentation.createState(null)
+        def execContext = instrumentation.beginExecution(null, state)
+        def params = parameters()
+
+        when:
+        def fieldContext = instrumentation.beginFieldFetching(params, state)
+        def dfr = DataFetcherResult.newResult().data("partial")
+                .error(graphql.GraphqlErrorBuilder.newError().message("boom").build()).build()
+        fieldContext.onCompleted(dfr, null)
+        execContext.onCompleted(ExecutionResult.newExecutionResult().data(null).build(), null)
+
+        then:
+        spans.finishedSpanItems.find { it.name == "Subscription.ticks" }.status.statusCode == StatusCode.ERROR
+    }
+
+    void "aborted execution completing through instrumentExecutionResult ends the span once"() {
+        given:
+        def state = instrumentation.createState(null)
+        def execContext = instrumentation.beginExecution(null, state)
+        def aborted = ExecutionResult.newExecutionResult()
+                .addError(graphql.GraphqlErrorBuilder.newError().message("aborted").build())
+                .build()
+
+        when:
+        instrumentation.instrumentExecutionResult(aborted, null, state).join()
+        execContext.onCompleted(aborted, null)
+
+        then:
+        spans.finishedSpanItems.size() == 1
+        spans.finishedSpanItems[0].status.statusCode == StatusCode.ERROR
+    }
+
+    void "DataLoaderTracing propagates operation context and baggage and records batch span"() {
+        given:
+        def openTelemetry = openTelemetry(spans)
+        def loaderTracing = new GraphQLDataLoaderTracing(openTelemetry, new GraphQLTracingConfiguration())
+        def parentSpan = openTelemetry.getTracer("test").spanBuilder("op").startSpan()
+        def opContext = Baggage.builder().put("region", "eu").build().storeInContext(Context.root().with(parentSpan))
+        def gqlContext = GraphQLContext.newContext().of(GraphQLTracingInstrumentation.TRACE_CONTEXT_KEY, opContext).build()
+        def env = BatchLoaderEnvironment.newBatchLoaderEnvironment().context(gqlContext).build()
+        def loader = Stub(DataLoader) { getName() >> "Book.author" }
+
+        when:
+        def ctx = loaderTracing.beginBatchLoader(loader, ["k1", "k2"], env)
+        String bag = Baggage.current().getEntryValue("region")
+        String parentId = Span.current().spanContext.spanId
+        ctx.onDispatched()
+        ctx.onCompleted(["v1", "v2"], null)
+        parentSpan.end()
+
+        then:
+        bag == "eu"
+        def batchSpan = spans.finishedSpanItems.find { it.name == "dataloader Book.author" }
+        batchSpan != null
+        batchSpan.spanId == parentId
+        batchSpan.parentSpanId == parentSpan.spanContext.spanId
     }
 
     @CompileStatic

@@ -255,6 +255,33 @@ class ExecutionTimeoutSpec extends Specification {
         executor().@timeoutSweeper == null
     }
 
+    void "closing the executor cancels active operations without a timeout and releases their registries"() {
+        given:
+        context = ApplicationContext.run([
+                "spec.name"      : ExecutionTimeoutSpec.simpleName,
+                "spec.customizer": "capture",
+                "spec.registry"  : "prototype"
+        ])
+        CompletableFuture<ExecutionResult> pending = executor().execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+
+        expect:
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert LAST_INPUT.get() != null
+            assert REGISTRIES.size() == 1
+        }
+        !pending.done
+
+        when:
+        executor().close()
+        pending.cancel(false)
+
+        then:
+        LAST_INPUT.get().cancelled
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert REGISTRIES[0].closed
+        }
+    }
+
     /**
      * Runs a fast operation in a method of its own, so that no local variable holds its result.
      *

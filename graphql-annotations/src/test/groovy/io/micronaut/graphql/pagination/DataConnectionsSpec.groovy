@@ -73,9 +73,51 @@ class DataConnectionsSpec extends Specification {
         thrown(IllegalArgumentException)
 
         where:
-        description        | first | after
-        "a size of zero"   | 0     | null
-        "a foreign cursor" | 2     | Base64.urlEncoder.encodeToString("other:1".bytes)
-        "a negative cursor" | 2    | DataConnections.offsetCursor(-1)
+        description         | first | after
+        "a size of zero"    | 0     | null
+        "a size above max"  | 1001  | null
+        "a foreign cursor"  | 2     | Base64.urlEncoder.encodeToString("other:1".bytes)
+        "a negative cursor" | 2     | DataConnections.offsetCursor(-1)
+        "an oversized cursor"| 2    | "a" * 65
+    }
+
+    void "pageable supports custom max size and rejects non-positive max size"() {
+        when:
+        def pageable = DataConnections.pageable(2000, null, 2500)
+
+        then:
+        pageable.size == 2000
+
+        when:
+        DataConnections.pageable(10, null, 0)
+
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        DataConnections.pageable(51, null, 50)
+
+        then:
+        thrown(IllegalArgumentException)
+    }
+
+    void "empty page at positive offset reports no previous page and offsetPageable validates arguments"() {
+        when:
+        def connection = DataConnections.of(Page.of([], Pageable.from(2, 5), 0L))
+
+        then:
+        !connection.pageInfo.hasPreviousPage
+
+        when:
+        new OffsetPageable(-1, 5, io.micronaut.data.model.Sort.UNSORTED, false)
+
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        new OffsetPageable(0, 0, io.micronaut.data.model.Sort.UNSORTED, false)
+
+        then:
+        thrown(IllegalArgumentException)
     }
 }

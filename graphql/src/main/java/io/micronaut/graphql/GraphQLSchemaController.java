@@ -16,18 +16,29 @@
 package io.micronaut.graphql;
 
 import graphql.GraphQL;
+import graphql.GraphQLContext;
+import graphql.schema.GraphQLSchema;
 import graphql.schema.idl.SchemaPrinter;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.graphql.binding.GraphQLSchemaConfiguration;
+import io.micronaut.graphql.security.GraphQLRolesResolver;
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
+import jakarta.inject.Inject;
+import org.jspecify.annotations.Nullable;
+
+import java.util.Collection;
 
 /**
  * Serves the schema of the {@link GraphQL} bean as SDL at the GraphQL path followed by
  * {@code /schema}, when {@value GraphQLSchemaConfiguration#PRINTER_ENABLED_CONFIG} is set.
+ * Access obeys the configured {@link GraphQLExecutionConfiguration.IntrospectionConfiguration} policy.
  *
  * @since 6.0.0
  */
@@ -36,20 +47,67 @@ import io.micronaut.http.annotation.Get;
 public class GraphQLSchemaController {
 
     private final BeanProvider<GraphQL> graphQL;
+    private final GraphQLExecutionConfiguration executionConfiguration;
+    private final @Nullable GraphQLRolesResolver rolesResolver;
+    private volatile @Nullable CachedSchema cachedSchema;
 
     /**
      * @param graphQL the GraphQL bean, resolved on each request so that a refreshed bean is printed
+     * @deprecated Use {@link #GraphQLSchemaController(BeanProvider, GraphQLExecutionConfiguration, GraphQLRolesResolver)}
      */
+    @Deprecated(since = "6.0.0", forRemoval = true)
     public GraphQLSchemaController(BeanProvider<GraphQL> graphQL) {
-        this.graphQL = graphQL;
+        this(graphQL, new GraphQLExecutionConfiguration(), null);
     }
 
     /**
-     * @return the schema as SDL
+     * @param graphQL                the GraphQL bean, resolved on each request so that a refreshed bean is printed
+     * @param executionConfiguration the execution configuration providing the introspection policy
+     * @param rolesResolver          the optional roles resolver used when introspection requires roles
+     * @since 6.0.0
+     */
+    @Inject
+    public GraphQLSchemaController(BeanProvider<GraphQL> graphQL,
+                                   GraphQLExecutionConfiguration executionConfiguration,
+                                   @Nullable GraphQLRolesResolver rolesResolver) {
+        this.graphQL = graphQL;
+        this.executionConfiguration = executionConfiguration;
+        this.rolesResolver = rolesResolver;
+    }
+
+    /**
+     * @param httpRequest the HTTP request
+     * @return the schema as SDL, or 401/403 if disallowed by introspection policy
      */
     @Get(uri = "/schema", produces = MediaType.TEXT_PLAIN + ";charset=utf-8")
-    public String schema() {
-        return new SchemaPrinter()
-                .print(graphQL.get().getGraphQLSchema());
+    public HttpResponse<String> schema(HttpRequest<?> httpRequest) {
+        GraphQLExecutionConfiguration.IntrospectionConfiguration introspection = executionConfiguration.getIntrospection();
+        if (!introspection.isEnabled()) {
+            return HttpResponse.status(HttpStatus.FORBIDDEN);
+        }
+        if (!introspection.getRoles().isEmpty() && rolesResolver != null) {
+            GraphQLRequest request = GraphQLRequest.builder("{}")
+                    .httpRequest(httpRequest)
+                    .transport(GraphQLRequest.Transport.HTTP)
+                    .build();
+            Collection<String> roles = rolesResolver.roles(request, GraphQLContext.newContext().build());
+            if (roles == null) {
+                return HttpResponse.status(HttpStatus.UNAUTHORIZED);
+            }
+            if (roles.stream().noneMatch(introspection.getRoles()::contains)) {
+                return HttpResponse.status(HttpStatus.FORBIDDEN);
+            }
+        }
+        GraphQLSchema current = graphQL.get().getGraphQLSchema();
+        CachedSchema cached = cachedSchema;
+        if (cached != null && cached.schema() == current) {
+            return HttpResponse.ok(cached.sdl());
+        }
+        String sdl = new SchemaPrinter().print(current);
+        cachedSchema = new CachedSchema(current, sdl);
+        return HttpResponse.ok(sdl);
+    }
+
+    private record CachedSchema(GraphQLSchema schema, String sdl) {
     }
 }
