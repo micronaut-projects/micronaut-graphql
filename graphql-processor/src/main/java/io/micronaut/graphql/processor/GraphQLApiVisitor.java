@@ -132,7 +132,12 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      */
     @Override
     public void finish(VisitorContext context) {
-        if (apis.isEmpty() || written) {
+        if (written) {
+            return;
+        }
+        // an incremental KSP compilation visits only the classes of the files that changed
+        apis.addAll(KspSources.apiClasses(context));
+        if (apis.isEmpty()) {
             return;
         }
         Element[] originating;
@@ -184,7 +189,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         String option = ProcessorOptions.get(context, ModuleWriter.MODULE_OPTION);
         String name = option != null && !option.isBlank() ? "the module " + option : "the module of " + new TreeSet<>(apis).first();
-        ModuleWriter.write(context, id, name, schema.mode(), schema.ownFiles(), bindingCoordinates(bindings),
+        ModuleWriter.write(context, id, name, schema.mode(), schema.ownFiles(), schema.externalModules(), bindingCoordinates(bindings),
                 validator != null ? validator.enumValues() : Set.of(), originating);
     }
 

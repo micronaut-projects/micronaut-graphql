@@ -56,7 +56,7 @@ class GraphQLModulesSpec extends Specification {
         ClassLoader loader = new URLClassLoader([jar.toUri().toURL()] as URL[], (ClassLoader) null)
 
         expect:
-        GraphQLApiFactory.indexedLocations(loader) == ["classpath:" + GraphQLModule.RESOURCES + "main/files/graphql/schema.graphqls"]
+        GraphQLApiFactory.indexedLocations(loader) == ["classpath:" + GraphQLModule.RESOURCES + "main/files/" + sha256("type Query { books: [String] }") + ".graphqls"]
     }
 
     void "an application whose SDL file #description since it compiled fails to start, and names the file"() {
@@ -136,7 +136,7 @@ class GraphQLModulesSpec extends Specification {
         Path resources = root.resolve(GraphQLModule.RESOURCES + id)
         List<String> index = []
         files.each { path, content ->
-            Path copy = resources.resolve("files/" + path)
+            Path copy = resources.resolve("files/" + sha256(content) + ".graphqls")
             Files.createDirectories(copy.parent)
             Files.writeString(copy, content)
             index << "file " + path + " " + sha256(content)

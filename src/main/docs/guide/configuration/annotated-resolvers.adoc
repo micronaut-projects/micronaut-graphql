@@ -4,6 +4,10 @@ Add the annotation processor:
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql", scope="annotationProcessor"]
 
+In Kotlin, add it to the `ksp` configuration with KSP, or to the `kapt` configuration with kapt. With KSP, pass the processor options with `ksp { arg(...) }`, and declare the schema directory as an input of `kspKotlin`, as <<recompiling-sdl, below>>.
+
+The processor supports incremental compilation: with Gradle, pass `-Amicronaut.processing.incremental=true` to `javac`, or `kapt { arguments { arg("micronaut.processing.incremental", "true") } }` to kapt, as the Micronaut Gradle plugin does; KSP compiles incrementally with `ksp.incremental=true`, its default. An incremental compilation reads the resolvers of all the `@GraphQLApi` classes, the unchanged ones included, and compiles a module again when the GraphQL module of a dependency changes. When a dependency that had no `@GraphQLApi` classes gets some, compile the modules that depend on it again from clean: Gradle does not tell the processor about a class that is new on the classpath.
+
 Put the schema in `.graphqls` files under `src/main/resources/graphql`:
 
 .src/main/resources/graphql/schema.graphqls
@@ -108,6 +112,7 @@ tasks.named("compileGroovy") {
 }
 ----
 
+[[recompiling-sdl]]
 ==== Recompiling when an SDL file changes
 
 The SDL files are not sources, and an annotation processor has no way to tell the build tool that it reads other files: declare them as an input of the compilation, so that a change to them recompiles the classes. With Gradle, pass the schema directory to the processor with an argument provider, which makes the directory an input of the compilation:
@@ -143,7 +148,19 @@ tasks.named("compileJava") {
 }
 ----
 
-Declare it for `compileKotlin` with kapt, for `kspKotlin` with KSP, and for `compileGroovy` with Groovy as well. A change to an SDL file then recompiles the whole module, as Gradle recompiles a module whose inputs other than its sources change.
+Declare it for `kaptKotlin` with kapt, and for `compileGroovy` with Groovy as well. With KSP, pass the argument provider to KSP, which makes the directory an input of `kspKotlin`, without the `-A`:
+
+.build.gradle
+[source,groovy]
+----
+ksp {
+    arg(objects.newInstance(GraphQLSchemaDir).tap {
+        dir = layout.projectDirectory.dir("src/main/resources/graphql")
+    })
+}
+----
+
+where the provider returns `micronaut.graphql.schema.dir=<path>`. A change to an SDL file then recompiles the whole module, as Gradle recompiles a module whose inputs other than its sources change.
 
 The runtime loads the copies of the SDL files that the processor wrote, so an application whose classes were not recompiled would run with the schema it was compiled with. To catch that, the application fails to start when an SDL file on the classpath changed, was added or was deleted since its module compiled, and names the file. Recompile the module, or set `graphql.schema.check-files` to `false` to skip the check.
 

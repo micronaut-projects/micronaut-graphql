@@ -59,7 +59,7 @@ record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues
      * @return the classpath path of the copy of the file that the module was compiled with
      */
     String copy(SchemaFile file) {
-        return resources() + "files/" + file.path();
+        return resources() + "files/" + file.sha256() + ".graphqls";
     }
 
     /**

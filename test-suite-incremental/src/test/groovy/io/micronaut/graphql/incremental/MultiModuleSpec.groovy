@@ -16,6 +16,7 @@
 package io.micronaut.graphql.incremental
 
 import org.gradle.testkit.runner.TaskOutcome
+import spock.lang.PendingFeature
 
 /**
  * A library and an application, both compiled with the processor under Gradle, which each have a
@@ -108,6 +109,106 @@ class MultiModuleSpec extends AbstractSampleSpec {
         result.task(":app:compileJava").outcome == TaskOutcome.SUCCESS
         result.output.count("books: [Book!]!") == 2
         result.output.count("count: Int!") == 2
+    }
+
+    void "a field that the library adds reaches the application, which compiles again against it"() {
+        given:
+        build(":app:compileJava")
+
+        when: "the library adds a field and its resolver"
+        libraryCount()
+        file("library/src/main/resources/graphql/schema.graphqls", """
+            type Query { books: [Book!]! total: Int! }
+            type Book { title: String! }
+            """)
+        def result = build(":app:printSchema", "--info")
+        report(result)
+
+        then: "the application compiles again, with the library's schema, and has the field"
+        result.task(":app:compileJava").outcome == TaskOutcome.SUCCESS
+        result.output.contains("total: Int!")
+        result.output.contains("count: Int!")
+    }
+
+    void "a field that the library adds, which the application defines, fails the application's compilation, the module named by the option: #named"() {
+        given:
+        if (named) {
+            file("library/build.gradle", javaBuild("""
+                tasks.withType(JavaCompile).configureEach {
+                    options.compilerArgs += '-Amicronaut.graphql.module=library'
+                }
+                """))
+        }
+        build(":app:compileJava")
+
+        when: "the library adds the field that the application defines"
+        libraryCount()
+        file("library/src/main/resources/graphql/schema.graphqls", """
+            type Query { books: [Book!]! total: Int! }
+            type Book { title: String! }
+            extend type Query { count: Int! }
+            """)
+        file("library/src/main/java/library/TotalApi.java", read("library/src/main/java/library/TotalApi.java").replace(
+                "public int total() { return 2; }", "public int total() { return 2; }\n    @Query public int count() { return 3; }"))
+        def result = fail(":app:compileJava", "--info")
+        report(result)
+
+        then: "the application compiles again, though the class that describes the library may keep its name"
+        result.output.contains("The GraphQL field Query.count is defined both by " + (named ? "the module library" : "the module of library.LibraryApi")
+                + ", in graphql/schema.graphqls and by this module, in graphql/schema.graphqls")
+
+        where:
+        named << [false, true]
+    }
+
+    @PendingFeature(reason = "Gradle compiles no class of the application again for a class that is new on its classpath, which no class of it refers to: the guide tells to compile from clean")
+    void "a library's first module reaches the application"() {
+        given: "a library with no resolvers"
+        delete("library/src/main/java/library/LibraryApi.java")
+        delete("library/src/main/resources/graphql/schema.graphqls")
+        file("app/src/main/resources/graphql/schema.graphqls", """
+            type Query { count: Int! }
+            """)
+        build(":app:compileJava")
+
+        when: "the library gets resolvers, and defines the field that the application defines"
+        file("library/src/main/resources/graphql/schema.graphqls", """
+            type Query { books: [Book!]! }
+            type Book { title: String! }
+            """)
+        file("library/src/main/java/library/LibraryApi.java", """
+            package library;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            public class LibraryApi {
+                @Query
+                public java.util.List<Book> books() { return java.util.List.of(); }
+            }
+            """)
+        def result = fail(":app:compileJava", "--info")
+        report(result)
+
+        then:
+        result.output.contains("The GraphQL type Query is defined both by")
+    }
+
+    /**
+     * Adds a resolver of Query.total to the library.
+     */
+    void libraryCount() {
+        file("library/src/main/java/library/TotalApi.java", """
+            package library;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            public class TotalApi {
+                @Query
+                public int total() { return 2; }
+            }
+            """)
     }
 
     void "an application that defines a type the library defines fails to compile"() {

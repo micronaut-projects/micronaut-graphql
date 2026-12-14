@@ -185,14 +185,12 @@ final class InputConverter {
         boolean useDefaults = plan.kotlinDefaultConstructor != null;
         int maskCount = useDefaults ? ((argCount - 1) / Integer.SIZE) + 1 : 0;
         int[] masks = useDefaults ? new int[maskCount] : null;
-        boolean hasOmitted = false;
 
         for (int i = 0; i < argCount; i++) {
             ConstructorArgPlan argPlan = plan.constructorArguments[i];
             Argument<?> argType = resolveArgument(argPlan.argument, typeVariables);
             boolean present = values.containsKey(argPlan.graphQLName);
             if (!present) {
-                hasOmitted = true;
                 if (useDefaults && masks != null) {
                     masks[i / Integer.SIZE] |= (1 << (i % Integer.SIZE));
                 }
@@ -204,7 +202,10 @@ final class InputConverter {
         }
 
         T bean;
-        if (useDefaults && hasOmitted && masks != null && plan.kotlinDefaultConstructor != null) {
+        // The synthetic constructor of a Kotlin class applies the defaults of the omitted fields, and
+        // only those: an introspection that KSP generates applies the default of a parameter whose
+        // argument is null, even when the input sets the field to null explicitly
+        if (useDefaults && masks != null && plan.kotlinDefaultConstructor != null) {
             bean = instantiateKotlinDefaults(plan.kotlinDefaultConstructor, arguments, masks);
         } else {
             bean = plan.introspection.instantiate(false, arguments);

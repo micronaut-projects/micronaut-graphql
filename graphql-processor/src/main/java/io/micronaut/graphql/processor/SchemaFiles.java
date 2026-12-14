@@ -45,12 +45,13 @@ import java.util.stream.Stream;
  * @param ownFiles           the module's SDL files, by classpath path
  * @param externalFiles      the SDL files of the dependencies
  * @param externalBindings   the fields resolved by the dependencies' resolver methods
+ * @param externalModules    the classes that describe the modules on the classpath
  * @param externalEnumValues the Java constants that the dependencies' Java enums bind schema enum
  *                           values to, as {@code Enum.VALUE=CONSTANT}
  * @since 6.0.0
  */
 record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> externalFiles, Set<String> externalBindings,
-                   Set<String> externalEnumValues) {
+                   Set<String> externalEnumValues, List<String> externalModules) {
 
     /**
      * The name of this module in messages.
@@ -101,12 +102,14 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
         List<Fragment> external = new ArrayList<>();
         Set<String> bindings = new LinkedHashSet<>();
         Set<String> enumValues = new LinkedHashSet<>();
+        List<String> moduleClasses = new ArrayList<>();
         List<ClassElement> modules = new ArrayList<>(List.of(context.getClassElements(GraphQLModule.PACKAGE, GraphQLModule.class.getName())));
         modules.sort(Comparator.comparing(ClassElement::getName));
         for (ClassElement module : modules) {
             if (module.getName().equals(ownModule)) {
                 continue;
             }
+            moduleClasses.add(module.getName());
             String name = module.stringValue(GraphQLModule.class, "name").orElse(module.getName());
             String[] files = module.stringValues(GraphQLModule.class, "files");
             int[] chunks = module.getValue(GraphQLModule.class, "chunks", int[].class).orElse(new int[0]);
@@ -129,7 +132,7 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
             bindings.addAll(List.of(module.stringValues(GraphQLModule.class, "bindings")));
             enumValues.addAll(List.of(module.stringValues(GraphQLModule.class, "enumValues")));
         }
-        return new SchemaFiles(mode, own, external, bindings, enumValues);
+        return new SchemaFiles(mode, own, external, bindings, enumValues, moduleClasses);
     }
 
     /**

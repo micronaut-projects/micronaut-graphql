@@ -54,6 +54,49 @@ abstract class AbstractSampleSpec extends Specification {
         Files.delete(projectDir.resolve(path))
     }
 
+    /**
+     * Adds a field to the schema of the Java sample, and a resolver of it.
+     */
+    void addTotal() {
+        file("src/main/resources/graphql/schema.graphqls", """
+            type Query { books: [Book!]! count: Int! total: Int! }
+            type Book { title: String! }
+            """)
+        file("src/main/java/app/CountApi.java", """
+            package app;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            public class CountApi {
+                @Query
+                public int count() { return 1; }
+
+                @Query
+                public int total() { return 2; }
+            }
+            """)
+    }
+
+    /**
+     * Prints what Gradle tells about the incremental compilation, to the test's output.
+     */
+    static void report(BuildResult result) {
+        println(result.output.readLines().findAll { line ->
+            ["ncremental", "ecompil", "Full recompilation", "full rebuild", "dirty", "apt", "e: ", "error:"].any { line.contains(it) }
+        }.join("\n"))
+    }
+
+    /**
+     * @return whether Gradle compiled the Java classes incrementally, which it does not when an
+     * annotation processor is not incremental
+     */
+    static boolean isIncremental(BuildResult result) {
+        return !result.output.contains("Full recompilation is required")
+                && !result.output.contains("support is disabled")
+                && result.output.contains("Incremental compilation of")
+    }
+
     BuildResult build(String... arguments) {
         return runner(arguments).build()
     }

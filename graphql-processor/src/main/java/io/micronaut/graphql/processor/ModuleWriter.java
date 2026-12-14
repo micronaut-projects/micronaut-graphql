@@ -22,6 +22,7 @@ import io.micronaut.inject.writer.ByteCodeWriterUtils;
 import io.micronaut.inject.writer.GeneratedFile;
 import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
+import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 
 import javax.lang.model.element.Modifier;
@@ -33,9 +34,11 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 
 /**
@@ -47,7 +50,7 @@ import java.util.TreeSet;
  * reads the index of each one in {@value GraphQLModule#RESOURCES}{@code <id>/index}: a line
  * {@code mode <schema-first|code-first>}, a line {@code file <path> <sha-256>} for each SDL file
  * the compilation read, whose copy is in
- * {@code <id>/files/<path>}, and a line {@code enum <Enum.VALUE=CONSTANT>} for each enum value.</p>
+ * {@code <id>/files/<sha-256>.graphqls}, and a line {@code enum <Enum.VALUE=CONSTANT>} for each enum value.</p>
  *
  * @since 6.0.0
  */
@@ -58,6 +61,13 @@ final class ModuleWriter {
      * hash of the names of its {@code @GraphQLApi} classes.
      */
     static final String MODULE_OPTION = "micronaut.graphql.module";
+
+    /**
+     * The extension of the copy of an SDL file.
+     */
+    static final String COPY_EXTENSION = ".graphqls";
+
+    private static final String DEPENDENCY_FIELD = "dependency";
 
     /**
      * The largest number of UTF-8 bytes of a constant in a class file is 65535.
@@ -100,12 +110,14 @@ final class ModuleWriter {
      * @param name        the description of the module, for messages
      * @param mode        how the module defines its schema
      * @param files       the module's own SDL files, by classpath path
+     * @param dependencies the classes that describe the modules it compiled against
      * @param bindings    the fields its resolver methods resolve
      * @param enumValues  the enum values its Java enums bind
      * @param originating the module's {@code @GraphQLApi} classes
      */
     static void write(VisitorContext context, String id, String name, SchemaFiles.Mode mode, Map<String, String> files,
-                      Collection<String> bindings, Collection<String> enumValues, Element... originating) {
+                      Collection<String> dependencies, Collection<String> bindings, Collection<String> enumValues,
+                      Element... originating) {
         String className = className(id);
         List<Object> chunks = new ArrayList<>();
         List<Object> counts = new ArrayList<>();
@@ -127,10 +139,19 @@ final class ModuleWriter {
         if (!enumValues.isEmpty()) {
             annotation.addMember("enumValues", new ArrayList<>(enumValues));
         }
-        ClassDef classDef = ClassDef.builder(className)
+        ClassDef.ClassDefBuilder builder = ClassDef.builder(className)
                 .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
-                .addAnnotation(annotation.build())
-                .build();
+                .addAnnotation(annotation.build());
+        // A field of the type of each module that the module compiled against: Gradle then knows that
+        // the class depends on them, and compiles the module again when one changes, which no
+        // source of the module refers to
+        int index = 0;
+        for (String dependency : dependencies) {
+            builder.addField(FieldDef.builder(DEPENDENCY_FIELD + index++, ClassTypeDef.of(dependency))
+                    .addModifiers(Modifier.PRIVATE, Modifier.STATIC)
+                    .build());
+        }
+        ClassDef classDef = builder.build();
         try (OutputStream output = context.visitClass(className, originating)) {
             output.write(ByteCodeWriterUtils.writeByteCode(classDef, context));
         } catch (IOException e) {
@@ -140,16 +161,21 @@ final class ModuleWriter {
         context.visitServiceDescriptor(GraphQLModule.class.getName(), className, originating.length > 0 ? originating[0] : null);
 
         String resources = resources(id);
-        StringBuilder index = new StringBuilder("# The GraphQL schema of a module, written by micronaut-graphql-processor\n");
-        index.append("mode ").append(mode.value()).append('\n');
+        StringBuilder lines = new StringBuilder("# The GraphQL schema of a module, written by micronaut-graphql-processor\n");
+        lines.append("mode ").append(mode.value()).append('\n');
+        Set<String> copies = new HashSet<>();
         files.forEach((path, content) -> {
-            index.append("file ").append(path).append(' ').append(sha256(content)).append('\n');
-            write(context, resources + "files/" + path, content, originating);
+            String sha256 = sha256(content);
+            lines.append("file ").append(path).append(' ').append(sha256).append('\n');
+            // named by its content, rather than its path, whose directories KSP would split at each dot
+            if (copies.add(sha256)) {
+                write(context, resources + "files/" + sha256 + COPY_EXTENSION, content, originating);
+            }
         });
         for (String value : enumValues) {
-            index.append("enum ").append(value).append('\n');
+            lines.append("enum ").append(value).append('\n');
         }
-        write(context, resources + "index", index.toString(), originating);
+        write(context, resources + "index", lines.toString(), originating);
     }
 
     /**

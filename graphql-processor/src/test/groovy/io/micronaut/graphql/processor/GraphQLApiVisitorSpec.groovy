@@ -246,10 +246,16 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         when:
         GraphQLModule module = module(newJavaParser().generate('app.AppApi', APP))
+        Class<?> moduleClass = lastModuleClass
 
         then: "the application's module describes its own file and resolvers only"
         module.files() == ["graphql/schema.graphqls"] as String[]
         module.bindings() == ["@query.count"] as String[]
+
+        and: "it refers to the library's module, so that Gradle compiles it again when the library's changes"
+        module.annotationType() != null
+        moduleClass.declaredFields*.type*.name.contains(Files.list(classpath[0].resolve("io/micronaut/graphql/generated")).toList().first()
+                .fileName.toString().replace(".class", "").with { "io.micronaut.graphql.generated." + it })
     }
 
     void "a module whose SDL #description that a library defines fails the build"() {
@@ -746,17 +752,28 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
     /**
      * @return the annotation of the class that the processor generated for the module
      */
-    private static GraphQLModule module(Iterable<? extends JavaFileObject> files) {
+    /**
+     * @return the annotation of the class that the compilation generated for the module, defined
+     * with the classes of the libraries it compiled against, which its fields refer to
+     */
+    private GraphQLModule module(Iterable<? extends JavaFileObject> files) {
         JavaFileObject file = files.find { it.toUri().toString().contains("/io/micronaut/graphql/generated/GraphQLModule_") }
         assert file != null
         byte[] bytes = file.openInputStream().withCloseable { it.readAllBytes() }
-        Class<?> type = new ClassLoader(GraphQLApiVisitorSpec.classLoader) {
+        ClassLoader libraries = new URLClassLoader(classpath.collect { it.toUri().toURL() } as URL[], GraphQLApiVisitorSpec.classLoader)
+        Class<?> type = new ClassLoader(libraries) {
             Class<?> define() {
                 return defineClass(null, bytes, 0, bytes.length)
             }
         }.define()
+        lastModuleClass = type
         return type.getAnnotation(GraphQLModule)
     }
+
+    /**
+     * The class that {@link #module} last defined.
+     */
+    private Class<?> lastModuleClass
 
     private void schema(String sdl) {
         Files.writeString(schemaDir.resolve("schema.graphqls"), sdl)

@@ -116,7 +116,9 @@ class KotlinApiTest {
 
     @Test
     fun aKotlinInputClassIsRegisteredForReflectionOnItsConstructors() {
-        val config = javaClass.classLoader.getResource("META-INF/native-image/io.micronaut.graphql/inputs-kotlinBinding/reflect-config.json")
+        // KSP writes the directory io.micronaut.graphql as io/micronaut/graphql, which native-image reads all the same
+        val config = (javaClass.classLoader.getResource("META-INF/native-image/io.micronaut.graphql/inputs-kotlinBinding/reflect-config.json")
+            ?: javaClass.classLoader.getResource("META-INF/native-image/io/micronaut/graphql/inputs-kotlinBinding/reflect-config.json"))
             ?.readText()
 
         val entries = JsonMapper.createDefault().readValue(config ?: "[]",
