@@ -1,0 +1,3 @@
+io.micronaut.graphql.microprofile.ApplicationScopedTransformer
+io.micronaut.graphql.microprofile.RequestScopedTransformer
+io.micronaut.graphql.microprofile.DependentTransformer

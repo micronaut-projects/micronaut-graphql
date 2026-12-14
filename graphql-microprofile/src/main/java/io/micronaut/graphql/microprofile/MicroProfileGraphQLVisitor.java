@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.microprofile;
 
+import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.order.Ordered;
@@ -25,13 +26,15 @@ import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Subscription;
 import io.micronaut.inject.ast.ClassElement;
-import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 
 import java.lang.annotation.Annotation;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -49,11 +52,16 @@ import java.util.Set;
  *     named the same way or by the name of {@code @Source}, and {@link Batched} if the
  *     parameter is a list of sources, as well as a root field if it is a {@code @Query} or a
  *     {@code @Mutation};</li>
- *     <li>fails the build for an annotation that Micronaut GraphQL does not support, rather than
+ *     <li>maps the classes of the model that the resolvers use, but that another module compiled,
+ *     as {@link MicroProfileModelVisitor} maps those of this module, so that the schema names and
+ *     leaves out their fields as their introspections do;</li>
+ *     <li>makes the value of a method or an argument with {@code @DateFormat} or {@code @NumberFormat}
+ *     a {@code String}, formatted and parsed with the pattern and the locale of the annotation;</li>
+ *     <li>fails the build for an annotation where MicroProfile GraphQL does not allow it, rather than
  *     ignoring what it changes.</li>
  * </ul>
  *
- * <p>{@link MicroProfileModelVisitor} maps the model classes.</p>
+ * <p>{@link MicroProfileModelVisitor} maps the model classes of the module.</p>
  *
  * @since 6.0.0
  */
@@ -81,10 +89,6 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
      */
     private static final List<String> SETTER_PREFIXES = List.of("set");
 
-    private static final Set<String> UNSUPPORTED = Set.of(
-        PACKAGE + "DateFormat",
-        PACKAGE + "NumberFormat");
-
     @Override
     public Set<String> getSupportedAnnotationNames() {
         return Set.of(GRAPHQL_API);
@@ -105,11 +109,26 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
     }
 
     @Override
+    public void visitClass(ClassElement element, VisitorContext context) {
+        if (!element.hasAnnotation(GRAPHQL_API)) {
+            return;
+        }
+        // the classes of the model that another module compiled: MicroProfileModelVisitor maps those of this one
+        Set<String> seen = new HashSet<>();
+        for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
+            mapModel(method.getGenericReturnType(), seen, context);
+            for (ParameterElement parameter : method.getParameters()) {
+                mapModel(parameter.getGenericType(), seen, context);
+            }
+        }
+    }
+
+    @Override
     public void visitMethod(MethodElement method, VisitorContext context) {
         if (!method.getOwningType().hasAnnotation(GRAPHQL_API) || method.hasAnnotation(IGNORE)) {
             return;
         }
-        if (unsupported(method, context)) {
+        if (!FormatMapping.map(method, context) || !IdTypes.check(method, context)) {
             return;
         }
         if (method.hasAnnotation(DEFAULT_VALUE)) {
@@ -117,7 +136,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
             return;
         }
         for (ParameterElement parameter : method.getParameters()) {
-            if (unsupported(parameter, context) || !defaultValue(parameter, context)) {
+            if (!FormatMapping.map(parameter, context) || !IdTypes.check(parameter, context) || !defaultValue(parameter, context)) {
                 return;
             }
         }
@@ -155,7 +174,8 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
 
     /**
      * Gives an argument the default value of {@code @DefaultValue}, which MicroProfile GraphQL
-     * reads as the value itself for a string, and as JSON otherwise, as a GraphQL value.
+     * reads as the value itself for a string, and as JSON otherwise, as a GraphQL value, and makes
+     * it nullable.
      *
      * @return whether the default value, if any, is supported
      */
@@ -169,7 +189,41 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
             return false;
         }
         parameter.annotate(Argument.class, builder -> builder.member("defaultValue", literal));
+        // as MicroProfile GraphQL makes it: an argument with a default value is nullable, even a
+        // primitive or a @NonNull one, so that a client may leave it out or send null for the default
+        parameter.annotate(AnnotationUtil.NULLABLE);
         return true;
+    }
+
+    /**
+     * Maps a class of the model that the resolvers use, as {@link MicroProfileModelVisitor} maps
+     * the classes it sees, and the classes it reaches: those of its properties, of its type
+     * arguments, and of the subtypes of a sealed type. The classes of a module are mapped again,
+     * to the same annotations.
+     */
+    private static void mapModel(ClassElement type, Set<String> seen, VisitorContext context) {
+        if (type.isArray()) {
+            mapModel(type.fromArray(), seen, context);
+            return;
+        }
+        for (ClassElement argument : type.getTypeArguments().values()) {
+            mapModel(argument, seen, context);
+        }
+        String name = type.getName();
+        if (type.isPrimitive() || name.startsWith("java.") || name.startsWith("javax.") || name.startsWith("kotlin.")
+            || !seen.add(name)) {
+            return;
+        }
+        // the declaration of the class: the annotations added to a use of it, such as the type of a
+        // parameter, would be annotations of that type use only
+        ClassElement declaration = context.getClassElement(name).orElse(type);
+        MicroProfileModelVisitor.map(declaration, context);
+        for (PropertyElement property : declaration.getBeanProperties()) {
+            mapModel(property.getGenericType(), seen, context);
+        }
+        for (ClassElement subtype : declaration.getPermittedSubclasses()) {
+            mapModel(subtype, seen, context);
+        }
     }
 
     private static String name(MethodElement method, List<String> prefixes) {
@@ -189,20 +243,5 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
             }
         }
         return name;
-    }
-
-    /**
-     * Fails the build for an annotation of MicroProfile GraphQL that Micronaut GraphQL does not support.
-     *
-     * @return whether the element has one
-     */
-    static boolean unsupported(Element element, VisitorContext context) {
-        for (String annotation : UNSUPPORTED) {
-            if (element.hasAnnotation(annotation)) {
-                context.fail("@" + NameUtils.getSimpleName(annotation) + " of MicroProfile GraphQL is not supported by Micronaut GraphQL", element);
-                return true;
-            }
-        }
-        return false;
     }
 }

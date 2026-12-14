@@ -12,6 +12,8 @@ dependencies {
     annotationProcessor(mnSerde.micronaut.serde.processor)
     testAnnotationProcessor(mnSerde.micronaut.serde.processor)
     implementation(libs.managed.microprofile.graphql.api)
+    // the runtime support for MicroProfile GraphQL: its configuration, exceptions and partial results
+    implementation(projects.micronautGraphqlMicroprofile)
     implementation(mnSerde.micronaut.serde.jackson)
     testImplementation(projects.micronautGraphqlTest)
     runtimeOnly(mn.snakeyaml)

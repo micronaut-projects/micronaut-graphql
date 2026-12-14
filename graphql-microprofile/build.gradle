@@ -2,15 +2,25 @@ plugins {
     id("io.micronaut.build.internal.graphql-module")
 }
 
-description = "MicroProfile GraphQL annotations for Micronaut GraphQL: maps them onto the annotations of the module when the application compiles"
+description = "MicroProfile GraphQL for Micronaut GraphQL: maps its annotations onto those of the module when the application compiles, and its configuration and exceptions when it runs"
 
 dependencies {
     api(projects.micronautGraphqlAnnotations)
-    api(mn.micronaut.core.processor)
+    // the mappers and visitors run on the annotation processor path, next to the processor, which brings it
+    compileOnly(mn.micronaut.core.processor)
+    // the runtime support runs in the application, which has them
+    compileOnly(projects.micronautGraphql)
+    compileOnly(libs.managed.microprofile.graphql.api)
 
+    testImplementation(mn.micronaut.core.processor)
     testImplementation(mn.micronaut.inject.java.test)
     testImplementation(projects.micronautGraphqlProcessor)
     testImplementation(libs.managed.microprofile.graphql.api)
+    // the scopes of CDI, which are mapped by name
+    testImplementation(libs.jakarta.cdi.api)
+    // runs the schemas and resolvers that the tests compile
+    testImplementation(projects.micronautGraphql)
+    testImplementation(mnSerde.micronaut.serde.jackson)
 }
 
 tasks.withType(Test).configureEach {
