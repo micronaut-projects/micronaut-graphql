@@ -22,8 +22,10 @@ import graphql.language.OperationDefinition;
 import graphql.parser.ParserOptions;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
+import io.micronaut.context.BeanRegistration;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.context.ServerRequestContext;
@@ -97,8 +99,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         this.executionInputCustomizer = executionInputCustomizer;
         this.dataLoaderSupport = new OperationDataLoaderSupport(dataLoaderRegistry);
         this.configuration = configuration;
-        this.errorMapper = new GraphQLErrorMapper(sorted(exceptionResolvers), configuration.getErrors(),
-                configuration.getLimits().getMaxErrors());
+        this.errorMapper = new GraphQLErrorMapper(exceptionHandlers(beanContext), sorted(exceptionResolvers),
+                configuration.getErrors(), configuration.getLimits().getMaxErrors());
         Integer maxTokens = configuration.getLimits().getMaxTokens();
         int tokens = maxTokens == null ? Integer.MAX_VALUE : maxTokens;
         ParserOptions defaults = ParserOptions.getDefaultOperationParserOptions();
@@ -462,6 +464,21 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             graphQL = resolved;
         }
         return resolved;
+    }
+
+    /**
+     * @return the {@link GraphQLExceptionHandler} beans, each with the exception type that its
+     * bean definition resolved at compile time
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static List<GraphQLErrorMapper.Handler> exceptionHandlers(BeanContext beanContext) {
+        List<GraphQLErrorMapper.Handler> handlers = new ArrayList<>();
+        for (BeanRegistration<GraphQLExceptionHandler> registration : beanContext.getBeanRegistrations(GraphQLExceptionHandler.class)) {
+            List<Argument<?>> typeArguments = registration.getBeanDefinition().getTypeArguments(GraphQLExceptionHandler.class);
+            Class<?> type = typeArguments.isEmpty() ? Throwable.class : typeArguments.get(0).getType();
+            handlers.add(new GraphQLErrorMapper.ExceptionHandler(type, registration.getBean()));
+        }
+        return List.copyOf(handlers);
     }
 
     private static <T> List<T> sorted(List<T> beans) {

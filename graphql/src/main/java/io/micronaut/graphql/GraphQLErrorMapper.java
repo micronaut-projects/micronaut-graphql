@@ -28,6 +28,8 @@ import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -49,13 +51,16 @@ final class GraphQLErrorMapper {
 
     private static final Logger LOG = LoggerFactory.getLogger(GraphQLErrorMapper.class);
 
+    private final List<Handler> handlers;
     private final List<GraphQLExceptionResolver> exceptionResolvers;
     private final GraphQLExecutionConfiguration.ErrorsConfiguration errorsConfiguration;
     private final @Nullable Integer maxErrors;
 
-    GraphQLErrorMapper(List<GraphQLExceptionResolver> exceptionResolvers,
+    GraphQLErrorMapper(List<Handler> handlers,
+                       List<GraphQLExceptionResolver> exceptionResolvers,
                        GraphQLExecutionConfiguration.ErrorsConfiguration errorsConfiguration,
                        @Nullable Integer maxErrors) {
+        this.handlers = handlers;
         this.exceptionResolvers = exceptionResolvers;
         this.errorsConfiguration = errorsConfiguration;
         this.maxErrors = maxErrors;
@@ -105,7 +110,7 @@ final class GraphQLErrorMapper {
                     if (mappedErrors == null) {
                         mappedErrors = new ArrayList<>(errors.subList(0, i));
                     }
-                    mappedErrors.add(resolve(fetchError.getException(), fetchError));
+                    mappedErrors.addAll(resolve(fetchError.getException(), fetchError));
                 } else if (mappedErrors != null) {
                     mappedErrors.add(error);
                 }
@@ -152,13 +157,95 @@ final class GraphQLErrorMapper {
         throw new IllegalArgumentException("Subscription data is an invalid type " + event.getClass().getName() + " - expected to be an ExecutionResult");
     }
 
-    private GraphQLError resolve(Throwable exception, GraphQLError error) {
+    private List<GraphQLError> resolve(Throwable exception, GraphQLError error) {
+        List<GraphQLError> handled = handle(exception, error);
+        if (handled != null) {
+            return handled;
+        }
         for (GraphQLExceptionResolver resolver : exceptionResolvers) {
             GraphQLError resolved = resolver.resolve(exception, error);
             if (resolved != null) {
-                return resolved;
+                return List.of(resolved);
             }
         }
+        return List.of(report(exception, error));
+    }
+
+    /**
+     * Asks the handlers of the types that the exception is an instance of, the most specific type
+     * first, and handlers of the same type in {@link io.micronaut.core.order.Ordered} order.
+     *
+     * @return the errors of the first handler that handles the exception, or {@code null}
+     */
+    private @Nullable List<GraphQLError> handle(Throwable exception, GraphQLError error) {
+        if (handlers.isEmpty()) {
+            return null;
+        }
+        List<Handler> applicable = new ArrayList<>(2);
+        for (Handler handler : handlers) {
+            if (handler.type().isInstance(exception)) {
+                applicable.add(handler);
+            }
+        }
+        if (applicable.isEmpty()) {
+            return null;
+        }
+        Class<?> exceptionType = exception.getClass();
+        applicable.sort(Comparator.<Handler>comparingInt(handler -> distance(exceptionType, handler.type()))
+                .thenComparingInt(Handler::order));
+        for (Handler handler : applicable) {
+            List<GraphQLError> handled = handler.handle(exception, error);
+            if (handled != null) {
+                List<GraphQLError> located = new ArrayList<>(handled.size());
+                for (GraphQLError graphQLError : handled) {
+                    located.add(located(graphQLError, error));
+                }
+                return located;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return the number of steps, through superclasses and interfaces, from a type to one of its
+     * supertypes
+     */
+    static int distance(Class<?> type, Class<?> supertype) {
+        List<Class<?>> level = List.of(type);
+        for (int depth = 0; !level.isEmpty(); depth++) {
+            List<Class<?>> next = new ArrayList<>();
+            for (Class<?> current : level) {
+                if (current == supertype) {
+                    return depth;
+                }
+                if (current.getSuperclass() != null) {
+                    next.add(current.getSuperclass());
+                }
+                next.addAll(Arrays.asList(current.getInterfaces()));
+            }
+            level = next;
+        }
+        return Integer.MAX_VALUE;
+    }
+
+    /**
+     * @return the error, or, if it has neither a path nor locations, a copy of it with those of
+     * the error GraphQL Java made of the exception
+     */
+    private static GraphQLError located(GraphQLError handled, GraphQLError error) {
+        if (handled.getPath() != null || handled.getLocations() != null && !handled.getLocations().isEmpty()) {
+            return handled;
+        }
+        return GraphqlErrorBuilder.newError()
+                .message(handled.getMessage())
+                .errorType(handled.getErrorType())
+                .extensions(handled.getExtensions())
+                .path(error.getPath())
+                .locations(error.getLocations())
+                .build();
+    }
+
+    private GraphQLError report(Throwable exception, GraphQLError error) {
         if (exception instanceof GraphQLError graphQLError) {
             return GraphqlErrorBuilder.newError()
                     .message(graphQLError.getMessage())
@@ -211,5 +298,50 @@ final class GraphQLErrorMapper {
             }
         }
         return false;
+    }
+
+    /**
+     * Turns an exception of a type into errors: a {@link GraphQLExceptionHandler} bean.
+     */
+    interface Handler {
+
+        /**
+         * @return the type of exception that the handler handles
+         */
+        Class<?> type();
+
+        /**
+         * @return the order of the handler among those of the same type
+         */
+        default int order() {
+            return 0;
+        }
+
+        /**
+         * @param exception the exception, an instance of {@link #type()}
+         * @param error     the error GraphQL Java made of it
+         * @return the errors to report, or {@code null} to leave the exception to the next handler
+         */
+        @Nullable List<GraphQLError> handle(Throwable exception, GraphQLError error);
+    }
+
+    /**
+     * A {@link GraphQLExceptionHandler} bean, of the type that its bean definition resolved.
+     *
+     * @param type    the type of exception that it handles
+     * @param handler the handler
+     */
+    record ExceptionHandler(Class<?> type, GraphQLExceptionHandler<Throwable> handler) implements Handler {
+
+        @Override
+        public int order() {
+            return handler.getOrder();
+        }
+
+        @Override
+        public @Nullable List<GraphQLError> handle(Throwable exception, GraphQLError error) {
+            GraphQLError handled = handler.handle(exception, error);
+            return handled == null ? null : List.of(handled);
+        }
     }
 }

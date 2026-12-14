@@ -49,7 +49,8 @@ The `GraphQL` bean is resolved once when it is a singleton. A bean of another sc
 
 An exception thrown by a data fetcher is not reported to the client as it is, since its message can leak internal details. Instead:
 
-. each api:graphql.GraphQLExceptionResolver[] bean is asked, in order, and the first error one returns is reported;
+. each api:graphql.GraphQLExceptionHandler[] bean of a type that the exception is an instance of is asked, the most specific type first, and the first error one returns is reported;
+. otherwise each api:graphql.GraphQLExceptionResolver[] bean is asked, in order, and the first error one returns is reported;
 . otherwise an exception that implements `GraphQLError` is reported with its own message and classification;
 . otherwise an exception whose type is listed in `graphql.execution.errors.show-messages-for`, and not in `hide-messages-for`, is reported with its message;
 . otherwise the error is logged and reported with the default message, classified `INTERNAL_ERROR`, and with an `errorId` extension that holds the id the exception was logged with.
@@ -76,6 +77,24 @@ public class NotFoundResolver implements GraphQLExceptionResolver {
 }
 ----
 <1> Leaves the exception to the next resolver.
+
+A api:graphql.GraphQLExceptionHandler[] handles the exceptions of one type, its type argument, which Micronaut resolves when it compiles the bean, and their subtypes. An exception is given to the handler of its most specific type first: the handler of `BookNotFoundException` is asked before that of its superclass `BookException`, and handlers of the same type are asked in `Ordered` order. A handler that returns `null` leaves the exception to the next. The error that a handler returns is reported with the path and the locations of the field that failed, unless it has its own.
+
+[source,java]
+----
+@Singleton
+public class BookNotFoundHandler implements GraphQLExceptionHandler<BookNotFoundException> {
+
+    @Override
+    public GraphQLError handle(BookNotFoundException exception, GraphQLError error) {
+        return GraphQLError.newError()
+                .message("No such book: " + exception.getId())
+                .errorType(ErrorType.DataFetchingException)
+                .build(); // <1>
+    }
+}
+----
+<1> Reported with the path and the locations of the field that failed.
 
 A masked error tells the client nothing about its cause, but its `errorId` lets an operator find the exception, and its stack trace, in the log:
 
