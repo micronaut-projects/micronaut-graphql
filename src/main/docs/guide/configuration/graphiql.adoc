@@ -9,6 +9,8 @@ The following configuration properties can be set:
 include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLConfiguration$GraphiQLConfiguration.adoc[]
 
 The out of the box rendered Graph__i__QL page does not provide many customisations except the Graph__i__QL version, path and page title.
+The versions go into the URLs the page loads Graph__i__QL from, so `graphql.graphiql.version` and `graphql.graphiql.explorer-plugin-version`
+must each be an exact npm version, such as `3.0.6`, or a tag, such as `latest`. A range such as `^3.0.0` is rejected.
 It also takes into account the `graphql.path` application property,
 to provide a seamless integration with the configured GraphQL endpoint path.
 
@@ -17,4 +19,4 @@ https://github.com/micronaut-projects/micronaut-graphql/blob/serving-over-http/g
 can be provided. Either by providing the custom template at `src/main/resources/graphiql/index.html` or via the `graphiql.template-path`
 application property pointing to a different template location.
 In that case it could also be useful to dynamically replace additional parameters in the template via the `graphql.graphiql.template-parameters`
-application property.
+application property. Every `${...}` placeholder in the template must be resolved by one of these parameters, or the page fails to render.
