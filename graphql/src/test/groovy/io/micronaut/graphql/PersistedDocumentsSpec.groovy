@@ -375,6 +375,29 @@ class PersistedDocumentsSpec extends Specification {
         2         | false  | "hello"
     }
 
+    void "a manifest document that validates is still held to the #limit limit when it executes"() {
+        given: "a document that validates against the schema, so that the application starts"
+        start(["graphql.persisted-documents.manifests": [manifest([(sha256(document)): document, "hello": HELLO])],
+               ("graphql.execution.limits." + limit)  : 1])
+
+        when:
+        def byId = post([documentId: "sha256:" + sha256(document)])
+        def byHash = post([extensions: apq(document)])
+
+        then:
+        byId.body == byHash.body
+        byId.status == 422
+        byHash.status == 422
+        !byId.body.containsKey("data")
+        byId.body.errors*.message == [message]
+        post([documentId: "hello"]).body.data == [hello: "world"]
+
+        where:
+        limit            | document                 | message
+        "max-depth"      | "{ nested { hello } }"   | "maximum query depth exceeded 2 > 1"
+        "max-complexity" | "{ hello echo(n: 1) }"   | "maximum query complexity exceeded 2 > 1"
+    }
+
     void "a configured manifest must exist"() {
         when:
         start(["graphql.persisted-documents.manifests": ["file:" + dir.resolve("missing.json")]])
@@ -458,13 +481,14 @@ class PersistedDocumentsSpec extends Specification {
         @Singleton
         GraphQL graphQL() {
             def registry = new SchemaParser().parse("""
-                type Query { hello: String echo(n: Int!): Int }
+                type Query { hello: String echo(n: Int!): Int nested: Query }
                 type Mutation { bump: Int }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { "world" } as DataFetcher)
-                            .dataFetcher("echo", { it.getArgument("n") } as DataFetcher))
+                            .dataFetcher("echo", { it.getArgument("n") } as DataFetcher)
+                            .dataFetcher("nested", { [:] } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Mutation").dataFetcher("bump", { BUMPS.incrementAndGet() } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()

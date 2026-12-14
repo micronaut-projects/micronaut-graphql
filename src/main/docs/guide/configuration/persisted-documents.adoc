@@ -45,7 +45,7 @@ graphql:
     trusted-only: true
 ----
 
-An identifier that is a SHA-256 hash, with or without a `sha256:` prefix, must be the hash of its document. Each document is validated against the schema when the application starts, which fails to start if one does not validate. Set `graphql.persisted-documents.validate` to `false` to skip the validation.
+An identifier that is a SHA-256 hash, with or without a `sha256:` prefix, must be the hash of its document. Each document is validated against the schema when the application starts, which fails to start if one does not validate. Set `graphql.persisted-documents.validate` to `false` to skip the validation. The validation parses the documents with `graphql.execution.limits.max-tokens`; a trusted document is still held to every limit when it executes, as a document a request sends is: one deeper or more complex than `max-depth` or `max-complexity` allows does not stop the application from starting, but fails each time it is requested.
 
 `trusted-only` turns persisted documents on, so `enabled` may be left out. It is never ignored: with `enabled: false` and `trusted-only: true`, the application fails to start.
 
