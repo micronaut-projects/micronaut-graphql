@@ -224,11 +224,12 @@ final class TimeoutSweeper implements AutoCloseable {
      *
      * @param result  the result of the operation, which the timeout completes with an error
      *                classified {@link GraphQLErrorType#TIMEOUT}
-     * @param input   the input of the operation, which the timeout cancels
+     * @param input   the input of the operation, which the timeout cancels, if it is known: the
+     *                executor cancels the execution of a request when its result completes
      * @param timeout the timeout
      * @return the entry of the operation
      */
-    Entry register(CompletableFuture<ExecutionResult> result, ExecutionInput input, Duration timeout) {
+    Entry register(CompletableFuture<ExecutionResult> result, @Nullable ExecutionInput input, Duration timeout) {
         long nanos = nanos(timeout);
         long needed = tick(nanos);
         Entry entry = new Entry(System.nanoTime() + nanos, needed, timeout, result, input);

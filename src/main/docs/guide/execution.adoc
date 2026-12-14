@@ -27,10 +27,11 @@ NOTE: Legacy `GraphQLExecutionInputCustomizer` beans still execute after interce
 
 Exceptions thrown by data fetchers are hidden from clients by default to prevent leaking internal stack or infrastructure details:
 
-. Registered api:graphql.GraphQLExceptionResolver[] beans are consulted in order; the first non-null error returned is used.
+. api:graphql.GraphQLExceptionHandler[] beans and `@GraphQLError` methods for a type the exception is an instance of are consulted, the most specific type first; the first errors returned are used.
+. Otherwise registered api:graphql.GraphQLExceptionResolver[] beans are consulted in order; the first non-null error returned is used.
 . Exceptions implementing `graphql.GraphQLError` retain their own message and classification.
 . Exception types matching `graphql.execution.errors.show-messages-for` (and not excluded by `hide-messages-for`) keep their message.
-. All other exceptions are logged and reported with `graphql.execution.errors.default-message` (`Internal server error`) and classification `INTERNAL_ERROR`.
+. All other exceptions are logged and reported with `graphql.execution.errors.default-message` (`Internal server error`), classification `INTERNAL_ERROR`, and an `errorId` extension holding the id the exception was logged with.
 
 The errors reported in the last three cases keep the path and locations of the field that failed. The error a resolver returns is reported as it is, so a resolver must copy the path and locations of the `error` it is given to keep them, as the example below does. A data fetcher can still return a `DataFetcherResult` with errors of its own, which are reported unchanged.
 
@@ -52,39 +53,114 @@ graphql:
 
 include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLExecutionConfiguration$ErrorsConfiguration.adoc[]
 
+[[exception-handlers]]
+=== Typed exception handlers
+
+A api:graphql.GraphQLExceptionHandler[] handles the exceptions of its type argument, resolved at compile time, and their subtypes. The handler of the most specific type is asked first (the handler of `BookNotFoundException` before that of its superclass `BookException`), handlers of the same type in `Ordered` order. Returning `null` leaves the exception to the next handler. The returned error keeps the path and locations of the field that failed unless it has its own.
+
+[source,java]
+----
+@Singleton
+public class BookNotFoundHandler implements GraphQLExceptionHandler<BookNotFoundException> {
+
+    @Override
+    public GraphQLError handle(BookNotFoundException exception, GraphQLError error) {
+        return GraphQLError.newError()
+                .message("No such book: " + exception.getId())
+                .errorType(ErrorType.DataFetchingException)
+                .build(); // <1>
+    }
+}
+----
+<1> Reported with the path and the locations of the field that failed.
+
+A method of any bean annotated with api:graphql.GraphQLError[] handles exceptions too. Its first parameter is the exception, whose type is the type it handles; it may also take the `DataFetchingEnvironment` of the field that failed and the `graphql.GraphQLError` GraphQL Java made of the exception. It returns a `graphql.GraphQLError`, a list of them, or `null` to leave the exception to the next handler. The methods are found at startup from compile-time metadata and called without reflection; a method with another signature fails the startup. They are chosen like `GraphQLExceptionHandler` beans, by the most specific type.
+
+[source,java]
+----
+@Singleton
+public class BookErrors {
+
+    @io.micronaut.graphql.GraphQLError // <1>
+    GraphQLError notFound(BookNotFoundException exception, DataFetchingEnvironment environment) {
+        return GraphQLError.newError()
+                .message("No book " + environment.getArgument("id"))
+                .errorType(ErrorType.DataFetchingException)
+                .build();
+    }
+
+    @io.micronaut.graphql.GraphQLError
+    List<GraphQLError> invalid(InvalidBookException exception) { // <2>
+        return exception.getViolations().stream()
+                .map(violation -> GraphQLError.newError().message(violation).build())
+                .toList();
+    }
+}
+----
+<1> The annotation shares its simple name with GraphQL Java's `graphql.GraphQLError`, which the method returns, so one of them is written with its package.
+<2> Each error is reported with the path and the locations of the field that failed.
+
+[[error-ids]]
+=== Error ids
+
+A masked error tells the client nothing about its cause, but its `errorId` lets an operator find the exception, and its stack trace, in the log:
+
+[source,json]
+----
+{
+  "errors": [{
+    "message": "Internal server error",
+    "path": ["book"],
+    "extensions": {"errorId": "1b4e28ba-2fa1-41d2-883f-0016d3cca427", "classification": "INTERNAL_ERROR"}
+  }],
+  "data": {"book": null}
+}
+----
+
+[source,text]
+----
+ERROR i.m.graphql.GraphQLErrorMapper - Exception while fetching data (/book) [errorId=1b4e28ba-2fa1-41d2-883f-0016d3cca427]: Connection refused
+java.net.ConnectException: Connection refused
+    ...
+----
+
 [[limits]]
 == Timeouts and query limits
 
-Protect the server from deeply nested queries, high fan-out documents, and runaway executions. Limits on depth (`15`) and complexity (`500`) are enabled by default in Micronaut GraphQL 6.0; set either property to `null` only if you intentionally allow unbounded queries.
+Protect the server from deeply nested queries, high fan-out documents, oversized documents, and runaway executions. Limits on depth (`15`), complexity (`500`, each field counts one), document length (`100000` characters) and errors per result (`100`) apply by default in Micronaut GraphQL 6.0, even when not configured. A limit set to `0` or less is disabled, which a properties file or an environment variable can express too, for example `GRAPHQL_EXECUTION_LIMITS_MAX_DEPTH=0`.
 
 .src/main/resources/application.yml
 [configuration]
 ----
 graphql:
   execution:
-    timeout: 10s # <1>
+    timeout: 10s
     limits:
-      max-depth: 15 # <2>
-      max-complexity: 500 # <3>
-      max-tokens: 15000 # <4>
+      max-depth: 15
+      max-complexity: 500
+      max-tokens: 15000
+      max-document-length: 100000
+      max-errors: 100
 ----
-<1> Maximum execution duration for an operation (for subscriptions, covers only starting the stream). Exceeding the budget cancels remaining field fetches and answers with classification `TIMEOUT` (`503 Service Unavailable` over HTTP). Timeouts are checked periodically by a shared sweeper every tenth of the shortest active timeout (clamped between 2 ms and 50 ms) and completed on the blocking executor; on application shutdown, active operations are cancelled and fail with `TIMEOUT`. Default none.
-<2> Maximum field selection depth (`15` by default in 6.0; set to `null` to disable).
-<3> Maximum query complexity (`500` by default in 6.0; set to `null` to disable).
-<4> Maximum grammar tokens accepted by the parser. Default GraphQL Java's limit, `15000`.
 
 include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLExecutionConfiguration.adoc[]
 
 include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLExecutionConfiguration$LimitsConfiguration.adoc[]
 
-When `graphql.execution.timeout` elapses, GraphQL Java cancels remaining field fetches and responds with classification `TIMEOUT` (`503 Service Unavailable` over HTTP). The time includes data fetchers that run synchronously: with a timeout, an operation starts on a virtual thread of its own, so the answer does not wait for such a fetcher, which still holds that thread until it returns while its result is discarded. For a subscription, the timeout covers only the start.
+A document longer than `max-document-length` is not parsed: the request is answered with classification `BAD_REQUEST` (`400 Bad Request` over HTTP). Errors beyond `max-errors` are replaced with one error, classified `TOO_MANY_ERRORS`, that says how many were dropped, also in its `droppedErrors` extension.
 
-Cancelling the `CompletionStage` returned by `GraphQLExecutor` likewise cancels execution. The graphql-ws handler does this when a client sends `complete` or drops the connection, and the HTTP endpoint when the client closes the connection, or resets the HTTP/2 stream, before the response is written.
+When `graphql.execution.timeout` elapses, GraphQL Java cancels remaining field fetches and responds with classification `TIMEOUT` (`503 Service Unavailable` over HTTP). The time counts from the call to `GraphQLExecutor.execute`, so it covers the interceptors, the `GraphQLExecutionInputCustomizer`, the lookup of a <<persisted-documents, persisted document>> and the execution, including data fetchers that run synchronously. With a timeout, a request runs on a virtual thread of its own, so the answer does not wait for an interceptor or a fetcher that blocks. When the deadline passes, the execution is cancelled, so GraphQL Java starts no further data fetcher, and that thread is interrupted, which stops a fetcher blocked in an interruptible call such as I/O or a lock. For a subscription, the timeout covers only the start.
+
+Deadlines are checked by one shared sweeper thread, which wakes up every tenth of the shortest timeout it has seen (at least every 50 ms, at most every 2 ms), and stops when no request with a timeout has run for a second, so that a request is answered up to one such tick after its deadline. Requests that time out are completed on the blocking executor, never on the sweeper's thread. When the application shuts down, the requests still running are cancelled and answered with classification `TIMEOUT`.
+
+Cancelling the `CompletionStage` returned by `GraphQLExecutor` likewise cancels execution and, with a timeout, interrupts the request's thread. The HTTP endpoint does this when the client closes the connection, or resets the HTTP/2 stream, before the response is written, and the graphql-ws handler when a client sends `complete` or drops the connection.
 
 [[document-cache]]
 == Document cache
 
-Parsed and validated documents are cached in memory (default `1000` entries, up to `65536` characters per document) whenever the `GraphQL` bean does not already specify a custom `PreparsedDocumentProvider`, and has no instrumentation that overrides `instrumentDocumentAndVariables`: GraphQL Java calls that method only when it parses a document, so a cached document would skip it. Documents longer than `maximum-document-length` or failing parse/validation are still executed/rejected normally without retaining oversized ASTs in memory.
+Parsed and validated documents are cached in memory, so a document sent again is neither parsed nor validated again. The cache holds the most recently used documents, up to `maximum-size` documents (default `1000`) and a total length of `maximum-weight` characters (default `1048576`); a document shorter than `maximum-weight` divided by `maximum-size` counts as that long. It is used whenever the `GraphQL` bean does not already specify a custom `PreparsedDocumentProvider`, and has no instrumentation that overrides `instrumentDocumentAndVariables`: GraphQL Java calls that method only when it parses a document, so a cached document would skip it.
+
+Documents longer than `maximum-document-length` (default `65536` characters) are still executed, but parsed and validated on every request. Documents that fail to parse or validate are not cached, nor, since the <<limits, depth and complexity limits>> are checked once a document is taken from the cache, documents the limits reject: a document is cached only once a request executes it.
 
 .src/main/resources/application.yml
 [configuration]
@@ -94,6 +170,7 @@ graphql:
     document-cache:
       enabled: true
       maximum-size: 1000
+      maximum-weight: 1048576
       maximum-document-length: 65536
 ----
 

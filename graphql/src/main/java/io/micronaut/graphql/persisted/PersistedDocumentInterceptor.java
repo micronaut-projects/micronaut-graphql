@@ -36,12 +36,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -67,6 +70,8 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
 
     private static final String NOT_FOUND = "PersistedQueryNotFound";
     private static final String NOT_FOUND_CODE = "PERSISTED_QUERY_NOT_FOUND";
+    private static final String NOT_SUPPORTED = "PersistedQueryNotSupported";
+    private static final String NOT_SUPPORTED_CODE = "PERSISTED_QUERY_NOT_SUPPORTED";
     private static final String SHA256_HASH = "sha256Hash";
     private static final int MAX_DESCRIBED_ID = 64;
     private static final Logger LOG = LoggerFactory.getLogger(PersistedDocumentInterceptor.class);
@@ -77,11 +82,13 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
     private final int maxDocumentLength;
     private final ParserOptions parserOptions;
     private final @Nullable Map<String, String> registered;
+    private final @Nullable Duration timeout;
 
     PersistedDocumentInterceptor(List<PersistedDocumentStore> stores,
                                  BeanProvider<GraphQL> graphQL,
                                  PersistedDocumentsConfiguration configuration,
                                  GraphQLExecutionConfiguration executionConfiguration) {
+        configuration.requireEnabledIfTrustedOnly();
         Integer maxTokens = executionConfiguration.getLimits().getMaxTokens();
         this.parserOptions = maxTokens == null
                 ? ParserOptions.getDefaultOperationParserOptions()
@@ -91,6 +98,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         this.stores = List.copyOf(sorted);
         this.graphQL = graphQL;
         this.trustedOnly = configuration.isTrustedOnly();
+        this.timeout = executionConfiguration.getTimeout();
         PersistedDocumentsConfiguration.AutomaticConfiguration automatic = configuration.getAutomatic();
         this.maxDocumentLength = automatic.getMaxDocumentLength();
         int maxSize = automatic.getMaxSize();
@@ -130,9 +138,14 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         if (document.isEmpty()) {
             return then(trusted(hash), found -> {
                 String resolved = found != null ? found : registered(hash);
-                return resolved == null
-                        ? error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND, NOT_FOUND, NOT_FOUND_CODE)
-                        : chain.proceed(request.mutate().document(resolved).build());
+                if (resolved != null) {
+                    return chain.proceed(request.mutate().document(resolved).build());
+                }
+                // a client that is told the document is not found sends it to register it, which
+                // it would do for every request if registration were off: it stops sending hashes
+                return registered == null
+                        ? error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED, NOT_SUPPORTED, NOT_SUPPORTED_CODE)
+                        : error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND, NOT_FOUND, NOT_FOUND_CODE);
             });
         }
         String mismatch = DocumentIds.mismatch(hash, document);
@@ -249,10 +262,11 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
     /**
      * Continues with the document a lookup finds. Cancelling the stage this returns cancels the
      * lookup, or the stage that follows it, such as the execution, as cancelling the stage of an
-     * execution does.
+     * execution does. A lookup that has not completed within {@code graphql.execution.timeout} is
+     * cancelled, and answered as an execution that runs longer is.
      */
-    private static CompletionStage<ExecutionResult> then(CompletionStage<@Nullable String> lookup,
-                                                         Function<@Nullable String, CompletionStage<ExecutionResult>> next) {
+    private CompletionStage<ExecutionResult> then(CompletionStage<@Nullable String> lookup,
+                                                  Function<@Nullable String, CompletionStage<ExecutionResult>> next) {
         CompletableFuture<@Nullable String> found = lookup.toCompletableFuture();
         if (found.isDone() && !found.isCompletedExceptionally()) {
             // the stage of the execution itself, as for a request that names no persisted document
@@ -285,7 +299,8 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                         result.complete(executionResult);
                     }
                 });
-                if (result.isCancelled()) {
+                if (result.isDone()) {
+                    // cancelled, or the lookup timed out, meanwhile
                     stage.toCompletableFuture().cancel(false);
                 }
             }
@@ -299,6 +314,25 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                 }
             }
         });
+        if (timeout != null) {
+            // the execution has a deadline of its own, which starts once the lookup has completed
+            ExecutionResult timedOut = ExecutionResult.newExecutionResult()
+                    .addError(GraphqlErrorBuilder.newError()
+                            .message("The operation did not complete within " + timeout)
+                            .errorType(GraphQLErrorType.TIMEOUT)
+                            .build())
+                    .build();
+            found.copy().orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS).whenComplete((document, e) -> {
+                if (e instanceof TimeoutException && result.complete(timedOut)) {
+                    // cancels the lookup of the store that is being asked
+                    found.cancel(false);
+                    CompletionStage<ExecutionResult> stage = following.get();
+                    if (stage != null) {
+                        stage.toCompletableFuture().cancel(false);
+                    }
+                }
+            });
+        }
         return result;
     }
 

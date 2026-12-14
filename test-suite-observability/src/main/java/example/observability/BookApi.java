@@ -57,6 +57,12 @@ public class BookApi {
         return Mono.delay(Duration.ofMillis(50)).then(Mono.error(new IllegalStateException("late failure")));
     }
 
+    @Query
+    public CompletionStage<String> hanging() {
+        // never completes
+        return new CompletableFuture<>();
+    }
+
     @Field
     public String region(@Source Book book) {
         return Baggage.current().getEntryValue("region");
