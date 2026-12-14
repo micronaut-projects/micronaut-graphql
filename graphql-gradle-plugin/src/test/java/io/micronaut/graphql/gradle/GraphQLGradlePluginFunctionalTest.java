@@ -1,0 +1,287 @@
+package io.micronaut.graphql.gradle;
+
+import org.gradle.testkit.runner.BuildResult;
+import org.gradle.testkit.runner.GradleRunner;
+import org.gradle.testkit.runner.TaskOutcome;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Functional tests of the {@code io.micronaut.graphql} plugin with Gradle TestKit.
+ */
+class GraphQLGradlePluginFunctionalTest {
+
+    private static final String SCHEMA = """
+        type Query {
+          "Finds a book"
+          book(id: ID!): Book
+          books(genre: Genre): [Book!]!
+        }
+        type Mutation {
+          addBook(input: BookInput!): Book!
+        }
+        type Book {
+          id: ID!
+          title: String!
+          genre: Genre
+          published: Date
+        }
+        enum Genre { FICTION SCIENCE }
+        input BookInput { title: String!, genre: Genre }
+        scalar Date
+        """;
+
+    private static final String BUILD = """
+        plugins {
+            id 'java'
+            id 'io.micronaut.graphql'
+        }
+        """;
+
+    @TempDir
+    Path projectDir;
+
+    @Test
+    void validatePassesAndIsUpToDate() {
+        write("build.gradle", BUILD);
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+
+        BuildResult result = run("graphqlValidate");
+
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlValidate").getOutcome());
+        String report = read("build/reports/graphql/validation.txt");
+        assertTrue(report.contains("1 schema file(s), 1 operation file(s), 0 problem(s)"), report);
+        assertEquals(TaskOutcome.UP_TO_DATE, run("graphqlValidate").task(":graphqlValidate").getOutcome());
+
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id } }");
+        assertEquals(TaskOutcome.SUCCESS, run("graphqlValidate").task(":graphqlValidate").getOutcome());
+    }
+
+    @Test
+    void validateFailsWithTheLocationOfEachProblem() {
+        write("build.gradle", BUILD);
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("src/main/graphql/book.graphql", "query GetBook {\n  book(id: 1) {\n    isbn\n  }\n}\n");
+
+        BuildResult result = runAndFail("check");
+
+        assertEquals(TaskOutcome.FAILED, result.task(":graphqlValidate").getOutcome());
+        assertTrue(result.getOutput().contains("GraphQL validation failed with 1 problem(s):"), result.getOutput());
+        assertTrue(result.getOutput().contains("src/main/graphql/book.graphql:3:5: Validation error (FieldUndefined@[book/isbn])"), result.getOutput());
+
+        write("src/main/graphql/book.graphql", "query GetBook { book(id: 1) { id } }");
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA.replace("title: String!", "title String!"));
+        result = runAndFail("graphqlValidate");
+        assertTrue(result.getOutput().contains("src/main/resources/graphql/schema.graphqls:11:9:"), result.getOutput());
+    }
+
+    @Test
+    void noSchemaMeansNoSource() {
+        write("build.gradle", BUILD);
+
+        BuildResult result = run("check");
+
+        assertEquals(TaskOutcome.NO_SOURCE, result.task(":graphqlValidate").getOutcome());
+        // the onlyIf conditions (no baseline, no client schema) apply before the empty sources
+        assertEquals(TaskOutcome.SKIPPED, result.task(":graphqlDiff").getOutcome());
+        assertEquals(TaskOutcome.SKIPPED, result.task(":graphqlGenerateClient").getOutcome());
+    }
+
+    @Test
+    void diffDetectsBreakingChangesAgainstTheBaseline() {
+        write("build.gradle", BUILD);
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+
+        BuildResult result = run("check");
+        assertEquals(TaskOutcome.SKIPPED, result.task(":graphqlDiff").getOutcome(), "no baseline yet");
+
+        result = run("graphqlUpdateBaseline");
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlUpdateBaseline").getOutcome());
+        String baseline = read("graphql/schema-baseline.graphqls");
+        assertTrue(baseline.contains("type Book {"), baseline);
+
+        result = run("check");
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlDiff").getOutcome());
+
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA
+            .replace("  published: Date\n", "")
+            .replace("enum Genre { FICTION SCIENCE }", "enum Genre { FICTION SCIENCE POETRY }"));
+        result = runAndFail("check");
+        assertEquals(TaskOutcome.FAILED, result.task(":graphqlDiff").getOutcome());
+        assertTrue(result.getOutput().contains("1 breaking, 1 dangerous, 0 safe"), result.getOutput());
+        assertTrue(result.getOutput().contains("[MISSING] Book.published"), result.getOutput());
+        assertTrue(result.getOutput().contains("run the graphqlUpdateBaseline task"), result.getOutput());
+        String json = read("build/reports/graphql/diff/schema-diff.json");
+        assertTrue(json.contains("\"breaking\": 1"), json);
+        assertTrue(Files.isRegularFile(projectDir.resolve("build/reports/graphql/diff/schema-diff.txt")));
+
+        write("build.gradle", BUILD + "\ngraphql { allowBreakingChanges = true }\n");
+        result = run("graphqlDiff");
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlDiff").getOutcome());
+
+        write("build.gradle", BUILD);
+        run("graphqlUpdateBaseline");
+        assertFalse(read("graphql/schema-baseline.graphqls").contains("published"));
+        assertEquals(TaskOutcome.SUCCESS, run("graphqlDiff").task(":graphqlDiff").getOutcome());
+    }
+
+    @Test
+    void generatedClientRecordsCompileWithTheProject() {
+        write("build.gradle", BUILD + """
+
+            graphql {
+                client {
+                    packageName = 'example.client'
+                    scalars = [Date: 'java.time.LocalDate']
+                }
+            }
+            """);
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("src/main/graphql/book.graphql", """
+            query GetBook($id: ID!) { book(id: $id) { ...BookFields } }
+            mutation AddBook($input: BookInput!) { addBook(input: $input) { id genre } }
+            """);
+        write("src/main/graphql/fragments.graphql", "fragment BookFields on Book { id title published }");
+        write("src/main/java/example/Main.java", """
+            package example;
+
+            import example.client.AddBookMutation;
+            import example.client.BookInput;
+            import example.client.Genre;
+            import example.client.GetBookQuery;
+
+            public class Main {
+                public static void main(String[] args) {
+                    GetBookQuery data = new GetBookQuery(new GetBookQuery.Book("1", "Dune", java.time.LocalDate.of(1965, 8, 1)));
+                    AddBookMutation.Variables variables = new AddBookMutation.Variables(new BookInput("Dune", Genre.FICTION));
+                    System.out.println(data.book().title() + " " + variables.input().genre() + " " + GetBookQuery.OPERATION_NAME);
+                }
+            }
+            """);
+
+        BuildResult result = run("compileJava");
+
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
+        assertEquals(TaskOutcome.SUCCESS, result.task(":compileJava").getOutcome());
+        assertTrue(Files.isRegularFile(projectDir.resolve("build/generated/sources/graphql-client/example/client/GetBookQuery.java")));
+        assertTrue(Files.isRegularFile(projectDir.resolve("build/classes/java/main/example/client/GetBookQuery$Book.class")));
+
+        result = run("compileJava");
+        assertEquals(TaskOutcome.UP_TO_DATE, result.task(":graphqlGenerateClient").getOutcome());
+        assertEquals(TaskOutcome.UP_TO_DATE, result.task(":compileJava").getOutcome());
+    }
+
+    @Test
+    void reusesTheConfigurationCacheAndBuildCache() {
+        write("settings.gradle", "rootProject.name = 'cc'\nbuildCache { local { directory = new File(rootDir, 'build-cache') } }\n");
+        write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client' } }\n");
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        run("graphqlUpdateBaseline");
+
+        BuildResult first = run("--configuration-cache", "--build-cache", "check", "compileJava");
+        assertTrue(first.getOutput().contains("Configuration cache entry stored"), first.getOutput());
+        assertEquals(TaskOutcome.SUCCESS, first.task(":graphqlValidate").getOutcome());
+        assertEquals(TaskOutcome.SUCCESS, first.task(":graphqlDiff").getOutcome());
+        assertEquals(TaskOutcome.SUCCESS, first.task(":graphqlGenerateClient").getOutcome());
+
+        BuildResult second = run("--configuration-cache", "--build-cache", "check", "compileJava");
+        assertTrue(second.getOutput().contains("Reusing configuration cache"), second.getOutput());
+        assertEquals(TaskOutcome.UP_TO_DATE, second.task(":graphqlValidate").getOutcome());
+        assertEquals(TaskOutcome.UP_TO_DATE, second.task(":graphqlDiff").getOutcome());
+        assertEquals(TaskOutcome.UP_TO_DATE, second.task(":graphqlGenerateClient").getOutcome());
+
+        BuildResult fromCache = run("--configuration-cache", "--build-cache", "clean", "check", "compileJava");
+        assertEquals(TaskOutcome.FROM_CACHE, fromCache.task(":graphqlValidate").getOutcome());
+        assertEquals(TaskOutcome.FROM_CACHE, fromCache.task(":graphqlDiff").getOutcome());
+        assertEquals(TaskOutcome.FROM_CACHE, fromCache.task(":graphqlGenerateClient").getOutcome());
+    }
+
+    @Test
+    void codeFirstReadsTheSchemaGeneratedByTheCompilation() {
+        // stands in for the annotation processor, which writes the schema next to the classes
+        write("build.gradle", BUILD + """
+
+            graphql {
+                codeFirst()
+            }
+
+            tasks.named('compileJava') {
+                def schema = destinationDirectory.file('META-INF/graphql/schema.graphqls')
+                doLast {
+                    def file = schema.get().asFile
+                    file.parentFile.mkdirs()
+                    file.text = 'type Query { hello: String }\\n'
+                }
+            }
+            """);
+        write("src/main/java/example/Api.java", "package example;\npublic class Api {}\n");
+        write("src/main/graphql/hello.graphql", "query Hello { hello }");
+
+        BuildResult result = run("graphqlValidate");
+
+        assertEquals(TaskOutcome.SUCCESS, result.task(":compileJava").getOutcome());
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlValidate").getOutcome());
+        // the client generation does not read the compiled schema, which would be a cycle, and has no schema of its own
+        assertEquals(TaskOutcome.SKIPPED, result.task(":graphqlGenerateClient").getOutcome());
+
+        write("src/main/graphql/hello.graphql", "query Hello { bye }");
+        result = runAndFail("graphqlValidate");
+        assertTrue(result.getOutput().contains("src/main/graphql/hello.graphql:1:15:"), result.getOutput());
+
+        result = run("graphqlUpdateBaseline");
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlUpdateBaseline").getOutcome());
+        assertTrue(read("graphql/schema-baseline.graphqls").contains("hello: String"));
+    }
+
+    private BuildResult run(String... args) {
+        return runner(args).build();
+    }
+
+    private BuildResult runAndFail(String... args) {
+        return runner(args).buildAndFail();
+    }
+
+    private GradleRunner runner(String... args) {
+        if (!Files.exists(projectDir.resolve("settings.gradle"))) {
+            write("settings.gradle", "rootProject.name = 'test'\n");
+        }
+        List<String> arguments = new ArrayList<>(List.of(args));
+        arguments.add("--stacktrace");
+        return GradleRunner.create()
+            .withProjectDir(projectDir.toFile())
+            .withArguments(arguments)
+            .withPluginClasspath()
+            .forwardOutput();
+    }
+
+    private void write(String path, String content) {
+        try {
+            Path file = projectDir.resolve(path);
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, content);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private String read(String path) {
+        try {
+            return Files.readString(projectDir.resolve(path));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}

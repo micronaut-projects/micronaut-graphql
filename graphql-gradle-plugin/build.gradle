@@ -1,0 +1,59 @@
+plugins {
+    id("java-gradle-plugin")
+    id("io.micronaut.build.internal.graphql-module")
+}
+
+description = "Gradle plugin that validates GraphQL schemas and operations, checks schema changes against a baseline and generates Java client records"
+
+tasks.register("generatePomFileForMavenPublication", org.gradle.api.publish.maven.tasks.GenerateMavenPom) {
+    pom = publishing.publications.named("pluginMaven").get().pom
+    destination = layout.buildDirectory.file("publications/maven/pom-default.xml").get().asFile
+}
+
+// The Micronaut module convention checks a publication named "maven", while
+// java-gradle-plugin publishes the implementation artifact as "pluginMaven".
+// Reuse the real plugin POM for that check without adding a duplicate publication.
+afterEvaluate {
+    publishing.publications.named("pluginMaven") {
+        pom.withXml {
+            def micronautVersion = libs.versions.micronaut.asProvider().get()
+            asNode().dependencies.dependency.each { dependency ->
+                if (dependency.groupId.text() == "io.micronaut" &&
+                    dependency.artifactId.text() == "micronaut-inject" &&
+                    dependency.version.isEmpty()) {
+                    dependency.appendNode("version", micronautVersion)
+                }
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation(projects.micronautGraphqlGenerator)
+    testImplementation(gradleTestKit())
+    testImplementation(mnTest.junit.jupiter.api)
+    testRuntimeOnly(mnTest.junit.jupiter.engine)
+    testRuntimeOnly(mnTest.junit.platform.launcher)
+}
+
+gradlePlugin {
+    plugins {
+        graphql {
+            id = "io.micronaut.graphql"
+            implementationClass = "io.micronaut.graphql.gradle.GraphQLGradlePlugin"
+            displayName = "Micronaut GraphQL"
+            description = project.description
+        }
+    }
+}
+
+micronautBuild {
+    resolutionStrategy {
+        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java.get()}"
+    }
+}
+
+tasks.withType(Test).configureEach {
+    // TestKit builds run in their own daemons
+    maxParallelForks = 1
+}
