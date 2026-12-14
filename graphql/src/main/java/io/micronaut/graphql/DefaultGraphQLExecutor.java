@@ -62,9 +62,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.LockSupport;
 
 /**
  * The default {@link GraphQLExecutor}.
@@ -83,17 +81,6 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     private static final Executor EXECUTION_STARTER = task -> Thread.ofVirtual().name("graphql-execution").start(task);
 
     private static final Logger LOG = LoggerFactory.getLogger(DefaultGraphQLExecutor.class);
-    private static final long CLOSE_POLL_NANOS = TimeUnit.MICROSECONDS.toNanos(100);
-    /**
-     * Completes each result that closing ends on a virtual thread of its own: its callbacks may
-     * wait for another result, and many of them must not each need a native thread.
-     */
-    private static final Executor SHUTDOWN_COMPLETER = task -> Thread.ofVirtual().name("graphql-shutdown-completer").start(task);
-
-    /**
-     * Completes the results that closing ends, for tests.
-     */
-    volatile Executor shutdownCompleter = SHUTDOWN_COMPLETER;
 
     private final BeanContext beanContext;
     private final List<GraphQLInterceptor> interceptors;
@@ -104,11 +91,6 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     private final GraphQLErrorMapper errorMapper;
     private final @Nullable ParserOptions parserOptions;
     private final Executor timeoutExecutor;
-    /**
-     * The result of each operation in flight, by its input, which closing the executor completes
-     * and cancels.
-     */
-    private final Map<ExecutionInput, CompletableFuture<ExecutionResult>> inFlight = new ConcurrentHashMap<>();
     private final Object timeoutLock = new Object();
     private volatile @Nullable GraphQL graphQL;
     private volatile @Nullable Boolean refreshable;
@@ -263,7 +245,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     }
 
     /**
-     * Executes a request within its deadline, if a timeout is configured.
+     * Executes a request within its deadline, if a timeout is configured. Without one, the
+     * request pays nothing for the sweeper: it is neither registered nor tracked.
      */
     private CompletionStage<ExecutionResult> deadline(GraphQLRequest request) {
         Duration timeout = configuration.getTimeout();
@@ -636,25 +619,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request,
                                                        Runnable release, @Nullable OwnThreads threads) {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
-        if (closed) {
-            // the executor closed before the operation started, perhaps while an interceptor or an
-            // input customizer ran: it is ended, and not started
-            shutDown(result, executionInput);
-            return result;
-        }
-        inFlight.put(executionInput, result);
-        if (closed) {
-            // the executor closed after the check, perhaps before it ended the operations in
-            // flight: this one is ended, and not started. Both the map and the flag are read and
-            // written in the other order by close(), so one of them ends it
-            inFlight.remove(executionInput);
-            shutDown(result, executionInput);
-            return result;
-        }
         // cancelling the result, for example because the client went away or the deadline passed,
         // cancels the execution
         result.whenComplete((r, e) -> {
-            inFlight.remove(executionInput);
             if (e instanceof CancellationException) {
                 executionInput.cancel();
             }
@@ -696,9 +663,6 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         } else {
             execution = startExecution(executionInput, request);
         }
-        // the operation stays in flight until its result completes, which is after the errors are
-        // mapped and the registry released, so that closing the executor still finds it and ends
-        // it if an exception resolver or a destruction hook of the registry blocks
         execution.whenComplete((executionResult, e) -> {
             // once the sweeper owns the timeout the errors are not mapped, which would run the
             // exception resolvers for nothing
@@ -728,28 +692,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         return result;
     }
 
-    /**
-     * Ends an operation because the executor closed: completes its result with an error
-     * classified {@link GraphQLErrorType#TIMEOUT}, unless it is complete, and cancels it.
-     */
-    private static void shutDown(CompletableFuture<ExecutionResult> result, ExecutionInput executionInput) {
-        endWithShutdownError(result);
-        cancel(executionInput);
-    }
-
     private static void endWithShutdownError(CompletableFuture<ExecutionResult> result) {
         try {
             result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT, TimeoutSweeper.SHUTDOWN_MESSAGE));
         } catch (RuntimeException e) {
             LOG.error("An operation could not be ended as the executor closed", e);
-        }
-    }
-
-    private static void cancel(ExecutionInput executionInput) {
-        try {
-            executionInput.cancel();
-        } catch (RuntimeException e) {
-            LOG.error("An operation could not be cancelled as the executor closed", e);
         }
     }
 
@@ -772,10 +719,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     }
 
     /**
-     * Stops the sweeper that times out requests, with the application context. Operations
-     * still running, with or without a timeout, are completed with an error classified
-     * {@link GraphQLErrorType#TIMEOUT} and cancelled, which releases their data loader
-     * registries, even if a data fetcher never completes its stage.
+     * Stops the sweeper that times out requests, with the application context. The requests that
+     * have a timeout and are still running are completed with an error and cancelled, which
+     * releases their data loader registries, even if a data fetcher never completes its stage. A
+     * request without a timeout is not tracked, so that it pays nothing for the sweeper, and is
+     * left to complete.
      */
     @Override
     @PreDestroy
@@ -788,46 +736,6 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         }
         if (sweeper != null) {
             sweeper.close();
-        }
-        // an operation that adds itself after this reads the map sees that the executor is closed
-        List<Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>>> operations = new ArrayList<>(inFlight.entrySet());
-        // the results that no thread could be started to complete
-        List<CompletableFuture<ExecutionResult>> undispatched = new ArrayList<>();
-        try {
-            // each result is completed on a thread of its own: completing it runs the callbacks of
-            // its caller, which may wait for another operation's result, and so must not hold up the rest
-            Executor completer = shutdownCompleter;
-            for (Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>> operation : operations) {
-                CompletableFuture<ExecutionResult> result = operation.getValue();
-                if (!result.isDone()) {
-                    try {
-                        completer.execute(() -> endWithShutdownError(result));
-                    } catch (RuntimeException | Error e) {
-                        // such as a thread that could not be created: the others are still ended
-                        LOG.warn("An operation could not be ended on a thread of its own as the executor closed", e);
-                        undispatched.add(result);
-                    }
-                }
-            }
-            // a result is done as soon as it is completed, before its callbacks run
-            long deadline = System.nanoTime() + TimeoutSweeper.DEFAULT_CLOSE_WAIT.toNanos();
-            for (Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>> operation : operations) {
-                while (!operation.getValue().isDone() && !undispatched.contains(operation.getValue())
-                        && System.nanoTime() < deadline) {
-                    LockSupport.parkNanos(CLOSE_POLL_NANOS);
-                }
-            }
-        } finally {
-            // cancelled once the results are complete, so that the cancellation is not what ends
-            // them; and whatever failed before, so that every operation of the snapshot stops
-            for (Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>> operation : operations) {
-                cancel(operation.getKey());
-            }
-        }
-        // last, on this thread, once every other operation is ended and cancelled: their callbacks
-        // may wait, but none of the operations is left running
-        for (CompletableFuture<ExecutionResult> result : undispatched) {
-            endWithShutdownError(result);
         }
     }
 

@@ -24,6 +24,8 @@ import org.slf4j.LoggerFactory;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
@@ -105,6 +107,17 @@ final class TimeoutSweeper implements AutoCloseable {
         thread.setDaemon(true);
         thread.start();
     };
+    /**
+     * Completes each operation that closing ends on a virtual thread of its own: its callbacks may
+     * wait for another operation's result, many of them must not each need a native thread, and
+     * the completer may already be shut down with the application.
+     */
+    private static final Executor SHUTDOWN_COMPLETER = task -> Thread.ofVirtual().name("graphql-shutdown-completer").start(task);
+
+    /**
+     * Completes the operations that closing ends, for tests.
+     */
+    volatile Executor shutdownCompleter = SHUTDOWN_COMPLETER;
 
     /**
      * Runs once the walk has read the tail it goes as far as, for tests.
@@ -513,6 +526,8 @@ final class TimeoutSweeper implements AutoCloseable {
     private void drain() {
         Entry last = tail.get();
         Entry entry = head;
+        // the operations that no thread could be started to end
+        List<Runnable> undispatched = new ArrayList<>();
         while (entry != last) {
             Entry next = entry.next();
             int spins = 0;
@@ -527,10 +542,39 @@ final class TimeoutSweeper implements AutoCloseable {
                 }
                 next = entry.next();
             }
-            settle(next, SHUTDOWN_MESSAGE);
+            Runnable shutDown = shutDown(next);
+            if (shutDown != null) {
+                try {
+                    shutdownCompleter.execute(shutDown);
+                } catch (RuntimeException | Error e) {
+                    // such as a thread that could not be created: the others are still ended
+                    LOG.warn("An operation could not be ended on a thread of its own as the timeouts of operations closed", e);
+                    undispatched.add(shutDown);
+                }
+            }
             entry = next;
         }
         head = last;
+        // last, on this thread, once every other operation is handed over: their callbacks may
+        // wait, but none of the operations is left running
+        for (Runnable shutDown : undispatched) {
+            shutDown.run();
+        }
+    }
+
+    /**
+     * Lets go of an operation that closing ends, unless it is finished.
+     *
+     * @return what completes it with an error and cancels it, or {@code null} if it is finished
+     */
+    private @Nullable Runnable shutDown(Entry entry) {
+        if (!entry.claim(Entry.TIMED_OUT)) {
+            return null;
+        }
+        CompletableFuture<ExecutionResult> future = entry.result;
+        ExecutionInput input = entry.input;
+        entry.done();
+        return future == null ? null : () -> timeOut(future, input, SHUTDOWN_MESSAGE);
     }
 
     /**

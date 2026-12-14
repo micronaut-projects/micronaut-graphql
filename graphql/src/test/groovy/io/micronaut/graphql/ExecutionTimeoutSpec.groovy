@@ -55,6 +55,7 @@ import java.util.concurrent.atomic.AtomicReference
 class ExecutionTimeoutSpec extends Specification {
 
     static final AtomicReference<ExecutionInput> LAST_INPUT = new AtomicReference<>()
+    static final List<ExecutionInput> INPUTS = new CopyOnWriteArrayList<>()
     // the request a customizer is given: one executed without it skips the customizer
     static final HttpRequest<?> HTTP_REQUEST = HttpRequest.POST("/graphql", "")
     static final List<ClosingRegistry> REGISTRIES = new CopyOnWriteArrayList<>()
@@ -70,6 +71,7 @@ class ExecutionTimeoutSpec extends Specification {
 
     def setup() {
         LAST_INPUT.set(null)
+        INPUTS.clear()
         CONTROLLED.set(null)
         CUSTOMIZING.set(null)
         RESOLVING.set(new CountDownLatch(1))
@@ -265,13 +267,35 @@ class ExecutionTimeoutSpec extends Specification {
         executor().@timeoutSweeper == null
     }
 
-    void "closing the executor ends and cancels active operations without a timeout, and releases their registries"() {
+    void "an operation without a timeout pays nothing for the sweeper: it is not tracked, and closing the executor leaves it to complete"() {
         given:
-        context = ApplicationContext.run([
-                "spec.name"      : ExecutionTimeoutSpec.simpleName,
-                "spec.customizer": "capture",
-                "spec.registry"  : "prototype"
-        ])
+        context = ApplicationContext.run(["spec.name": ExecutionTimeoutSpec.simpleName])
+        DefaultGraphQLExecutor executor = executor()
+        CompletableFuture<String> fetched = new CompletableFuture<>()
+        CONTROLLED.set(fetched)
+        CompletableFuture<ExecutionResult> stage = executor.execute(GraphQLRequest.builder("{ controlled }").build()).toCompletableFuture()
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert fetched.numberOfDependents > 0
+        }
+
+        when: "the executor closes while the operation is in flight"
+        executor.close()
+        Thread.sleep(200)
+
+        then: "no sweeper was created, and nothing ended the operation"
+        executor.@timeoutSweeper == null
+        !stage.done
+
+        when:
+        fetched.complete("done")
+
+        then: "it completes with its own result"
+        stage.get(5, TimeUnit.SECONDS).data == [controlled: "done"]
+    }
+
+    void "closing the executor ends and cancels active operations, and releases their registries"() {
+        given:
+        start("30s", [("spec.customizer"): "capture", ("spec.registry"): "prototype"])
         CompletableFuture<ExecutionResult> pending = executor().execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
 
         expect:
@@ -294,12 +318,9 @@ class ExecutionTimeoutSpec extends Specification {
         }
     }
 
-    void "closing the executor ends an operation whose exception resolver still blocks, without a timeout"() {
+    void "closing the executor ends an operation whose exception resolver still blocks"() {
         given:
-        context = ApplicationContext.run([
-                "spec.name"    : ExecutionTimeoutSpec.simpleName,
-                "spec.resolver": "blocking"
-        ])
+        start("30s", [("spec.resolver"): "blocking"])
         CompletableFuture<String> fetched = new CompletableFuture<>()
         CONTROLLED.set(fetched)
         CompletableFuture<ExecutionResult> stage = executor().execute(GraphQLRequest.builder("{ controlled }").build()).toCompletableFuture()
@@ -319,9 +340,9 @@ class ExecutionTimeoutSpec extends Specification {
         RESOLVED.get().countDown()
     }
 
-    void "closing the executor ends operations whose callbacks wait for each other's result, without a timeout"() {
+    void "closing the executor ends operations whose callbacks wait for each other's result"() {
         given:
-        context = ApplicationContext.run(["spec.name": ExecutionTimeoutSpec.simpleName])
+        start("30s")
         CompletableFuture<ExecutionResult> first = executor().execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
         CompletableFuture<ExecutionResult> second = executor().execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
         // each callback waits for the other operation's result, which the executor ends too
@@ -343,17 +364,17 @@ class ExecutionTimeoutSpec extends Specification {
 
     void "closing the executor ends and cancels every operation, though a thread to end one cannot be started"() {
         given:
-        context = ApplicationContext.run(["spec.name": ExecutionTimeoutSpec.simpleName])
+        start("30s", [("spec.customizer"): "capture"])
         DefaultGraphQLExecutor executor = executor()
-        CompletableFuture<ExecutionResult> first = executor.execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
-        CompletableFuture<ExecutionResult> second = executor.execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> first = executor.execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> second = executor.execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
         new PollingConditions(timeout: 5, delay: 0.01).eventually {
-            assert executor.inFlight.size() == 2
+            assert INPUTS.size() == 2
         }
-        List<ExecutionInput> inputs = new ArrayList<>(executor.inFlight.keySet())
+        List<ExecutionInput> inputs = new ArrayList<>(INPUTS)
         def starts = new AtomicInteger()
         // the first thread cannot be created, as when the native threads are exhausted
-        executor.shutdownCompleter = { Runnable task ->
+        executor.timeoutSweeper().shutdownCompleter = { Runnable task ->
             if (starts.getAndIncrement() == 0) {
                 throw new OutOfMemoryError("unable to create native thread")
             }
@@ -369,15 +390,14 @@ class ExecutionTimeoutSpec extends Specification {
         starts.get() == 2
         first.get(1, TimeUnit.SECONDS).errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
         second.get(1, TimeUnit.SECONDS).errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
-        inputs.every { it.cancelled }
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert inputs.every { it.cancelled }
+        }
     }
 
-    void "operations that reach the executor while it closes, without a timeout, are all ended and release their registries"() {
+    void "operations that reach the executor while it closes are all ended, and release the registries of those that started"() {
         given:
-        context = ApplicationContext.run([
-                "spec.name"    : ExecutionTimeoutSpec.simpleName,
-                "spec.registry": "prototype"
-        ])
+        start("30s", [("spec.registry"): "prototype"])
         DefaultGraphQLExecutor executor = executor()
         int threads = 4
         int perThread = 200
@@ -407,12 +427,11 @@ class ExecutionTimeoutSpec extends Specification {
         executor.close()
         sending*.join()
 
-        then: "every one is ended with the shutdown error, and releases its registry"
+        then: "every one is ended with the shutdown error, and those that started release their registries"
         failures.empty
         stages.size() == threads * perThread
         new PollingConditions(timeout: 10, delay: 0.05).eventually {
             assert stages.every { it.done }
-            assert REGISTRIES.size() == threads * perThread
             assert REGISTRIES.every { it.closed }
         }
         stages.every { it.get().errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE }
@@ -546,6 +565,7 @@ class ExecutionTimeoutSpec extends Specification {
         Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
                                             MutableHttpResponse<String> httpResponse) {
             LAST_INPUT.set(executionInput)
+            INPUTS.add(executionInput)
             return Mono.just(executionInput)
         }
     }
