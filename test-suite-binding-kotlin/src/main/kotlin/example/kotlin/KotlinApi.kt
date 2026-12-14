@@ -29,7 +29,11 @@ import io.micronaut.runtime.Micronaut
 import jakarta.validation.Valid
 import jakarta.validation.constraints.Min
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -47,6 +51,9 @@ data class SearchFilter(val query: String = "all", @field:Min(1) val limit: Int?
 @Introspected
 data class TaggedItem(@GraphQLId val id: String, @GraphQLName("label") val title: String)
 
+@Introspected
+data class ShelfFilter(val prefix: String, val suffix: String? = " (default)", val limit: Int? = 10)
+
 @GraphQLApi
 open class KotlinApi {
 
@@ -58,6 +65,13 @@ open class KotlinApi {
 
     @Query
     open fun deferredGreeting(name: String): Deferred<String> = CompletableDeferred("Deferred $name")
+
+    @Query
+    open fun lazyGreeting(name: String): Deferred<String> =
+        CoroutineScope(Dispatchers.Default).async(start = CoroutineStart.LAZY) { "Lazy $name" }
+
+    @Query
+    open fun filtered(filter: ShelfFilter): String = "${filter.prefix}${filter.suffix ?: " (null)"} x${filter.limit}"
 
     @Query
     open fun shelf(): List<Book> = listOf(Book("Dune", null), Book("Dune Messiah", "Book two"))
@@ -80,6 +94,11 @@ open class KotlinApi {
         delay(1)
         return books.associateWith { "${it.title} note" }
     }
+
+    @Field
+    @Batched
+    open fun tagline(@Source books: List<Book>): Deferred<Map<Book, String>> =
+        CompletableDeferred(books.associateWith { "${it.title} tagline" })
 
     @Mutation
     open fun shout(text: String): String = text.uppercase()
