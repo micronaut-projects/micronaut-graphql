@@ -346,6 +346,66 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         e.message.contains("expression")
     }
 
+    void "an access annotation that the default property fetcher would not check fails the build: #description"() {
+        given:
+        schema("type Query { secret: Secret } type Secret { code: String note: String }")
+
+        when:
+        build('@Query @Nullable Secret secret() { return null; }\n' + resolvers + '\n' + type)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                           | resolvers                                                                    | type                                                                                                                                                                                         | message
+        "a property of a plain type"          | ""                                                         | 'public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }'                               | 'The property code of test.Api$Secret has an access annotation, which is checked only for a type whose properties are read through bean introspection'
+        "a plain type"                        | ""                                                         | '@io.micronaut.security.annotation.Secured("isAuthenticated()") public static class Secret { public String getCode() { return ""; } public String getNote() { return ""; } }'                  | 'test.Api$Secret has an access annotation, which is checked only for a type whose properties are read through bean introspection'
+        "a property a @Field method resolves" | '@Field(type = "Secret") String code(@Source Secret secret) { return ""; }' | '@io.micronaut.core.annotation.Introspected public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which has no effect, as a @Field method resolves the field Secret.code'
+    }
+
+    void "an introspected type with access annotations compiles, also with a field that a @Field method resolves"() {
+        given:
+        schema("type Query { secret: Secret } type Secret { code: String note: String }")
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query @Nullable Secret secret() { return null; }
+            @Field(type = "Secret") String code(@Source Secret secret) { return ""; }
+            @io.micronaut.core.annotation.Introspected
+            @io.micronaut.security.annotation.Secured("ADMIN")
+            public static class Secret {
+                public String getCode() { return ""; }
+                @jakarta.annotation.security.PermitAll
+                public String getNote() { return ""; }
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods().size() == 2
+    }
+
+    void "the user of the request is bound from the request, not from a field argument"() {
+        given:
+        schema("type Query { me: String } type Book { id: ID! title: String! genre: Genre! author: String! } enum Genre { FICTION HISTORY }")
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query
+            @Nullable String me(io.micronaut.security.authentication.Authentication authentication,
+                                java.util.Optional<io.micronaut.security.authentication.Authentication> optional,
+                                java.security.@Nullable Principal principal) { return null; }
+
+            @Field
+            @Batched
+            java.util.Map<Book, String> author(@Source java.util.List<Book> books,
+                                               io.micronaut.security.authentication.@Nullable Authentication authentication) { return null; }
+            ''')
+
+        then:
+        definition.getExecutableMethods()*.methodName.toSet() == ["me", "author"] as Set
+    }
+
     /**
      * Compiles with a dependency on the classpath whose Java enums bind the given values.
      */

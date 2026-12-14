@@ -1,4 +1,4 @@
-The GraphQL endpoint is one route, so route-level security decides who may send a request at all. Access to each field is decided by the resolver methods that resolve it, and access to the schema by the introspection settings.
+The GraphQL endpoint is one route, so route-level security decides who may send a request at all. Access to each field is decided by the resolver method that resolves it, or the property it is read from, and access to the schema by the introspection settings.
 
 ==== Securing resolver methods
 
@@ -64,9 +64,52 @@ class TokenRolesResolver implements GraphQLRolesResolver {
 ----
 <1> `null` for an unknown token: the request is not authenticated.
 
-The resolver sees the context entries of the request, such as the graphql-ws session and init payload, even when a `GraphQLExecutionInputCustomizer` gives the input a context of its own. The roles are found once for the fields of a query or mutation, and again for each event of a subscription, so that a role revoked while a subscription runs takes effect at its next event.
+The resolver sees the context entries of the request, such as the graphql-ws session and init payload, even when a `GraphQLExecutionInputCustomizer` gives the input a context of its own. The roles are found once for the fields of a query or mutation. For a subscription, they are found when it starts, and again before each event: the rule of the `@Subscription` method is checked again, and so are the rules of the event's fields. When the rule of the `@Subscription` method no longer allows the user, the event is replaced by an error with the classification `UNAUTHORIZED` or `FORBIDDEN`, and the subscription ends: graphql-ws sends that result and then `complete`, and a subscription over server-sent events sends it and closes the stream.
+
+Whether a revoked role is seen at the next event depends on where the roles resolver finds the roles. The default resolver reads the `Authentication` of the HTTP request, which for graphql-ws is the request that opened the connection. That authentication is fixed for as long as the request or the connection lasts, so a role revoked meanwhile, for example by the issuer of a token, is not seen until the client sends a new request or opens a new connection. To end subscriptions when a role is revoked, provide a roles resolver that looks the roles up afresh each time, such as the one above, which looks up the roles of the token of the connection.
 
 The application fails to start if a resolver method has an access annotation and no `GraphQLRolesResolver` bean exists, unless its access decision does not depend on the user. `@PermitAll` and `@Secured("isAnonymous()")` allow every request, and `@DenyAll` and `@Secured("denyAll()")` refuse every request, so these work without a roles resolver.
+
+==== The user of a request
+
+A resolver method can take the `Authentication` of Micronaut Security, or another `java.security.Principal`, of the request's user. As for a controller, it is the user principal of the HTTP request, which for graphql-ws is the request that opened the connection, and it is not an argument of the field:
+
+[source,java]
+----
+@Query
+public Account account(Authentication authentication) { // <1>
+    return accountRepository.findByOwner(authentication.getName());
+}
+
+@Query
+public String greeting(@Nullable Authentication authentication) { // <2>
+    return authentication == null ? "Hello" : "Hello " + authentication.getName();
+}
+----
+<1> The field needs an authenticated request: without one, it is `null`, with an error with the classification `UNAUTHORIZED`.
+<2> `null` for a request that is not authenticated. An `Optional<Authentication>` is empty instead.
+
+The principal is the one Micronaut Security found for the HTTP request, not one a custom `GraphQLRolesResolver` finds, such as from the token of a `connection_init` message.
+
+==== Securing properties
+
+A field that no resolver method resolves is read from a property of its object. Annotate the property's getter, or a record's accessor, or the type itself, with the same annotations: an annotation on a property takes precedence over one on its type, and an annotation on a type applies to the properties of the type that a resolver method does not resolve.
+
+[source,java]
+----
+@Introspected
+public record Account(String owner, @Nullable Integer balance) {
+
+    @Override
+    @RolesAllowed("ADMIN") // <1>
+    public @Nullable Integer balance() {
+        return balance;
+    }
+}
+----
+<1> Only a user with the `ADMIN` role may read the `balance` of an account. The rest of the account is resolved as usual.
+
+The rules of a property are checked as those of a resolver method, each time the field is resolved, and a user who may not read it gets `null` for it and an error. They are read through bean introspection, so the type must be annotated with `@Introspected` or `@Serdeable`. The annotation processor fails the build when an access annotation would have no effect: on a type that is not introspected, or one of its properties, and on a property whose field a `@Field` method resolves, as the rules of the method apply to the field instead. Without a `GraphQLRolesResolver` bean, a property with an access annotation that does not permit everyone is denied to every user. The rules are checked by the default property fetcher, so a `GraphQL` bean with a default data fetcher of its own does not check them.
 
 ==== Introspection
 
