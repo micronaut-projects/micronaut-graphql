@@ -26,6 +26,7 @@ import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -57,6 +58,7 @@ final class JavaTypes {
 
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
     private static final String GRAPHQL_ANNOTATIONS = "io.micronaut.graphql.annotation.";
+    private static final String KOTLIN_CLASS_ELEMENT = "io.micronaut.kotlin.processing.visitor.KotlinClassElement";
 
     /**
      * The annotations whose access rules are checked for resolver methods, and for the properties
@@ -404,7 +406,7 @@ final class JavaTypes {
      * @return whether a nullable annotation marks the type
      */
     static boolean isNullableType(ClassElement type) {
-        return isNullable(type.getTypeAnnotationMetadata());
+        return isNullable(type.getTypeAnnotationMetadata()) || "NULLABLE".equals(kotlinNullability(type));
     }
 
     /**
@@ -428,7 +430,40 @@ final class JavaTypes {
      * @return whether a non-null annotation marks the type
      */
     static boolean isNonNullType(ClassElement type) {
-        return hasNonNullAnnotation(type.getTypeAnnotationMetadata());
+        return hasNonNullAnnotation(type.getTypeAnnotationMetadata()) || "NOT_NULL".equals(kotlinNullability(type));
+    }
+
+    /**
+     * The nullability that a Kotlin type declares, when KSP compiles it. Kotlin compiles no
+     * nullability annotation onto a type argument, such as the {@code Book} of {@code List<Book>},
+     * but KSP gives its type, whose nullability Micronaut's element of it does not expose. A type
+     * that Java declares has the platform nullability, which says nothing, as a Java type without
+     * annotations does.
+     *
+     * @param type a type
+     * @return {@code NULLABLE}, {@code NOT_NULL} or {@code PLATFORM} for a type that KSP compiles,
+     * otherwise {@code null}
+     */
+    private static @Nullable String kotlinNullability(ClassElement type) {
+        if (!isKotlinClassElement(type.getClass())) {
+            return null;
+        }
+        try {
+            Object kotlinType = type.getClass().getMethod("getKotlinType").invoke(type);
+            Object nullability = KspSources.method(kotlinType, "getNullability").invoke(kotlinType);
+            return nullability == null ? null : nullability.toString();
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static boolean isKotlinClassElement(Class<?> type) {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            if (current.getName().equals(KOTLIN_CLASS_ELEMENT)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean isNullMarked(Element element) {
