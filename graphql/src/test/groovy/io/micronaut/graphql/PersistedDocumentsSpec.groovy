@@ -36,6 +36,7 @@ import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.client.multipart.MultipartBody
 import io.micronaut.http.uri.UriBuilder
 import io.micronaut.runtime.server.EmbeddedServer
+import io.micronaut.graphql.persisted.PersistedDocumentStore
 import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Specification
@@ -48,6 +49,7 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 class PersistedDocumentsSpec extends Specification {
@@ -272,7 +274,46 @@ class PersistedDocumentsSpec extends Specification {
         post([extensions: apq(HELLO)]).body.data == [hello: "world"]
         post([query: echo]).body.errors[0].extensions.classification == "PERSISTED_DOCUMENT_REQUIRED"
         post([query: echo, extensions: apq(echo)]).body.errors[0].extensions.classification == "PERSISTED_DOCUMENT_REQUIRED"
-        post([extensions: apq(echo)]).body.errors[0].message == "PersistedQueryNotFound"
+        post([extensions: apq(echo)]).body.errors[0].message == "PersistedQueryNotSupported"
+        post([extensions: apq(echo)]).body.errors[0].extensions.code == "PERSISTED_QUERY_NOT_SUPPORTED"
+    }
+
+    void "with registration off, a hash that no store has is not supported, so that an Apollo client stops sending hashes"() {
+        given:
+        start(["graphql.persisted-documents.manifests"        : [manifest([(sha256(HELLO)): HELLO])],
+               "graphql.persisted-documents.automatic.enabled": false])
+        String echo = "{ echo(n: 1) }"
+
+        when:
+        def unknown = post([extensions: apq(echo)])
+
+        then: "the message and code that Apollo's persisted queries link looks for"
+        unknown.body.errors[0].message == "PersistedQueryNotSupported"
+        unknown.body.errors[0].extensions.code == "PERSISTED_QUERY_NOT_SUPPORTED"
+        unknown.body.errors[0].extensions.classification == "PERSISTED_DOCUMENT_NOT_SUPPORTED"
+        !unknown.body.containsKey("data")
+
+        and: "a document the stores have is still found by its hash, and a document sent with its hash executes"
+        post([extensions: apq(HELLO)]).body.data == [hello: "world"]
+        post([query: echo, extensions: apq(echo)]).body.data == [echo: 1]
+    }
+
+    void "trusted-only turns persisted documents on, without enabled"() {
+        given:
+        start(["graphql.persisted-documents.manifests": [manifest([(sha256(HELLO)): HELLO])], "graphql.persisted-documents.trusted-only": true], false)
+
+        expect:
+        post([query: HELLO]).body.data == [hello: "world"]
+        post([query: "{ echo(n: 1) }"]).body.errors[0].extensions.classification == "PERSISTED_DOCUMENT_REQUIRED"
+    }
+
+    void "the application does not start when trusted-only is true and persisted documents are turned off"() {
+        when:
+        start(["graphql.persisted-documents.enabled": false, "graphql.persisted-documents.trusted-only": true])
+
+        then:
+        def e = thrown(Exception)
+        messages(e).contains("graphql.persisted-documents.trusted-only is true, which requires persisted documents, but graphql.persisted-documents.enabled is false")
     }
 
     void "without persisted documents, a request that names one is told they are not supported"() {
@@ -336,6 +377,45 @@ class PersistedDocumentsSpec extends Specification {
         2         | false  | "hello"
     }
 
+    void "a manifest document that validates is still held to the #limit limit when it executes"() {
+        given: "a document that validates against the schema, so that the application starts"
+        start(["graphql.persisted-documents.manifests": [manifest([(sha256(document)): document, "hello": HELLO])],
+               ("graphql.execution.limits." + limit)  : 1])
+
+        when:
+        def byId = post([documentId: "sha256:" + sha256(document)])
+        def byHash = post([extensions: apq(document)])
+
+        then:
+        byId.body == byHash.body
+        byId.status == 422
+        byHash.status == 422
+        !byId.body.containsKey("data")
+        byId.body.errors*.message == [message]
+        post([documentId: "hello"]).body.data == [hello: "world"]
+
+        where:
+        limit            | document                 | message
+        "max-depth"      | "{ nested { hello } }"   | "maximum query depth exceeded 2 > 1"
+        "max-complexity" | "{ hello echo(n: 1) }"   | "maximum query complexity exceeded 2 > 1"
+    }
+
+    void "a store lookup that runs past graphql.execution.timeout is answered with 503, and cancelled"() {
+        given:
+        HangingStore.LOOKUPS.clear()
+        start(["spec.hanging-store": true, "graphql.execution.timeout": "200ms"])
+
+        when:
+        def answer = post([documentId: "hanging"])
+
+        then:
+        answer.status == 503
+        answer.body.errors*.extensions.classification == ["TIMEOUT"]
+        !answer.body.containsKey("data")
+        HangingStore.LOOKUPS.size() == 1
+        HangingStore.LOOKUPS[0].isCancelled()
+    }
+
     void "a configured manifest must exist"() {
         when:
         start(["graphql.persisted-documents.manifests": ["file:" + dir.resolve("missing.json")]])
@@ -375,9 +455,13 @@ class PersistedDocumentsSpec extends Specification {
         return messages.toString()
     }
 
-    private void start(Map<String, Object> properties) {
-        embeddedServer = ApplicationContext.run(EmbeddedServer, ["spec.name"                          : PersistedDocumentsSpec.simpleName,
-                                                                 "graphql.persisted-documents.enabled": true] + properties)
+    private void start(Map<String, Object> properties, boolean enabled = true) {
+        Map<String, Object> configuration = ["spec.name": PersistedDocumentsSpec.simpleName] as Map<String, Object>
+        if (enabled) {
+            configuration["graphql.persisted-documents.enabled"] = true
+        }
+        configuration.putAll(properties)
+        embeddedServer = ApplicationContext.run(EmbeddedServer, configuration)
         httpClient = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.URL)
     }
 
@@ -415,16 +499,37 @@ class PersistedDocumentsSpec extends Specification {
         @Singleton
         GraphQL graphQL() {
             def registry = new SchemaParser().parse("""
-                type Query { hello: String echo(n: Int!): Int }
+                type Query { hello: String echo(n: Int!): Int nested: Query }
                 type Mutation { bump: Int }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { "world" } as DataFetcher)
-                            .dataFetcher("echo", { it.getArgument("n") } as DataFetcher))
+                            .dataFetcher("echo", { it.getArgument("n") } as DataFetcher)
+                            .dataFetcher("nested", { [:] } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Mutation").dataFetcher("bump", { BUMPS.incrementAndGet() } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+        }
+    }
+
+    /**
+     * A store, such as a remote cache, whose lookup of the document "hanging" never completes.
+     */
+    @Singleton
+    @Requires(property = "spec.name", value = "PersistedDocumentsSpec")
+    @Requires(property = "spec.hanging-store")
+    static class HangingStore implements PersistedDocumentStore {
+        static final List<CompletableFuture<String>> LOOKUPS = new CopyOnWriteArrayList<>()
+
+        @Override
+        CompletionStage<String> find(String id) {
+            if (id != "hanging") {
+                return CompletableFuture.completedFuture(null)
+            }
+            CompletableFuture<String> lookup = new CompletableFuture<>()
+            LOOKUPS << lookup
+            return lookup
         }
     }
 
