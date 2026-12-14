@@ -467,8 +467,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                 return;
             }
             if (failure != null) {
+                release.run();
                 result.completeExceptionally(failure);
             } else {
+                if (!isSubscription(mapped)) {
+                    release.run();
+                }
                 result.complete(mapped);
             }
         });
