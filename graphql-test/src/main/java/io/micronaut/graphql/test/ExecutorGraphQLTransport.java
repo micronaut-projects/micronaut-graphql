@@ -24,6 +24,8 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -43,7 +45,7 @@ final class ExecutorGraphQLTransport implements GraphQLTransport {
 
     @Override
     public CompletionStage<Map<String, Object>> execute(GraphQLRequest request) {
-        return executor.execute(request).thenApply(ExecutionResult::toSpecification);
+        return specification(executor.execute(request));
     }
 
     @Override
@@ -53,5 +55,24 @@ final class ExecutorGraphQLTransport implements GraphQLTransport {
                 // each event of a subscription is an execution result
                 ? Flux.from(events).map(event -> ((ExecutionResult) event).toSpecification())
                 : Flux.just(result.toSpecification()));
+    }
+
+    /**
+     * Converts the result of an execution into the response, so that cancelling the response, as
+     * the tester does when no response comes in time, cancels the execution too: cancelling a
+     * stage made with {@code thenApply} does not cancel the stage it was made from.
+     */
+    private static CompletionStage<Map<String, Object>> specification(CompletionStage<ExecutionResult> execution) {
+        CompletableFuture<Map<String, Object>> response = execution.thenApply(ExecutionResult::toSpecification).toCompletableFuture();
+        response.whenComplete((result, error) -> {
+            if (error instanceof CancellationException) {
+                try {
+                    execution.toCompletableFuture().cancel(true);
+                } catch (UnsupportedOperationException ignored) {
+                    // an execution that cannot be cancelled
+                }
+            }
+        });
+        return response;
     }
 }

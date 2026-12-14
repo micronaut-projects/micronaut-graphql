@@ -31,6 +31,8 @@ import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.propagation.PropagatedContextElement
 import io.micronaut.core.type.Argument
 import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.graphql.GraphQLRequestObserver
+import io.micronaut.graphql.GraphQLRequestOutcome
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Controller
@@ -40,6 +42,7 @@ import io.micronaut.http.annotation.ServerFilter
 import io.micronaut.http.client.HttpClient
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
+import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
 import org.reactivestreams.Subscriber
 import reactor.core.publisher.Flux
@@ -459,6 +462,24 @@ class GraphQLTesterSpec extends Specification {
         INTERRUPTED.get().await(5, TimeUnit.SECONDS)
     }
 
+    void "a request that times out cancels the execution it waited for"() {
+        given:
+        def outcomes = server.applicationContext.getBean(Outcomes)
+        outcomes.byDocument.remove("{ hanging }")
+
+        when: "a resolver whose result never completes"
+        inProcess.withTimeout(Duration.ofMillis(50)).document("{ hanging }").execute()
+
+        then:
+        AssertionError e = thrown()
+        e.message == "No response within PT0.05S"
+
+        and: "the execution is cancelled, not left running"
+        new PollingConditions(timeout: 5).eventually {
+            assert outcomes.byDocument["{ hanging }"] == GraphQLRequestOutcome.CANCELLED
+        }
+    }
+
     void "a response that does not come in time fails"() {
         when:
         inProcess.withTimeout(Duration.ofMillis(50)).document("{ slow }").execute()
@@ -771,6 +792,17 @@ class GraphQLTesterSpec extends Specification {
         }
     }
 
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLTesterSpec")
+    static class Outcomes implements GraphQLRequestObserver {
+        final Map<String, GraphQLRequestOutcome> byDocument = new java.util.concurrent.ConcurrentHashMap<>()
+
+        @Override
+        GraphQLRequestObserver.Observation observe(GraphQLRequest request) {
+            return { outcome, result, error -> byDocument.put(request.document, outcome) } as GraphQLRequestObserver.Observation
+        }
+    }
+
     @Factory
     @Requires(property = "spec.name", value = "GraphQLTesterSpec")
     static class SchemaFactory {
@@ -778,7 +810,7 @@ class GraphQLTesterSpec extends Specification {
         @Bean
         GraphQL graphQL() {
             def registry = new SchemaParser().parse('''
-                type Query { books(minPages: Int): [Book!]!, partial: String, slow: String, blocking: String, interruptible: String, contextual: String }
+                type Query { books(minPages: Int): [Book!]!, partial: String, slow: String, blocking: String, interruptible: String, contextual: String, hanging: String }
                 type Book { title: String!, pages: Int! }
                 type Subscription { ticks: Int }
                 ''')
@@ -807,6 +839,7 @@ class GraphQLTesterSpec extends Specification {
                             .dataFetcher("contextual", { env ->
                                 PropagatedContext.getOrEmpty().find(Marker).map { it.value() }.orElse("none")
                             } as DataFetcher)
+                            .dataFetcher("hanging", { env -> new CompletableFuture<String>() } as DataFetcher)
                             .dataFetcher("blocking", { env ->
                                 Thread.sleep(500)
                                 "done"

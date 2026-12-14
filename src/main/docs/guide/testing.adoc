@@ -34,6 +34,8 @@ class BookTest {
 
 A failed assertion throws an `AssertionError`, so the tester works with JUnit, Spock or any other test framework.
 
+A request waits 30 seconds for its response, or as long as `withTimeout(Duration)` says. When no response comes in time, the request fails with an `AssertionError`, and the execution it waited for is cancelled, rather than left running: a data fetcher that is blocked is interrupted, and the execution stops fetching.
+
 ==== Errors
 
 When a response has errors, the tester fails an access to its data through `path`, unless the test expects or filters them:
