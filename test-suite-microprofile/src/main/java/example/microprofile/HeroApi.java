@@ -127,6 +127,16 @@ public class HeroApi {
         return heroes.size();
     }
 
+    @Query
+    public Hero villain(@Name("name") String name) throws UnknownHeroException {
+        throw new UnknownHeroException(name + " is not a hero");
+    }
+
+    @Query
+    public Hero sidekick(@Name("name") String name) {
+        throw new IllegalStateException("The sidekick database is down");
+    }
+
     public String getMotto(@Source(name = "catchphrase") Hero hero) {
         return "I am " + hero.getName();
     }
