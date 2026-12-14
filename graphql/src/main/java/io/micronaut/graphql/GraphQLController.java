@@ -466,8 +466,8 @@ public class GraphQLController {
             throw new GraphQLRequestException(BAD_REQUEST, "The multipart operations field must be a JSON object");
         }
         String query = requiredQuery(operationsMap.get(QUERY));
-        Map<String, Object> variables = objectParameter(VARIABLES, operationsMap.get(VARIABLES));
-        Map<String, Object> requestVariables = variables == null ? new LinkedHashMap<>() : new LinkedHashMap<>(variables);
+        Map<String, @Nullable Object> variables = objectParameter(VARIABLES, operationsMap.get(VARIABLES));
+        Map<String, @Nullable Object> requestVariables = variables == null ? new LinkedHashMap<>() : new LinkedHashMap<>(variables);
         Map<String, Object> multipartMapping = decodeObject("map",
                 GraphQLMultipartParser.partToBytes(GraphQLMultipartParser.getRequiredPart(parts, "map")));
         GraphQLMultipartParser.applyMapping(multipartMapping, parts, requestVariables);
@@ -490,7 +490,7 @@ public class GraphQLController {
 
     private static GraphQLRequest graphQLRequest(String query,
                                                  @Nullable String operationName,
-                                                 @Nullable Map<String, Object> variables,
+                                                 @Nullable Map<String, @Nullable Object> variables,
                                                  @Nullable Map<String, Object> extensions,
                                                  Set<OperationDefinition.Operation> allowedOperations,
                                                  HttpRequest<?> httpRequest,
@@ -525,7 +525,7 @@ public class GraphQLController {
     }
 
     @SuppressWarnings("unchecked")
-    private static @Nullable Map<String, Object> objectParameter(String name, @Nullable Object value) {
+    private static @Nullable Map<String, @Nullable Object> objectParameter(String name, @Nullable Object value) {
         if (value == null) {
             return null;
         }
