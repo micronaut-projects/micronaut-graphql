@@ -18,6 +18,7 @@ package io.micronaut.graphql;
 import io.micronaut.context.annotation.ConfigurationProperties;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.util.Toggleable;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -239,7 +240,7 @@ public class GraphQLHttpConfiguration {
          * @throws ConfigurationException if the list is empty or names a header other than the
          * three above
          */
-        public void setPreflightHeaders(List<String> preflightHeaders) {
+        public void setPreflightHeaders(@Nullable List<String> preflightHeaders) {
             if (preflightHeaders == null || preflightHeaders.isEmpty()) {
                 throw new ConfigurationException("graphql.http.multipart.preflight-headers must name at least one header. "
                     + "Set graphql.http.multipart.require-preflight-header to false to accept multipart requests without one.");

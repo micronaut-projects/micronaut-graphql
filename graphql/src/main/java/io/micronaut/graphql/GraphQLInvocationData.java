@@ -36,7 +36,7 @@ public class GraphQLInvocationData {
     private final String query;
     @Nullable
     private final String operationName;
-    private final Map<String, Object> variables;
+    private final Map<String, @Nullable Object> variables;
     private final Set<OperationDefinition.Operation> allowedOperations;
 
     /**
@@ -46,7 +46,7 @@ public class GraphQLInvocationData {
      * @param operationName the operation name
      * @param variables     the variables
      */
-    public GraphQLInvocationData(String query, @Nullable String operationName, @Nullable Map<String, Object> variables) {
+    public GraphQLInvocationData(String query, @Nullable String operationName, @Nullable Map<String, @Nullable Object> variables) {
         this(query, operationName, variables, EnumSet.allOf(OperationDefinition.Operation.class));
     }
 
@@ -61,7 +61,7 @@ public class GraphQLInvocationData {
      */
     public GraphQLInvocationData(String query,
                                  @Nullable String operationName,
-                                 @Nullable Map<String, Object> variables,
+                                 @Nullable Map<String, @Nullable Object> variables,
                                  Set<OperationDefinition.Operation> allowedOperations) {
         this.query = query;
         this.operationName = operationName;
@@ -96,7 +96,7 @@ public class GraphQLInvocationData {
      *
      * @return the variables
      */
-    public Map<String, Object> getVariables() {
+    public Map<String, @Nullable Object> getVariables() {
         return variables;
     }
 

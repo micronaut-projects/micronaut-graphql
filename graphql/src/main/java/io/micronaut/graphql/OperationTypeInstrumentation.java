@@ -75,7 +75,7 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     @Override
     public @Nullable InstrumentationContext<ExecutionResult> beginExecuteOperation(
             InstrumentationExecuteOperationParameters parameters,
-            InstrumentationState state) {
+            @Nullable InstrumentationState state) {
         ExecutionContext executionContext = parameters.getExecutionContext();
         Set<OperationDefinition.Operation> allowed = executionContext.getGraphQLContext().get(ALLOWED_OPERATIONS_KEY);
         OperationDefinition.Operation operation = executionContext.getOperationDefinition().getOperation();

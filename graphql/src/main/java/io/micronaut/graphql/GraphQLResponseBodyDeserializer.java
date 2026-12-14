@@ -19,7 +19,6 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.serde.Decoder;
 import io.micronaut.serde.Deserializer;
 import jakarta.inject.Singleton;
-import org.jspecify.annotations.NonNull;
 
 import java.io.IOException;
 import java.util.Map;
@@ -35,9 +34,9 @@ public class GraphQLResponseBodyDeserializer implements Deserializer<GraphQLResp
     @Override
     @SuppressWarnings("unchecked")
     public GraphQLResponseBody deserialize(
-        @NonNull Decoder decoder,
-        @NonNull DecoderContext context,
-        @NonNull Argument<? super GraphQLResponseBody> type
+        Decoder decoder,
+        DecoderContext context,
+        Argument<? super GraphQLResponseBody> type
     ) throws IOException {
         Object decoded = decoder.decodeArbitrary();
         if (decoded == null) {

@@ -142,7 +142,7 @@ public class GraphQLController {
         // The GraphQL over HTTP specification forbids executing mutations over GET: a GET must
         // be safe, and browsers send it cross-origin, with cookies, without a CORS preflight.
 
-        Map<String, Object> variablesMap = convertVariablesJson(variables);
+        Map<String, @Nullable Object> variablesMap = convertVariablesJson(variables);
         Document document;
         try {
             document = Parser.parse(ParserEnvironment.newParserEnvironment()
@@ -206,7 +206,7 @@ public class GraphQLController {
             requestQuery = "";
             requestBody.setQuery(requestQuery);
         }
-        Map<String, Object> requestVariables = requestBody.getVariables();
+        Map<String, @Nullable Object> requestVariables = requestBody.getVariables();
         if (requestVariables == null) {
             requestVariables = new LinkedHashMap<>();
             requestBody.setVariables(requestVariables);
@@ -361,7 +361,7 @@ public class GraphQLController {
         return false;
     }
 
-    private Map<String, Object> convertVariablesJson(@Nullable String jsonMap) {
+    private Map<String, @Nullable Object> convertVariablesJson(@Nullable String jsonMap) {
         if (jsonMap == null) {
             return Collections.emptyMap();
         }
@@ -392,7 +392,7 @@ public class GraphQLController {
 
     private Publisher<MutableHttpResponse<String>> executeBatchRequests(GraphQLRequestBody[] requests, HttpRequest httpRequest) {
         MutableHttpResponse<String> batchHttpResponse = HttpResponse.status(HttpStatus.OK);
-        List<GraphQLRequestBody> batchRequests = requests == null ? Collections.emptyList() : Arrays.asList(requests);
+        List<GraphQLRequestBody> batchRequests = Arrays.asList(requests);
         return Flux.fromIterable(batchRequests)
                 .concatMap(request -> {
                     GraphQLRequestBody batchRequest = Objects.requireNonNullElseGet(request, GraphQLRequestBody::new);
@@ -431,7 +431,7 @@ public class GraphQLController {
     }
 
     @SuppressWarnings("unchecked")
-    private void injectMultipartVariable(Map<String, Object> variables, String variablePath, CompletedPart part) {
+    private void injectMultipartVariable(Map<String, @Nullable Object> variables, String variablePath, CompletedPart part) {
         String[] pathSegments = variablePath.split("\\.");
         if (pathSegments.length < 2 || !"variables".equals(pathSegments[0])) {
             throw new HttpStatusException(UNPROCESSABLE_ENTITY, "Unsupported multipart variable path: " + variablePath);
@@ -512,7 +512,7 @@ public class GraphQLController {
     private Publisher<MutableHttpResponse<String>> executeRequest(
             String query,
             @Nullable String operationName,
-            @Nullable Map<String, Object> variables,
+            @Nullable Map<String, @Nullable Object> variables,
             HttpRequest httpRequest) {
         return executeRequest(new GraphQLInvocationData(query, operationName, variables), httpRequest);
     }
@@ -526,7 +526,7 @@ public class GraphQLController {
     private Publisher<GraphQLResponseBody> executeGraphQLRequest(
             String query,
             @Nullable String operationName,
-            @Nullable Map<String, Object> variables,
+            @Nullable Map<String, @Nullable Object> variables,
             HttpRequest httpRequest,
             MutableHttpResponse<String> httpResponse) {
         return executeGraphQLRequest(new GraphQLInvocationData(query, operationName, variables), httpRequest, httpResponse);

@@ -58,6 +58,8 @@ import org.reactivestreams.Publisher
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.CompletableFuture
 
 import static io.micronaut.http.MediaType.APPLICATION_GRAPHQL
@@ -300,6 +302,44 @@ class GraphQLControllerSpec extends Specification {
         executionInput.query == body.query
         executionInput.operationName == body.operationName
         executionInput.variables == body.variables
+    }
+
+    void "a variable sent as an explicit null reaches the execution as null, unlike an omitted one: #method"() {
+        when:
+        if (method == "POST") {
+            httpClient.toBlocking().retrieve(HttpRequest.POST("/graphql",
+                    '{"query":"query q($name: String, $other: String) { foo }","variables":{"name":null}}')
+                    .contentType(APPLICATION_JSON), String)
+        } else {
+            httpClient.toBlocking().retrieve(HttpRequest.GET("/graphql?query="
+                    + URLEncoder.encode('query q($name: String, $other: String) { foo }', StandardCharsets.UTF_8)
+                    + "&variables=" + URLEncoder.encode('{"name":null}', StandardCharsets.UTF_8)), String)
+        }
+
+        then:
+        executionInputs.size() == 1
+        executionInput.variables.containsKey("name")
+        executionInput.variables.name == null
+        !executionInput.variables.containsKey("other")
+
+        where:
+        method << ["POST", "GET"]
+    }
+
+    void "a request body keeps a variable set to an explicit null"() {
+        given:
+        GraphQLRequestBody body = new GraphQLRequestBody()
+        Map<String, Object> variables = new HashMap<>()
+        variables.put("name", null)
+        body.query = 'query q($name: String) { foo }'
+        body.variables = variables
+
+        when:
+        graphQLClient.post(body)
+
+        then:
+        executionInput.variables.containsKey("name")
+        executionInput.variables.name == null
     }
 
     void "test post with application/json batch body"() {
