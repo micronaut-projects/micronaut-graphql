@@ -65,9 +65,11 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * WebSocket request handler for the graphql-ws protocol. Supports the 'graphql-transport-ws' WebSocket sub-protocol.
  *
- * <p>The handler is a singleton shared by every connection, so all protocol state lives in the
- * {@link WebSocketSession}: operation ids are scoped to their connection, and closing a connection
- * cancels its operations.</p>
+ * <p>The handler is a singleton shared by every connection, so it keeps the protocol state of
+ * each connection, keyed by its {@link WebSocketSession}: operation ids are scoped to their
+ * connection, and closing a connection cancels its operations. The state is not kept in the
+ * attributes of the session, which are those of the HTTP session when Micronaut Session is used,
+ * and so are shared by every connection of a browser.</p>
  *
  * <p>Micronaut does not read the next frame of a connection until the publisher an
  * {@link OnMessage} method returns has completed. Operations are therefore subscribed to here and
@@ -85,10 +87,6 @@ import java.util.concurrent.atomic.AtomicReference;
 @Requires(property = GraphQLWsConfiguration.ENABLED_CONFIG, value = StringUtils.TRUE, defaultValue = StringUtils.FALSE)
 public class GraphQLWsHandler {
 
-    static final String HTTP_REQUEST_KEY = "httpRequest";
-
-    static final String STATE_KEY = "graphqlWsState";
-
     private static final Logger LOG = LoggerFactory.getLogger(GraphQLWsHandler.class);
 
     private static final int MAX_CLOSE_REASON_BYTES = 123;
@@ -102,6 +100,11 @@ public class GraphQLWsHandler {
     private final List<GraphQLWsConnectionInterceptor> interceptors;
 
     private final String defaultErrorMessage;
+
+    /**
+     * The state of each open connection, keyed by the identity of its session.
+     */
+    private final ConcurrentMap<SessionKey, SessionState> sessions = new ConcurrentHashMap<>();
 
     /**
      * Constructor for the graphql-ws WebSocket handler.
@@ -169,9 +172,8 @@ public class GraphQLWsHandler {
     @OnOpen
     @SuppressWarnings("rawtypes")
     public void onOpen(WebSocketSession session, HttpRequest request) {
-        session.put(HTTP_REQUEST_KEY, request);
-        SessionState state = new SessionState();
-        session.put(STATE_KEY, state);
+        SessionState state = new SessionState(request);
+        sessions.put(new SessionKey(session), state);
         state.setInitTimeout(scheduler.schedule(configuration.getConnectionInitWaitTimeout(), () -> {
             if (state.init.get() == SessionState.NOT_INITIALISED && session.isOpen()) {
                 session.close(new CloseReason(4408, "Connection initialisation timeout."));
@@ -194,7 +196,7 @@ public class GraphQLWsHandler {
     public Publisher<Message> onMessage(
         Message message,
         WebSocketSession session) {
-        SessionState state = session.get(STATE_KEY, SessionState.class).orElse(null);
+        SessionState state = state(session);
         if (state == null) {
             return Mono.error(new IllegalStateException("The graphql-ws state of the WebSocket connection could not be retrieved."));
         }
@@ -305,10 +307,9 @@ public class GraphQLWsHandler {
         }));
     }
 
-    @SuppressWarnings({"rawtypes"})
     private Mono<Message> subscribe(SubscribeMessage subscribeMessage, WebSocketSession session, SessionState state, ContextView context) {
         String id = subscribeMessage.getId();
-        HttpRequest request = session.get(HTTP_REQUEST_KEY, HttpRequest.class).orElse(null);
+        HttpRequest<?> request = state.httpRequest;
         if (request == null) {
             return Mono.error(new IllegalStateException("The HTTP request from the original WebSocket connection could not be retrieved."));
         }
@@ -331,7 +332,7 @@ public class GraphQLWsHandler {
             .operationName(payload.getOperationName())
             .variables(payload.getVariables())
             .extensions(payload.getExtensions())
-            .locale(((HttpRequest<?>) request).getLocale().orElse(null))
+            .locale(request.getLocale().orElse(null))
             .httpRequest(request)
             .transport(GraphQLRequest.Transport.WEBSOCKET)
             .build();
@@ -460,7 +461,10 @@ public class GraphQLWsHandler {
      */
     @OnClose
     public void onClose(WebSocketSession session, CloseReason closeReason) {
-        session.get(STATE_KEY, SessionState.class).ifPresent(SessionState::dispose);
+        SessionState state = sessions.remove(new SessionKey(session));
+        if (state != null) {
+            state.dispose();
+        }
         if (LOG.isTraceEnabled()) {
             LOG.trace("Closed websocket connection with id {} with reason {}", session.getId(), closeReason);
         }
@@ -479,6 +483,33 @@ public class GraphQLWsHandler {
         }
         if (t instanceof CodecException || t instanceof InstantiationError) {
             session.close(new CloseReason(4400, "Invalid message."));
+        }
+    }
+
+    /**
+     * @param session the session of a connection
+     * @return the graphql-ws state of the connection, or {@code null} if it is not open
+     */
+    @Nullable SessionState state(WebSocketSession session) {
+        return sessions.get(new SessionKey(session));
+    }
+
+    /**
+     * The key of a connection: its session, compared by identity, since the id of a session is
+     * the {@code Sec-WebSocket-Key} the client chose, which two connections can share.
+     *
+     * @param session the session
+     */
+    private record SessionKey(WebSocketSession session) {
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof SessionKey other && other.session == session;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(session);
         }
     }
 
@@ -508,6 +539,19 @@ public class GraphQLWsHandler {
         private volatile boolean closed;
 
         private volatile Map<String, Object> initPayload = Map.of();
+
+        private final @Nullable HttpRequest<?> httpRequest;
+
+        SessionState() {
+            this(null);
+        }
+
+        /**
+         * @param httpRequest the request that opened the connection
+         */
+        SessionState(@Nullable HttpRequest<?> httpRequest) {
+            this.httpRequest = httpRequest;
+        }
 
         private void setInitTimeout(ScheduledFuture<?> timer) {
             replace(initTimeout, timer);

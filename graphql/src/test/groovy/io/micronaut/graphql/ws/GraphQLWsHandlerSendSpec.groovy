@@ -177,7 +177,7 @@ class GraphQLWsHandlerSendSpec extends Specification {
     }
 
     private GraphQLWsHandler.SessionState state() {
-        return attributes[GraphQLWsHandler.STATE_KEY] as GraphQLWsHandler.SessionState
+        return handler.state(session)
     }
 
     private static SubscribeMessage subscribe(String id) {
