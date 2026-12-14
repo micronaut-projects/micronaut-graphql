@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding;
 
 import graphql.GraphQLContext;
+import graphql.language.OperationDefinition;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.propagation.PropagatedContext;
@@ -46,7 +47,8 @@ import java.util.concurrent.CompletionStage;
 /**
  * The data fetcher of a field that a {@link Batched} method resolves. Each request gets a
  * {@link DataLoader} for the field the first time the field is fetched, so the method is
- * called once for all the objects of a level of the response.
+ * called once for all the objects of a level of the response. In a subscription, the objects
+ * are cached only until their values are loaded, so that each event loads its own.
  *
  * @since 6.0.0
  */
@@ -90,7 +92,27 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         GraphQLContext graphQLContext = environment.getGraphQlContext();
         GraphQLRequest request = graphQLContext.get(GraphQLRequest.class);
         DataLoader<Object, Object> loader = registry.computeIfAbsent(key, name -> dataLoader(name, request, graphQLContext));
-        return loader.load(environment.getSource());
+        Object source = environment.getSource();
+        CompletableFuture<Object> value = loader.load(source);
+        OperationDefinition operation = environment.getOperationDefinition();
+        if (operation == null || operation.getOperation() != OperationDefinition.Operation.SUBSCRIPTION) {
+            return value;
+        }
+        // GraphQL Java executes each event of a subscription with the same data loader, whose
+        // cache would hold the objects of every event for as long as the subscription lasts, and
+        // give a later event the value an equal object had in an earlier one: an object is
+        // cached only until its value is loaded, so the objects of one level of an event are
+        // still loaded at once
+        CompletableFuture<Object> scoped = new CompletableFuture<>();
+        value.whenComplete((result, error) -> {
+            loader.clear(source);
+            if (error == null) {
+                scoped.complete(result);
+            } else {
+                scoped.completeExceptionally(error);
+            }
+        });
+        return scoped;
     }
 
     @SuppressWarnings("unchecked")
