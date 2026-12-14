@@ -1,0 +1,37 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>example.test</groupId>
+  <artifactId>graphql-mojo-harness-test</artifactId>
+  <version>1.0.0</version>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>io.micronaut.graphql</groupId>
+        <artifactId>micronaut-graphql-maven-plugin</artifactId>
+        <configuration>
+          <schemaDirectory>src/main/graphql-schema</schemaDirectory>
+          <schemaFiles>
+            <schemaFile>api/schema.graphqls</schemaFile>
+          </schemaFiles>
+          <codeFirst>true</codeFirst>
+          <generatedSchemaPath>META-INF/custom/schema.graphqls</generatedSchemaPath>
+          <operationsDirectory>src/main/operations</operationsDirectory>
+          <reportFile>target/graphql/report.txt</reportFile>
+          <baselineFile>schema/baseline.graphqls</baselineFile>
+          <allowBreakingChanges>true</allowBreakingChanges>
+          <reportDirectory>target/graphql/reports</reportDirectory>
+          <packageName>example.client</packageName>
+          <serdeable>true</serdeable>
+          <scalars>
+            <Date>java.time.LocalDate</Date>
+            <JSON>java.util.Map</JSON>
+          </scalars>
+          <outputDirectory>target/generated-sources/client</outputDirectory>
+          <skip>true</skip>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

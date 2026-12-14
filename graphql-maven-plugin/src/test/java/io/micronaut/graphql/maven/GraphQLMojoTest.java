@@ -1,0 +1,170 @@
+package io.micronaut.graphql.maven;
+
+import org.apache.maven.model.Build;
+import org.apache.maven.plugin.MojoFailureException;
+import org.apache.maven.project.MavenProject;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Runs the goals on real GraphQL files.
+ */
+class GraphQLMojoTest {
+
+    private static final String SCHEMA = """
+        type Query {
+          book(id: ID!): Book
+        }
+        type Book {
+          id: ID!
+          title: String!
+          genre: Genre
+          published: Date
+        }
+        enum Genre { FICTION SCIENCE }
+        scalar Date
+        """;
+
+    @TempDir
+    Path dir;
+
+    private MavenProject project;
+
+    @BeforeEach
+    void setUp() throws IOException {
+        project = new MavenProject();
+        project.setFile(dir.resolve("pom.xml").toFile());
+        Build build = new Build();
+        build.setDirectory(dir.resolve("target").toString());
+        build.setOutputDirectory(dir.resolve("target/classes").toString());
+        project.setBuild(build);
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+    }
+
+    @Test
+    void validatePassesAndWritesTheReport() throws Exception {
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+
+        validate().execute();
+
+        String report = Files.readString(dir.resolve("target/graphql/validation.txt"));
+        assertTrue(report.contains("1 schema file(s), 1 operation file(s), 0 problem(s)"), report);
+    }
+
+    @Test
+    void validateFailsWithTheLocationOfEachProblem() throws Exception {
+        write("src/main/graphql/book.graphql", "query GetBook {\n  book(id: 1) {\n    isbn\n  }\n}\n");
+
+        MojoFailureException e = assertThrows(MojoFailureException.class, () -> validate().execute());
+
+        assertTrue(e.getMessage().contains("src/main/graphql/book.graphql:3:5: Validation error (FieldUndefined@[book/isbn])"), e.getMessage());
+    }
+
+    @Test
+    void validateReadsTheGeneratedSchemaInCodeFirstMode() throws Exception {
+        Files.delete(dir.resolve("src/main/resources/graphql/schema.graphqls"));
+        ValidateMojo mojo = validate();
+        mojo.codeFirst = true;
+        mojo.execute();
+        assertFalse(Files.exists(dir.resolve("target/graphql/validation.txt")), "skipped without schema");
+
+        write("target/classes/META-INF/graphql/schema.graphqls", "type Query { hello: String }");
+        write("src/main/graphql/hello.graphql", "query Hello { hello }");
+        mojo.execute();
+        assertTrue(Files.exists(dir.resolve("target/graphql/validation.txt")));
+    }
+
+    @Test
+    void diffAndUpdateBaseline() throws Exception {
+        DiffMojo diff = new DiffMojo();
+        configure(diff);
+        diff.baselineFile = dir.resolve("graphql/schema-baseline.graphqls").toFile();
+        diff.reportDirectory = dir.resolve("target/graphql/diff").toFile();
+        diff.execute();
+        assertFalse(Files.exists(diff.reportDirectory.toPath()), "skipped without baseline");
+
+        UpdateBaselineMojo update = new UpdateBaselineMojo();
+        configure(update);
+        update.baselineFile = diff.baselineFile;
+        update.execute();
+        assertTrue(Files.readString(diff.baselineFile.toPath()).contains("type Book {"));
+
+        diff.execute();
+        assertTrue(Files.readString(dir.resolve("target/graphql/diff/schema-diff.txt")).contains("0 breaking"));
+
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA.replace("  published: Date\n", ""));
+        MojoFailureException e = assertThrows(MojoFailureException.class, diff::execute);
+        assertTrue(e.getMessage().contains("[MISSING] Book.published"), e.getMessage());
+        assertTrue(Files.readString(dir.resolve("target/graphql/diff/schema-diff.json")).contains("\"breaking\": 1"));
+
+        diff.allowBreakingChanges = true;
+        diff.execute();
+
+        update.execute();
+        diff.allowBreakingChanges = false;
+        diff.execute();
+    }
+
+    @Test
+    void generateClientAddsTheCompileSourceRoot() throws Exception {
+        GenerateClientMojo mojo = new GenerateClientMojo();
+        configure(mojo);
+        mojo.operationsDirectory = dir.resolve("src/main/graphql").toFile();
+        mojo.outputDirectory = dir.resolve("target/generated-sources/graphql").toFile();
+        mojo.packageName = "example.client";
+        mojo.scalars = Map.of("Date", "java.time.LocalDate");
+        mojo.execute();
+        assertTrue(project.getCompileSourceRoots().isEmpty(), "skipped without operations");
+
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id genre published } }");
+        mojo.execute();
+
+        assertEquals(List.of(mojo.outputDirectory.getAbsolutePath()), project.getCompileSourceRoots());
+        String source = Files.readString(dir.resolve("target/generated-sources/graphql/example/client/GetBookQuery.java"));
+        assertTrue(source.contains("java.time.LocalDate published"), source);
+        assertTrue(Files.exists(dir.resolve("target/generated-sources/graphql/example/client/Genre.java")));
+
+        write("src/main/graphql/book.graphql", "query GetBook { book(id: 1) { nope } }");
+        assertThrows(MojoFailureException.class, mojo::execute);
+    }
+
+    @Test
+    void skip() throws Exception {
+        write("src/main/graphql/book.graphql", "query GetBook { book(id: 1) { nope } }");
+        ValidateMojo mojo = validate();
+        mojo.skip = true;
+        mojo.execute();
+        assertFalse(Files.exists(dir.resolve("target/graphql/validation.txt")));
+    }
+
+    private ValidateMojo validate() {
+        ValidateMojo mojo = new ValidateMojo();
+        configure(mojo);
+        mojo.operationsDirectory = dir.resolve("src/main/graphql").toFile();
+        mojo.reportFile = dir.resolve("target/graphql/validation.txt").toFile();
+        return mojo;
+    }
+
+    private void configure(AbstractGraphQLMojo mojo) {
+        mojo.project = project;
+        mojo.schemaDirectory = dir.resolve("src/main/resources/graphql").toFile();
+    }
+
+    private void write(String path, String content) throws IOException {
+        Path file = dir.resolve(path);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, content);
+    }
+}
