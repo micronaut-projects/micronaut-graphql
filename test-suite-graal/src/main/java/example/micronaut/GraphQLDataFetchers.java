@@ -1,6 +1,7 @@
 package example.micronaut;
 
 import graphql.schema.DataFetcher;
+import io.micronaut.graphql.pagination.Connection;
 import jakarta.inject.Singleton;
 
 @Singleton
@@ -21,6 +22,11 @@ public class GraphQLDataFetchers {
                 .findFirst()
                 .orElse(null);
         };
+    }
+
+    public DataFetcher<Connection<Book>> getBookPageDataFetcher() {
+        return dataFetchingEnvironment -> BookPages.page(dbRepository.findAllBooks(),
+            dataFetchingEnvironment.getArgument("first"), dataFetchingEnvironment.getArgument("after"));
     }
 
     public DataFetcher<Author> getAuthorDataFetcher() {

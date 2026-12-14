@@ -20,11 +20,7 @@ import io.micronaut.graphql.annotation.GraphQLApi;
 import io.micronaut.graphql.annotation.GraphQLId;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.pagination.Connection;
-import io.micronaut.graphql.pagination.Edge;
 import org.jspecify.annotations.Nullable;
-
-import java.util.ArrayList;
-import java.util.List;
 
 @GraphQLApi
 @Requires(property = "graal.api.mode", value = "codefirst")
@@ -46,13 +42,6 @@ public class BookApi {
 
     @Query
     public Connection<Book> bookPage(@Nullable Integer first, @Nullable String after) {
-        List<Book> all = repository.findAllBooks();
-        int start = after == null ? 0 : Integer.parseInt(after) + 1;
-        int limit = first == null ? all.size() : Math.min(first, all.size() - start);
-        List<Edge<Book>> edges = new ArrayList<>(Math.max(0, limit));
-        for (int i = start; i < start + limit; i++) {
-            edges.add(new Edge<>(all.get(i), String.valueOf(i)));
-        }
-        return Connection.of(edges, start + limit < all.size(), start > 0);
+        return BookPages.page(repository.findAllBooks(), first, after);
     }
 }
