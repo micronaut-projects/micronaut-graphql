@@ -109,6 +109,7 @@ Besides field arguments, a resolver method can take:
 | `DataFetchingFieldSelectionSet` | The fields the client selected
 | `Locale` | The locale of the request
 | `HttpRequest` | The HTTP request, or the WebSocket upgrade request
+| `Authentication`, or another `Principal` | The user of the HTTP request, or of the WebSocket upgrade request, see <<security, Security>>
 | `GraphQLRequest` | The request, as an <<interceptors, interceptor>> sees it
 | `DataLoader<K, V>` | The data loader registered under the parameter's name
 | `@ContextValue` | The value of the `GraphQLContext` under the parameter's name, or the annotation's value

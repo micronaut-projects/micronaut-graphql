@@ -26,6 +26,7 @@ import jakarta.inject.Singleton;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Two users, for the example: alice, a user, and root, an administrator.
@@ -33,8 +34,18 @@ import java.util.Map;
 @Singleton
 class Users<B> implements HttpRequestAuthenticationProvider<B> {
 
-    private static final Map<String, List<String>> ROLES = Map.of("alice", List.of("USER"), "root", List.of("ADMIN"),
-            "odd", List.of(SecurityRule.DENY_ALL));
+    private static final Map<String, List<String>> ROLES = new ConcurrentHashMap<>(Map.of("alice", List.of("USER"),
+            "root", List.of("ADMIN"), "odd", List.of(SecurityRule.DENY_ALL)));
+
+    /**
+     * Gives a user other roles, as an administrator might while the user is connected.
+     *
+     * @param user  the name of the user
+     * @param roles the roles the user now has
+     */
+    static void grant(String user, List<String> roles) {
+        ROLES.put(user, List.copyOf(roles));
+    }
 
     /**
      * @param token the token of a user, which, for the example, is "token-" and the user's name
