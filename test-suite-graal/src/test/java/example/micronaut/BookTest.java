@@ -1,5 +1,6 @@
 package example.micronaut;
 
+import graphql.GraphQL;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.client.HttpClient;
@@ -23,6 +24,16 @@ public class BookTest {
 
     @Inject
     EmbeddedServer embeddedServer;
+
+    @Inject
+    GraphQL graphQL;
+
+    @Test
+    void testDocumentCache() {
+        // the cache is on unless an instrumentation changes documents, which a native image can only
+        // tell when the lookup of the instrumentation's method is registered
+        assertEquals("CachingPreparsedDocumentProvider", graphQL.getPreparsedDocumentProvider().getClass().getSimpleName());
+    }
 
     @Test
     void testGraphQL() {
