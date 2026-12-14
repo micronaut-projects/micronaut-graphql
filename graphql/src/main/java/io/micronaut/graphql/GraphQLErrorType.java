@@ -43,7 +43,14 @@ public enum GraphQLErrorType implements ErrorClassification {
     TIMEOUT,
 
     /**
-     * The request could not be executed, for example because its body is not a GraphQL request.
+     * The request could not be executed, for example because its body is not a GraphQL request,
+     * or its document is longer than {@code graphql.execution.limits.max-document-length}.
      */
-    BAD_REQUEST
+    BAD_REQUEST,
+
+    /**
+     * The result had more errors than {@code graphql.execution.limits.max-errors}: this error
+     * replaces those beyond the limit, and says how many there were.
+     */
+    TOO_MANY_ERRORS
 }
