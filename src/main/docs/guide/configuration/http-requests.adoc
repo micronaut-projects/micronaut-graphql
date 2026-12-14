@@ -46,9 +46,18 @@ A response with data has status `200`, including one that also has field errors.
 
 | The `Accept` header allows neither response media type
 | `406 Not Acceptable`
+
+| The body is larger than `micronaut.server.max-request-size`
+| `413 Content Too Large`
+
+| A method other than `GET` or `POST`
+| `405 Method Not Allowed`, with an `Allow` header
+
+| The response cannot be serialized, or another unexpected failure
+| `500 Internal Server Error`
 |===
 
-Every error response has a GraphQL-shaped body, `{"errors":[{"message":"..."}]}`.
+Every error response to a request to the GraphQL endpoint has a GraphQL-shaped body, `{"errors":[{"message":"..."}]}`, with the `application/graphql-response+json` media type. This includes the error responses that Micronaut builds itself, for example for a body over the maximum request size, a method the endpoint does not handle, or an `HttpStatusException` thrown by a filter, whatever the configured `ErrorResponseProcessor`. Their status and headers are kept. The message of an unexpected exception is not reported: a `500` response has the message of `graphql.execution.errors.default-message`. Error responses of other routes are not changed.
 
 The draft recommends status `294` for a response with both data and errors. Clients that predate it may treat an unknown status as a failure, so the endpoint answers `200` unless configured otherwise:
 

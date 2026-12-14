@@ -111,9 +111,17 @@ final class GraphQLHttpStatusMapper {
         } else {
             httpResponse.status(status);
         }
+        byte[] bytes;
+        try {
+            bytes = graphQLJsonSerializer.serializeToBytes(body);
+        } catch (RuntimeException e) {
+            // e.g. a value in the data or the extensions of the result that the serializer cannot write
+            LOG.error("Error serializing GraphQL response: {}", e.getMessage(), e);
+            return requestError(httpResponse, HttpStatus.INTERNAL_SERVER_ERROR, executionConfiguration.getErrors().getDefaultMessage());
+        }
         return GraphQLMediaTypeNegotiator.varyByAccept(httpResponse)
                 .contentType(contentType)
-                .body(graphQLJsonSerializer.serializeToBytes(body));
+                .body(bytes);
     }
 
     MutableHttpResponse<byte[]> requestError(HttpStatus status, String message) {

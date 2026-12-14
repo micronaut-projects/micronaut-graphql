@@ -19,6 +19,12 @@ import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.MediaType
 import io.micronaut.http.MutableHttpRequest
+import io.micronaut.http.annotation.Body
+import io.micronaut.http.annotation.Controller
+import io.micronaut.http.annotation.Get
+import io.micronaut.http.annotation.Post
+import io.micronaut.http.annotation.RequestFilter
+import io.micronaut.http.annotation.ServerFilter
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.exceptions.HttpStatusException
@@ -28,6 +34,7 @@ import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
 /**
@@ -74,6 +81,145 @@ class GraphQLHttpErrorsSpec extends Specification {
         answer.body == [[errors: [[message: "Forbidden"]]], [data: [hello: "world"]]]
     }
 
+    void "a body over the maximum request size gets 413 and a GraphQL-shaped error"() {
+        given:
+        start(["micronaut.server.max-request-size": 1024])
+
+        when:
+        Answer answer = post('{"query":"{ hello }","variables":{"padding":"' + ("x" * 4096) + '"}}')
+
+        then:
+        answer.status == 413
+        answer.contentType == GRAPHQL_RESPONSE + ";charset=utf-8"
+        answer.body.errors.size() == 1
+        answer.body.errors[0].message instanceof String
+        answer.body.keySet() == ["errors"] as Set
+    }
+
+    void "a chunked body over the maximum request size gets 413 and a GraphQL-shaped error"() {
+        given:
+        start(["micronaut.server.max-request-size": 1024])
+        byte[] chunk = ("x" * 512).bytes
+
+        when: "the body has no Content-Length and arrives slowly, so it is only found too large while the endpoint reads it"
+        Answer answer = send(HttpRequest.POST("/graphql", reactor.core.publisher.Flux.just(
+                '{"query":"{ hello }","variables":{"padding":"'.bytes, chunk, chunk, chunk, '"}}'.bytes)
+                .delayElements(java.time.Duration.ofMillis(100)))
+                .contentType(MediaType.APPLICATION_JSON_TYPE))
+
+        then:
+        answer.status == 413
+        answer.contentType == GRAPHQL_RESPONSE + ";charset=utf-8"
+        answer.body.keySet() == ["errors"] as Set
+    }
+
+    void "a multipart body over the maximum request size gets 413 and a GraphQL-shaped error"() {
+        given:
+        start(["micronaut.server.max-request-size": 1024, "graphql.http.multipart.enabled": true])
+
+        when:
+        Answer answer = send(HttpRequest.POST("/graphql", io.micronaut.http.client.multipart.MultipartBody.builder()
+                .addPart("operations", '{"query":"{ hello }"}')
+                .addPart("map", "{}")
+                .addPart("padding", "x" * 4096)
+                .build())
+                .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true"))
+
+        then:
+        answer.status == 413
+        answer.contentType == GRAPHQL_RESPONSE + ";charset=utf-8"
+        answer.body.keySet() == ["errors"] as Set
+    }
+
+    void "a body over the maximum request size on another route keeps the Micronaut error body"() {
+        given:
+        start(["micronaut.server.max-request-size": 1024])
+
+        when:
+        Answer answer = send(HttpRequest.POST("/other", "x" * 4096).contentType(MediaType.TEXT_PLAIN_TYPE))
+
+        then:
+        answer.status == 413
+        !answer.contentType.startsWith(GRAPHQL_RESPONSE)
+        !answer.body.containsKey("errors")
+    }
+
+    void "a response that cannot be serialized gets 500 and a GraphQL-shaped error"() {
+        when:
+        Answer answer = post('{"query":"{ hello }","extensions":{"unserializable":true}}')
+
+        then:
+        answer.status == 500
+        answer.contentType == GRAPHQL_RESPONSE + ";charset=utf-8"
+        answer.body == [errors: [[message: "Internal server error"]]]
+    }
+
+    void "a batch whose response cannot be serialized gets 500 and a GraphQL-shaped error"() {
+        given:
+        start(["graphql.http.batching.enabled": true])
+
+        when:
+        Answer answer = post('[{"query":"{ hello }","extensions":{"unserializable":true}}]')
+
+        then:
+        answer.status == 500
+        answer.contentType == GRAPHQL_RESPONSE + ";charset=utf-8"
+        answer.body == [errors: [[message: "Internal server error"]]]
+    }
+
+    void "a method the endpoint does not handle gets 405 and a GraphQL-shaped error"() {
+        when:
+        Answer answer = send(HttpRequest.PUT("/graphql", '{"query":"{ hello }"}').contentType(MediaType.APPLICATION_JSON_TYPE))
+
+        then:
+        answer.status == 405
+        answer.contentType == GRAPHQL_RESPONSE + ";charset=utf-8"
+        answer.headers.get(HttpHeaders.ALLOW)
+        answer.body.keySet() == ["errors"] as Set
+        answer.headers.get(HttpHeaders.VARY) == HttpHeaders.ACCEPT
+    }
+
+    void "a filter that refuses a request to the endpoint gets a GraphQL-shaped error: #accept"() {
+        when:
+        MutableHttpRequest<?> request = HttpRequest.POST("/graphql", '{"query":"{ hello }"}')
+                .contentType(MediaType.APPLICATION_JSON_TYPE)
+                .header("X-Filter-Refuse", "true")
+        Answer answer = send(accept ? request.accept(accept) : request)
+
+        then:
+        answer.status == 401
+        answer.contentType == GRAPHQL_RESPONSE + ";charset=utf-8"
+        answer.body == [errors: [[message: "Log in first"]]]
+
+        where:
+        accept << [null, "text/html", "application/json"]
+    }
+
+    void "an exception on another route keeps the Micronaut error body"() {
+        when:
+        Answer answer = send(HttpRequest.GET("/other/boom"))
+
+        then:
+        answer.status == 500
+        !answer.contentType.startsWith(GRAPHQL_RESPONSE)
+        !answer.body.containsKey("errors")
+    }
+
+    void "a HEAD request for an error keeps the empty body"() {
+        when:
+        HttpResponse<?> response
+        try {
+            response = httpClient.toBlocking().exchange(HttpRequest.HEAD("/graphql").header("X-Filter-Refuse", "true"))
+        } catch (HttpClientResponseException e) {
+            response = e.response
+        }
+
+        then:
+        response.status() == HttpStatus.UNAUTHORIZED
+        !response.body.present
+    }
+
     private Answer post(String body) {
         return send(HttpRequest.POST("/graphql", body).contentType(MediaType.APPLICATION_JSON_TYPE))
     }
@@ -88,7 +234,7 @@ class GraphQLHttpErrorsSpec extends Specification {
         String body = response.getBody(String).orElse(null)
         return new Answer(status: response.code(),
                 contentType: response.headers.get(HttpHeaders.CONTENT_TYPE),
-                headers: response.headers.asMap().collectEntries { k, v -> [k, v[0]] },
+                headers: response.headers.asMap().collectEntries(new TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)) { k, v -> [k, v[0]] },
                 body: body ? embeddedServer.applicationContext.getBean(JsonMapper).readValue(body, Argument.OBJECT_ARGUMENT) : null)
     }
 
@@ -134,7 +280,42 @@ class GraphQLHttpErrorsSpec extends Specification {
             if (refuse == "map") {
                 throw new HttpStatusException(HttpStatus.FORBIDDEN, (Object) [reason: "denied"])
             }
+            if (request.extensions.get("unserializable")) {
+                return CompletableFuture.completedFuture(ExecutionResult.newExecutionResult()
+                        .data([hello: new Unserializable()]).build())
+            }
             return chain.proceed(request)
+        }
+    }
+
+    static class Unserializable {
+        String getValue() {
+            throw new IllegalStateException("not serializable")
+        }
+    }
+
+    @ServerFilter("/graphql")
+    @Requires(property = "spec.name", value = "GraphQLHttpErrorsSpec")
+    static class RefusingFilter {
+        @RequestFilter
+        void refuse(HttpRequest<?> request) {
+            if (request.headers.contains("X-Filter-Refuse")) {
+                throw new HttpStatusException(HttpStatus.UNAUTHORIZED, "Log in first")
+            }
+        }
+    }
+
+    @Controller("/other")
+    @Requires(property = "spec.name", value = "GraphQLHttpErrorsSpec")
+    static class OtherController {
+        @Post(consumes = MediaType.TEXT_PLAIN)
+        String echo(@Body String body) {
+            return body
+        }
+
+        @Get("/boom")
+        String boom() {
+            throw new IllegalStateException("boom")
         }
     }
 }
