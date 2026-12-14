@@ -65,6 +65,7 @@ import java.util.function.Consumer;
 public final class HttpGraphQLClientTransport {
 
     private static final Argument<JsonNode> RESPONSE = Argument.of(JsonNode.class);
+    private static final Argument<byte[]> BYTES = Argument.of(byte[].class);
     private static final ByteBodyFactory BODIES = ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE);
     private static final MediaType GRAPHQL_RESPONSE = MediaType.of(GraphQLResponses.APPLICATION_GRAPHQL_RESPONSE_JSON);
     private static final MediaType MULTIPART_MIXED = MediaType.of("multipart/mixed");
@@ -78,7 +79,7 @@ public final class HttpGraphQLClientTransport {
     /**
      * @param client     the client
      * @param path       the path of the GraphQL endpoint, such as {@code /graphql}
-     * @param jsonMapper writes the requests and reads the events of subscriptions
+     * @param jsonMapper writes the requests and reads the responses
      */
     public HttpGraphQLClientTransport(HttpClient client, String path, JsonMapper jsonMapper) {
         this(client, path, jsonMapper, GraphQLClientConfiguration.DEFAULT_MAX_EVENT_SIZE);
@@ -87,7 +88,7 @@ public final class HttpGraphQLClientTransport {
     /**
      * @param client       the client
      * @param path         the path of the GraphQL endpoint, such as {@code /graphql}
-     * @param jsonMapper   writes the requests and reads the events of subscriptions
+     * @param jsonMapper   writes the requests and reads the responses
      * @param maxEventSize the most bytes of a server-sent event of a subscription
      */
     public HttpGraphQLClientTransport(HttpClient client, String path, JsonMapper jsonMapper, int maxEventSize) {
@@ -128,21 +129,26 @@ public final class HttpGraphQLClientTransport {
      */
     public Mono<JsonNode> execute(GraphQLClientRequest request, Consumer<MutableHttpRequest<?>> customize, boolean useGet) {
         return Mono.defer(() -> {
+            // the body is written with the transport's mapper, not the HTTP client's, so that the
+            // variables are written as the mapper writes them
             MutableHttpRequest<?> httpRequest = useGet
                 ? HttpRequest.GET(getUri(request))
-                : HttpRequest.POST(path, request.toBody()).contentType(MediaType.APPLICATION_JSON_TYPE);
+                : HttpRequest.POST(path, write(request)).contentType(MediaType.APPLICATION_JSON_TYPE);
             httpRequest.accept(GRAPHQL_RESPONSE, MediaType.APPLICATION_JSON_TYPE);
             customize.accept(httpRequest);
-            return Mono.from(client.exchange(httpRequest, RESPONSE, RESPONSE))
+            // the body is read as bytes, which any HTTP client reads whatever the media type, and
+            // parsed here: no reader of application/graphql-response+json is needed
+            return Mono.from(client.exchange(httpRequest, BYTES, BYTES))
                 .<JsonNode>handle((response, sink) -> {
-                    JsonNode body = response.getBody().orElse(null);
+                    JsonNode body = response.getBody().map(this::readOrNull).orElse(null);
                     if (GraphQLResponses.isResponse(body)) {
                         sink.next(body);
                     } else {
                         sink.error(GraphQLResponses.notGraphQL(response, null));
                     }
                 })
-                .onErrorResume(HttpClientResponseException.class, e -> e.getResponse().getBody(RESPONSE)
+                .onErrorResume(HttpClientResponseException.class, e -> e.getResponse().getBody(BYTES)
+                    .map(this::readOrNull)
                     .filter(GraphQLResponses::isErrorResponse)
                     .map(Mono::just)
                     .orElseGet(() -> Mono.error(GraphQLResponses.notGraphQL(e.getResponse(), e))));
@@ -184,6 +190,14 @@ public final class HttpGraphQLClientTransport {
             return Flux.from(rawClient.exchange(httpRequest, bodyPayload, null))
                 .concatMap(response -> incrementalResults(response, accumulated));
         });
+    }
+
+    private byte[] write(GraphQLClientRequest request) {
+        try {
+            return jsonMapper.writeValueAsBytes(request.toBody());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private URI getUri(GraphQLClientRequest request) {
@@ -343,6 +357,9 @@ public final class HttpGraphQLClientTransport {
     }
 
     private @Nullable JsonNode readOrNull(byte[] json) {
+        if (json.length == 0) {
+            return null;
+        }
         try {
             return jsonMapper.readValue(json, RESPONSE);
         } catch (IOException | RuntimeException e) {

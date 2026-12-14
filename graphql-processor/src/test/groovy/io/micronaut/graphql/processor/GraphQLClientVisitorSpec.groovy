@@ -16,6 +16,7 @@
 package io.micronaut.graphql.processor
 
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.annotation.processing.test.JavaParser
 import io.micronaut.graphql.client.interceptor.PreparedOperation
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.inject.ExecutableMethod
@@ -24,6 +25,7 @@ import spock.lang.Unroll
 
 import java.nio.file.Files
 import java.nio.file.Path
+import javax.tools.Diagnostic
 
 class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
@@ -49,6 +51,7 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
             year: Int!
             genre: Genre!
             author: Author!
+            rating: Float
         }
         type Author { name: String! }
         enum Genre { FICTION HISTORY }
@@ -92,6 +95,9 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
     @TempDir
     Path clientDir
+
+    // the parser of the last compilation, whose diagnostics have the warnings
+    JavaParser lastParser
 
     void setup() {
         System.setProperty(GraphQLClientVisitor.CLIENT_DIR_OPTION, clientDir.toString())
@@ -358,8 +364,41 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         "a nullable @JsonValue, defaulted" | METHODS + '@GraphQLOperation("subscription ($count: Int! = 10) { ticks(count: $count) }") org.reactivestreams.Publisher<Integer> maybeTicks(MaybeCount count);' | "The variable \$count is non-null in the schema, but the @JsonValue value of the parameter count of LibraryClient.maybeTicks is declared nullable"
         "a nullable @JsonValue"           | METHODS.replace("ticks(int count)", "ticks(MaybeCount count)")                                                | "The variable \$count is non-null in the schema, but the @JsonValue value of the parameter count of LibraryClient.ticks is declared nullable"
         "a @JsonValue of another scalar"  | METHODS.replace("ticks(int count)", "ticks(Label count)")                                                     | "The variable \$count has the type Int in the schema, but the @JsonValue label of the parameter count of LibraryClient.ticks is java.lang.String, which the client writes as a JSON string. An Int takes an integral number within 32 bits"
+        "an int for a Float field"        | METHODS + '@GraphQLOperation("{ books { rating } }") java.util.List<IntRating> ratings();'                     | "The field Book.rating has the type Float in the schema, but the property rating of IntRating is java.lang.Integer, which cannot hold a Float with a fraction. Use double, Double or BigDecimal"
+        "an Integer for an ID field"      | METHODS + '@GraphQLOperation("{ books { id } }") java.util.List<IntId> ids();'                                  | "The field Book.id has the type ID in the schema, but the property id of IntId is java.lang.Integer, which cannot hold every ID: the service writes an ID as a string, which may be any text, or an integer beyond 32 bits. Use String"
+        "a short for an Int field"        | METHODS + '@GraphQLOperation("{ books { year } }") java.util.List<ShortYear> years();'                          | "The field Book.year has the type Int in the schema, but the property year of ShortYear is short, which cannot hold every Int, a 32-bit integer. Use int or Integer"
+        "a String for an object field"    | METHODS + '@GraphQLOperation("{ books { author { name } } }") java.util.List<StringAuthor> authors();'          | "The field Book.author is the type Author in the schema, but the property author of StringAuthor is java.lang.String, which is not a class with properties"
+        "a long for a Float root field"   | METHODS + '@GraphQLOperation("{ book(id: 1) { rating } }") @GraphQLPath("book.rating") @Nullable Long rating();' | "The field Book.rating has the type Float in the schema, but the return type of LibraryClient.rating is java.lang.Long, which cannot hold a Float with a fraction"
+        "Short elements of an Int list"   | METHODS.replace("org.reactivestreams.Publisher<Integer> ticks", "org.reactivestreams.Publisher<Short> ticks")   | "The field Subscription.ticks has the type Int in the schema, but the return type of LibraryClient.ticks is java.lang.Short, which cannot hold every Int"
         "fields under two variables"      | METHODS + '@GraphQLOperation("query ($a: Boolean!, $b: Boolean!) { book(id: 1) { year @include(if: $a) year @skip(if: $b) } }") @GraphQLPath("book") @Nullable Year year(boolean a, boolean b);' | "The field Book.year may be left out of the response, as it is selected under @skip, @include, or @defer, or in a fragment on another type, but the property year of Year is the primitive type int"
         "a field only under @include"     | METHODS + '@GraphQLOperation("query ($all: Boolean!) { book(id: 1) { title } book(id: 1) @include(if: $all) { year } }") @GraphQLPath("book") @Nullable Year year(boolean all);' | "The field Book.year may be left out of the response, as it is selected under @skip, @include, or @defer, or in a fragment on another type, but the property year of Year is the primitive type int"
+    }
+
+    void "a type that holds only some values of an output scalar is warned of, and one that holds them all is not"() {
+        when:
+        build(METHODS + '''
+            @GraphQLOperation("{ books { rating } }")
+            java.util.List<FloatRating> floatRatings();
+
+            @GraphQLOperation("{ books { rating } }")
+            java.util.List<DoubleRating> doubleRatings();
+
+            @GraphQLOperation("{ books { id } }")
+            java.util.List<LongId> longIds();
+
+            @GraphQLOperation("{ books { title } }")
+            java.util.List<NumberTitle> numberTitles();
+
+            @GraphQLOperation("{ books { year } }")
+            java.util.List<Year> years();
+            ''')
+
+        then:
+        warnings() == [
+            "The field Book.rating has the type Float in the schema, but the property rating of FloatRating is java.lang.Float, which rounds a Float, a double-precision number. Use double, Double or BigDecimal",
+            "The field Book.id has the type ID in the schema, but the property id of LongId is long, which reads an ID only when it is an integer: the service writes an ID as a string, which may be any text. Use String",
+            "The field Book.title has the type String in the schema, but the property title of NumberTitle is int, which reads a String only when it is a number. Use String"
+        ]
     }
 
     void "a missing schema fails the build"() {
@@ -385,6 +424,18 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         then:
         def e = thrown(RuntimeException)
         e.message.contains("A @GraphQLClient needs the URL of the service, or its service id")
+    }
+
+    private List<String> warnings() {
+        lastParser.diagnosticCollector.diagnostics
+                .findAll { it.kind == Diagnostic.Kind.WARNING && it.getMessage(Locale.ROOT).contains(" in the schema, but ") }
+                .collect { it.getMessage(Locale.ROOT) }
+    }
+
+    @Override
+    protected JavaParser newJavaParser() {
+        lastParser = super.newJavaParser()
+        return lastParser
     }
 
     private static ExecutableMethod<?, ?> prepared(BeanDefinition<?> definition, String name) {
@@ -416,6 +467,30 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
             @Serdeable
             record Year(int year) {}
+
+            @Serdeable
+            record IntRating(@Nullable Integer rating) {}
+
+            @Serdeable
+            record FloatRating(@Nullable Float rating) {}
+
+            @Serdeable
+            record DoubleRating(@Nullable Double rating) {}
+
+            @Serdeable
+            record IntId(Integer id) {}
+
+            @Serdeable
+            record LongId(long id) {}
+
+            @Serdeable
+            record ShortYear(short year) {}
+
+            @Serdeable
+            record NumberTitle(int title) {}
+
+            @Serdeable
+            record StringAuthor(String author) {}
 
             @Serdeable
             record Count(int value) {

@@ -20,6 +20,8 @@ dependency:micronaut-serde-processor[groupId="io.micronaut.serde", scope="annota
 
 Subscriptions over `graphql-transport-ws` also require `io.micronaut:micronaut-websocket` on the classpath.
 
+The client does not need the GraphQL server module, `micronaut-graphql`: it reads `application/graphql-response+json` and `application/json` responses itself, so an application that only calls a GraphQL service needs no more than the dependencies above.
+
 Declare a client interface with operations:
 
 snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="clazz"]
@@ -51,6 +53,7 @@ With a schema, the processor additionally verifies that:
 * every property on your `@Serdeable` (or `@SerdeImport`) return DTO is selected by the operation;
 * input DTO properties exist on the schema input type and all required fields are provided;
 * scalar, list, enum, and nullability types match Java parameter and return types;
+* the Java types of results hold every value of their scalar: an `Int` read into a `short`, a `Float` into an `int` or `long`, or an `ID` (which a service writes as a string) into an `int` or `Integer` fails the build, and a type that holds only some of its values, such as a `float` for a `Float`, a `long` for an `ID`, or a number for a `String`, is reported as a warning;
 * fields under `@skip`, `@include`, or `@defer` map to nullable types unless guaranteed by all branches.
 
 For example, forgetting to select `pages` when `Book` defines a `pages` property fails compilation immediately:
@@ -93,6 +96,8 @@ snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/cli
 <2> api:graphql.client.annotation.GraphQLVariable[] maps a parameter to a variable with a different name.
 
 Passing `null` sends `null` as the variable value, unless the operation defines a GraphQL default value — in which case the variable is omitted so the server applies its default. `Optional`, `OptionalInt`, `OptionalLong`, and `OptionalDouble` parameters follow the same rule when empty.
+
+Variables are sent exactly as given. With Micronaut Serialization, whose default inclusion (`NON_EMPTY`) would leave out the properties of an input object that are null, empty strings, or empty collections, the client writes its requests with every property included, so an input meant to clear a list or set a field to `null` sends `[]` or `null`; an empty `Optional` property is sent as `null`. An inclusion declared on a property itself, such as `@JsonInclude(NON_NULL)`, still applies. With Jackson Databind, the inclusion configured with `jackson.serialization-inclusion` applies.
 
 == Request customization and HTTP GET
 
@@ -148,9 +153,9 @@ snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples
 
 By default, subscriptions run over WebSockets using the `graphql-transport-ws` protocol at `webSocketPath` (`/graphql-ws` by default):
 
-* **Multiplexing**: Concurrent subscriptions to the same endpoint share a `graphql-transport-ws` connection, correlated by unique operation IDs, when they open it the same way: with the same headers and the same `connection_init` payload. Subscriptions with other headers or another payload, such as those of another user, get a connection of their own, so that no subscription runs with another caller's credentials. When no active operations remain, the idle connection closes cleanly.
+* **Multiplexing**: Concurrent subscriptions to the same endpoint share a `graphql-transport-ws` connection, correlated by unique operation IDs, when they open it the same way: with the same headers and the same `connection_init` payload. Subscriptions with other headers or another payload, such as those of another user, get a connection of their own, so that no subscription runs with another caller's credentials. A subscription whose `subscribe` message cannot be written, such as one with a variable that the `JsonMapper` cannot serialize, fails alone; the others on its connection go on. When no active operations remain, the idle connection closes cleanly.
 * **Authentication**: Register a api:graphql.client.GraphQLWsConnectionParams[] bean to supply the `connection_init` payload. It is called for each subscription, in its context, and the payload it gives decides the connection that the subscription may share.
-* **Keep-alive & Reconnect**: Configure `graphql.client.web-socket-keep-alive` to send periodic client `ping` frames and `graphql.client.web-socket-reconnect-attempts` / `graphql.client.web-socket-reconnect-delay` to automatically re-establish and re-subscribe after unexpected disconnects.
+* **Keep-alive & Reconnect**: Configure `graphql.client.web-socket-keep-alive` to send periodic client `ping` frames and `graphql.client.web-socket-reconnect-attempts` / `graphql.client.web-socket-reconnect-delay` to automatically re-establish and re-subscribe after unexpected disconnects. Each reconnection resolves the headers (of `@Header` and the api:graphql.client.GraphQLClientHeaderProvider[] beans) and the `connection_init` payload again, so a refreshed token is sent rather than the one the connection was first opened with; subscriptions that resolve different headers or payloads then reconnect on connections of their own.
 * **Server-Sent Events**: Set `@GraphQLClient(subscriptionTransport = SSE)` to stream subscriptions over HTTP SSE (`distinct connections` mode) instead of WebSockets.
 
 Incoming WebSocket events are bounded by `graphql.client.max-buffered-events` (1024 by default), and SSE events, and each part of a `multipart/mixed` incremental response, are bounded by `graphql.client.max-event-size` (16 MiB by default).

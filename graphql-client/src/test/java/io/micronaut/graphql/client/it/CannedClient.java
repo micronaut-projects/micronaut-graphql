@@ -61,6 +61,12 @@ public interface CannedClient {
     @Nullable Map<String, Object> optionals(String kind, List<OptionalInt> counts, List<Optional<String>> titles, Counts input,
                                             Map<String, OptionalInt> map);
 
+    @GraphQLOperation("query ($kind: String!, $input: Clearing, $tags: [String]) { value }")
+    @Nullable Map<String, Object> clearing(String kind, Clearing input, List<String> tags);
+
+    @GraphQLOperation(value = "query ($kind: String!, $input: Clearing, $tags: [String]) { value }", useGet = true)
+    @Nullable Map<String, Object> clearingViaGet(String kind, Clearing input, List<String> tags);
+
     /**
      * Progressive deferred result payload.
      *
@@ -80,6 +86,17 @@ public interface CannedClient {
      */
     @Serdeable
     record Counts(OptionalInt count, Optional<String> title) {
+    }
+
+    /**
+     * An input object that clears its values.
+     *
+     * @param note     an empty string
+     * @param tags     an empty list
+     * @param subtitle null
+     */
+    @Serdeable
+    record Clearing(String note, List<String> tags, @Nullable String subtitle) {
     }
 
     /**

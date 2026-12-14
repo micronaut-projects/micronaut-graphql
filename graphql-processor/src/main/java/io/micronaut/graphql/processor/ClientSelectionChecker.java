@@ -289,7 +289,7 @@ final class ClientSelectionChecker {
             return;
         }
         if (schemaType instanceof GraphQLScalarType scalar) {
-            parent.checkScalar(scalar, javaType, what, javaWhat);
+            parent.checkScalarOutput(scalar, javaType, what, javaWhat);
         } else if (schemaType instanceof GraphQLEnumType enumType) {
             if (javaType.isEnum()) {
                 Set<String> constants = new HashSet<>(ClientOperationChecker.enumConstants(javaType));

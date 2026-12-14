@@ -264,6 +264,106 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
         transport.close()
     }
 
+    void "a subscription whose subscribe message cannot be written fails alone, and the others on the connection go on"() {
+        given:
+        def transport = transport()
+        def events = new CopyOnWriteArrayList()
+        def goodErrors = new CopyOnWriteArrayList<Throwable>()
+        def badErrors = new CopyOnWriteArrayList<Throwable>()
+        def lateErrors = new CopyOnWriteArrayList<Throwable>()
+        subscriptions << transport.executeSubscription(request("good"), [:]).subscribe({ events << it }, { goodErrors << it })
+        subscriptions << transport.executeSubscription(new GraphQLClientRequest("subscription { bad }", null,
+                [value: new Unserializable()], Map.of()), [:]).subscribe({ }, { badErrors << it })
+        FakeEndpoint endpoint = endpoints[0]
+
+        when: "the connection is acknowledged, which sends both"
+        endpoint.acknowledge()
+
+        then: "only the subscription that cannot be written fails"
+        badErrors.size() == 1
+        goodErrors.isEmpty()
+        endpoint.subscribed().collect { it.payload.query } == ["subscription { good }"]
+        endpoint.closedWith == null
+        transport.operations.size() == 1
+
+        when: "another subscription that cannot be written joins the acknowledged connection"
+        subscriptions << transport.executeSubscription(new GraphQLClientRequest("subscription { late }", null,
+                [value: new Unserializable()], Map.of()), [:]).subscribe({ }, { lateErrors << it })
+        endpoint.listener.onMessage('{"type":"next","id":"' + endpoint.subscribed().first().id + '","payload":{"data":{"good":1}}}')
+
+        then: "it fails alone too, and the first subscription still gets its events on the one connection"
+        lateErrors.size() == 1
+        goodErrors.isEmpty()
+        events.size() == 1
+        endpoints.size() == 1
+        endpoint.closedWith == null
+        transport.connections.size() == 1
+
+        cleanup:
+        transport.close()
+    }
+
+    void "a reconnection resolves the headers and the connection_init payload again"() {
+        given: "headers and a payload that change, as a refreshed token does"
+        def tokens = new java.util.concurrent.atomic.AtomicInteger()
+        def payloads = new java.util.concurrent.atomic.AtomicInteger()
+        def transport = new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10),
+                { Mono.fromCallable { [token: "init-" + payloads.incrementAndGet()] as Map<String, Object> } }, null, 1, Duration.ofMillis(10))
+        Supplier<Publisher<Map<String, String>>> headers = { Mono.fromCallable { [Authorization: "Bearer " + tokens.incrementAndGet()] } }
+        subscriptions << transport.executeSubscription(request("a"), headers).subscribe()
+        endpoints[0].acknowledge()
+        String id = endpoints[0].subscribed().first().id
+
+        when: "the connection drops"
+        endpoints[0].listener.onClose(CloseReason.GOING_AWAY)
+        new PollingConditions(timeout: 5).eventually { assert endpoints.size() == 2 }
+        endpoints[1].acknowledge()
+
+        then: "the new connection is opened with the current headers and payload"
+        upgradeHeaders*.get("Authorization") == ["Bearer 1", "Bearer 2"]
+        endpoints*.init().collect { it.payload.token } == ["init-1", "init-2"]
+
+        and: "it subscribes the subscription again"
+        endpoints[1].subscribed()*.id == [id]
+        transport.connections.size() == 1
+
+        cleanup:
+        transport.close()
+    }
+
+    void "subscriptions whose headers differ once they reconnect go on connections of their own"() {
+        given:
+        def generation = new java.util.concurrent.atomic.AtomicInteger()
+        def transport = new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10),
+                { Mono.empty() }, null, 1, Duration.ofMillis(10))
+        Supplier<Publisher<Map<String, String>>> refreshed = { Mono.just([Authorization: "Bearer " + generation.get()]) }
+        Supplier<Publisher<Map<String, String>>> fixed = { Mono.just([Authorization: "Bearer 0"]) }
+        subscriptions << transport.executeSubscription(request("refreshed"), refreshed).subscribe()
+        subscriptions << transport.executeSubscription(request("fixed"), fixed).subscribe()
+        endpoints[0].acknowledge()
+
+        when: "one token is refreshed, then the shared connection drops"
+        generation.set(1)
+        endpoints[0].listener.onClose(CloseReason.GOING_AWAY)
+        new PollingConditions(timeout: 5).eventually { assert endpoints.size() == 3 }
+        endpoints[1..2]*.acknowledge()
+
+        then: "each reconnects with its own headers"
+        upgradeHeaders*.get("Authorization").toSorted() == ["Bearer 0", "Bearer 0", "Bearer 1"]
+        endpoints[1..2].collectEntries { [(upgradeHeaders[endpoints.indexOf(it)].Authorization):
+                                                  it.subscribed().collect { it.payload.query }] } ==
+                ["Bearer 0": ["subscription { fixed }"], "Bearer 1": ["subscription { refreshed }"]]
+
+        cleanup:
+        transport.close()
+    }
+
+    /**
+     * A value that the JSON mapper cannot write: it has no serialization introspection.
+     */
+    static class Unserializable {
+    }
+
     static class FakeEndpoint extends GraphQLWsClientEndpoint {
 
         final JsonMapper jsonMapper
@@ -292,8 +392,11 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
             CompletableFuture.completedFuture(null)
         }
 
+        volatile CloseReason closedWith
+
         @Override
         void close(CloseReason reason) {
+            closedWith = reason
         }
 
         @Override

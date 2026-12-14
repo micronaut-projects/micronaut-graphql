@@ -19,6 +19,7 @@ import io.micronaut.aop.InterceptedMethod;
 import io.micronaut.aop.InterceptorBean;
 import io.micronaut.aop.MethodInterceptor;
 import io.micronaut.aop.MethodInvocationContext;
+import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.AnnotationMetadata;
@@ -65,6 +66,7 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Implements the methods of {@link GraphQLClient} interfaces: each sends the operation that the
@@ -78,6 +80,7 @@ import java.util.function.Consumer;
 public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<Object, Object>, AutoCloseable {
 
     private static final String WEBSOCKET_CLIENT = "io.micronaut.websocket.WebSocketClient";
+    private static final String SERDE_OBJECT_MAPPER = "io.micronaut.serde.ObjectMapper";
     private static final @Nullable Class<?> NETTY_EVENT_LOOP_THREAD = ClassUtils
         .forName("io.netty.util.concurrent.FastThreadLocalThread", GraphQLClientIntroductionAdvice.class.getClassLoader())
         .orElse(null);
@@ -88,6 +91,8 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
 
     private final HttpClientRegistry<?> clientRegistry;
     private final JsonMapper jsonMapper;
+    // writes the requests, with every property of their variables, and reads the responses
+    private final JsonMapper requestMapper;
     private final ConversionService conversionService;
     private final GraphQLClientConfiguration configuration;
     private final BeanProvider<GraphQLWsConnectionParams> connectionParams;
@@ -102,15 +107,21 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
      * @param configuration     the configuration of the clients
      * @param connectionParams  gives the payload of {@code connection_init} messages
      * @param headerProviders   optional beans supplying dynamic request headers
+     * @param beanContext       gives the serialization configuration that the requests are written with
      */
     public GraphQLClientIntroductionAdvice(HttpClientRegistry<?> clientRegistry,
                                            JsonMapper jsonMapper,
                                            ConversionService conversionService,
                                            GraphQLClientConfiguration configuration,
                                            BeanProvider<GraphQLWsConnectionParams> connectionParams,
-                                           List<GraphQLClientHeaderProvider> headerProviders) {
+                                           List<GraphQLClientHeaderProvider> headerProviders,
+                                           BeanContext beanContext) {
         this.clientRegistry = clientRegistry;
         this.jsonMapper = jsonMapper;
+        // variables are sent as they were given: a null, an empty string or an empty list is a value
+        this.requestMapper = ClassUtils.isPresent(SERDE_OBJECT_MAPPER, getClass().getClassLoader())
+            ? SerdeVariables.includingEveryProperty(jsonMapper, beanContext)
+            : jsonMapper;
         this.conversionService = conversionService;
         this.configuration = configuration;
         this.connectionParams = connectionParams;
@@ -173,11 +184,17 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     }
 
     private Flux<JsonNode> executeOperation(Operation operation, GraphQLClientRequest request, Map<String, String> callHeaders) {
-        return resolveAllHeaders(operation.transports().endpoint().id(), callHeaders)
+        String clientId = operation.transports().endpoint().id();
+        if (operation.subscription() && operation.transports().givesEventsAsSent()) {
+            // the headers are resolved each time the WebSocket connection is opened, a reconnection
+            // after it dropped included, so that it does not reopen with stale credentials
+            return Flux.from(operation.transports().subscribeOverWebSocket(request, () -> resolveAllHeaders(clientId, callHeaders)));
+        }
+        return resolveAllHeaders(clientId, callHeaders)
             .flatMapMany(resolvedHeaders -> {
                 Consumer<MutableHttpRequest<?>> customizer = httpReq -> resolvedHeaders.forEach(httpReq::header);
                 if (operation.subscription()) {
-                    return operation.transports().subscribe(request, resolvedHeaders, customizer);
+                    return operation.transports().subscribeOverHttp(request, customizer);
                 }
                 boolean useGet = "query".equals(operation.type())
                     && (operation.useGet() || configuration.isUseGetForQueries());
@@ -347,7 +364,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     private Transports transports(Endpoint endpoint) {
         HttpClient client = clientRegistry.getClient(HttpVersionSelection.forClientAnnotation(AnnotationMetadata.EMPTY_METADATA),
             endpoint.id(), null);
-        return new Transports(endpoint, client, new HttpGraphQLClientTransport(client, endpoint.path(), jsonMapper,
+        return new Transports(endpoint, client, new HttpGraphQLClientTransport(client, endpoint.path(), requestMapper,
             configuration.getMaxEventSize()));
     }
 
@@ -588,11 +605,11 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             return http.executeIncremental(request, customize, useGet);
         }
 
-        Publisher<JsonNode> subscribe(GraphQLClientRequest request, Map<String, String> headers,
-                                      Consumer<MutableHttpRequest<?>> customize) {
-            if (endpoint.subscriptionTransport() == GraphQLClient.SubscriptionTransport.SSE) {
-                return http.executeSubscription(request, customize);
-            }
+        Publisher<JsonNode> subscribeOverHttp(GraphQLClientRequest request, Consumer<MutableHttpRequest<?>> customize) {
+            return http.executeSubscription(request, customize);
+        }
+
+        Publisher<JsonNode> subscribeOverWebSocket(GraphQLClientRequest request, Supplier<Mono<Map<String, String>>> headers) {
             Object transport = webSocket;
             if (transport == null) {
                 if (!ClassUtils.isPresent(WEBSOCKET_CLIENT, getClass().getClassLoader())) {
@@ -606,7 +623,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
                         if (closed) {
                             return Flux.error(new IllegalStateException("The GraphQL client of " + endpoint.id() + " has been closed"));
                         }
-                        transport = WebSockets.transport(client, endpoint.id(), endpoint.webSocketPath(), jsonMapper,
+                        transport = WebSockets.transport(client, endpoint.id(), endpoint.webSocketPath(), requestMapper,
                             configuration, connectionParams);
                         if (transport == null) {
                             return Flux.error(new ConfigurationException("The HTTP client of " + endpoint.id() + " cannot open"

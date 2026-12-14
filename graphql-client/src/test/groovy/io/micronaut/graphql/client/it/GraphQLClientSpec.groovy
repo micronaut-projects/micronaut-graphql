@@ -95,11 +95,29 @@ class GraphQLClientSpec extends Specification {
             new CannedClient.Counts(OptionalInt.empty(), Optional.of("t")), [a: OptionalInt.of(2), b: OptionalInt.empty()])
 
         then: "numbers are written as numbers, and an empty value as null, not as strings"
-        variables == [kind: "variables", counts: [1, null], titles: ["t", null], input: [title: "t"], map: [a: 2, b: null]]
+        variables == [kind: "variables", counts: [1, null], titles: ["t", null], input: [count: null, title: "t"], map: [a: 2, b: null]]
+        variables.input.containsKey("count")
         variables.counts[0] instanceof Number
         variables.map.a instanceof Number
         variables.counts.size() == 2 && variables.counts[1] == null
         variables.map.containsKey("b") && variables.map.b == null
+    }
+
+    void "the properties of an input object keep their nulls, empty strings and empty lists, sent with #method"() {
+        given:
+        CannedClient canned = server.applicationContext.getBean(CannedClient)
+
+        when:
+        Map<String, Object> variables = send(canned)
+
+        then: "an input meant to clear a list, a string and a field sends them"
+        variables == [kind: "variables", input: [note: "", tags: [], subtitle: null], tags: []]
+        variables.input.containsKey("subtitle")
+
+        where:
+        method | send
+        "POST" | { CannedClient c -> c.clearing("variables", new CannedClient.Clearing("", [], null), []) }
+        "GET"  | { CannedClient c -> c.clearingViaGet("variables", new CannedClient.Clearing("", [], null), []) }
     }
 
     void "a null argument leaves out a variable with a default value"() {
@@ -549,6 +567,31 @@ class GraphQLClientSpec extends Specification {
         cleanup:
         s1?.dispose()
         s2?.dispose()
+        wsServer?.close()
+    }
+
+    void "a WebSocket reconnection resolves the headers of the header providers again"() {
+        given: "a header provider whose token is refreshed each time it is asked"
+        EmbeddedServer wsServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.web-socket-reconnect-attempts": 1,
+            "graphql.client.web-socket-reconnect-delay": "50ms"
+        ])
+        def tokens = new java.util.concurrent.atomic.AtomicInteger()
+        wsServer.applicationContext.registerSingleton(io.micronaut.graphql.client.GraphQLClientHeaderProvider,
+            { String id -> Mono.fromCallable { [Authorization: "Bearer " + tokens.incrementAndGet()] } }
+                as io.micronaut.graphql.client.GraphQLClientHeaderProvider)
+        CannedWebSocket ws = wsServer.applicationContext.getBean(CannedWebSocket)
+        CannedClient.WebSocket wsClient = wsServer.applicationContext.getBean(CannedClient.WebSocket)
+        ws.resetTracking(1)
+
+        when: "the service drops the connection, and the client reconnects"
+        List<String> events = wsClient.values("reconnect").collectList().block(Duration.ofSeconds(10))
+
+        then: "the new connection has the refreshed token"
+        events == ["recovered"]
+        ws.authorizations == ["Bearer 1", "Bearer 2"]
+
+        cleanup:
         wsServer?.close()
     }
 

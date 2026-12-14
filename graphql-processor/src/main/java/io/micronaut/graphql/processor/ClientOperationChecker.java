@@ -362,6 +362,77 @@ final class ClientOperationChecker {
         }
     }
 
+    /**
+     * Checks that a type that a value of a built-in scalar is read into holds every value of the
+     * scalar, as {@link #checkScalarInput} checks that the scalar takes every value a type is
+     * written as: a type that cannot hold them fails the build, and one that holds only some of
+     * them, which the JSON mapper converts, is warned of.
+     *
+     * @param scalar   the scalar of the field
+     * @param type     the type its value is read into
+     * @param what     what has the scalar, for messages
+     * @param javaWhat what has the type, for messages
+     */
+    void checkScalarOutput(GraphQLScalarType scalar, ClassElement type, String what, String javaWhat) {
+        String name = type.isArray() ? "" : type.getName();
+        OutputKind kind = OutputKind.of(name);
+        String problem = null;
+        boolean warning = false;
+        switch (scalar.getName()) {
+            case "Int" -> {
+                if (kind == OutputKind.SMALL) {
+                    problem = "which cannot hold every Int, a 32-bit integer. Use int or Integer";
+                } else if (kind == OutputKind.FLOAT) {
+                    problem = "which holds integers exactly only up to 2^24, so a larger Int is rounded. Use int, long or double";
+                    warning = true;
+                }
+            }
+            case "Float" -> {
+                if (kind == OutputKind.SMALL || kind == OutputKind.INT || kind == OutputKind.LONG) {
+                    problem = "which cannot hold a Float with a fraction. Use double, Double or BigDecimal";
+                } else if (kind == OutputKind.FLOAT) {
+                    problem = "which rounds a Float, a double-precision number. Use double, Double or BigDecimal";
+                    warning = true;
+                }
+            }
+            case "ID" -> {
+                if (kind == OutputKind.SMALL || kind == OutputKind.INT || kind == OutputKind.FLOAT || kind == OutputKind.DOUBLE) {
+                    problem = "which cannot hold every ID: the service writes an ID as a string, which may be any text, or an"
+                        + " integer beyond 32 bits. Use String";
+                } else if (kind == OutputKind.LONG) {
+                    problem = "which reads an ID only when it is an integer: the service writes an ID as a string, which may be"
+                        + " any text. Use String";
+                    warning = true;
+                } else if (kind == OutputKind.CHAR) {
+                    problem = "which reads an ID only when it is one character. Use String";
+                    warning = true;
+                }
+            }
+            case "String" -> {
+                if (kind == OutputKind.CHAR) {
+                    problem = "which reads a String only when it is one character. Use String";
+                    warning = true;
+                } else if (kind != null) {
+                    problem = "which reads a String only when it is a number. Use String";
+                    warning = true;
+                }
+            }
+            default -> {
+            }
+        }
+        if (problem == null) {
+            checkScalar(scalar, type, what, javaWhat);
+            return;
+        }
+        String message = what + " has the type " + scalar.getName() + " in the schema, but " + javaWhat + " is " + type.getName()
+            + ", " + problem;
+        if (warning) {
+            warn(message);
+        } else {
+            fail(message);
+        }
+    }
+
     private void checkScalarInput(GraphQLScalarType scalar, ClassElement type, String what, String javaWhat) {
         JsonKind kind = JsonKind.of(type);
         if (kind == null || !BUILT_IN_SCALARS.contains(scalar.getName())) {
@@ -500,6 +571,10 @@ final class ClientOperationChecker {
         context.fail(message, method);
     }
 
+    void warn(String message) {
+        context.warn(message, method);
+    }
+
     /**
      * What the client needs at runtime.
      *
@@ -513,5 +588,24 @@ final class ClientOperationChecker {
     }
 
     private record Variables(String[] names, String[] defaulted, String[] headerParameters) {
+    }
+
+    /**
+     * The numbers and characters a value of a scalar may be read into.
+     */
+    private enum OutputKind {
+        SMALL, INT, LONG, FLOAT, DOUBLE, CHAR;
+
+        static @Nullable OutputKind of(String name) {
+            return switch (name) {
+                case "short", "byte", "java.lang.Short", "java.lang.Byte" -> SMALL;
+                case "int", "java.lang.Integer", "java.util.OptionalInt" -> INT;
+                case "long", "java.lang.Long", "java.math.BigInteger", "java.util.OptionalLong" -> LONG;
+                case "float", "java.lang.Float" -> FLOAT;
+                case "double", "java.lang.Double", "java.math.BigDecimal", "java.lang.Number", "java.util.OptionalDouble" -> DOUBLE;
+                case "char", "java.lang.Character" -> CHAR;
+                default -> null;
+            };
+        }
     }
 }
