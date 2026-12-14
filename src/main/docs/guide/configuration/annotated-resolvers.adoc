@@ -176,7 +176,7 @@ To add data loaders of your own to every request, declare a api:graphql.DataLoad
 
 ==== Interfaces and unions
 
-The object type of a value returned for an interface or a union is the one its class maps to: the type named by the class's `@GraphQLName`, or its simple name, searching up through its superclasses. A `Map` value names its type in a `__typename` entry. To resolve the types another way, register a type resolver with a `RuntimeWiringConfigurer`.
+The object type of a value returned for an interface or a union is the one its class maps to: the type named by the class's `@GraphQLName`, or its simple name, searching up through its superclasses and the interfaces they implement. The types of the JDK and of the languages, such as `Record`, `Enum` or `Serializable`, are not searched, so a value does not resolve to a schema type that shares their name. A `Map` value names its type in a `__typename` entry. To resolve the types another way, register a type resolver with a `RuntimeWiringConfigurer`.
 
 ==== Runtime wiring
 
