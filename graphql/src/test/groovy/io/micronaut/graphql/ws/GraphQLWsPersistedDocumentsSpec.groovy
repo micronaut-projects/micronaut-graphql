@@ -83,6 +83,14 @@ class GraphQLWsPersistedDocumentsSpec extends Specification {
         then:
         rejected.payload.toString().contains("Only persisted documents may be executed")
         !rejected.payload.toString().contains("echoed")
+
+        when: "executing a persisted document by documentId over graphql-ws"
+        client.send(new SubscribeMessage("3", new SubscribeMessage.SubscribePayload(null, sha256(hello), null, null, null)))
+        Message byId = client.nextResponse()
+
+        then:
+        byId instanceof NextMessage
+        ((NextMessage) byId).payload == [data: [hello: "world"]]
     }
 
     private static String sha256(String document) {

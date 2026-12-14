@@ -1,10 +1,10 @@
-Instead of writing data fetchers and runtime wiring by hand, you can resolve the fields of an SDL schema with the methods of annotated beans, or derive the schema from them, as described in <<code-first, Code-first Schemas>>. An annotation processor binds the methods to the schema when the application compiles, and fails the build when they do not match it. At runtime the methods are invoked without reflection.
+Instead of writing data fetchers and runtime wiring by hand, you can resolve the fields of an SDL schema with the methods of annotated beans, or derive the schema directly from your code as described in <<code-first, Code-first Schemas>>. The `micronaut-graphql-processor` annotation processor validates and binds methods at compile time, failing the build on mismatches and invoking resolvers at runtime without reflection.
 
 Add the annotation processor:
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql", scope="annotationProcessor"]
 
-Put the schema in `.graphqls` files under `src/main/resources/graphql`:
+Place `.graphqls` schema files under `src/main/resources/graphql`:
 
 .src/main/resources/graphql/schema.graphqls
 [source,graphql]
@@ -44,40 +44,40 @@ input BookPatch {
 scalar Url
 ----
 
-and resolve its fields with the methods of a `@GraphQLApi` bean:
+Then bind fields using methods on a `@GraphQLApi` singleton bean:
 
 snippet::io.micronaut.graphql.docs.LibraryApi[project-base="docs-examples/guide", tags="clazz"]
-<1> A `@GraphQLApi` class is a singleton bean.
-<2> `@Query`, `@Mutation` and `@Subscription` bind a method to a field of the root type of that operation: the type the `schema` definition names, or else the type named `Query`, `Mutation` or `Subscription`, and any type an `extend schema` definition names. The field name is the method name, or the annotation's value. `@GraphQLQuery` is an alias of `@Query`, for classes that also use Micronaut Data's `@Query`.
-<3> Parameters bind to the field's arguments by name. An input object is built from the argument through bean introspection.
-<4> `@Field` binds a method to a field of an object type. The `@Source` parameter receives the object, and its type selects the GraphQL type: the class's simple name, or its `@GraphQLName`.
+<1> A `@GraphQLApi` class is registered as a singleton bean.
+<2> `@Query`, `@Mutation`, and `@Subscription` bind a method to a field of the matching root type (`Query`, `Mutation`, `Subscription`, or the types declared in `schema` / `extend schema`). Use `@GraphQLQuery` as an alias when sharing a class with Micronaut Data's `@Query`.
+<3> Method parameters bind to field arguments by name. Input objects are instantiated from arguments via bean introspection.
+<4> `@Field` binds a method to a field on an object type. The `@Source` parameter receives the parent object and determines the target GraphQL type (its `@GraphQLName` or simple class name). Specify `@Field(type = "...")` to target a different GraphQL object or interface type explicitly, such as when `@Source` is a shared supertype.
 
-A field that no method resolves is read from the property of the same name, such as the `title` of a `Book`. Annotate the types you return with `@Introspected`, or `@Serdeable`, so that the properties are read without reflection:
+Any schema field without a `@Field` method is read directly from the matching property on the returned type (such as `Book#title()`). Annotate returned types with `@Introspected` or `@Serdeable` so property lookup avoids reflection:
 
 snippet::io.micronaut.graphql.docs.Book[project-base="docs-examples/guide", tags="clazz"]
 
-An input type is built through its introspection in the same way:
+Input types are constructed via bean introspection in the same way:
 
 snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/guide", tags="clazz"]
 
-When the application has `@GraphQLApi` beans and declares no `GraphQL` bean of its own, the module builds the `GraphQL` bean from the SDL files and the annotated methods. A `GraphQL` bean that you declare takes precedence, as described in <<graphql-bean, Configuring the GraphQL Bean>>.
+When an application defines `@GraphQLApi` beans and no custom `graphql.GraphQL` bean, Micronaut GraphQL builds the `GraphQL` bean automatically. Any `GraphQL` bean you declare takes precedence (see <<graphql-bean, Configuring the GraphQL Bean>>).
 
-=== Build-time validation
+== Build-time validation
 
-The processor parses the SDL files when the application compiles, and checks the annotated methods, and the Java types they take and return, against the schema. Each mismatch is a compilation error reported on the Java element that causes it:
+During compilation, the annotation processor parses your SDL files and validates every `@GraphQLApi` method and referenced Java type against the schema, reporting compilation errors on mismatched elements:
 
-* a method whose field, or whose parameter's argument, is not in the schema;
-* a field of a root type that no method resolves, and a field of an object type that neither a `@Field` method nor a property of the Java type resolves;
-* a result that may be `null`, being `@Nullable` or `Optional`, for a non-null field;
-* a list field bound to a type that is not a collection, and the reverse;
-* a scalar bound to a Java type it cannot be, such as an `Int` to a `String`;
-* a nullable argument bound to a primitive parameter;
-* an enum whose constants and values differ, in either direction, or two Java enums that bind one value of a schema enum to constants of different names, in one module or in a module and a dependency it compiles against. An application that combines modules compiled apart which disagree fails at startup;
-* an input type that is not introspected, or that has a field the Java type cannot be built with;
-* a sealed type whose permitted subtypes are not all members of the union it is returned as;
-* an SDL file that does not parse, or a schema that is not valid.
+* a resolver method or parameter whose field or argument does not exist in the schema;
+* an unresolved root field, or an object field lacking both a `@Field` method and a matching property;
+* a nullable return type (`@Nullable` or `Optional`) bound to a non-null field;
+* a list field bound to a non-collection type, or vice versa;
+* an incompatible scalar mapping (for example `Int` bound to `String`);
+* a nullable schema argument bound to a primitive Java parameter;
+* enums whose Java constants and GraphQL enum values disagree, or two enums bound to the same GraphQL enum that disagree across modules;
+* non-introspected input types or schema input fields with no matching constructor parameter or writable property;
+* a sealed type whose permitted subtypes do not cover the GraphQL union or interface it maps to;
+* invalid SDL syntax or invalid schema definitions.
 
-The processor reads the SDL files from `src/main/resources/graphql`. To read them from another directory, pass the `micronaut.graphql.schema.dir` annotation processor option, with a path that is absolute or relative to the project directory. As the SDL files are not sources, declare them as an input of the compilation, so that a change to them recompiles the classes:
+By default, SDL files are read from `src/main/resources/graphql`. Override this directory with the `micronaut.graphql.schema.dir` annotation processor option (absolute or relative to the project directory). Because SDL files are non-source resources, declare them as compilation inputs so schema changes trigger incremental recompilation:
 
 .build.gradle
 [source,groovy]
@@ -87,37 +87,54 @@ tasks.named("compileJava") {
 }
 ----
 
-The processor writes `META-INF/micronaut/graphql/schema-files`, the list of SDL files the runtime loads, and `META-INF/micronaut/graphql/bindings`, the fields the module's methods resolve. A library can contribute SDL files and resolvers: an application that compiles against it validates its own resolvers against the whole schema, and counts the library's resolvers when it checks that every root field is resolved. Give the SDL files of each module distinct names.
+The processor emits `META-INF/micronaut/graphql/schema-files` and `META-INF/micronaut/graphql/bindings`. Libraries can contribute SDL fragments and resolvers too: downstream applications validate their own resolvers against the combined schema and count the library's bindings. Give SDL files in different modules distinct filenames so they do not shadow each other.
 
-=== Resolver methods
+== Resolver methods
 
-Besides field arguments, a resolver method can take:
+Alongside GraphQL field arguments, resolver methods can inject context and request objects:
 
 [cols="1,3"]
 |===
-| Parameter | Value
+|Parameter |Injected value
 
-| `DataFetchingEnvironment` | The environment of the field
-| `GraphQLContext` | The context of the request
-| `DataFetchingFieldSelectionSet` | The fields the client selected
-| `Locale` | The locale of the request
-| `HttpRequest` | The HTTP request, or the WebSocket upgrade request
-| `GraphQLRequest` | The request, as an <<interceptors, interceptor>> sees it
-| `DataLoader<K, V>` | The data loader registered under the parameter's name
-| `@ContextValue` | The value of the `GraphQLContext` under the parameter's name, or the annotation's value
+|`DataFetchingEnvironment`
+|The GraphQL Java execution environment for the field
+
+|`GraphQLContext`
+|The per-request GraphQL context
+
+|`DataFetchingFieldSelectionSet`
+|The sub-selection set requested by the client
+
+|`Locale`
+|The request locale
+
+|`HttpRequest`
+|The HTTP request (or WebSocket upgrade request)
+
+|`GraphQLRequest`
+|The request wrapper seen by <<interceptors, interceptors>>
+
+|`DataLoader<K, V>`
+|The `DataLoader` registered under the parameter's name (or `@Argument` name)
+
+|`@ContextValue`
+|The entry in `GraphQLContext` under the parameter name (or `@ContextValue("key")`)
 |===
 
-Use `@Argument` to bind a parameter to an argument of another name. An argument or input field declared as `InputValue<T>` tells an omitted value from an explicit `null`, which a mutation that updates only the fields it is sent needs:
+Use `@Argument` to map a parameter to a differently named GraphQL argument (or to set a schema default value with `@Argument(defaultValue = "...")` in <<code-first, code-first schemas>>).
+
+Wrap partial-update arguments or input fields in api:graphql.binding.InputValue[] to distinguish between an omitted field and an explicit `null`:
 
 snippet::io.micronaut.graphql.docs.BookPatch[project-base="docs-examples/guide", tags="clazz"]
 
-The mutation then updates only the fields it was sent:
+Your mutation can then preserve omitted fields while rejecting or clearing explicit `null` values:
 
 snippet::io.micronaut.graphql.docs.LibraryApi[project-base="docs-examples/guide", tags="patch"]
 
-A method can return its value, a `CompletionStage`, or a reactive type. A type that gives one value, such as a `Mono`, gives the field's value, a list for a list field, and a list field collects all the items of a stream such as a `Flux`. A `Future` that is not a `CompletionStage` is rejected, as it cannot be awaited without blocking. A `@Subscription` method returns a `Publisher`, a `Flow.Publisher` or a Kotlin `Flow`. A Kotlin method can be a `suspend` function. Returning a Kotlin `Flow` requires `kotlinx-coroutines-reactive`.
+Resolver methods can return values directly, a `CompletionStage`, or reactive types (`Mono`, `Flux`, etc.). Single-value reactive publishers provide the field result (or a list element), while multi-value publishers (`Flux`) are collected for list fields and streamed directly for `@Subscription` methods (which also accept `java.util.concurrent.Flow.Publisher` and Kotlin `Flow`, provided `kotlinx-coroutines-reactive` is on the classpath). Kotlin `suspend` resolvers are supported natively. Returning a non-`CompletionStage` `java.util.concurrent.Future` is rejected at compile time because it cannot be awaited without blocking.
 
-With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Micronaut Validation] on the classpath, `@Valid` and constraint annotations on the parameters of a resolver method are checked before the method runs. The violations are reported as one error, classified `BAD_REQUEST`, whose message lists them and whose `violations` extension holds each one's `path`, from the argument, and `message`:
+With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Micronaut Validation] on the classpath, `@Valid` and Jakarta Validation constraints on resolver parameters and `InputValue<@NotBlank ...>` / `@Valid InputValue<...>` wrappers are checked when present (omitted `InputValue` fields skip validation) before the method runs. Constraint violations produce a `BAD_REQUEST` error with a structured `violations` extension:
 
 [source,json]
 ----
@@ -131,40 +148,56 @@ With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Mic
 }
 ----
 
-A method that returns its value directly blocks the thread that calls it, so it runs on the `blocking` executor rather than on the event loop. A method that returns a `CompletionStage` or a reactive type, or that is annotated with `@NonBlocking`, runs on the calling thread, and a method annotated with `@ExecuteOn` runs on the executor it names. A `@Subscription` method runs on the calling thread unless it is annotated with `@ExecuteOn`.
+Synchronous resolver methods run on the `blocking` executor by default so event-loop threads are never blocked. Methods returning `CompletionStage` or reactive publishers, or annotated with `@NonBlocking`, run on the calling thread; methods annotated with `@ExecuteOn` run on the named executor.
 
+== Configuration
+
+.src/main/resources/application.yml
 [configuration]
 ----
 graphql:
   schema:
-    offload-blocking: true # <1>
-    blocking-executor: blocking # <2>
-    locations: # <3>
+    offload-blocking: true
+    blocking-executor: blocking
+    locations:
       - classpath:graphql/schema.graphqls
 ----
-<1> Whether methods that block run on an executor. Default `true`.
-<2> The executor they run on. Default `blocking`.
-<3> The SDL files to load, instead of those the processor found.
+
+include::{includedir}configurationProperties/io.micronaut.graphql.binding.GraphQLSchemaConfiguration.adoc[]
 
 [[batched-fields]]
-=== Batched fields
+== Batched fields and DataLoaders
 
-A `@Batched` `@Field` method resolves the field for all the objects of a request at once, instead of once per object. Its `@Source` parameter is a `List` or `Set` of the objects, and it returns a `Map` from each object to its value, or a `List` of values in the order of the objects, directly or in a `CompletionStage` or `Mono`. It can also return a stream, such as a `Flux`, of the value of each object in order. Only a `@Batched` method can take a `BatchLoaderEnvironment`. A `DataLoader` is created for the field the first time a request fetches it, so the method is called once for each level of the response, however many objects that level contains. Set `maxBatchSize` to split larger batches.
+Annotating a `@Field` method with api:graphql.annotation.Batched[] resolves the field once per selection level for all parent objects instead of once per object. The `@Source` parameter must be a `List` or `Set`, and the method returns either a `Map` keyed by source object or an aligned `List` (directly or wrapped in a `CompletionStage`, `Mono`, or `Flux`). `BatchLoaderEnvironment` is only available on `@Batched` methods. Set `@Batched(maxBatchSize = 50)` to chunk large batches into smaller calls (`0` means no limit).
 
-To add data loaders of your own to every request, declare a api:graphql.DataLoaderRegistrar[] bean.
+To register named `DataLoader` instances explicitly per request instead of using `@Batched`, implement a api:graphql.DataLoaderRegistrar[] bean:
 
-=== Interfaces and unions
+snippet::io.micronaut.graphql.docs.AuthorDataLoaderRegistrar[project-base="docs-examples/guide", tags="imports,clazz"]
 
-The object type of a value returned for an interface or a union is the one its class maps to: the type named by the class's `@GraphQLName`, or its simple name, searching up through its superclasses. A `Map` value names its type in a `+__typename+` entry. To resolve the types another way, register a type resolver with a `RuntimeWiringConfigurer`.
+See <<data-loaders, Using DataLoaders>> for all batching and `DataLoaderRegistry` options.
 
-=== Runtime wiring
+== Interfaces and unions
 
-A api:graphql.binding.RuntimeWiringConfigurer[] bean adds to the wiring of the schema: custom scalars, directives, and data fetchers or type resolvers that replace those of the annotated methods.
+Returned objects for GraphQL interfaces and unions are resolved to concrete object types using the class's `@GraphQLName` or simple class name (walking superclasses if needed), or via a `__typename` entry when returning a `Map`. Register a custom `TypeResolver` via `RuntimeWiringConfigurer` if you need custom resolution.
+
+== Schema extension hooks
+
+Customize the generated schema and wiring without replacing the whole `GraphQL` bean using three extension interfaces:
+
+* api:graphql.binding.TypeDefinitionRegistryConfigurer[] — runs in `Ordered` order to transform or merge additional SDL definitions into `TypeDefinitionRegistry` before wiring.
+* api:graphql.binding.RuntimeWiringConfigurer[] — registers custom scalars, schema directives, type resolvers, or fallback data fetchers.
+* api:graphql.binding.ExecutableSchemaFactory[] — customizes `SchemaGenerator#makeExecutableSchema` (for instance, applying Apollo Federation subgraph transformations) while retaining all compiled `@GraphQLApi` resolvers.
+
+For example, register a custom scalar from `graphql-java-extended-scalars`:
 
 snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples/guide", tags="clazz"]
 
-The module already wires the scalars of the <<code-first, code-first mapping>>, such as `DateTime` and `Long`: a configurer adds the others the schema declares, such as `Url` here.
+Built-in scalars (`Date`, `Time`, `LocalDateTime`, `DateTime`, `Long`, `BigInteger`, `BigDecimal`) are wired automatically unless overridden by a `RuntimeWiringConfigurer`.
 
-=== Printing the schema
+== Printing the schema
 
-Set `graphql.schema.printer.enabled` to `true` to serve the schema as SDL at the GraphQL path followed by `/schema`, `/graphql/schema` by default.
+Set `graphql.schema.printer.enabled` to `true` to expose the executable schema as plain-text SDL at `/graphql/schema` (relative to `graphql.path`):
+
+include::{includedir}configurationProperties/io.micronaut.graphql.binding.GraphQLSchemaConfiguration$PrinterConfiguration.adoc[]
+
+NOTE: `/graphql/schema` enforces the same `graphql.execution.introspection.enabled` and `graphql.execution.introspection.roles` settings as runtime introspection (`__schema` and `__type`), returning `403 Forbidden` (or `401 Unauthorized` when unauthenticated) when disallowed.

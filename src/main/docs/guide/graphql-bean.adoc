@@ -1,16 +1,18 @@
-With <<annotated-resolvers, annotated resolvers>>, the module builds the `graphql.GraphQL` bean for you. To build it yourself, declare a bean of your own, which takes precedence.
+With <<annotated-resolvers, annotated resolvers>>, Micronaut GraphQL builds and wires the `graphql.GraphQL` bean for you. When customizing an annotation-driven schema, prefer registering a bean of one of the schema extension hooks instead of replacing the entire `GraphQL` bean:
 
-The `graphql.GraphQL` bean can be built with the https://github.com/graphql-java/graphql-java[GraphQL Java] library alone, which the module adds as a transitive dependency, or with any other library that builds a `GraphQL` instance, added to the classpath yourself. To resolve the fields of a schema without writing data fetchers and runtime wiring, see <<annotated-resolvers, Annotated Resolvers>> and <<code-first, Code-first Schemas>> instead.
+* api:graphql.binding.TypeDefinitionRegistryConfigurer[] — modifies or merges into the parsed SDL `TypeDefinitionRegistry` before wiring.
+* api:graphql.binding.RuntimeWiringConfigurer[] — registers custom scalars, directives, or fallback data fetchers and type resolvers.
+* api:graphql.binding.ExecutableSchemaFactory[] — takes full control of assembling the `GraphQLSchema` (for example, wrapping it with Apollo Federation subgraph transformations) while keeping annotated resolvers.
 
-Below is a typical example of a Micronaut https://docs.micronaut.io/latest/api/io/micronaut/context/annotation/Factory.html[Factory] class
-configuring a `graphql.GraphQL` https://docs.micronaut.io/latest/api/io/micronaut/context/annotation/Bean.html[Bean] using the
-https://github.com/graphql-java/graphql-java[GraphQL Java] library.
+If you do not use `@GraphQLApi`, or if you want complete manual control over schema parsing and runtime wiring, declare your own `graphql.GraphQL` bean. Any `GraphQL` bean defined by your application takes precedence over the auto-configured one.
+
+Below is an example using https://docs.micronaut.io/latest/api/io/micronaut/context/annotation/Factory.html[Factory] and https://github.com/graphql-java/graphql-java[GraphQL Java]:
 
 snippet::io.micronaut.graphql.docs.GraphQLFactory[tags="imports,clazz", project-base="docs-examples/hello-world", source="test"]
 
-<1> Define the `Factory` annotation to create the bean.
-<2> Define the `GraphQL` bean which contains the runtime wiring and the executable schema.
+<1> Annotate the factory class with `@Factory`.
+<2> Declare a `@Singleton` `GraphQL` bean containing your parsed schema and `RuntimeWiring`.
 
-If a schema field relies on GraphQL Java's default property resolution instead of an explicit `DataFetcher`, Micronaut GraphQL uses Micronaut bean introspection before falling back to GraphQL Java's default property fetcher. For native image applications, annotate returned domain types with `@Introspected` so nested properties can be resolved without additional reflection metadata. If you have configured a custom GraphQL Java default data fetcher, Micronaut GraphQL preserves that custom configuration.
+If a schema field uses GraphQL Java's default property lookup rather than an explicit `DataFetcher`, Micronaut GraphQL uses Micronaut bean introspection first before falling back to GraphQL Java's default fetcher. Annotate returned domain classes with `@Introspected` so nested properties work without reflection metadata in native image builds. Any custom default `DataFetcher` configured on your schema is preserved.
 
-To batch the lookups of a field with data loaders, see <<data-loaders, Using DataLoaders>>.
+You can browse complete sample projects in the https://github.com/{githubSlug}/tree/master/examples[examples directory] of the repository.

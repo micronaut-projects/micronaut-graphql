@@ -4,32 +4,24 @@
 [![Build Status](https://github.com/micronaut-projects/micronaut-graphql/workflows/Java%20CI/badge.svg)](https://github.com/micronaut-projects/micronaut-graphql/actions)
 [![Revved up by Develocity](https://img.shields.io/badge/Revved%20up%20by-Develocity-06A0CE?logo=Gradle&labelColor=02303A)](https://develocity.micronaut.io/scans)
 
-This project includes integration between [Micronaut](http://micronaut.io) and [GraphQL Java](https://www.graphql-java.com/).
+Integration between [Micronaut](https://micronaut.io) and [GraphQL Java](https://www.graphql-java.com/) with compile-time annotation processing, zero-reflection GraalVM native image support, MicroProfile GraphQL compatibility, a declarative GraphQL client, and GraphQL over HTTP / WebSockets / SSE transports.
 
-Resolve the fields of a schema with the methods of annotated beans, bound to the schema when the application compiles,
-or derive the schema from those methods, code first. A `GraphQL` bean of your own, built with GraphQL Java, works too.
+## Features
+
+* **Compile-time Annotated Resolvers & Code-First Schemas**: Bind SDL schemas to annotated bean methods at compile time, or generate GraphQL schemas directly from Java, Kotlin, Groovy, or Python types.
+* **GraphQL over HTTP, SSE & `graphql-transport-ws`**: Spec-compliant HTTP transport, Server-Sent Events, GraphQL multipart uploads, persisted queries / APQ, and WebSocket subscriptions.
+* **Security & Resilience**: Default depth/complexity limits, execution timeouts, introspection controls, error masking, and security rule enforcement.
+* **Observability**: Automatic Micrometer metrics and OpenTelemetry tracing.
 
 ## Documentation
 
-See the [Documentation](https://micronaut-projects.github.io/micronaut-graphql/latest/guide/) for more information.
-
-See the [Snapshot Documentation](https://micronaut-projects.github.io/micronaut-graphql/snapshot/guide/) for the current development docs.
+* [Release Documentation](https://micronaut-projects.github.io/micronaut-graphql/latest/guide/)
+* [Snapshot Documentation](https://micronaut-projects.github.io/micronaut-graphql/snapshot/guide/)
 
 ## Examples
 
-Examples can be found in the [examples](https://github.com/micronaut-projects/micronaut-graphql/tree/master/examples) directory.
+Runnable examples for Java, Kotlin, Groovy, and Python live under [`docs-examples/`](docs-examples) and [`examples/`](examples).
 
 ## Snapshots and Releases
 
-Snapshots are automatically published to [Sonatype Snapshots](https://oss.sonatype.org/content/repositories/snapshots/) using [GitHub Actions](https://github.com/micronaut-projects/micronaut-graphql/actions).
-
-See the documentation in the [Micronaut Docs](https://docs.micronaut.io/latest/guide/index.html#usingsnapshots) for how to configure your build to use snapshots.
-
-Releases are published to Maven Central via [GitHub Actions](https://github.com/micronaut-projects/micronaut-graphql/actions).
-
-Releases are completely automated. To perform a release use the following steps:
-
-* [Publish the draft release](https://github.com/micronaut-projects/micronaut-graphql/releases). There should be already a draft release created, edit and publish it. The Git Tag should start with `v`. For example `v1.0.0`.
-* [Monitor the Workflow](https://github.com/micronaut-projects/micronaut-graphql/actions?query=workflow%3ARelease) to check it passed successfully.
-* If everything went fine, [publish to Maven Central](https://github.com/micronaut-projects/micronaut-graphql/actions?query=workflow%3A"Maven+Central+Sync").
-* Celebrate!
+Snapshots are published automatically to Sonatype Snapshots via [GitHub Actions](https://github.com/micronaut-projects/micronaut-graphql/actions). See the [Micronaut Docs](https://docs.micronaut.io/latest/guide/index.html#usingsnapshots) for snapshot configuration. Releases are automated via [GitHub Releases](https://github.com/micronaut-projects/micronaut-graphql/releases).

@@ -15,7 +15,6 @@
  */
 package example.observability;
 
-import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
 import io.micronaut.graphql.annotation.Query;
@@ -30,8 +29,6 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 @GraphQLApi
 public class BookApi {
@@ -65,9 +62,7 @@ public class BookApi {
         return Baggage.current().getEntryValue("region");
     }
 
-    @Field
-    @Batched
-    public Map<Book, Author> author(@Source List<Book> books) {
-        return books.stream().collect(Collectors.toMap(Function.identity(), book -> AUTHORS.get(book.authorId())));
+    static Author author(String id) {
+        return AUTHORS.get(id);
     }
 }

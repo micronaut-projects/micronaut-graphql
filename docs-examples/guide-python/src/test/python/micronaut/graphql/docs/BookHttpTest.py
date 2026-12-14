@@ -22,4 +22,14 @@ class BookHttpTest:
     def test_books(self) -> None:
         tester = GraphQLTester.create(HttpGraphQLTransport(self.client, "/graphql", self.json_mapper), self.json_mapper)
         tester.document("{ books { title } }").executeAndVerify()
-# end::clazz[]
+    # end::clazz[]
+
+    # tag::headers[]
+    @Test
+    def test_books_with_headers(self) -> None:
+        tester = GraphQLTester.create(HttpGraphQLTransport(self.client, "/graphql", self.json_mapper), self.json_mapper)
+        (tester.document("{ books { title } }")
+            .header("X-Request-Id", "123")
+            .headers({"Accept-Language": "en"})
+            .executeAndVerify())
+    # end::headers[]
