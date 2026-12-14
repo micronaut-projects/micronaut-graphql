@@ -1,0 +1,47 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.microprofile
+
+import java.nio.file.Path
+
+class MicroProfileDefaultValueSpec extends CompilingSpec {
+
+    void "an argument with a default value is nullable, even a primitive or a @NonNull one, and null or no value gives the default"() {
+        when:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String token(@DefaultValue("true") boolean mask, @NonNull @DefaultValue("Hero") String name,
+                                    @DefaultValue("3") int times) {
+                    return (mask ? "***" : "abc") + name + times;
+                }
+            }
+            ''')
+
+        then:
+        schema(api).contains('token(mask: Boolean = true, name: String = "Hero", times: Int = 3): String')
+
+        expect:
+        query('{ token(mask: false, name: "Bat", times: 1) }', api) == [token: "abcBat1"]
+        query('{ token }', api) == [token: "***Hero3"]
+        query('{ token(mask: null, times: null) }', api) == [token: "***Hero3"]
+    }
+}

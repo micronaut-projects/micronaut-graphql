@@ -112,6 +112,8 @@ snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples
 
 For security, `BigInteger` and `BigDecimal` enforce at most 1000 digits and exponents within `[-1000, 1000]`. Temporal scalars accept and emit only values matching their own ISO-8601 format.
 
+To send a date, time or number in a format of your own, map it to a `String` with `@GraphQLScalar("String")` and annotate it with Micronaut's `@Format`, as in `@GraphQLScalar("String") @Format("dd/MM/yyyy") LocalDate birthday`. A field whose resolver method or property has `@Format` is formatted with the pattern, and an argument or input field is parsed from it: a date or time by the conversion service, a number by a `java.text.DecimalFormat` of the pattern. The format of a list applies to each element. The default locale is used unless `@GraphQLFormatLocale` on the same element gives a BCP 47 language tag, as in `@Format("#,##0.00") @GraphQLFormatLocale("de-DE") BigDecimal price`, which gives `1.234,50`.
+
 Values are nullable unless primitive or annotated non-null (`@NonNull`, `@NotNull`, or `@Nonnull` from any package, including Kotlin compiler nullability annotations). Place type-use non-null annotations inside type arguments to mark list elements non-null, e.g. `List<@NonNull Book>`.
 
 In a class or package annotated with JSpecify `@NullMarked`, the default is reversed: unannotated reference types and list elements are non-null, and `@Nullable` makes one nullable. There an unannotated `String title()` gives `title: String!`, `List<Book>` gives `[Book!]!`, `@Nullable String` gives `String`, and `List<@Nullable Book>` gives `[Book]!`. `@NullUnmarked` on a class or method restores the default for it.
