@@ -78,7 +78,9 @@ final class DefaultValueConverter {
         if ("null".equals(stripped) && !type.isPrimitive() && !isStringScalar(type)) {
             return "null";
         }
-        if (isStringScalar(type) && !stripped.startsWith("[") && !stripped.startsWith("{")) {
+        if (isStringScalar(type)) {
+            // the declared type picks the parsing: a string is the value itself, even one that
+            // starts as JSON does
             return quoted(raw);
         }
         if (type.isEnum()) {
@@ -392,6 +394,9 @@ final class DefaultValueConverter {
                         }
                         default -> throw new IllegalArgumentException("invalid escape \\" + esc);
                     }
+                } else if (c < 0x20) {
+                    // JSON requires control characters in a string to be escaped
+                    throw new IllegalArgumentException(String.format("unescaped control character U+%04X in a string", (int) c));
                 } else {
                     sb.append(c);
                 }

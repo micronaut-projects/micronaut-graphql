@@ -13,7 +13,7 @@ Annotate domain and input classes with `@Serdeable` or `@Introspected` so the pr
 snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprofile", tags="clazz"]
 <1> The query `allHeroes`, named by the annotation value, `@Name`, or method name without `get`, `set` (mutations only), or `is` (`boolean` queries/fields only).
 <2> A `@Source` parameter turns a method into a `@Field` resolver; `List<Hero>` makes it `@Batched`. Pairing `@Source` with `@Query` or `@Mutation` exposes it as both a root field (accepting the source or list as an argument) and an object field.
-<3> Argument `@DefaultValue` supports string literals, numbers, booleans, enum constants, temporal/UUID values, and JSON arrays or objects for lists and input types.
+<3> Argument `@DefaultValue` supports string literals, numbers, booleans, enum constants, temporal/UUID values, and JSON arrays or objects for lists and input types. The argument's declared type picks the parsing, so a `String` default such as `"[draft]"` is the string itself.
 
 == Annotation mapping
 
@@ -51,4 +51,4 @@ snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprof
 |`@Argument(defaultValue = ...)`
 |===
 
-`@DateFormat`, `@NumberFormat`, and `@DefaultValue` placed outside resolver arguments (such as on input object fields) fail compilation so schema mismatches are caught early. Use Jakarta Inject (`jakarta.inject.*`) and Micronaut scopes instead of CDI annotations.
+`@DateFormat`, `@NumberFormat`, a JSON `@DefaultValue` that is not valid JSON (including an unescaped control character in a string), and `@DefaultValue` placed outside resolver arguments (such as on input object fields) fail compilation so schema mismatches are caught early. Use Jakarta Inject (`jakarta.inject.*`) and Micronaut scopes instead of CDI annotations.
