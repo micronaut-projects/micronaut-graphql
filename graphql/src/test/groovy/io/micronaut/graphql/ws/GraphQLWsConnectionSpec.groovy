@@ -21,6 +21,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import graphql.ExecutionResult
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Value
 import io.micronaut.graphql.GraphQLInterceptor
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.http.HttpStatus
@@ -118,6 +119,27 @@ class GraphQLWsConnectionSpec extends Specification {
         eventually { client.closed }
         client.closeReason.code == 4403
         client.closeReason.reason == "Forbidden."
+    }
+
+    void "an interceptor that rejects the connection with HTTP status #status closes it with #code"() {
+        given:
+        GraphQLWsClient client = start(["spec.interceptor": "status", "spec.status": status, "spec.message": message])
+
+        when:
+        client.send(new ConnectionInitMessage([token: "wrong"]))
+
+        then:
+        client.nextResponse() == null
+        eventually { client.closed }
+        client.closeReason.code == code
+        client.closeReason.reason == reason
+
+        where:
+        status | message         || code | reason
+        401    | "Invalid token" || 4401 | "Invalid token"
+        403    | "Not a member"  || 4403 | "Not a member"
+        429    | ""              || 4429 | "Too Many Requests."
+        503    | "Try later"     || 4500 | "Try later"
     }
 
     void "the connection initialisation timeout closes a connection whose interceptor does not finish"() {
@@ -285,6 +307,21 @@ class GraphQLWsConnectionSpec extends Specification {
                 session.put("user", "alice")
                 return [user: "alice"] as Map<String, Object>
             })
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "status")
+    static class StatusInterceptor implements GraphQLWsConnectionInterceptor {
+        @Value('${spec.status}')
+        int status
+
+        @Value('${spec.message}')
+        String message
+
+        @Override
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
+            return Mono.error(new HttpStatusException(HttpStatus.valueOf(status), message))
         }
     }
 

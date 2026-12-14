@@ -29,7 +29,7 @@ graphql:
 [[graphql-ws-init]]
 === Initialising a connection
 
-The `connection_init` message is passed to every api:graphql.ws.GraphQLWsConnectionInterceptor[] bean, in order, before the connection is acknowledged. An interceptor can authenticate the client from the message's payload, and keep what it learns in the `WebSocketSession`. The entries its publisher emits go into the payload of the `connection_ack` message. If its publisher fails, the connection is rejected and closed with code `4403`.
+The `connection_init` message is passed to every api:graphql.ws.GraphQLWsConnectionInterceptor[] bean, in order, before the connection is acknowledged. An interceptor can authenticate the client from the message's payload, and keep what it learns in the `WebSocketSession`. The entries its publisher emits go into the payload of the `connection_ack` message. If its publisher fails, the connection is rejected and closed with code `4403`. An interceptor chooses the close code by failing with an `HttpStatusException`: a `4xx` status closes the connection with `4000` plus the status, such as `4401` for `401 Unauthorized` and `4403` for `403 Forbidden`, any other status with `4500`, and the exception's message is the reason. Like a status code, the reason reaches the client, so it should not say more than the client may know.
 
 [source,java]
 ----
@@ -45,7 +45,7 @@ class TokenInterceptor implements GraphQLWsConnectionInterceptor {
     @Override
     public Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
         return Mono.from(validator.validate((String) payload.get("token")))
-                .switchIfEmpty(Mono.error(new IllegalArgumentException("Invalid token")))
+                .switchIfEmpty(Mono.error(new HttpStatusException(HttpStatus.UNAUTHORIZED, "Invalid token"))) // closes with 4401
                 .map(user -> {
                     session.put("user", user);
                     return Map.of();
@@ -56,7 +56,7 @@ class TokenInterceptor implements GraphQLWsConnectionInterceptor {
 
 The `WebSocketSession` and the payload of the `connection_init` message are in the `GraphQLContext` of every operation of the connection. They are under the keys `GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY` and `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY`, so a resolver can read them with `@ContextValue`.
 
-A `subscribe` message sent before any `connection_init` message closes the connection with `4401`. Once the client has sent `connection_init`, the connection reads no further message until the interceptors have finished. A `subscribe` message the client sends meanwhile waits, and its operation runs after the `connection_ack`. If an interceptor rejects the connection, it is closed with `4403` and the waiting messages are never run. If the interceptors have not finished when the `connection-init-wait-timeout` elapses, the connection is closed with `4408` and the interceptors are cancelled. A second `connection_init` message closes the connection with `4429`.
+A `subscribe` message sent before any `connection_init` message closes the connection with `4401`. Once the client has sent `connection_init`, the connection reads no further message until the interceptors have finished. A `subscribe` message the client sends meanwhile waits, and its operation runs after the `connection_ack`. If an interceptor rejects the connection, it is closed and the waiting messages are never run. If the interceptors have not finished when the `connection-init-wait-timeout` elapses, the connection is closed with `4408` and the interceptors are cancelled. A second `connection_init` message closes the connection with `4429`.
 
 === Operations
 

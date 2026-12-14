@@ -247,8 +247,8 @@ public class GraphQLWsHandler {
     }
 
     /**
-     * Runs the connection interceptors, then acknowledges the connection, or closes it with
-     * {@code 4403} if one of them fails. The connection reads no further message until this
+     * Runs the connection interceptors, then acknowledges the connection, or closes it if one of
+     * them fails, as {@link #rejection(Throwable)} tells. The connection reads no further message until this
      * completes, so a {@code subscribe} message sent meanwhile waits for the acknowledgement.
      * The connection initialisation timeout keeps running meanwhile, and closing the connection
      * cancels the interceptors.
@@ -266,7 +266,7 @@ public class GraphQLWsHandler {
                     LOG.debug("Rejected the graphql-ws connection with session id {}: {}", session.getId(), e.getMessage());
                 }
                 if (state.claimInitClose() && session.isOpen()) {
-                    session.close(new CloseReason(4403, "Forbidden."));
+                    session.close(rejection(e));
                 }
                 return Mono.empty();
             });
@@ -279,6 +279,27 @@ public class GraphQLWsHandler {
             armIdleTimer(session, state);
             return Mono.from(session.send(entries.isEmpty() ? new ConnectionAckMessage() : new ConnectionAckMessage(entries)));
         });
+    }
+
+    /**
+     * The close of a connection that an interceptor rejected. An {@link HttpStatusException}
+     * chooses the code: {@code 4000} plus a {@code 4xx} status, such as {@code 4401} for
+     * {@code 401 Unauthorized}, or {@code 4500} for any other status, with its message as the
+     * reason. Any other failure closes the connection with {@code 4403}.
+     */
+    private static CloseReason rejection(Throwable e) {
+        Throwable cause = e;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        if (cause instanceof HttpStatusException statusException) {
+            int status = statusException.getStatus().getCode();
+            int code = status >= 400 && status < 500 ? 4000 + status : 4500;
+            String message = statusException.getMessage();
+            String reason = message == null || message.isBlank() ? statusException.getStatus().getReason() + "." : message;
+            return new CloseReason(code, truncateCloseReason(reason));
+        }
+        return new CloseReason(4403, "Forbidden.");
     }
 
     private void startKeepAlive(WebSocketSession session, SessionState state) {
