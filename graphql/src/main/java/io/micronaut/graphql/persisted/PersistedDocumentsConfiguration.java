@@ -16,6 +16,7 @@
 package io.micronaut.graphql.persisted;
 
 import io.micronaut.context.annotation.ConfigurationProperties;
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.util.Toggleable;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLConfiguration;
@@ -43,26 +44,34 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     public static final String ENABLED_CONFIG = PREFIX + ".enabled";
 
     /**
+     * The property that allows only trusted documents to be executed, which turns persisted
+     * documents on.
+     */
+    public static final String TRUSTED_ONLY_CONFIG = PREFIX + ".trusted-only";
+
+    /**
      * The manifest that is read when no manifest is configured, if it exists.
      */
     public static final String DEFAULT_MANIFEST = "classpath:META-INF/graphql/persisted-documents.json";
 
-    private boolean enabled;
+    private @Nullable Boolean enabled;
     private @Nullable List<String> manifests;
     private boolean trustedOnly;
     private boolean validate = true;
     private AutomaticConfiguration automatic = new AutomaticConfiguration();
 
     /**
-     * @return whether persisted documents are turned on. Default false
+     * @return whether persisted documents are turned on. Default false, or true
+     * when only trusted documents may be executed
      */
     @Override
     public boolean isEnabled() {
-        return enabled;
+        return enabled != null ? enabled : trustedOnly;
     }
 
     /**
-     * Sets whether persisted documents are turned on. Default {@code false}.
+     * Sets whether persisted documents are turned on. Default {@code false}, or {@code true} when
+     * {@code trusted-only} is {@code true}, which cannot be combined with {@code false}.
      *
      * @param enabled whether persisted documents are turned on
      */
@@ -98,8 +107,8 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     }
 
     /**
-     * Sets whether requests may execute only trusted documents from the configured manifests.
-     * Default {@code false}.
+     * Sets whether requests may execute only trusted documents from the configured manifests,
+     * which turns persisted documents on. Default {@code false}.
      *
      * @param trustedOnly whether a request may only execute a document of the manifests
      */
@@ -123,6 +132,19 @@ public class PersistedDocumentsConfiguration implements Toggleable {
      */
     public void setValidate(boolean validate) {
         this.validate = validate;
+    }
+
+    /**
+     * Fails when only trusted documents may be executed, but persisted documents are turned off,
+     * which would execute any document.
+     *
+     * @throws ConfigurationException if {@code trusted-only} is {@code true} and {@code enabled} is {@code false}
+     */
+    void requireEnabledIfTrustedOnly() {
+        if (trustedOnly && Boolean.FALSE.equals(enabled)) {
+            throw new ConfigurationException(TRUSTED_ONLY_CONFIG + " is true, which requires persisted documents, but "
+                    + ENABLED_CONFIG + " is false. Remove " + ENABLED_CONFIG + ", or set it to true, to execute only trusted documents");
+        }
     }
 
     /**

@@ -411,7 +411,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             } else if (batched) {
                 if (!JavaTypes.isBatchEnvironment(parameter.getGenericType())) {
                     context.fail("A @Batched method takes no field arguments. Its parameters are the @Source list and,"
-                            + " optionally, a GraphQLRequest, Locale, HttpRequest or BatchLoaderEnvironment", parameter);
+                            + " optionally, a GraphQLRequest, Locale, HttpRequest, Authentication or other Principal, or BatchLoaderEnvironment", parameter);
                     return null;
                 }
             } else if (parameter.getGenericType().getName().equals(JavaTypes.BATCH_LOADER_ENVIRONMENT)) {

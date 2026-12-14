@@ -26,6 +26,7 @@ import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.exceptions.HttpStatusException;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -72,7 +73,7 @@ final class GraphQLHttpStatusMapper {
             // the method is wrong for the operation, which legacy status codes do not hide
             return HttpStatus.METHOD_NOT_ALLOWED.getCode();
         }
-        if (httpConfiguration.isLegacyStatusCodes() && APPLICATION_JSON_TYPE.equals(responseType)) {
+        if (isLegacy(responseType)) {
             return HttpStatus.OK.getCode();
         }
         if (result.isDataPresent()) {
@@ -94,6 +95,13 @@ final class GraphQLHttpStatusMapper {
         return UNPROCESSABLE_ENTITY.getCode();
     }
 
+    /**
+     * @return whether the response is one that legacy status codes answer with {@code 200}
+     */
+    private boolean isLegacy(@Nullable MediaType responseType) {
+        return httpConfiguration.isLegacyStatusCodes() && APPLICATION_JSON_TYPE.equals(responseType);
+    }
+
     private static boolean hasError(ExecutionResult result, ErrorClassification classification) {
         for (GraphQLError error : result.getErrors()) {
             if (error.getErrorType() == classification) {
@@ -111,9 +119,33 @@ final class GraphQLHttpStatusMapper {
         } else {
             httpResponse.status(status);
         }
+        byte[] bytes;
+        try {
+            bytes = graphQLJsonSerializer.serializeToBytes(body);
+        } catch (RuntimeException e) {
+            // e.g. a value in the data or the extensions of the result that the serializer cannot write
+            LOG.error("Error serializing GraphQL response: {}", e.getMessage(), e);
+            return requestError(httpResponse, HttpStatus.INTERNAL_SERVER_ERROR, executionConfiguration.getErrors().getDefaultMessage());
+        }
         return GraphQLMediaTypeNegotiator.varyByAccept(httpResponse)
                 .contentType(contentType)
-                .body(graphQLJsonSerializer.serializeToBytes(body));
+                .body(bytes);
+    }
+
+    /**
+     * The response to a request that is not a well-formed GraphQL request. With legacy status codes,
+     * one that versions before 6.0 executed, answering with {@code 200}, is still answered with
+     * {@code 200}.
+     *
+     * @param e            the error
+     * @param responseType the response media type
+     * @return the response
+     */
+    MutableHttpResponse<byte[]> requestError(GraphQLRequestException e, @Nullable MediaType responseType) {
+        if (e.isExecutedBefore6() && isLegacy(responseType)) {
+            return respond(HttpResponse.ok(), HttpStatus.OK.getCode(), responseType, errors(e.getMessage()));
+        }
+        return requestError(e.getStatus(), e.getMessage());
     }
 
     MutableHttpResponse<byte[]> requestError(HttpStatus status, String message) {
@@ -138,7 +170,7 @@ final class GraphQLHttpStatusMapper {
         }
         if (cause instanceof HttpStatusException statusException) {
             // thrown by an interceptor, for example to refuse an unauthenticated request
-            return requestError(httpResponse, statusException.getStatus(), statusException.getMessage());
+            return requestError(httpResponse, statusException.getStatus(), message(statusException));
         }
         LOG.error("Error executing GraphQL request: {}", cause.getMessage(), cause);
         return requestError(httpResponse, HttpStatus.INTERNAL_SERVER_ERROR, executionConfiguration.getErrors().getDefaultMessage());
@@ -155,12 +187,32 @@ final class GraphQLHttpStatusMapper {
     Map<String, Object> failedItem(Throwable e) {
         Throwable cause = unwrap(e);
         String defaultMessage = executionConfiguration.getErrors().getDefaultMessage();
-        if (cause instanceof GraphQLRequestException || cause instanceof HttpStatusException) {
+        if (cause instanceof HttpStatusException statusException) {
+            return errors(message(statusException));
+        }
+        if (cause instanceof GraphQLRequestException) {
             String message = cause.getMessage();
             return errors(message != null ? message : defaultMessage);
         }
         LOG.error("Error executing GraphQL request: {}", cause.getMessage(), cause);
         return errors(defaultMessage);
+    }
+
+    /**
+     * The message of an {@link HttpStatusException}: the message it was given, or else its body
+     * when that is text, or else the reason phrase of its status. An exception made with a body,
+     * such as {@code new HttpStatusException(FORBIDDEN, body)}, has no message.
+     */
+    private static String message(HttpStatusException statusException) {
+        String message = statusException.getMessage();
+        if (message != null) {
+            return message;
+        }
+        Object body = statusException.getBody().orElse(null);
+        if (body instanceof CharSequence text) {
+            return text.toString();
+        }
+        return statusException.getStatus().getReason();
     }
 
     private static Throwable unwrap(Throwable e) {

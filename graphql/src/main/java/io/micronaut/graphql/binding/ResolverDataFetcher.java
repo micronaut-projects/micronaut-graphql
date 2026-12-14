@@ -102,6 +102,10 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                 return converted;
             };
         }
+        PrincipalBinding principal = PrincipalBinding.of(argument);
+        if (principal != null) {
+            return environment -> principal.bind(environment.getGraphQlContext());
+        }
         ParameterBinder binder = environmentBinder(annotationMetadata, type, argument.getName());
         if (binder != null) {
             return binder;

@@ -47,7 +47,7 @@ final class GraphQLDataLoaderMetrics implements DataLoaderInstrumentation {
     @Override
     public DataLoaderInstrumentationContext<List<?>> beginBatchLoader(DataLoader<?, ?> dataLoader, List<?> keys,
                                                                       BatchLoaderEnvironment environment) {
-        String name = dataLoader.getName() == null ? "unnamed" : dataLoader.getName();
+        String name = dataLoader.getName() == null || dataLoader.getName().isEmpty() ? GraphQLMetrics.UNKNOWN_LOADER : dataLoader.getName();
         DistributionSummary.builder(GraphQLMetrics.DATA_LOADER_BATCH_SIZE)
                 .description("The number of keys of each batch a data loader loads")
                 .tag(GraphQLMetrics.LOADER_TAG, name)
@@ -61,6 +61,7 @@ final class GraphQLDataLoaderMetrics implements DataLoaderInstrumentation {
                         .description("The time the batch loads of data loaders take")
                         .tag(GraphQLMetrics.LOADER_TAG, name)
                         .tag(GraphQLMetrics.OUTCOME_TAG, error == null ? GraphQLMetrics.SUCCESS : GraphQLMetrics.ERROR)
+                        .tag(GraphQLMetrics.ERROR_TYPE_TAG, error == null ? GraphQLMetrics.NONE : GraphQLMetricsInstrumentation.errorType(error))
                         .register(registry)
                         .record(registry.config().clock().monotonicTime() - start, TimeUnit.NANOSECONDS);
             }

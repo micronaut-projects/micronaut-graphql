@@ -23,11 +23,13 @@ import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.BeanProvider
+import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutionConfiguration
 import io.micronaut.graphql.GraphQLInterceptor
 import io.micronaut.graphql.GraphQLRequest
 import spock.lang.Specification
 
+import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.TimeUnit
@@ -106,6 +108,44 @@ class PersistedDocumentInterceptorSpec extends Specification {
         proceeded.isEmpty()
     }
 
+    void "a lookup that runs past the execution timeout is answered with a TIMEOUT error, and cancelled: #description"() {
+        given:
+        CompletableFuture<String> lookup = new CompletableFuture<>()
+        def interceptor = interceptor([{ String id -> lookup } as PersistedDocumentStore],
+                new GraphQLExecutionConfiguration(timeout: Duration.ofMillis(100)))
+
+        when:
+        ExecutionResult result = interceptor.intercept(request, chain).toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        result.errors*.errorType == [GraphQLErrorType.TIMEOUT]
+        result.errors[0].message == "The operation did not complete within PT0.1S"
+        lookup.isCancelled()
+        proceeded.isEmpty()
+
+        where:
+        description           | request
+        "by its identifier"   | GraphQLRequest.builder("").documentId("hello").build()
+        "by its hash alone"   | GraphQLRequest.builder("").extensions([persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]).build()
+    }
+
+    void "a lookup that completes within the execution timeout executes the document"() {
+        given:
+        CompletableFuture<String> lookup = new CompletableFuture<>()
+        def interceptor = interceptor([{ String id -> lookup } as PersistedDocumentStore],
+                new GraphQLExecutionConfiguration(timeout: Duration.ofMillis(500)))
+
+        when:
+        def result = interceptor.intercept(GraphQLRequest.builder("").documentId("hello").build(), chain).toCompletableFuture()
+        lookup.complete(HELLO)
+        Thread.sleep(700)
+        execution.complete(ExecutionResult.newExecutionResult().data([hello: "world"]).build())
+
+        then: "the execution has a deadline of its own"
+        result.get(5, TimeUnit.SECONDS).data == [hello: "world"]
+        proceeded*.document == [HELLO]
+    }
+
     void "a version that is not exactly 1 is rejected: #version"() {
         given:
         def interceptor = interceptor([] as List<PersistedDocumentStore>)
@@ -148,8 +188,8 @@ class PersistedDocumentInterceptorSpec extends Specification {
         disabledInterceptor.intercept(GraphQLRequest.builder(HELLO).extensions(extensions).build(), okChain).toCompletableFuture().join()
         ExecutionResult miss = disabledInterceptor.intercept(GraphQLRequest.builder("").extensions(extensions).build(), okChain).toCompletableFuture().join()
 
-        then:
-        miss.errors[0].message == "PersistedQueryNotFound"
+        then: "nothing can be registered, which a client is told so that it stops sending hashes"
+        miss.errors[0].message == "PersistedQueryNotSupported"
 
         when: "oversized APQ document"
         def smallConfig = new PersistedDocumentsConfiguration()

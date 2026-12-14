@@ -85,3 +85,4 @@ include 'benchmarks-schema-first'
 include 'benchmarks-code-first'
 project(':benchmarks-schema-first').projectDir = new File(settingsDir, 'benchmarks/schema-first')
 project(':benchmarks-code-first').projectDir = new File(settingsDir, 'benchmarks/code-first')
+include 'test-suite-http-conformance'

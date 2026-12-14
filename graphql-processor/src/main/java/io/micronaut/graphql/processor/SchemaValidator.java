@@ -397,13 +397,26 @@ final class SchemaValidator {
         }
         Map<String, PropertyElement> properties = properties(type);
         Map<String, MethodElement> components = null;
+        // the default property fetcher checks access annotations only through bean introspection
+        boolean introspected = type.hasStereotype(JavaTypes.INTROSPECTED);
+        if (!introspected && JavaTypes.hasAccessAnnotation(type)) {
+            context.fail(accessNotChecked(type.getName(), type), type);
+        }
         for (FieldDefinition field : fields(typeName).values()) {
             String coordinate = typeName + "." + field.getName();
+            PropertyElement property = properties.get(field.getName());
             if (resolvedFields.contains(coordinate)) {
+                if (property != null && JavaTypes.hasAccessAnnotation(property)) {
+                    context.fail("The property " + property.getName() + " of " + type.getName() + " has an access annotation,"
+                            + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
+                            + " method instead", property);
+                }
                 continue;
             }
-            PropertyElement property = properties.get(field.getName());
             if (property != null) {
+                if (!introspected && JavaTypes.hasAccessAnnotation(property)) {
+                    context.fail(accessNotChecked("The property " + property.getName() + " of " + type.getName(), type), property);
+                }
                 checkValue(field, property.getGenericType(), property, coordinate);
                 continue;
             }
@@ -412,6 +425,9 @@ final class SchemaValidator {
             }
             MethodElement accessor = components.get(field.getName());
             if (accessor != null) {
+                if (!introspected && JavaTypes.hasAccessAnnotation(accessor)) {
+                    context.fail(accessNotChecked("The component " + accessor.getName() + " of " + type.getName(), type), accessor);
+                }
                 checkValue(field, accessor.getGenericReturnType(), accessor, coordinate);
                 continue;
             }
@@ -469,6 +485,11 @@ final class SchemaValidator {
                             JavaTypes.graphQLName(accessor, JavaTypes.graphQLName(component, javaName)), accessor));
         }
         return components;
+    }
+
+    private static String accessNotChecked(String what, ClassElement type) {
+        return what + " has an access annotation, which is checked only for a type whose properties are read through bean"
+                + " introspection, but " + type.getName() + " is not annotated with @Introspected or @Serdeable";
     }
 
     private void checkUnion(UnionTypeDefinition union, ClassElement type) {
