@@ -1,5 +1,6 @@
 This section documents breaking changes between Micronaut GraphQL versions:
 
+[[breaks-6-0-0]]
 == Micronaut GraphQL 6.0.0
 
 For step-by-step upgrade instructions, see <<migration, Upgrading from 5.x>>.

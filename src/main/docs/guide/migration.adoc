@@ -103,7 +103,7 @@ Micronaut GraphQL 6.0 ships safe-by-default limits and protocol checks:
 [[migration-configuration]]
 == Configuration and observability
 
-Existing `graphql.enabled`, `graphql.path`, `graphql.graphiql.*`, and `graphql.graphql-ws.*` properties remain unchanged (`graphql.graphql-ws.keep-alive`, `max-operations`, and `idle-timeout` are new). Metrics and OpenTelemetry tracing activate automatically when a `MeterRegistry` or `OpenTelemetry` bean is present (disable with `graphql.metrics.enabled: false` or `graphql.tracing.enabled: false`).
+The names of the existing `graphql.enabled`, `graphql.path`, `graphql.graphiql.*`, and `graphql.graphql-ws.*` properties are unchanged (`graphql.graphql-ws.keep-alive`, `max-operations`, and `idle-timeout` are new), but some GraphiQL values that 5.x accepted are now rejected. `graphql.graphiql.version` and `graphql.graphiql.explorer-plugin-version` take an exact version or a tag, not a range. A 5.x setting such as `graphql.graphiql.version: ^3.0.0` stops the GraphiQL page from rendering. See the <<breaks-6-0-0, 6.0.0 breaking changes>> for the accepted formats. Metrics and OpenTelemetry tracing activate automatically when a `MeterRegistry` or `OpenTelemetry` bean is present (disable with `graphql.metrics.enabled: false` or `graphql.tracing.enabled: false`).
 
 == HTTP clients and tests
 
