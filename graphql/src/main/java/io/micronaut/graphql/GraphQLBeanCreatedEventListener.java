@@ -31,7 +31,9 @@ import graphql.schema.SingletonPropertyDataFetcher;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
 import jakarta.inject.Singleton;
+import org.jspecify.annotations.Nullable;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -44,13 +46,26 @@ import java.util.List;
  *     request may execute, and the configured depth and complexity limits;</li>
  *     <li>adds a cache of parsed documents, unless the bean has a document provider of its own or
  *     an instrumentation that changes the document or the variables of a request, which GraphQL
- *     Java calls only when it parses a document.</li>
+ *     Java calls only when it parses a document. When documents are limited, a document is cached
+ *     only once the limits let a request execute it.</li>
  * </ul>
  *
  * @since 1.0
  */
 @Singleton
 final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<GraphQL> {
+
+    /**
+     * The name of the instrumentation method that may change the document or the variables.
+     */
+    static final String INSTRUMENT_DOCUMENT_AND_VARIABLES = "instrumentDocumentAndVariables";
+
+    /**
+     * The parameter types of the instrumentation method that may change the document or the variables.
+     */
+    static final Class<?>[] INSTRUMENT_DOCUMENT_AND_VARIABLES_PARAMETERS = {
+        DocumentAndVariables.class, InstrumentationExecutionParameters.class, InstrumentationState.class
+    };
 
     private final GraphQLExecutionConfiguration configuration;
 
@@ -62,48 +77,65 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
     public GraphQL onCreated(BeanCreatedEvent<GraphQL> event) {
         GraphQL graphQL = event.getBean();
         GraphQLSchema graphQLSchema = graphQL.getGraphQLSchema();
-        Instrumentation instrumentation = instrumentation(graphQL.getInstrumentation());
+        GraphQLExecutionConfiguration.LimitsConfiguration limits = configuration.getLimits();
+        List<Instrumentation> limiting = new ArrayList<>(3);
+        if (limits.getMaxDepth() != null) {
+            limiting.add(new MaxQueryDepthInstrumentation(limits.getMaxDepth()));
+        }
+        if (limits.getMaxComplexity() != null) {
+            limiting.add(new MaxQueryComplexityInstrumentation(limits.getMaxComplexity()));
+        }
+        Instrumentation instrumentation = OperationTypeInstrumentation.apply(graphQL.getInstrumentation());
         GraphQLExecutionConfiguration.DocumentCacheConfiguration documentCache = configuration.getDocumentCache();
         // GraphQL Java instruments the document and the variables of a request only when it parses
         // the document, so a cached document would skip an instrumentation that changes either
         boolean cacheDocuments = documentCache.isEnabled()
                 && graphQL.getPreparsedDocumentProvider() == NoOpPreparsedDocumentProvider.INSTANCE
                 && !instrumentsDocumentAndVariables(instrumentation);
+        CachingPreparsedDocumentProvider cache = null;
+        if (cacheDocuments) {
+            // the limits are checked once the document is taken from the cache: a document is
+            // cached only once they let a request execute it
+            cache = new CachingPreparsedDocumentProvider(
+                    documentCache.getMaximumSize(),
+                    documentCache.getMaximumWeight(),
+                    documentCache.getMaximumDocumentLength(),
+                    !limiting.isEmpty());
+            if (!limiting.isEmpty()) {
+                limiting.add(cache.admission());
+            }
+        }
+        Instrumentation chained = chain(instrumentation, limiting);
         GraphQLSchema schema = usesSingletonPropertyDataFetcher(graphQLSchema.getCodeRegistry())
                 ? graphQLSchema.transform(builder -> builder.codeRegistry(graphQLSchema.getCodeRegistry().transform(codeRegistry ->
                         codeRegistry.defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory()))))
                 : graphQLSchema;
+        CachingPreparsedDocumentProvider documentProvider = cache;
         return graphQL.transform(builder -> {
-            builder.instrumentation(instrumentation);
+            builder.instrumentation(chained);
             if (schema != graphQLSchema) {
                 builder.schema(schema);
             }
-            if (cacheDocuments) {
-                builder.preparsedDocumentProvider(new CachingPreparsedDocumentProvider(
-                        documentCache.getMaximumSize(),
-                        documentCache.getMaximumDocumentLength()));
+            if (documentProvider != null) {
+                builder.preparsedDocumentProvider(documentProvider);
             }
         });
     }
 
-    private Instrumentation instrumentation(Instrumentation existing) {
-        Instrumentation instrumentation = OperationTypeInstrumentation.apply(existing);
-        GraphQLExecutionConfiguration.LimitsConfiguration limits = configuration.getLimits();
-        if (limits.getMaxDepth() == null && limits.getMaxComplexity() == null) {
+    /**
+     * @return the instrumentation, followed by the others
+     */
+    private static Instrumentation chain(Instrumentation instrumentation, List<Instrumentation> following) {
+        if (following.isEmpty()) {
             return instrumentation;
         }
-        List<Instrumentation> instrumentations = new ArrayList<>(4);
+        List<Instrumentation> instrumentations = new ArrayList<>(following.size() + 2);
         if (instrumentation instanceof ChainedInstrumentation chained) {
             instrumentations.addAll(chained.getInstrumentations());
         } else if (instrumentation != SimplePerformantInstrumentation.INSTANCE) {
             instrumentations.add(instrumentation);
         }
-        if (limits.getMaxDepth() != null) {
-            instrumentations.add(new MaxQueryDepthInstrumentation(limits.getMaxDepth()));
-        }
-        if (limits.getMaxComplexity() != null) {
-            instrumentations.add(new MaxQueryComplexityInstrumentation(limits.getMaxComplexity()));
-        }
+        instrumentations.addAll(following);
         return new ChainedInstrumentation(instrumentations);
     }
 
@@ -116,13 +148,11 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
      * @return whether it may change the document or the variables of a request
      */
     static boolean instrumentsDocumentAndVariables(Instrumentation instrumentation) {
-        Class<?> declaring;
-        try {
-            declaring = instrumentation.getClass().getMethod("instrumentDocumentAndVariables",
-                    DocumentAndVariables.class, InstrumentationExecutionParameters.class, InstrumentationState.class).getDeclaringClass();
-        } catch (NoSuchMethodException e) {
+        Method method = instrumentDocumentAndVariablesMethod(instrumentation.getClass());
+        if (method == null) {
             return true;
         }
+        Class<?> declaring = method.getDeclaringClass();
         if (declaring == ChainedInstrumentation.class) {
             for (Instrumentation chained : ((ChainedInstrumentation) instrumentation).getInstrumentations()) {
                 if (instrumentsDocumentAndVariables(chained)) {
@@ -132,6 +162,21 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
             return false;
         }
         return declaring != Instrumentation.class && declaring != SimplePerformantInstrumentation.class;
+    }
+
+    /**
+     * Looks up the {@code instrumentDocumentAndVariables} method of an instrumentation class, which
+     * the {@link InstrumentationMetadataFeature} lets a native image look up.
+     *
+     * @param type an instrumentation class
+     * @return the method, or {@code null} if it cannot be looked up
+     */
+    static @Nullable Method instrumentDocumentAndVariablesMethod(Class<?> type) {
+        try {
+            return type.getMethod(INSTRUMENT_DOCUMENT_AND_VARIABLES, INSTRUMENT_DOCUMENT_AND_VARIABLES_PARAMETERS);
+        } catch (NoSuchMethodException | LinkageError e) {
+            return null;
+        }
     }
 
     private boolean usesSingletonPropertyDataFetcher(GraphQLCodeRegistry codeRegistry) {
