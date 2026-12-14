@@ -68,6 +68,23 @@ class DocumentCacheInstrumentationSpec extends Specification {
         "a chain in a chain with one"     | new ChainedInstrumentation([new ChainedInstrumentation([new TimesTenInstrumentation()] as List<Instrumentation>)] as List<Instrumentation>) | true
     }
 
+    void "a native image registers the lookup that finds an instrumentation that changes the document or the variables"() {
+        given:
+        Properties properties = new Properties()
+        getClass().getResourceAsStream("/META-INF/native-image/io.micronaut.graphql/micronaut-graphql/native-image.properties").withCloseable {
+            properties.load(it)
+        }
+        String featureName = properties.getProperty("Args").find(/--features=(\S+)/) { all, name -> name }
+
+        expect: "the feature that registers it is declared"
+        featureName == InstrumentationMetadataFeature.name
+        org.graalvm.nativeimage.hosted.Feature.isAssignableFrom(Class.forName(featureName))
+
+        and: "it registers the lookup that the listener makes"
+        GraphQLBeanCreatedEventListener.instrumentDocumentAndVariablesMethod(TimesTenInstrumentation).declaringClass == TimesTenInstrumentation
+        GraphQLBeanCreatedEventListener.instrumentDocumentAndVariablesMethod(MaxQueryDepthInstrumentation).declaringClass == SimplePerformantInstrumentation
+    }
+
     /**
      * Multiplies the variable "n" by ten.
      */
