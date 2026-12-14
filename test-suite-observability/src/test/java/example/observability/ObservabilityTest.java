@@ -80,10 +80,10 @@ class ObservabilityTest {
         execute("{ nope }");
         execute("{ failing }");
 
-        assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "SUCCESS").count());
-        assertEquals(1, timer("graphql.request", "operation", "unknown", "outcome", "REQUEST_ERROR").count());
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "query", "graphql.outcome", "SUCCESS").count());
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "operation", "graphql.outcome", "REQUEST_ERROR").count());
         // an exception whose message is hidden
-        assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "INTERNAL_ERROR").count());
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "query", "graphql.outcome", "INTERNAL_ERROR").count());
     }
 
     @Test
@@ -92,7 +92,7 @@ class ObservabilityTest {
 
         assertTrue(result.cancel(true));
 
-        assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "CANCELLED").count());
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "query", "graphql.outcome", "CANCELLED").count());
         SpanData operation = SPANS.getFinishedSpanItems().stream()
                 .filter(span -> span.getName().equals("query")).findFirst().orElseThrow();
         assertEquals("CANCELLED", operation.getAttributes().get(AttributeKey.stringKey("graphql.outcome")));
@@ -106,7 +106,7 @@ class ObservabilityTest {
                 .extensions(Map.of(RefusingInterceptor.REFUSE, true)).build()).toCompletableFuture().join();
 
         assertFalse(result.isDataPresent());
-        assertEquals(1, timer("graphql.request", "operation", "unknown", "outcome", "REJECTED").count());
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "operation", "graphql.outcome", "REJECTED").count());
         SpanData operation = SPANS.getFinishedSpanItems().stream()
                 .filter(span -> "REJECTED".equals(span.getAttributes().get(AttributeKey.stringKey("graphql.outcome"))))
                 .findFirst().orElseThrow();
@@ -124,7 +124,7 @@ class ObservabilityTest {
         assertEquals(1, result.getErrors().size(), result.getErrors()::toString);
         assertTrue(result.getErrors().get(0).getMessage().startsWith("maximum query depth exceeded"), result.getErrors()::toString);
         assertEquals(1, registry.find("graphql.request").timers().stream().mapToLong(Timer::count).sum());
-        assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "REJECTED").count());
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "query", "graphql.outcome", "REJECTED").count());
         List<SpanData> operations = SPANS.getFinishedSpanItems().stream()
                 .filter(span -> span.getAttributes().get(AttributeKey.stringKey("graphql.operation.type")) != null
                         || span.getName().equals("GraphQL Operation"))
@@ -138,11 +138,14 @@ class ObservabilityTest {
         execute("{ books { id title author { name } } }");
         execute("{ failing }");
 
-        assertEquals(1, timer("graphql.datafetcher", "field", "Query.books", "outcome", "SUCCESS").count());
-        assertEquals(2, timer("graphql.datafetcher", "field", "Book.author", "outcome", "SUCCESS").count());
-        assertEquals(1, timer("graphql.datafetcher", "field", "Query.failing", "outcome", "ERROR").count());
+        assertEquals(1, timer("graphql.datafetcher", "graphql.field.name", "books", "graphql.field.coordinate", "Query.books",
+                "graphql.outcome", "SUCCESS", "graphql.error.type", "NONE").count());
+        assertEquals(2, timer("graphql.datafetcher", "graphql.field.name", "author", "graphql.field.coordinate", "Book.author",
+                "graphql.outcome", "SUCCESS", "graphql.error.type", "NONE").count());
+        assertEquals(1, timer("graphql.datafetcher", "graphql.field.name", "failing", "graphql.field.coordinate", "Query.failing",
+                "graphql.outcome", "ERROR", "graphql.error.type", "IllegalStateException").count());
         Set<String> fields = registry.find("graphql.datafetcher").timers().stream()
-                .map(timer -> timer.getId().getTag("field")).collect(Collectors.toSet());
+                .map(timer -> timer.getId().getTag("graphql.field.coordinate")).collect(Collectors.toSet());
         assertEquals(Set.of("Query.books", "Book.author", "Query.failing"), fields);
     }
 
@@ -150,10 +153,30 @@ class ObservabilityTest {
     void dataLoaderBatchesAreTimedAndSized() {
         execute("{ books { author { name } } }");
 
-        Timer batches = registry.find("graphql.dataloader").tag("outcome", "SUCCESS").timer();
+        Timer batches = registry.find("graphql.dataloader")
+                .tags("graphql.loader.name", "Book.author", "graphql.outcome", "SUCCESS", "graphql.error.type", "NONE").timer();
         assertNotNull(batches, () -> "meters: " + registry.getMeters().stream().map(meter -> meter.getId().toString()).toList());
         assertEquals(1, batches.count());
-        assertEquals(2.0, registry.find("graphql.dataloader.batch.size").summary().totalAmount());
+        assertEquals(2.0, registry.find("graphql.dataloader.batch.size").tag("graphql.loader.name", "Book.author").summary().totalAmount());
+    }
+
+    @Test
+    void theMetersHaveTheTagKeysOfSpringForGraphQL() {
+        execute("{ books { author { name } } }");
+
+        assertEquals(Set.of("graphql.operation.type", "graphql.outcome"), tagKeys("graphql.request"));
+        // and the schema coordinate, which tells apart the fields of the same name of different types
+        assertEquals(Set.of("graphql.field.name", "graphql.field.coordinate", "graphql.outcome", "graphql.error.type"),
+                tagKeys("graphql.datafetcher"));
+        assertEquals(Set.of("graphql.loader.name", "graphql.outcome", "graphql.error.type"), tagKeys("graphql.dataloader"));
+        assertEquals(Set.of("graphql.loader.name"), tagKeys("graphql.dataloader.batch.size"));
+    }
+
+    private Set<String> tagKeys(String meter) {
+        return registry.find(meter).meters().stream()
+                .flatMap(m -> m.getId().getTags().stream())
+                .map(io.micrometer.core.instrument.Tag::getKey)
+                .collect(Collectors.toSet());
     }
 
     @Test

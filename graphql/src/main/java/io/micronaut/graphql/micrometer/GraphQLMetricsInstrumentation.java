@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.micrometer;
 
+import graphql.ErrorClassification;
 import graphql.ExecutionResult;
 import graphql.GraphQLContext;
 import graphql.execution.DataFetcherResult;
@@ -37,6 +38,7 @@ import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Locale;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -80,14 +82,18 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
         if (parameters.isTrivialDataFetcher()) {
             return null;
         }
-        String field = coordinate(parameters.getEnvironment());
+        DataFetchingEnvironment environment = parameters.getEnvironment();
+        String field = environment.getFieldDefinition().getName();
+        String coordinate = coordinate(environment);
         long start = registry.config().clock().monotonicTime();
         return FieldFetchingInstrumentationContext.adapter(SimpleInstrumentationContext.whenCompleted((value, error) -> {
-            boolean failed = error != null || (value instanceof DataFetcherResult<?> dfr && dfr.hasErrors());
+            String errorType = error != null ? errorType(error) : errorType(value);
             Timer.builder(GraphQLMetrics.DATA_FETCHER)
                     .description("The time the data fetchers of fields take, from the call to the value")
                     .tag(GraphQLMetrics.FIELD_TAG, field)
-                    .tag(GraphQLMetrics.OUTCOME_TAG, failed ? GraphQLMetrics.ERROR : GraphQLMetrics.SUCCESS)
+                    .tag(GraphQLMetrics.FIELD_COORDINATE_TAG, coordinate)
+                    .tag(GraphQLMetrics.OUTCOME_TAG, errorType.equals(GraphQLMetrics.NONE) ? GraphQLMetrics.SUCCESS : GraphQLMetrics.ERROR)
+                    .tag(GraphQLMetrics.ERROR_TYPE_TAG, errorType)
                     .register(registry)
                     .record(registry.config().clock().monotonicTime() - start, TimeUnit.NANOSECONDS);
         }));
@@ -102,13 +108,40 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
     }
 
     /**
+     * @return the simple name of the class of the exception, unwrapped from a
+     * {@link CompletionException}
+     */
+    static String errorType(Throwable error) {
+        Throwable cause = error;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        return cause.getClass().getSimpleName();
+    }
+
+    /**
+     * @return the classification of the first error of a {@link DataFetcherResult} that has
+     * errors, as bounded as the classifications of the schema's errors, or {@value GraphQLMetrics#NONE}
+     */
+    private static String errorType(@Nullable Object value) {
+        if (value instanceof DataFetcherResult<?> result && result.hasErrors()) {
+            ErrorClassification classification = result.getErrors().get(0).getErrorType();
+            if (classification instanceof Enum<?> constant) {
+                return constant.name();
+            }
+            return classification == null ? GraphQLMetrics.ERROR : classification.getClass().getSimpleName();
+        }
+        return GraphQLMetrics.NONE;
+    }
+
+    /**
      * Records the timer of a request when its result completes.
      */
     private static final class RequestTimer implements Observation {
         private final MeterRegistry registry;
         private final long start;
         // the type is known once the document parses and the operation is chosen
-        private volatile String operation = "unknown";
+        private volatile String operation = GraphQLMetrics.UNKNOWN_OPERATION;
 
         RequestTimer(MeterRegistry registry, long start) {
             this.registry = registry;

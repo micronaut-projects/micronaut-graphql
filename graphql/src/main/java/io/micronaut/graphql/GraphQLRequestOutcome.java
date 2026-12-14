@@ -40,13 +40,8 @@ public enum GraphQLRequestOutcome {
     SUCCESS,
 
     /**
-     * The result has data and errors, such as those of fields that failed.
-     */
-    PARTIAL,
-
-    /**
-     * The result has no data and the errors of a document that does not parse or validate, or the
-     * request was malformed.
+     * The result has errors, such as those of a document that does not parse or validate, or of
+     * fields that failed, as Spring for GraphQL classifies it.
      */
     REQUEST_ERROR,
 
@@ -98,7 +93,7 @@ public enum GraphQLRequestOutcome {
             return INTERNAL_ERROR;
         }
         if (result.isDataPresent()) {
-            return PARTIAL;
+            return REQUEST_ERROR;
         }
         // not executed: a document that does not parse or validate, or a malformed request, or else a refusal
         for (GraphQLError e : result.getErrors()) {

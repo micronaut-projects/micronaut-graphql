@@ -60,6 +60,10 @@ class GraphQLMetricsInstrumentationSpec extends Specification {
         then:
         def dfTimer = registry.find(GraphQLMetrics.DATA_FETCHER).tag(GraphQLMetrics.OUTCOME_TAG, GraphQLMetrics.ERROR).timer()
         dfTimer != null
+        dfTimer.id.tags*.key as Set == ["graphql.field.name", "graphql.field.coordinate", "graphql.outcome", "graphql.error.type"] as Set
+        dfTimer.id.getTag("graphql.field.name") == "title"
+        dfTimer.id.getTag("graphql.field.coordinate") == "Book.title"
+        dfTimer.id.getTag("graphql.error.type") == "DataFetchingException"
         dfTimer.totalTime(TimeUnit.MILLISECONDS) == 25d
     }
 
@@ -73,8 +77,8 @@ class GraphQLMetricsInstrumentationSpec extends Specification {
 
         then:
         def timer = registry.find(GraphQLMetrics.REQUEST)
-                .tag(GraphQLMetrics.OPERATION_TAG, "unknown")
-                .tag(GraphQLMetrics.OUTCOME_TAG, "TIMEOUT").timer()
+                .tag("graphql.operation.type", "operation")
+                .tag("graphql.outcome", "TIMEOUT").timer()
         timer.count() == 1L
         timer.totalTime(TimeUnit.MILLISECONDS) == 35d
     }

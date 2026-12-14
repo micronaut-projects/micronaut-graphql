@@ -54,7 +54,7 @@ class ObservabilityTimeoutTest {
         assertEquals("TIMEOUT", result.getErrors().get(0).getErrorType().toString());
         ObservabilityTest.awaitRequests(registry, 1, 1);
         assertEquals(1, ObservabilityTest.requests(registry));
-        assertNotNull(registry.find("graphql.request").tags("operation", "query", "outcome", "TIMEOUT").timer());
+        assertNotNull(registry.find("graphql.request").tags("graphql.operation.type", "query", "graphql.outcome", "TIMEOUT").timer());
         SpanData operation = ObservabilityTest.SPANS.getFinishedSpanItems().stream()
                 .filter(span -> span.getName().equals("query")).findFirst().orElseThrow();
         assertEquals("TIMEOUT", operation.getAttributes().get(AttributeKey.stringKey("graphql.outcome")));

@@ -32,7 +32,7 @@ class GraphQLRequestOutcomeSpec extends Specification {
         where:
         description                       | result                                         | error                                                         | outcome
         "a result without errors"         | ExecutionResult.newExecutionResult().data([:]).build() | null                                                  | GraphQLRequestOutcome.SUCCESS
-        "data and errors"                 | withData(error(ErrorType.DataFetchingException))       | null                                                  | GraphQLRequestOutcome.PARTIAL
+        "data and errors"                 | withData(error(ErrorType.DataFetchingException))       | null                                                  | GraphQLRequestOutcome.REQUEST_ERROR
         "a hidden exception"              | withData(error(GraphQLErrorType.INTERNAL_ERROR))       | null                                                  | GraphQLRequestOutcome.INTERNAL_ERROR
         "a document that does not parse"  | notExecuted(error(ErrorType.InvalidSyntax))            | null                                                  | GraphQLRequestOutcome.REQUEST_ERROR
         "an invalid document"             | notExecuted(error(ErrorType.ValidationError))          | null                                                  | GraphQLRequestOutcome.REQUEST_ERROR

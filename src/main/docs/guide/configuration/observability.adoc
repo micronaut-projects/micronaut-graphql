@@ -1,29 +1,53 @@
 ==== Metrics
 
-With https://micronaut-projects.github.io/micronaut-micrometer/latest/guide/[Micronaut Micrometer] on the classpath, GraphQL records these meters:
+With https://micronaut-projects.github.io/micronaut-micrometer/latest/guide/[Micronaut Micrometer] on the classpath, GraphQL records these meters, with the names and the tags of the meters of https://docs.spring.io/spring-graphql/reference/observability.html[Spring for GraphQL], so that dashboards and alerts work with either:
 
 |===
 |Meter |Type |Tags |What it measures
 
 |`graphql.request`
 |Timer
-|`operation`, `outcome`
-|Each request that the `GraphQLExecutor` executes, over HTTP or graphql-ws, from its receipt, before the interceptors, until its result completes, however it ends: with a result, a failure, a timeout, or because it was cancelled. A request that is refused before GraphQL Java executes it, such as by an interceptor or a persisted document policy, is timed too. For a subscription, the result is complete once its stream of events is returned. `operation` is `query`, `mutation`, `subscription`, or `unknown` for a request whose operation was not chosen, such as one whose document does not parse or validate. `outcome` is one of the outcomes below.
+|`graphql.operation.type`, `graphql.outcome`
+|Each request that the `GraphQLExecutor` executes, over HTTP or graphql-ws, from its receipt, before the interceptors, until its result completes, however it ends: with a result, a failure, a timeout, or because it was cancelled. A request that is refused before GraphQL Java executes it, such as by an interceptor or a persisted document policy, is timed too. For a subscription, the result is complete once its stream of events is returned.
 
 |`graphql.datafetcher`
 |Timer
-|`field`, `outcome`
-|The data fetcher of each field, such as a resolver method, until its value is ready. `field` is the schema coordinate, such as `Query.books`, and `outcome` is `SUCCESS` or `ERROR`. Fields that trivial property fetchers resolve, which read a property of an object, are not timed: they would add a timer for every field, for little insight.
+|`graphql.field.name`, `graphql.field.coordinate`, `graphql.outcome`, `graphql.error.type`
+|The data fetcher of each field, such as a resolver method, until its value is ready. Fields that trivial property fetchers resolve, which read a property of an object, are not timed: they would add a timer for every field, for little insight.
 
 |`graphql.dataloader`
 |Timer
-|`loader`, `outcome`
-|Each batch that a data loader loads, such as the batch of a `@Batched` resolver method. `loader` is the name of the data loader.
+|`graphql.loader.name`, `graphql.outcome`, `graphql.error.type`
+|Each batch that a data loader loads, such as the batch of a `@Batched` resolver method.
 
 |`graphql.dataloader.batch.size`
 |Distribution summary
-|`loader`
+|`graphql.loader.name`
 |The number of keys of each batch.
+|===
+
+The tags take these values:
+
+|===
+|Tag |Values
+
+|`graphql.operation.type`
+|`query`, `mutation`, `subscription`, or `operation` for a request whose operation was not chosen, such as one whose document does not parse or validate.
+
+|`graphql.outcome`
+|For a request, one of the outcomes below. For a data fetcher or a batch, `SUCCESS`, or `ERROR` if it failed, or a data fetcher returned a `DataFetcherResult` with errors.
+
+|`graphql.error.type`
+|`NONE`, the simple name of the class of the exception a data fetcher or a batch failed with, such as `IllegalStateException`, or the classification of the first error of a `DataFetcherResult`, such as `DataFetchingException`.
+
+|`graphql.field.name`
+|The name of the field, such as `books`.
+
+|`graphql.field.coordinate`
+|The schema coordinate of the field, such as `Query.books`, which tells apart the fields of the same name of different types. Spring for GraphQL does not have it.
+
+|`graphql.loader.name`
+|The name of the data loader, or `unknown`.
 |===
 
 The outcome of a request is one of:
@@ -34,11 +58,8 @@ The outcome of a request is one of:
 |`SUCCESS`
 |The result has no errors.
 
-|`PARTIAL`
-|The result has data and errors, such as those of fields that failed.
-
 |`REQUEST_ERROR`
-|The result has no data, and the errors of a document that does not parse or validate, or of a malformed request.
+|The result has errors, such as those of a document that does not parse or validate, or of fields that failed, but none that hides the message of an exception.
 
 |`INTERNAL_ERROR`
 |The execution failed with an exception, or an error hides the message of one.
@@ -52,6 +73,8 @@ The outcome of a request is one of:
 |`REJECTED`
 |The request was refused without being executed, for example by a depth or complexity limit, a persisted document policy, an operation type it may not execute, or an interceptor.
 |===
+
+`SUCCESS`, `REQUEST_ERROR` and `INTERNAL_ERROR` are those of Spring for GraphQL. `TIMEOUT`, `CANCELLED` and `REJECTED` tell apart the requests that Spring for GraphQL would count as errors, or not at all.
 
 The tags only take values that the schema bounds, never the names of client operations. Set `graphql.metrics.enabled` to `false` to turn the meters off.
 
