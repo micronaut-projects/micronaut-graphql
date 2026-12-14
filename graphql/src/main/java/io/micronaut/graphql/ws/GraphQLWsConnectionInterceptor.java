@@ -63,7 +63,10 @@ public interface GraphQLWsConnectionInterceptor extends Ordered {
      * @param payload the payload of the {@code connection_init} message, empty if there is none
      * @param session the WebSocket session of the connection
      * @return a publisher of entries for the payload of the {@code connection_ack} message, which
-     * may complete empty; an error rejects the connection
+     * may complete empty; an error rejects the connection, which is closed with {@code 4403}, or,
+     * for an {@link io.micronaut.http.exceptions.HttpStatusException}, with {@code 4000} plus its
+     * status if that is a {@code 4xx} status, such as {@code 4401} for {@code 401 Unauthorized},
+     * and {@code 4500} otherwise, with its message as the reason
      */
     Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session);
 }

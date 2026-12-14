@@ -1,30 +1,80 @@
 == Metrics
 
-With https://micronaut-projects.github.io/micronaut-micrometer/latest/guide/[Micronaut Micrometer] on the classpath, Micronaut GraphQL records the following meters:
+With https://micronaut-projects.github.io/micronaut-micrometer/latest/guide/[Micronaut Micrometer] on the classpath, Micronaut GraphQL records the following meters, with the names and tags of the meters of https://docs.spring.io/spring-graphql/reference/observability.html[Spring for GraphQL], so dashboards and alerts work with either:
 
 |===
 |Meter |Type |Tags |What it measures
 
 |`graphql.request`
 |Timer
-|`operation`, `outcome`
-|Each operation from parse to completion. `operation` is `query`, `mutation`, `subscription`, or `unknown`; `outcome` is `SUCCESS`, `PARTIAL`, `REQUEST_ERROR`, or `INTERNAL_ERROR`.
+|`graphql.operation.type`, `graphql.outcome`
+|Each request the `GraphQLExecutor` executes, over HTTP or graphql-ws, from its receipt (before the interceptors) until its result completes, however it ends: with a result, a failure, a timeout, or a cancellation. Requests refused before GraphQL Java executes them, such as by an interceptor or a persisted document policy, are timed too. A subscription's result is complete once its stream of events is returned.
 
 |`graphql.datafetcher`
 |Timer
-|`field`, `outcome`
-|Each non-trivial data fetcher invocation by schema coordinate (for example `Query.books`). Trivial property fetchers are omitted to keep cardinality and overhead low.
+|`graphql.field.name`, `graphql.field.coordinate`, `graphql.outcome`, `graphql.error.type`
+|Each non-trivial data fetcher invocation, such as a resolver method, until its value is ready. Trivial property fetchers are omitted to keep cardinality and overhead low.
 
 |`graphql.dataloader`
 |Timer
-|`loader`, `outcome`
+|`graphql.loader.name`, `graphql.outcome`, `graphql.error.type`
 |Each batch loaded by a `DataLoader` (including `@Batched` resolvers).
 
 |`graphql.dataloader.batch.size`
 |Distribution summary
-|`loader`
+|`graphql.loader.name`
 |Number of keys dispatched per batch.
 |===
+
+The tags take these values:
+
+|===
+|Tag |Values
+
+|`graphql.operation.type`
+|`query`, `mutation`, `subscription`, or `operation` for a request whose operation was not chosen, such as one whose document does not parse or validate.
+
+|`graphql.outcome`
+|For a request, one of the outcomes below. For a data fetcher or a batch, `SUCCESS`, or `ERROR` if it failed or a data fetcher returned a `DataFetcherResult` with errors.
+
+|`graphql.error.type`
+|`NONE`, the simple class name of the exception a data fetcher or batch failed with (such as `IllegalStateException`), or the classification of the first error of a `DataFetcherResult` (such as `DataFetchingException`).
+
+|`graphql.field.name`
+|The field name, such as `books`.
+
+|`graphql.field.coordinate`
+|The field's schema coordinate, such as `Query.books`, which tells apart same-named fields of different types. Spring for GraphQL does not have it.
+
+|`graphql.loader.name`
+|The data loader name, or `unknown`.
+|===
+
+The outcome of a request is one of:
+
+|===
+|Outcome |When
+
+|`SUCCESS`
+|The result has no errors.
+
+|`REQUEST_ERROR`
+|The result has errors, such as those of a document that does not parse or validate, or of fields that failed, but none that hides the message of an exception.
+
+|`INTERNAL_ERROR`
+|The execution failed with an exception, or an error hides the message of one.
+
+|`TIMEOUT`
+|The operation did not complete within `graphql.execution.timeout`.
+
+|`CANCELLED`
+|The result was cancelled, for example because the client went away.
+
+|`REJECTED`
+|The request was refused without being executed, for example by a depth or complexity limit, a persisted document policy, an operation type it may not execute, or an interceptor.
+|===
+
+`SUCCESS`, `REQUEST_ERROR` and `INTERNAL_ERROR` are those of Spring for GraphQL. `TIMEOUT`, `CANCELLED` and `REJECTED` tell apart requests that Spring for GraphQL would count as errors, or not at all.
 
 Tag values are bounded strictly by schema coordinates and operation types — never unbounded client operation names. Disable metrics via `graphql.metrics.enabled: false`.
 
@@ -34,9 +84,11 @@ include::{includedir}configurationProperties/io.micronaut.graphql.micrometer.Gra
 
 With https://micronaut-projects.github.io/micronaut-tracing/latest/guide/[Micronaut Tracing] for OpenTelemetry (or any `OpenTelemetry` bean), Micronaut GraphQL records:
 
-* *Operation span*: named after the operation type (`query`, `mutation`, or `subscription`) with https://opentelemetry.io/docs/specs/semconv/graphql/graphql-spans/[GraphQL semantic convention] attributes `graphql.operation.type` and `graphql.operation.name`. It uses `SpanKind.INTERNAL` when an active parent span exists (for example, an incoming HTTP server span) or `SpanKind.SERVER` when starting a root span. Any operation error sets status `ERROR` without copying exception messages into the span description.
+* *Operation span*: one for each request the `GraphQLExecutor` executes, from its receipt until its result completes, however it ends, as the `graphql.request` timer measures it. It is named after the operation type (`query`, `mutation`, or `subscription`), or `GraphQL Operation` when no operation was chosen, never after client-chosen operation names, with https://opentelemetry.io/docs/specs/semconv/graphql/graphql-spans/[GraphQL semantic convention] attributes `graphql.operation.type` and `graphql.operation.name`, plus `graphql.outcome`, the request's outcome as the `graphql.request` timer has it. It uses `SpanKind.INTERNAL` when an active parent span exists (for example, an incoming HTTP server span) or `SpanKind.SERVER` when starting a root span. Any outcome other than `SUCCESS` and `CANCELLED` sets status `ERROR` without a description, since error messages can hold request data.
 * *Field spans*: child spans named after each non-trivial field's schema coordinate (`Query.books`) with `graphql.field.coordinate` and `graphql.field.path`. Async `CompletionStage` and reactive `Publisher` fetchers end cleanly upon completion or failure, and blocking resolvers offloaded to another executor keep the active span and baggage current.
 * *DataLoader batch spans*: via `GraphQLDataLoaderTracing`, each `DataLoader` batch records a child span (`dataloader <name>`) with `graphql.dataloader.name` and `graphql.dataloader.batch.size`.
+
+A span that failed with an exception has the attribute `exception.type`, the exception's class name, and status `ERROR` without a description. The exception's message and stack trace are not recorded, nor any span event, as they can hold request data such as argument values.
 
 Setting `graphql.tracing.data-fetchers` to `false` suppresses child field and DataLoader batch spans while still propagating the operation trace context and baggage into data fetchers and batch loaders. Disable tracing completely with `graphql.tracing.enabled: false`.
 
