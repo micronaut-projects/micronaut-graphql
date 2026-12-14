@@ -1167,6 +1167,31 @@ enum Genre {
         sdl.contains('type BookConnection {\n  edges: [BookEdge!]!\n  pageInfo: PageInfo!\n}')
     }
 
+    void "the user of the request is bound from the request, and is not an argument of the field"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.security.authentication.Authentication;
+            import java.security.Principal;
+            import java.util.Optional;
+            import org.jspecify.annotations.Nullable;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                @Nullable String me(Authentication authentication, Optional<Authentication> optional, @Nullable Principal principal,
+                                    @Nullable String greeting) { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('me(greeting: String): String')
+        !sdl.contains('Authentication')
+        !sdl.contains('Principal')
+    }
+
     void "supports @GraphQLScalar, scalar options, @GraphQLDeprecated reasons, and @GraphQLDirective"() {
         given:
         System.setProperty(GraphQLApiVisitor.SCALARS_OPTION, "java.time.Duration=Duration")
