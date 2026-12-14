@@ -17,6 +17,12 @@ package io.micronaut.graphql
 
 import graphql.ExecutionResult
 import io.micronaut.http.HttpRequest
+import io.micronaut.http.HttpResponse
+import io.micronaut.http.HttpStatus
+import io.micronaut.http.ServerHttpRequest
+import io.micronaut.http.body.ByteBody
+import io.micronaut.http.body.CloseableAvailableByteBody
+import io.micronaut.http.body.CloseableByteBody
 import io.micronaut.http.MediaType
 import io.micronaut.core.io.buffer.ReadBufferFactory
 import io.micronaut.http.multipart.CompletedAttribute
@@ -28,10 +34,14 @@ import org.reactivestreams.Subscriber
 import reactor.core.publisher.Sinks
 import spock.lang.Specification
 
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -137,6 +147,76 @@ class GraphQLControllerCancellationSpec extends Specification {
 
         then:
         executions[0].cancelled
+    }
+
+    void "a POST body that is buffered after the response is cancelled is released unread"() {
+        given:
+        CompletableFuture<CloseableAvailableByteBody> buffered = new CompletableFuture<>()
+        ByteBody byteBody = Stub(CloseableByteBody) {
+            buffer() >> buffered
+        }
+        CloseableAvailableByteBody body = Mock(CloseableAvailableByteBody)
+
+        when: "the response is cancelled while the body is still being buffered, and the body arrives after"
+        CompletionStage<?> response = controller.post(null, null, null, null,
+                serverRequest(json('{"query":"{ slow }"}'), byteBody))
+        response.toCompletableFuture().cancel(false)
+        buffered.complete(body)
+
+        then:
+        1 * body.close()
+        0 * body.toByteArray()
+        executions.empty
+    }
+
+    void "a POST body that is buffered is read and executed"() {
+        given:
+        CloseableAvailableByteBody body = Mock(CloseableAvailableByteBody)
+        ByteBody byteBody = Stub(CloseableByteBody) {
+            buffer() >> CompletableFuture.completedFuture(body)
+        }
+
+        when:
+        controller.post(null, null, null, null, serverRequest(json('{"query":"{ slow }"}'), byteBody))
+
+        then:
+        1 * body.toByteArray() >> '{"query":"{ slow }"}'.getBytes(StandardCharsets.UTF_8)
+        0 * body.close()
+        executions.size() == 1
+    }
+
+    void "a multipart request whose operation the blocking executor rejects is answered with an error"() {
+        given:
+        QueuedExecutor rejecting = new QueuedExecutor() {
+            @Override
+            void execute(Runnable command) {
+                throw new RejectedExecutionException("The blocking executor is full")
+            }
+        }
+        GraphQLController rejected = new GraphQLController(executor, new JacksonGraphQLJsonSerializer(JsonMapper.createDefault()),
+                httpConfiguration, new GraphQLExecutionConfiguration(), rejecting)
+        def parts = Sinks.many().unicast().<CompletedPart> onBackpressureBuffer()
+
+        when:
+        CompletionStage<HttpResponse<byte[]>> response = rejected.postMultipart(multipartBody(parts), multipartRequest())
+        sendParts(parts)
+
+        then: "the response completes with a server error, and the operation never starts"
+        response.toCompletableFuture().get(5, TimeUnit.SECONDS).status() == HttpStatus.INTERNAL_SERVER_ERROR
+        executions.empty
+    }
+
+    /**
+     * A server request with the given body, which the controller buffers, delegating the rest to a request.
+     */
+    private static ServerHttpRequest<?> serverRequest(HttpRequest<?> request, ByteBody byteBody) {
+        (ServerHttpRequest<?>) Proxy.newProxyInstance(GraphQLControllerCancellationSpec.classLoader, [ServerHttpRequest] as Class[],
+                { Object proxy, Method method, Object[] args ->
+                    if (method.declaringClass == ServerHttpRequest) {
+                        return method.name == "byteBody" ? byteBody : InvocationHandler.invokeDefault(proxy, method, args)
+                    }
+                    return method.invoke(request, args)
+                } as InvocationHandler)
     }
 
     private static HttpRequest<?> json(String body) {

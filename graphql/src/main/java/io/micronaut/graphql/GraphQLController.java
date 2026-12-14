@@ -30,7 +30,6 @@ import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.QueryValue;
-import io.micronaut.http.body.AvailableByteBody;
 import io.micronaut.http.multipart.CompletedPart;
 import io.micronaut.http.server.multipart.MultipartBody;
 import io.micronaut.scheduling.TaskExecutors;
@@ -230,7 +229,25 @@ public class GraphQLController {
     private static CompletionStage<byte[]> readBody(HttpRequest<?> httpRequest) {
         if (httpRequest instanceof ServerHttpRequest<?> serverRequest) {
             // the body is decoded from the buffer it arrived in, without converting it to a String
-            return serverRequest.byteBody().buffer().thenApply(AvailableByteBody::toByteArray);
+            CompletableFuture<byte[]> bytes = new CompletableFuture<>();
+            serverRequest.byteBody().buffer().whenComplete((body, e) -> {
+                if (e != null) {
+                    bytes.completeExceptionally(e);
+                } else if (bytes.isDone()) {
+                    // the response was cancelled while the body was buffered: release it unread
+                    body.close();
+                } else {
+                    byte[] data;
+                    try {
+                        data = body.toByteArray();
+                    } catch (RuntimeException ex) {
+                        bytes.completeExceptionally(ex);
+                        return;
+                    }
+                    bytes.complete(data);
+                }
+            });
+            return bytes;
         }
         return CompletableFuture.completedFuture(httpRequest.getBody(byte[].class).orElse(new byte[0]));
     }
@@ -313,7 +330,12 @@ public class GraphQLController {
         if (executor == null) {
             first.whenComplete(next);
         } else {
-            first.whenCompleteAsync(next, executor);
+            // an executor that rejects the task fails the stage it returns, and never runs it
+            first.whenCompleteAsync(next, executor).whenComplete((r, e) -> {
+                if (e != null && !result.isDone()) {
+                    result.completeExceptionally(e);
+                }
+            });
         }
         propagateCancellation(result, active);
         return result;
