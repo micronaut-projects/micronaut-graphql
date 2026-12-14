@@ -489,10 +489,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                     mapped = mapped.transform(builder -> builder.data(cancellable));
                 } else {
                     inFlight.remove(executionInput);
+                    release.run();
                 }
                 result.complete(mapped);
             } catch (Throwable failure) {
                 inFlight.remove(executionInput);
+                release.run();
                 result.completeExceptionally(failure);
             }
         });
