@@ -44,7 +44,7 @@ public final class GraphQLRequest {
     private final String document;
     private final @Nullable String documentId;
     private final @Nullable String operationName;
-    private final Map<String, Object> variables;
+    private final Map<String, @Nullable Object> variables;
     private final Map<String, Object> extensions;
     private final Set<OperationDefinition.Operation> allowedOperations;
     private final @Nullable Locale locale;
@@ -104,7 +104,7 @@ public final class GraphQLRequest {
     /**
      * @return the variables
      */
-    public Map<String, Object> getVariables() {
+    public Map<String, @Nullable Object> getVariables() {
         return variables;
     }
 
@@ -224,7 +224,7 @@ public final class GraphQLRequest {
         private String document;
         private @Nullable String documentId;
         private @Nullable String operationName;
-        private @Nullable Map<String, Object> variables;
+        private @Nullable Map<String, @Nullable Object> variables;
         private @Nullable Map<String, Object> extensions;
         private Set<OperationDefinition.Operation> allowedOperations = EnumSet.allOf(OperationDefinition.Operation.class);
         private @Nullable Locale locale;
@@ -259,7 +259,7 @@ public final class GraphQLRequest {
          * @param variables the variables
          * @return this builder
          */
-        public Builder variables(@Nullable Map<String, Object> variables) {
+        public Builder variables(@Nullable Map<String, @Nullable Object> variables) {
             this.variables = variables;
             return this;
         }

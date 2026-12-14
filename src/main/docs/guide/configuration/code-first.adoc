@@ -132,6 +132,8 @@ A value is nullable unless it is primitive or annotated non-null: with `@NonNull
 
 In a class or package annotated with JSpecify `@NullMarked`, values and list elements are non-null unless annotated `@Nullable`. There an unannotated `List<String>` gives `[String!]!`, and `List<@Nullable String>` gives `[String]!`.
 
+NOTE: Under kapt, the nullability of a Kotlin `suspend` function's result is lost. Its Java signature returns `Object`, which Kotlin always marks `@Nullable`, and the result type it passes to the `Continuation` has no annotation. Kotlin's `?` is therefore not seen: `suspend fun book(): Book` and `suspend fun book(): Book?` give the same field. The field is `Book` (nullable), unless the function falls under `@NullMarked`, where it is `Book!`. There, annotate a function whose result can be `null` with JSpecify `@NullUnmarked`, to keep the field nullable.
+
 A class that implements `Iterable` is a list of its elements, unless the class is mapped to a scalar, with `@GraphQLScalar` on its declaration or with the scalars option: then it is one value of that scalar, which its coercer receives whole. A `@GraphQLScalar` on a use of a list, as in `@GraphQLScalar("Url") List<String>`, maps the elements.
 
 Each of these fails the build, reported on the element that reaches the type:
