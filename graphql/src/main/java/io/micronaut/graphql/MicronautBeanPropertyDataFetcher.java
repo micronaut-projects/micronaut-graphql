@@ -108,22 +108,31 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             return UNRESOLVED;
         }
         // a property renamed to the field comes first: the property of the field's Java name may
-        // itself be renamed to another field
+        // itself be renamed to another field. An ignored or write-only property renamed to the
+        // field does not hide a readable one, but leaves the field to no reflective fallback
+        boolean hidden = false;
         for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
             if (propertyName.equals(property.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(null))) {
-                return property.isWriteOnly() || property.hasAnnotation(GraphQLIgnore.class) ? HIDDEN : property;
+                if (isHidden(property)) {
+                    hidden = true;
+                } else {
+                    return property;
+                }
             }
         }
         BeanProperty<?, Object> direct = introspection.getProperty(propertyName).orElse(null);
         if (direct == null) {
-            return UNRESOLVED;
+            return hidden ? HIDDEN : UNRESOLVED;
         }
-        if (direct.isWriteOnly() || direct.hasAnnotation(GraphQLIgnore.class)
-                || direct.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()) {
+        if (isHidden(direct) || direct.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()) {
             // never fall back to reflection when the Java property is ignored, write-only, or renamed
             return HIDDEN;
         }
         return direct;
+    }
+
+    private static boolean isHidden(BeanProperty<?, Object> property) {
+        return property.isWriteOnly() || property.hasAnnotation(GraphQLIgnore.class);
     }
 
     private static @Nullable Object unwrap(@Nullable Object value) {

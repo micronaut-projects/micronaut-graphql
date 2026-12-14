@@ -23,6 +23,7 @@ import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.env.Environment
+import io.micronaut.context.exceptions.ConfigurationException
 import io.micronaut.core.util.StringUtils
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
@@ -106,6 +107,81 @@ class GraphiQLControllerSpec extends Specification {
 
         cleanup:
         embeddedServer.close()
+    }
+
+    void "a GraphiQL version that is not an npm version or tag is rejected: #property=#version"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                ["spec.name"               : GraphiQLControllerSpec.simpleName,
+                 "graphql.graphiql.enabled": true,
+                 (property)                : version],
+                Environment.TEST)
+
+        when:
+        context.getBean(GraphiQLController).get()
+
+        then:
+        ConfigurationException e = thrown()
+        e.message.contains(property + " must be an npm version or tag")
+
+        cleanup:
+        context.close()
+
+        where:
+        property                                  | version
+        "graphql.graphiql.version"                | "3.0.6/../../evil@1.0.0"
+        "graphql.graphiql.version"                | '3.0.6" onload="alert(1)'
+        "graphql.graphiql.explorer-plugin-version" | "0.3.5/dist/../../../evil@1"
+    }
+
+    void "an npm tag is accepted as a GraphiQL version"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                ["spec.name"               : GraphiQLControllerSpec.simpleName,
+                 "graphql.graphiql.enabled": true,
+                 "graphql.graphiql.version": "4.0.0-beta.1"],
+                Environment.TEST)
+
+        expect:
+        context.getBean(GraphiQLController).get().contains("graphiql@4.0.0-beta.1/graphiql.min.js")
+
+        cleanup:
+        context.close()
+    }
+
+    void "a custom template with a placeholder that no parameter resolves fails with the placeholder's name"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                ["spec.name"                     : GraphiQLControllerSpec.simpleName,
+                 "graphql.graphiql.enabled"      : true,
+                 "graphql.graphiql.template-path": "classpath:graphiql/missing-parameter.html"],
+                Environment.TEST)
+
+        when:
+        context.getBean(GraphiQLController).get()
+
+        then:
+        ConfigurationException e = thrown()
+        e.message.contains("unknownParameter")
+
+        cleanup:
+        context.close()
+    }
+
+    void "a custom template whose placeholders all resolve is served with them replaced"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                ["spec.name"                                        : GraphiQLControllerSpec.simpleName,
+                 "graphql.graphiql.enabled"                         : true,
+                 "graphql.graphiql.template-path"                   : "classpath:graphiql/missing-parameter.html",
+                 "graphql.graphiql.template-parameters.unknownParameter": "resolved"],
+                Environment.TEST)
+
+        expect:
+        context.getBean(GraphiQLController).get() == "<html><head><title>GraphiQL</title></head><body>/graphql resolved</body></html>\n"
+
+        cleanup:
+        context.close()
     }
 
     @Factory

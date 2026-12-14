@@ -323,8 +323,7 @@ final class SchemaGenerator {
         boolean nonNull;
         if (method.isSuspend()) {
             type = suspendResult(method);
-            nonNull = !JavaTypes.isNullable(method, type) && !JavaTypes.isNullableType(type)
-                    && (JavaTypes.isNonNullType(type) || nullMarked);
+            nonNull = !JavaTypes.isNullableSuspendResult(method, type) && (JavaTypes.isNonNullType(type) || nullMarked);
         } else {
             nonNull = !JavaTypes.isNullable(method, type)
                     && (type.isPrimitive() && !type.isArray() || JavaTypes.isNonNull(method, type));
