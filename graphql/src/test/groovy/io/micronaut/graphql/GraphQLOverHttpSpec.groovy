@@ -18,6 +18,7 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
+import io.micronaut.http.HttpRequestWrapper
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.MediaType
@@ -373,6 +374,18 @@ class GraphQLOverHttpSpec extends Specification {
         "a String"      | "string"
         "bytes"         | "bytes"
         "a Map"         | "map"
+    }
+
+    void "a POST that a filter continues with a wrapper of the request runs the body received"() {
+        when: "a filter wraps the request, as one that overrides a header does, and sets no body"
+        MutableHttpRequest<?> request = HttpRequest.POST("/graphql", [query: "{ echo(n: 3) }"])
+                .contentType(MediaType.APPLICATION_JSON_TYPE)
+                .header("X-Replace-Body", "wrapped")
+        Answer answer = send(request)
+
+        then:
+        answer.status == 200
+        answer.body == [data: [echo: 3]]
     }
 
     void "an operation that runs longer than the timeout is cancelled"() {
@@ -745,6 +758,10 @@ class GraphQLOverHttpSpec extends Specification {
             String kind = request.headers.get("X-Replace-Body")
             if (kind == null) {
                 return null
+            }
+            if (kind == "wrapped") {
+                // a wrapper of a wrapper, neither with a body of its own
+                return new HttpRequestWrapper(new HttpRequestWrapper(request))
             }
             String body = '{"query":"{ echo(n: 7) }"}'
             Object replacement = kind == "bytes" ? body.getBytes(java.nio.charset.StandardCharsets.UTF_8)
