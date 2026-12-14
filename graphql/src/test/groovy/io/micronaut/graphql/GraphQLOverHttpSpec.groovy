@@ -550,6 +550,26 @@ class GraphQLOverHttpSpec extends Specification {
         answer.body[3] == [data: [bump: 1]]
     }
 
+    void "an operation of a batch that an interceptor refuses gets an error in its place, and the others still run"() {
+        given:
+        start(["graphql.http.batching.enabled": true])
+
+        when:
+        Answer answer = send(HttpRequest.POST("/graphql", '[{"query":"mutation { bump }"}, '
+                + '{"query":"{ hello }","extensions":{"deny":"refused"}}, '
+                + '{"query":"{ hello }","extensions":{"deny":"failed"}}, '
+                + '{"query":"mutation { bump }"}]')
+                .contentType(MediaType.APPLICATION_JSON_TYPE))
+
+        then: "the results keep their places, and the refusal and the failure do not stop the batch"
+        answer.status == 200
+        answer.body.size() == 4
+        answer.body[0] == [data: [bump: 1]]
+        answer.body[1] == [errors: [[message: "Refused"]]]
+        answer.body[2] == [errors: [[message: "Internal server error"]]]
+        answer.body[3] == [data: [bump: 2]]
+    }
+
     void "BAD_REQUEST error type maps to HTTP 400"() {
         when:
         Answer answer = send(HttpRequest.POST("/graphql", [query: "{ hello }"]).header("X-Bad-Request", "true"))
@@ -757,6 +777,13 @@ class GraphQLOverHttpSpec extends Specification {
 
         @Override
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            Object deny = request.extensions.get("deny")
+            if (deny == "refused") {
+                throw new HttpStatusException(HttpStatus.FORBIDDEN, "Refused")
+            }
+            if (deny == "failed") {
+                return CompletableFuture.failedFuture(new IllegalStateException("secret detail"))
+            }
             if (request.httpRequest?.headers?.get("X-Deny")) {
                 request.httpResponse.header(HttpHeaders.WWW_AUTHENTICATE, "Bearer")
                 throw new HttpStatusException(HttpStatus.UNAUTHORIZED, "Denied")

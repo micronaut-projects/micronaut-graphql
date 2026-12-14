@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -473,7 +474,19 @@ public class GraphQLController {
             if (cancelled.get()) {
                 cancelQuietly(execution);
             }
-            return execution.thenApply(ExecutionResult::toSpecification);
+            // an operation that fails, e.g. that an interceptor refuses, gets an error result in its
+            // place, so that the results of the operations before it, perhaps committed mutations,
+            // are kept and the operations after it still run
+            return execution.handle((result, e) -> {
+                if (e == null) {
+                    return result.toSpecification();
+                }
+                Throwable cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+                if (cause instanceof CancellationException cancellation) {
+                    throw cancellation;
+                }
+                return statusMapper.failedItem(cause);
+            });
         } catch (GraphQLRequestException e) {
             return CompletableFuture.completedFuture(GraphQLHttpStatusMapper.errors(e.getMessage()));
         }
