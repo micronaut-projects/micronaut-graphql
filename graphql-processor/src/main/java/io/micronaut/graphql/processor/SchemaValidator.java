@@ -648,8 +648,10 @@ final class SchemaValidator {
         }
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
             String name = JavaTypes.inputName(property, property.getName());
-            // the runtime never sets an ignored property, so an input field cannot bind to it
-            if (!property.isReadOnly() && !targets.containsKey(name) && !JavaTypes.isIgnoredInput(property)) {
+            // the runtime never sets an ignored property, nor one that a constructor parameter of the
+            // same Java name sets, so an input field cannot bind to it
+            if (!property.isReadOnly() && !parameters.contains(property.getName()) && !targets.containsKey(name)
+                    && !JavaTypes.isIgnoredInput(property)) {
                 targets.put(name, property);
                 targetTypes.put(name, property.getGenericType());
             }
@@ -661,10 +663,7 @@ final class SchemaValidator {
                         + " has no constructor parameter or writable property named " + field.getName(), type);
                 continue;
             }
-            if (target instanceof ParameterElement || !parameters.contains(target.getName())) {
-                // the runtime sets a property only if no constructor parameter has its name
-                setFrom(typeName, type, field.getName(), target.getName());
-            }
+            setFrom(typeName, type, field.getName(), target.getName());
             ClassElement targetType = targetTypes.get(field.getName());
             checkInput(field.getType(), targetType, target,
                     "The input field " + typeName + "." + field.getName());

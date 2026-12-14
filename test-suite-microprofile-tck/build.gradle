@@ -174,6 +174,8 @@ class TckSourcePatches {
              pattern: /@(DateFormat|NumberFormat)\([^)]*\)\s*/, replacement: ''],
             [name: "default values of fields", expected: 3, files: MODEL,
              pattern: /@DefaultValue\([^)]*\)\s*/, replacement: ''],
+            // a JSON object default is supported, but this one gives its dates in the JSON-B formats
+            // of Item, which are not: the DateTime scalar rejects them, and the schema with them
             [name: "default value as a JSON object", expected: 1,
              pattern: /@DefaultValue\(Item\.CAPE\)\s*/, replacement: ''],
             // a property of a type that Micronaut GraphQL does not support, left out of the schema

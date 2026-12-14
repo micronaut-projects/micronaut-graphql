@@ -158,7 +158,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         index.readLines() == ["test.Paint#shade=color", "test.Paint#tone=tint", "test.OtherPaint#shade=shade", "test.OtherPaint#tone=tint"]
     }
 
-    void "the constructor parameter or property each input field sets is indexed for each class it builds"() {
+    void "an input field bound only to a property that a constructor parameter of the same Java name sets fails the build"() {
         given:
         schema('''
             type Query { version: String }
@@ -199,7 +199,42 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             ''')
 
         then: "not the property that the runtime never sets, as a constructor parameter has its name"
-        index.readLines() == ["PaintInput|test.Paint#shade=color", "PaintInput|test.Paint#finish=finish", "MixedInput|test.Mixed#shade=color"]
+        def e = thrown(RuntimeException)
+        e.message.contains("The input type MixedInput has the field gloss, but test.Mixed has no constructor parameter or writable"
+                + " property named gloss")
+    }
+
+    void "the constructor parameter or property each input field sets is indexed for each class it builds"() {
+        given:
+        schema('''
+            type Query { version: String }
+            type Mutation { mix(paint: PaintInput!): String }
+            input PaintInput { shade: String finish: String }
+            ''')
+
+        when:
+        String index = buildAndReadResourceAsString("META-INF/micronaut/graphql/input-properties", '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            @GraphQLName("PaintInput")
+            record Paint(@GraphQLName("shade") String color, String finish) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+
+                @Mutation
+                String mix(Paint paint) { return ""; }
+            }
+            ''')
+
+        then:
+        index.readLines() == ["PaintInput|test.Paint#shade=color", "PaintInput|test.Paint#finish=finish"]
     }
 
     void "one Java input class mapped to two GraphQL input types indexes each input type separately"() {
