@@ -4,6 +4,7 @@ type Query {
     lazyGreeting(name: String!): String!
     filtered(filter: ShelfFilter!): String!
     shelf: [Book!]!
+    slowGreeting: String!
 }
 
 type Subscription {

@@ -38,6 +38,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
+import java.util.concurrent.FutureTask;
 import java.util.function.Supplier;
 
 /**
@@ -144,7 +145,7 @@ final class ResolverMethod {
         }
         PropagatedContext context = propagatedContext == null ? PropagatedContext.getOrEmpty() : propagatedContext;
         CompletableFuture<Object> future = new CompletableFuture<>();
-        executor.execute(context.wrap(() -> {
+        FutureTask<@Nullable Void> task = new FutureTask<>(context.wrap(() -> {
             try {
                 Object result = adaptInvocation(call(arguments), adapter);
                 if (result instanceof CompletionStage<?> stage) {
@@ -160,7 +161,15 @@ final class ResolverMethod {
             } catch (Throwable e) {
                 future.completeExceptionally(e);
             }
-        }));
+        }), null);
+        // cancelling the result, when the operation is cancelled or times out, interrupts the
+        // method if it runs, and stops it from running if it has not started
+        future.whenComplete((r, e) -> {
+            if (e instanceof CancellationException) {
+                task.cancel(true);
+            }
+        });
+        executor.execute(task);
         return future;
     }
 
