@@ -118,7 +118,7 @@ In a class or package annotated with JSpecify `@NullMarked`, the default is reve
 
 Language notes:
 
-* *Kotlin*: use `kapt` (`kapt` stubs drop type-argument nullability on collections, so `List<Book>` generates `[Book]!` with nullable elements; KSP is not yet supported).
+* *Kotlin*: use `kapt` (`kapt` stubs drop type-argument nullability on collections, so `List<Book>` generates `[Book]!` with nullable elements; KSP is not yet supported). Under kapt, a `suspend` function's result nullability is also lost: its Java stub returns `Object`, so `suspend fun book(): Book` and `suspend fun book(): Book?` both give `Book`, or `Book!` under `@NullMarked`. There, annotate a `suspend` function whose result can be `null` with JSpecify `@NullUnmarked` to keep the field nullable.
 * *Python*: mark non-null types with `Annotated[..., NonNull]`. Python `int` maps to `Int`.
 
 Compilation fails if the processor encounters unmappable types (`Map`, `Object`, type variables), non-sealed abstract types or interfaces, unintrospected or field-less object/input types, duplicate GraphQL type names from distinct Java classes, or a module with no `@Query` method.
@@ -130,7 +130,7 @@ Compilation fails if the processor encounters unmappable types (`Map`, `Object`,
 * api:graphql.annotation.GraphQLDescription[] adds schema documentation strings.
 * api:graphql.annotation.GraphQLDeprecated[] (and `@Deprecated`) adds `@deprecated` to fields, arguments, input fields, or enum values, with an optional `reason` string (e.g., `@GraphQLDeprecated("Use books instead")`).
 * api:graphql.annotation.GraphQLDirective[] attaches custom schema directives (for example `@GraphQLDirective("@key(fields: \"id\")")`) on types, fields, arguments, input fields, and enum values, validated at compile time. `@GraphQLDirective` is repeatable.
-* api:graphql.annotation.GraphQLScalar[] marks a custom type, field, or parameter as a GraphQL scalar (`@GraphQLScalar("Url")`, defaulting to the simple class name when omitted). Alternatively, pass comma-separated `fully.qualified.Class=ScalarName` pairs via `-Amicronaut.graphql.schema.scalars`.
+* api:graphql.annotation.GraphQLScalar[] marks a custom type, field, or parameter as a GraphQL scalar (`@GraphQLScalar("Url")`, defaulting to the simple class name when omitted). Alternatively, pass comma-separated `fully.qualified.Class=ScalarName` pairs via `-Amicronaut.graphql.schema.scalars`. A class that implements `Iterable` and is mapped to a scalar this way is one value of the scalar, which its coercer receives whole, rather than a list of its elements. On a use of a list, as in `@GraphQLScalar("Url") List<String>`, the annotation maps the elements.
 * `@Argument(defaultValue = ...)` supplies a constant GraphQL SDL default value (`10`, `"fiction"`, `FICTION`, `[1, 2]`), validated against the argument type at build time.
 * `@ContextValue` injects a value from `GraphQLContext` without exposing an argument in the generated schema.
 * `@Field(type = "...")` explicitly chooses the GraphQL type when the `@Source` parameter is a supertype or interface.

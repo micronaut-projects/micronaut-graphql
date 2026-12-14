@@ -22,8 +22,8 @@ import io.micronaut.context.BeanRegistration;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.inject.BeanDefinition;
+import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
-import org.dataloader.instrumentation.ChainedDataLoaderInstrumentation;
 import org.dataloader.instrumentation.DataLoaderInstrumentation;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -133,9 +133,21 @@ final class OperationDataLoaderSupport {
         for (DataLoaderRegistrar registrar : dataLoaderRegistrars) {
             registrar.registerDataLoaders(registered, request);
         }
+        if (instrumentation != null) {
+            // a data loader that a registrar built with the instrumentations already calls each once
+            registered.getDataLoadersMap().forEach((name, loader) -> {
+                DataLoader<?, ?> once = OperationDataLoaderInstrumentation.withoutInstrumentationOf(loader, instrumentation);
+                if (once != loader) {
+                    registered.register(name, once);
+                }
+            });
+        }
         if (registry != null) {
-            // As DataLoaderRegistry.combine does, the loaders of the registry bean win.
-            registry.getDataLoadersMap().forEach(registered::register);
+            // As DataLoaderRegistry.combine does, the loaders of the registry bean win. A registry
+            // bean built with the instrumentations, as the guide shows, does not call them twice.
+            registry.getDataLoadersMap().forEach((name, loader) -> registered.register(name, instrumentation == null
+                    ? loader
+                    : OperationDataLoaderInstrumentation.withoutInstrumentationOf(loader, instrumentation)));
         }
         return registered;
     }
@@ -154,7 +166,7 @@ final class OperationDataLoaderSupport {
         if (instrumentations.isEmpty()) {
             return null;
         }
-        return instrumentations.size() == 1 ? instrumentations.get(0) : new ChainedDataLoaderInstrumentation(instrumentations);
+        return instrumentations.size() == 1 ? instrumentations.get(0) : new OperationDataLoaderInstrumentation(instrumentations);
     }
 
     /**

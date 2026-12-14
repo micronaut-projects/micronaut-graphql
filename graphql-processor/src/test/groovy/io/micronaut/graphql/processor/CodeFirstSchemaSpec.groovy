@@ -633,6 +633,47 @@ enum Genre {
         sdl.contains('union Result = Hit | Team | Club')
     }
 
+    void "the synthetic nullability kapt gives the Java signature of a suspend function is not its result's: #description"() {
+        when: "the stubs kapt writes for suspend functions, which return a nullable Object"
+        String sdl = generate("""
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import kotlin.coroutines.Continuation;
+
+            ${nullMarked ? '@org.jspecify.annotations.NullMarked' : ''}
+            @GraphQLApi
+            final class Greetings {
+                // suspend fun greeting(name: String): String
+                @Query
+                @org.jetbrains.annotations.Nullable
+                public Object greeting(@org.jetbrains.annotations.NotNull String name,
+                                       @org.jetbrains.annotations.NotNull Continuation<? super String> \$completion) { return null; }
+
+                // suspend fun maybe(): String?, whose nullability kapt does not keep
+                @Query
+                @org.jetbrains.annotations.Nullable
+                public Object maybe(@org.jetbrains.annotations.NotNull Continuation<? super String> \$completion) { return null; }
+
+                // @NullUnmarked suspend fun marked(): String?
+                @Query
+                @org.jspecify.annotations.NullUnmarked
+                @org.jetbrains.annotations.Nullable
+                public Object marked(@org.jetbrains.annotations.NotNull Continuation<? super String> \$completion) { return null; }
+            }
+            """)
+
+        then:
+        sdl.contains("  greeting(name: String!): ${result}\n")
+        sdl.contains("  maybe: ${result}\n")
+        sdl.contains('  marked: String\n')
+
+        where:
+        description                                     | nullMarked | result
+        "under @NullMarked, a result is non-null"       | true       | 'String!'
+        "without @NullMarked, a result is nullable"     | false      | 'String'
+    }
+
     void "a non-null stage of a nullable value gives a nullable field"() {
         when:
         String sdl = generate('''
@@ -1104,6 +1145,111 @@ enum Genre {
         !sdl.contains('\n  name:')
     }
 
+    void "a constructor parameter has the input name of its property, when only the setter names it"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            class Badge {
+                private String code;
+                Badge(String code) { this.code = code; }
+                public String getCode() { return code; }
+                @GraphQLName(input = "codeIn")
+                public void setCode(String code) { this.code = code; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Badge save(Badge badge) { return badge; }
+            }
+            ''')
+
+        then: "one input field, named as the setter names it, and the output field keeps its name"
+        sdl.contains('input BadgeInput {\n  codeIn: String\n}')
+        sdl.contains('type Badge {\n  code: String\n}')
+    }
+
+    void "an iterable class mapped to a scalar is one value of it, as an output and an input"() {
+        given:
+        System.setProperty(GraphQLApiVisitor.SCALARS_OPTION, "test.Path=Route")
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.Iterator;
+            import java.util.List;
+
+            @GraphQLScalar("Point")
+            record Coordinates(double latitude, double longitude) implements Iterable<Double> {
+                public Iterator<Double> iterator() { return List.of(latitude, longitude).iterator(); }
+            }
+
+            record Path(List<Coordinates> stops) implements Iterable<Coordinates> {
+                public Iterator<Coordinates> iterator() { return stops.iterator(); }
+            }
+
+            @Introspected
+            record Place(String name, Coordinates location, Path route) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Place near(Coordinates at, Path along) { return null; }
+
+                @Query
+                @GraphQLScalar("Url")
+                List<String> links() { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('  near(at: Point, along: Route): Place\n')
+        sdl.contains('  location: Point\n')
+        sdl.contains('  route: Route\n')
+        sdl.contains('  links: [Url]\n')
+        sdl.contains('scalar Point\n')
+        sdl.contains('scalar Route\n')
+        !sdl.contains('[Point]')
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCALARS_OPTION)
+    }
+
+    void "a resolver for a generated connection field replaces it rather than declaring it again"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import io.micronaut.graphql.pagination.PageInfo;
+            import org.jspecify.annotations.NonNull;
+
+            @Introspected record Book(String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Field(type = "BookConnection", value = "pageInfo")
+                @NonNull PageInfo pageInfo(@Source Connection<Book> connection) { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type BookConnection {\n  edges: [BookEdge!]!\n  pageInfo: PageInfo!\n}')
+    }
+
     void "supports @GraphQLScalar, scalar options, @GraphQLDeprecated reasons, and @GraphQLDirective"() {
         given:
         System.setProperty(GraphQLApiVisitor.SCALARS_OPTION, "java.time.Duration=Duration")
@@ -1151,6 +1297,126 @@ enum Genre {
 
         cleanup:
         System.clearProperty(GraphQLApiVisitor.SCALARS_OPTION)
+    }
+
+    void "a primitive optional inside a list, an Optional or an InputValue has the type of its value"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.binding.InputValue;
+            import java.util.List;
+            import java.util.Optional;
+            import java.util.OptionalDouble;
+            import java.util.OptionalInt;
+            import java.util.OptionalLong;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(List<OptionalInt> pages, InputValue<OptionalLong> after, Optional<OptionalDouble> score) { return ""; }
+
+                @Query
+                List<OptionalLong> totals() { return List.of(); }
+            }
+            ''')
+
+        then:
+        sdl.contains('search(pages: [Int], after: Long, score: Float): String')
+        sdl.contains('totals: [Long]')
+        !sdl.contains('input OptionalInt')
+        !sdl.contains('input OptionalLong')
+    }
+
+    void "a deprecated Java type gives no @deprecated, which a type cannot have, while its deprecated members do"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Deprecated
+            @Introspected
+            record Book(String title, @Deprecated String isbn) {}
+
+            @Deprecated
+            @Introspected
+            record BookInput(String title) {}
+
+            @Deprecated
+            enum Genre { FICTION, @Deprecated POETRY }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book(Genre genre) { return null; }
+
+                @Mutation
+                Book addBook(BookInput book) { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type Book {')
+        sdl.contains('input BookInput {')
+        sdl.contains('enum Genre {')
+        sdl.contains('isbn: String @deprecated')
+        sdl.contains('POETRY @deprecated')
+        !sdl.contains('title: String @deprecated')
+
+        and: "the schema is valid"
+        new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(sdl), RuntimeWiring.MOCKED_WIRING)
+                .getObjectType('Book') != null
+    }
+
+    void "a dependency's type that gains a local field and a local interface is extended once, and keeps its own fields"() {
+        given:
+        String library = '''
+                type Query { book: Book }
+                type Book { title: String! }
+                '''
+
+        when:
+        String sdl = withDependency(library, ['@query.book']) {
+            generate('''
+                package test;
+
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.graphql.annotation.*;
+
+                sealed interface Item permits Book {
+                    String getTitle();
+                }
+
+                @Introspected
+                record Book(String title) implements Item {
+                    public String getTitle() { return title; }
+                }
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    Item item() { return null; }
+
+                    @Field
+                    String summary(@Source Book book) { return ""; }
+                }
+                ''')
+        }
+
+        then: "the dependency's type is extended, not declared again"
+        !sdl.contains('\ntype Book')
+        sdl.contains('extend type Book implements Item {\n  summary: String\n}')
+
+        and: "merged with the dependency's schema, it keeps its field, and has the new field and the interface"
+        TypeDefinitionRegistry registry = new SchemaParser().parse(library)
+        registry.merge(new SchemaParser().parse(sdl))
+        def book = new SchemaGenerator().makeExecutableSchema(registry, RuntimeWiring.MOCKED_WIRING).getObjectType('Book')
+        book.getFieldDefinition('title') != null
+        book.getFieldDefinition('summary') != null
+        book.interfaces*.name == ['Item']
     }
 
     /**

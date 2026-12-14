@@ -15,6 +15,7 @@
  */
 package example.observability;
 
+import graphql.ExecutionResult;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import io.micronaut.context.annotation.Bean;
@@ -85,12 +86,22 @@ class ObservabilityTest {
 
     @Test
     void anAbortedOperationStillRecordsItsMetricAndFinishesItsSpan() {
-        execute("{ __schema { types { fields { type { ofType { ofType { ofType { ofType { ofType { ofType { ofType { ofType { ofType { ofType { ofType { ofType { name } } } } } } } } } } } } } } } }");
+        // a valid document, deeper than the default limit of 15
+        String query = "{ __schema { types { fields { type " + "{ ofType ".repeat(14) + "{ name }" + " }".repeat(14) + " } } } }";
+        assertEquals(query.chars().filter(c -> c == '{').count(), query.chars().filter(c -> c == '}').count());
 
-        assertEquals(1, timer("graphql.request", "operation", "unknown", "outcome", "REQUEST_ERROR").count());
-        SpanData operation = SPANS.getFinishedSpanItems().stream()
-                .filter(span -> span.getName().equals("GraphQL Operation")).findFirst().orElseThrow();
-        assertEquals(StatusCode.ERROR, operation.getStatus().getStatusCode());
+        ExecutionResult result = executor.execute(GraphQLRequest.builder(query).build()).toCompletableFuture().join();
+
+        assertEquals(1, result.getErrors().size(), result.getErrors()::toString);
+        assertTrue(result.getErrors().get(0).getMessage().startsWith("maximum query depth exceeded"), result.getErrors()::toString);
+        assertEquals(1, registry.find("graphql.request").timers().stream().mapToLong(Timer::count).sum());
+        assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "REQUEST_ERROR").count());
+        List<SpanData> operations = SPANS.getFinishedSpanItems().stream()
+                .filter(span -> span.getAttributes().get(AttributeKey.stringKey("graphql.operation.type")) != null
+                        || span.getName().equals("GraphQL Operation"))
+                .toList();
+        assertEquals(1, operations.size(), operations::toString);
+        assertEquals(StatusCode.ERROR, operations.get(0).getStatus().getStatusCode());
     }
 
     @Test
