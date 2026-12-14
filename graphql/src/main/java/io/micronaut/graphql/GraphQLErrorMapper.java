@@ -20,6 +20,7 @@ import graphql.ExecutionResult;
 import graphql.GraphQLError;
 import graphql.GraphqlErrorBuilder;
 import graphql.execution.AbortExecutionException;
+import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
@@ -52,15 +53,18 @@ final class GraphQLErrorMapper {
     private static final Logger LOG = LoggerFactory.getLogger(GraphQLErrorMapper.class);
 
     private final List<Handler> handlers;
+    private final @Nullable GraphQLErrorMethods errorMethods;
     private final List<GraphQLExceptionResolver> exceptionResolvers;
     private final GraphQLExecutionConfiguration.ErrorsConfiguration errorsConfiguration;
     private final @Nullable Integer maxErrors;
 
     GraphQLErrorMapper(List<Handler> handlers,
+                       @Nullable GraphQLErrorMethods errorMethods,
                        List<GraphQLExceptionResolver> exceptionResolvers,
                        GraphQLExecutionConfiguration.ErrorsConfiguration errorsConfiguration,
                        @Nullable Integer maxErrors) {
         this.handlers = handlers;
+        this.errorMethods = errorMethods;
         this.exceptionResolvers = exceptionResolvers;
         this.errorsConfiguration = errorsConfiguration;
         this.maxErrors = maxErrors;
@@ -96,7 +100,26 @@ final class GraphQLErrorMapper {
         throw new CompletionException(e);
     }
 
+    /**
+     * @return whether a {@link io.micronaut.graphql.GraphQLError} method takes the environment of
+     * the field that failed, which an execution must then record in its {@link FetchEnvironments}
+     */
+    boolean needsEnvironments() {
+        return errorMethods != null && errorMethods.needsEnvironments();
+    }
+
     ExecutionResult mapErrors(ExecutionResult executionResult) {
+        return mapErrors(executionResult, null);
+    }
+
+    /**
+     * Maps the errors of a result.
+     *
+     * @param executionResult the result
+     * @param environments    the environments of the fields that failed, if they were recorded
+     * @return the result with the errors mapped
+     */
+    ExecutionResult mapErrors(ExecutionResult executionResult, @Nullable FetchEnvironments environments) {
         ExecutionResult mapped = executionResult;
         List<GraphQLError> errors = executionResult.getErrors();
         if (!errors.isEmpty()) {
@@ -110,7 +133,8 @@ final class GraphQLErrorMapper {
                     if (mappedErrors == null) {
                         mappedErrors = new ArrayList<>(errors.subList(0, i));
                     }
-                    mappedErrors.addAll(resolve(fetchError.getException(), fetchError));
+                    mappedErrors.addAll(resolve(fetchError.getException(), fetchError,
+                            environments == null ? null : environments.remove(fetchError)));
                 } else if (mappedErrors != null) {
                     mappedErrors.add(error);
                 }
@@ -123,7 +147,7 @@ final class GraphQLErrorMapper {
         if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
             // a subscription: map the errors of each event
             Flux<ExecutionResult> mappedEvents = Flux.from(events).map(event ->
-                    event instanceof ExecutionResult eventResult ? mapErrors(eventResult) : unexpectedEvent(event));
+                    event instanceof ExecutionResult eventResult ? mapErrors(eventResult, environments) : unexpectedEvent(event));
             return mapped.transform(builder -> builder.data(mappedEvents));
         }
         return mapped;
@@ -157,8 +181,8 @@ final class GraphQLErrorMapper {
         throw new IllegalArgumentException("Subscription data is an invalid type " + event.getClass().getName() + " - expected to be an ExecutionResult");
     }
 
-    private List<GraphQLError> resolve(Throwable exception, GraphQLError error) {
-        List<GraphQLError> handled = handle(exception, error);
+    private List<GraphQLError> resolve(Throwable exception, GraphQLError error, @Nullable DataFetchingEnvironment environment) {
+        List<GraphQLError> handled = handle(exception, error, environment);
         if (handled != null) {
             return handled;
         }
@@ -177,12 +201,18 @@ final class GraphQLErrorMapper {
      *
      * @return the errors of the first handler that handles the exception, or {@code null}
      */
-    private @Nullable List<GraphQLError> handle(Throwable exception, GraphQLError error) {
-        if (handlers.isEmpty()) {
+    private @Nullable List<GraphQLError> handle(Throwable exception, GraphQLError error, @Nullable DataFetchingEnvironment environment) {
+        List<Handler> methods = errorMethods == null ? List.of() : errorMethods.handlers();
+        if (handlers.isEmpty() && methods.isEmpty()) {
             return null;
         }
         List<Handler> applicable = new ArrayList<>(2);
         for (Handler handler : handlers) {
+            if (handler.type().isInstance(exception)) {
+                applicable.add(handler);
+            }
+        }
+        for (Handler handler : methods) {
             if (handler.type().isInstance(exception)) {
                 applicable.add(handler);
             }
@@ -194,7 +224,7 @@ final class GraphQLErrorMapper {
         applicable.sort(Comparator.<Handler>comparingInt(handler -> distance(exceptionType, handler.type()))
                 .thenComparingInt(Handler::order));
         for (Handler handler : applicable) {
-            List<GraphQLError> handled = handler.handle(exception, error);
+            List<GraphQLError> handled = handler.handle(exception, error, environment);
             if (handled != null) {
                 List<GraphQLError> located = new ArrayList<>(handled.size());
                 for (GraphQLError graphQLError : handled) {
@@ -301,7 +331,8 @@ final class GraphQLErrorMapper {
     }
 
     /**
-     * Turns an exception of a type into errors: a {@link GraphQLExceptionHandler} bean.
+     * Turns an exception of a type into errors: a {@link GraphQLExceptionHandler} bean, or a
+     * {@link io.micronaut.graphql.GraphQLError} method.
      */
     interface Handler {
 
@@ -318,11 +349,12 @@ final class GraphQLErrorMapper {
         }
 
         /**
-         * @param exception the exception, an instance of {@link #type()}
-         * @param error     the error GraphQL Java made of it
+         * @param exception   the exception, an instance of {@link #type()}
+         * @param error       the error GraphQL Java made of it
+         * @param environment the environment of the field that failed, if it was recorded
          * @return the errors to report, or {@code null} to leave the exception to the next handler
          */
-        @Nullable List<GraphQLError> handle(Throwable exception, GraphQLError error);
+        @Nullable List<GraphQLError> handle(Throwable exception, GraphQLError error, @Nullable DataFetchingEnvironment environment);
     }
 
     /**
@@ -339,7 +371,7 @@ final class GraphQLErrorMapper {
         }
 
         @Override
-        public @Nullable List<GraphQLError> handle(Throwable exception, GraphQLError error) {
+        public @Nullable List<GraphQLError> handle(Throwable exception, GraphQLError error, @Nullable DataFetchingEnvironment environment) {
             GraphQLError handled = handler.handle(exception, error);
             return handled == null ? null : List.of(handled);
         }

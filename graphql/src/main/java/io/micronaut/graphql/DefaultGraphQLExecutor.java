@@ -99,7 +99,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         this.executionInputCustomizer = executionInputCustomizer;
         this.dataLoaderSupport = new OperationDataLoaderSupport(dataLoaderRegistry);
         this.configuration = configuration;
-        this.errorMapper = new GraphQLErrorMapper(exceptionHandlers(beanContext), sorted(exceptionResolvers),
+        this.errorMapper = new GraphQLErrorMapper(exceptionHandlers(beanContext),
+                beanContext.findBean(GraphQLErrorMethods.class).orElse(null), sorted(exceptionResolvers),
                 configuration.getErrors(), configuration.getLimits().getMaxErrors());
         Integer maxTokens = configuration.getLimits().getMaxTokens();
         int tokens = maxTokens == null ? Integer.MAX_VALUE : maxTokens;
@@ -421,7 +422,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             try {
                 ExecutionResult mapped = e != null
                         ? errorMapper.failed(GraphQLErrorMapper.unwrap(e))
-                        : errorMapper.mapErrors(executionResult);
+                        : errorMapper.mapErrors(executionResult, executionInput.getGraphQLContext().get(FetchEnvironments.KEY));
                 if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
                     Flux<?> cancellable = Flux.from(events).doOnCancel(executionInput::cancel);
                     mapped = mapped.transform(builder -> builder.data(cancellable));
@@ -437,6 +438,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private CompletableFuture<ExecutionResult> startExecution(ExecutionInput executionInput, GraphQLRequest request) {
         try {
             enforceLimits(executionInput, request);
+            if (errorMapper.needsEnvironments()) {
+                // for the @GraphQLError methods that take the environment of the field that failed
+                executionInput.getGraphQLContext().put(FetchEnvironments.KEY, new FetchEnvironments());
+            }
             return graphQL().executeAsync(executionInput);
         } catch (Throwable e) {
             return CompletableFuture.failedFuture(e);

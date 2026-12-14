@@ -49,7 +49,7 @@ The `GraphQL` bean is resolved once when it is a singleton. A bean of another sc
 
 An exception thrown by a data fetcher is not reported to the client as it is, since its message can leak internal details. Instead:
 
-. each api:graphql.GraphQLExceptionHandler[] bean of a type that the exception is an instance of is asked, the most specific type first, and the first error one returns is reported;
+. each api:graphql.GraphQLExceptionHandler[] bean and `@GraphQLError` method of a type that the exception is an instance of is asked, the most specific type first, and the first errors one returns are reported;
 . otherwise each api:graphql.GraphQLExceptionResolver[] bean is asked, in order, and the first error one returns is reported;
 . otherwise an exception that implements `GraphQLError` is reported with its own message and classification;
 . otherwise an exception whose type is listed in `graphql.execution.errors.show-messages-for`, and not in `hide-messages-for`, is reported with its message;
@@ -95,6 +95,32 @@ public class BookNotFoundHandler implements GraphQLExceptionHandler<BookNotFound
 }
 ----
 <1> Reported with the path and the locations of the field that failed.
+
+A method annotated with api:graphql.GraphQLError[], on any bean, handles exceptions too. Its first parameter is the exception, whose type is the type it handles; it may also take the `DataFetchingEnvironment` of the field that failed, and the `graphql.GraphQLError` that GraphQL Java made of the exception. It returns a `graphql.GraphQLError`, a list of them, or `null` to leave the exception to the next handler. The methods are found when the application starts, from the metadata Micronaut computes at compile time, and are called without reflection; one with another signature fails the startup. They are chosen as the `GraphQLExceptionHandler` beans are, by the most specific type.
+
+[source,java]
+----
+@Singleton
+public class BookErrors {
+
+    @io.micronaut.graphql.GraphQLError // <1>
+    GraphQLError notFound(BookNotFoundException exception, DataFetchingEnvironment environment) {
+        return GraphQLError.newError()
+                .message("No book " + environment.getArgument("id"))
+                .errorType(ErrorType.DataFetchingException)
+                .build();
+    }
+
+    @io.micronaut.graphql.GraphQLError
+    List<GraphQLError> invalid(InvalidBookException exception) { // <2>
+        return exception.getViolations().stream()
+                .map(violation -> GraphQLError.newError().message(violation).build())
+                .toList();
+    }
+}
+----
+<1> The annotation has the simple name of GraphQL Java's `graphql.GraphQLError`, which the method returns, so one of them is written with its package.
+<2> Each error is reported with the path and the locations of the field that failed.
 
 A masked error tells the client nothing about its cause, but its `errorId` lets an operator find the exception, and its stack trace, in the log:
 
