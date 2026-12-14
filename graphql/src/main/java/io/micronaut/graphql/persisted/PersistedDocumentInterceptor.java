@@ -32,6 +32,8 @@ import io.micronaut.graphql.GraphQLInterceptor;
 import io.micronaut.graphql.GraphQLRequest;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -67,6 +69,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
     private static final String NOT_FOUND_CODE = "PERSISTED_QUERY_NOT_FOUND";
     private static final String SHA256_HASH = "sha256Hash";
     private static final int MAX_DESCRIBED_ID = 64;
+    private static final Logger LOG = LoggerFactory.getLogger(PersistedDocumentInterceptor.class);
 
     private final List<PersistedDocumentStore> stores;
     private final BeanProvider<GraphQL> graphQL;
@@ -132,10 +135,6 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                         : chain.proceed(request.mutate().document(resolved).build());
             });
         }
-        if (document.length() > maxDocumentLength) {
-            return error(GraphQLErrorType.BAD_REQUEST,
-                    "The persistedQuery document exceeds the maximum length of " + maxDocumentLength, null);
-        }
         String mismatch = DocumentIds.mismatch(hash, document);
         if (mismatch != null) {
             return error(GraphQLErrorType.BAD_REQUEST, "The persistedQuery sha256Hash does not match the document. " + mismatch, null);
@@ -150,6 +149,11 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         if (registered == null || registered.containsKey(hash)) {
             return chain.proceed(request);
         }
+        if (document.length() > maxDocumentLength) {
+            // a limit on what is registered: a trusted document, or one already registered, is not a candidate
+            return error(GraphQLErrorType.BAD_REQUEST,
+                    "The persistedQuery document exceeds the maximum length of " + maxDocumentLength, null);
+        }
         CompletionStage<ExecutionResult> stage = chain.proceed(request);
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         stage.whenComplete((executionResult, error) -> {
@@ -157,10 +161,15 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                 result.completeExceptionally(error);
                 return;
             }
-            if (executionResult != null
-                    && (executionResult.isDataPresent() || executionResult.getErrors().isEmpty())
-                    && isValidDocument(document)) {
-                registered.putIfAbsent(hash, document);
+            try {
+                if (executionResult != null
+                        && (executionResult.isDataPresent() || executionResult.getErrors().isEmpty())
+                        && isValidDocument(document)) {
+                    registered.putIfAbsent(hash, document);
+                }
+            } catch (RuntimeException e) {
+                // the request was answered: a document that cannot be checked is not registered
+                LOG.warn("The persisted query {} could not be checked, and is not registered: {}", hash, e.getMessage(), e);
             }
             result.complete(executionResult);
         });
@@ -191,7 +200,8 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
     private CompletionStage<@Nullable String> trusted(String id) {
         CompletableFuture<@Nullable String> result = new CompletableFuture<>();
         AtomicReference<@Nullable CompletableFuture<@Nullable String>> active = new AtomicReference<>();
-        find(id, 0, result, active);
+        // a store asked after another one's lookup completed runs on the completion thread
+        find(id, 0, result, active, PropagatedContext.getOrEmpty());
         // cancelling the result cancels the lookup of the store that is being asked
         result.whenComplete((document, e) -> {
             CompletableFuture<@Nullable String> lookup = active.get();
@@ -203,7 +213,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
     }
 
     private void find(String id, int index, CompletableFuture<@Nullable String> result,
-                      AtomicReference<@Nullable CompletableFuture<@Nullable String>> active) {
+                      AtomicReference<@Nullable CompletableFuture<@Nullable String>> active, PropagatedContext propagated) {
         if (result.isDone()) {
             return;
         }
@@ -212,7 +222,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
             return;
         }
         CompletableFuture<@Nullable String> lookup;
-        try {
+        try (PropagatedContext.Scope ignored = propagated.propagate()) {
             lookup = stores.get(index).find(id).toCompletableFuture();
         } catch (RuntimeException e) {
             result.completeExceptionally(e);
@@ -229,7 +239,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
             } else if (document != null) {
                 result.complete(document);
             } else {
-                find(id, index + 1, result, active);
+                find(id, index + 1, result, active, propagated);
             }
         });
     }

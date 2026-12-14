@@ -20,6 +20,7 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.multipart.CompletedFileUpload;
 import io.micronaut.http.multipart.CompletedPart;
 import io.micronaut.http.server.multipart.MultipartBody;
+import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Flux;
 
 import java.io.IOException;
@@ -86,7 +87,7 @@ final class GraphQLMultipartParser {
 
     static void applyMapping(Map<String, Object> multipartMapping,
                              Map<String, CompletedPart> parts,
-                             Map<String, Object> requestVariables) {
+                             Map<String, @Nullable Object> requestVariables) {
         for (Map.Entry<String, Object> entry : multipartMapping.entrySet()) {
             CompletedPart rawPart = getRequiredPart(parts, entry.getKey());
             if (!(rawPart instanceof CompletedFileUpload uploadedPart)) {
@@ -128,7 +129,7 @@ final class GraphQLMultipartParser {
     }
 
     @SuppressWarnings("unchecked")
-    private static void injectMultipartVariable(Map<String, Object> variables, String variablePath, CompletedPart part) {
+    private static void injectMultipartVariable(Map<String, @Nullable Object> variables, String variablePath, CompletedPart part) {
         String[] pathSegments = variablePath.split("\\.", -1);
         if (pathSegments.length < 2 || !"variables".equals(pathSegments[0])) {
             throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "Unsupported multipart variable path: " + variablePath);

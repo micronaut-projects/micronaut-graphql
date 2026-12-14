@@ -30,7 +30,7 @@ import java.util.stream.Collectors;
  * The authors of books, by a batched resolver, which gives each request a registry of its own.
  */
 @GraphQLApi
-@Requires(property = "example.scheduled-registry", notEquals = "true")
+@Requires(property = "example.batched", notEquals = "false")
 public class AuthorApi {
 
     @Field

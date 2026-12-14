@@ -1,6 +1,8 @@
 type Query {
     greeting(name: String!): String!
     deferredGreeting(name: String!): String!
+    lazyGreeting(name: String!): String!
+    filtered(filter: ShelfFilter!): String!
     shelf: [Book!]!
     search(filter: SearchFilter!): TaggedItem!
 }
@@ -25,4 +27,11 @@ type Book {
     subtitle: String
     blurb: String!
     note: String!
+    tagline: String!
+}
+
+input ShelfFilter {
+    prefix: String!
+    suffix: String
+    limit: Int
 }
