@@ -45,7 +45,8 @@ import java.util.TreeSet;
  *
  * <p>The runtime finds the modules through the service entries of {@link GraphQLModule}, and
  * reads the index of each one in {@value GraphQLModule#RESOURCES}{@code <id>/index}: a line
- * {@code file <path> <sha-256>} for each SDL file, whose copy is in
+ * {@code mode <schema-first|code-first>}, a line {@code file <path> <sha-256>} for each SDL file
+ * the compilation read, whose copy is in
  * {@code <id>/files/<path>}, and a line {@code enum <Enum.VALUE=CONSTANT>} for each enum value.</p>
  *
  * @since 6.0.0
@@ -97,12 +98,13 @@ final class ModuleWriter {
      * @param context     the visitor context
      * @param id          the module's id
      * @param name        the description of the module, for messages
+     * @param mode        how the module defines its schema
      * @param files       the module's own SDL files, by classpath path
      * @param bindings    the fields its resolver methods resolve
      * @param enumValues  the enum values its Java enums bind
      * @param originating the module's {@code @GraphQLApi} classes
      */
-    static void write(VisitorContext context, String id, String name, Map<String, String> files,
+    static void write(VisitorContext context, String id, String name, SchemaFiles.Mode mode, Map<String, String> files,
                       Collection<String> bindings, Collection<String> enumValues, Element... originating) {
         String className = className(id);
         List<Object> chunks = new ArrayList<>();
@@ -139,6 +141,7 @@ final class ModuleWriter {
 
         String resources = resources(id);
         StringBuilder index = new StringBuilder("# The GraphQL schema of a module, written by micronaut-graphql-processor\n");
+        index.append("mode ").append(mode.value()).append('\n');
         files.forEach((path, content) -> {
             index.append("file ").append(path).append(' ').append(sha256(content)).append('\n');
             write(context, resources + "files/" + path, content, originating);

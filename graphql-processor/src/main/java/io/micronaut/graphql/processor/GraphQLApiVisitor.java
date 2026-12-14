@@ -94,7 +94,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
 
     @Override
     public Set<String> getSupportedOptions() {
-        return Set.of(SCHEMA_DIR_OPTION, ModuleWriter.MODULE_OPTION);
+        return Set.of(SCHEMA_DIR_OPTION, SchemaFiles.MODE_OPTION, ModuleWriter.MODULE_OPTION);
     }
 
     @Override
@@ -166,6 +166,10 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             if (validator != null) {
                 validator.validate();
             }
+        } catch (SchemaFiles.SchemaLocationException e) {
+            written = true;
+            context.fail(e.getMessage(), context.getClassElement(apis.iterator().next()).orElse(null));
+            return;
         } catch (RuntimeException e) {
             if (isPostponed(e)) {
                 // a type is not generated yet: check the module in a later round
@@ -180,7 +184,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         String option = ProcessorOptions.get(context, ModuleWriter.MODULE_OPTION);
         String name = option != null && !option.isBlank() ? "the module " + option : "the module of " + new TreeSet<>(apis).first();
-        ModuleWriter.write(context, id, name, schema.ownFiles(), bindingCoordinates(bindings),
+        ModuleWriter.write(context, id, name, schema.mode(), schema.ownFiles(), bindingCoordinates(bindings),
                 validator != null ? validator.enumValues() : Set.of(), originating);
     }
 

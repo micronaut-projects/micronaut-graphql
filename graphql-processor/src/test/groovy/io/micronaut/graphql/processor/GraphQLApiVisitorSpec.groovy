@@ -190,15 +190,17 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, other.toString())
 
         when:
-        def files = newJavaParser().generate('test.Api', TYPES + '''
+        newJavaParser().generate('test.Api', TYPES + '''
             @io.micronaut.graphql.annotation.GraphQLApi
             class Api {
             ''' + annotated(RESOLVERS) + '''
             }
             ''')
 
-        then: "the compilation reads only its own options"
-        module(files).files().length == 0
+        then: "the compilation reads only its own options, and has none that locates its SDL files"
+        def e = thrown(RuntimeException)
+        e.message.contains("The GraphQL annotation processor cannot find the project directory")
+        !e.message.contains("The schema has no field")
 
         cleanup:
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
@@ -314,7 +316,72 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         }
     }
 
+    void "a module that the processor cannot locate the SDL files of fails to compile: #description"() {
+        given:
+        options.clear()
+        options.putAll(processorOptions.collectEntries { name, value -> [name, value == "SCHEMA_DIR" ? schemaDir.toString() : value] })
+
+        when:
+        build(RESOLVERS)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                            | processorOptions                                                          | message
+        "no option, and no project directory"  | [:]                                                                       | "The GraphQL annotation processor cannot find the project directory, so it cannot read the SDL files from src/main/resources/graphql. Set the annotation processor option micronaut.graphql.schema.dir to the absolute path of the directory of the module's SDL files, or micronaut.graphql.schema.mode to code-first if the module has none"
+        "a relative directory"                 | ["micronaut.graphql.schema.dir": "src/graphql"]                           | "Set the option to an absolute path"
+        "a directory with no SDL file"         | ["micronaut.graphql.schema.dir": "SCHEMA_DIR"]                            | "has no SDL file (.graphqls, .gqls, .graphql)"
+        "schema-first with no SDL file"        | ["micronaut.graphql.schema.dir": "SCHEMA_DIR", "micronaut.graphql.schema.mode": "schema-first"] | "has no SDL file"
+        "a directory that does not exist"      | ["micronaut.graphql.schema.dir": "/does/not/exist"]                       | "The directory of the GraphQL schema files, /does/not/exist, does not exist"
+        "an unknown mode"                      | ["micronaut.graphql.schema.mode": "sdl"]                                  | "The annotation processor option micronaut.graphql.schema.mode is sdl, which is none of schema-first and code-first"
+    }
+
+    void "the index of the module records its mode and the SDL files it was compiled with"() {
+        given:
+        schema(SCHEMA)
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+        def index = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/modules/[^/]+/index") }
+        List<String> lines = index.getCharContent(true).toString().readLines()
+
+        then:
+        lines.contains("mode schema-first")
+        lines.contains("file graphql/schema.graphqls " + ModuleWriter.sha256(SCHEMA))
+    }
+
+    void "a code-first module reads no schema directory"() {
+        given: "no project directory, and no schema directory"
+        options.clear()
+        options["micronaut.graphql.schema.mode"] = "code-first"
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                String hello() { return "hi"; }
+            }
+            ''')
+        def index = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/modules/[^/]+/index") }
+
+        then:
+        index.getCharContent(true).toString().readLines().contains("mode code-first")
+        module(files).files().length == 0
+    }
+
     void "#description is rejected without a schema"() {
+        given:
+        options.clear()
+        options["micronaut.graphql.schema.mode"] = "code-first"
+
         when:
         build(resolvers)
 

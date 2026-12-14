@@ -84,7 +84,31 @@ The processor parses the SDL files when the application compiles, and checks the
 * a sealed type whose permitted subtypes are not all members of the union it is returned as;
 * an SDL file that does not parse, or a schema that is not valid.
 
-The processor reads the SDL files from `src/main/resources/graphql`. To read them from another directory, pass the `micronaut.graphql.schema.dir` annotation processor option, with a path that is absolute or relative to the project directory. As the SDL files are not sources, declare them as an input of the compilation, so that a change to them recompiles the classes:
+The processor reads the SDL files from `src/main/resources/graphql`, which it finds from the project directory. To read them from another directory, pass the `micronaut.graphql.schema.dir` annotation processor option, with a path that is absolute or relative to the project directory.
+
+The processor never guesses which SDL files a module has. When it cannot find the project directory, which some compilers do not give, such as the Groovy compiler on a compilation that is not clean, an IDE's compiler, or a build whose output directory is not named `build` or `target`, and no option names the schema directory, the build fails and names the option to set. The `micronaut.graphql.schema.mode` option states how the module defines its schema:
+
+[cols="1,3"]
+|===
+| Value | Meaning
+
+| `schema-first` | The module has SDL files: the build fails when the schema directory does not exist or has none.
+| `code-first` | The module has no SDL files of its own, and the processor reads no schema directory: its resolvers bind to the schema of the modules it depends on, or to types that a `TypeDefinitionRegistryConfigurer` adds.
+|===
+
+Without the option, a module whose schema directory does not exist, or has no SDL file, is compiled as `code-first`, unless `micronaut.graphql.schema.dir` names the directory. The index that the processor writes records the mode and the SDL files, with a hash of their content, that the compilation read.
+
+The Groovy compiler has no annotation processor options: Micronaut reads them from the system properties of the compiler, which for Gradle are the JVM arguments of its Groovy compiler daemon:
+
+.build.gradle
+[source,groovy]
+----
+tasks.named("compileGroovy") {
+    groovyOptions.forkOptions.jvmArgs += "-Dmicronaut.graphql.schema.dir=${file("src/main/resources/graphql")}".toString()
+}
+----
+
+As the SDL files are not sources, declare them as an input of the compilation, so that a change to them recompiles the classes:
 
 .build.gradle
 [source,groovy]
