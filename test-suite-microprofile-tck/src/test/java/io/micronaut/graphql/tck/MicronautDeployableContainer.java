@@ -16,6 +16,8 @@
 package io.micronaut.graphql.tck;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.env.PropertySource;
+import io.micronaut.graphql.microprofile.MicroProfilePropertySourceLoader;
 import io.micronaut.runtime.server.EmbeddedServer;
 import org.jboss.arquillian.container.spi.client.container.DeployableContainer;
 import org.jboss.arquillian.container.spi.client.container.DeploymentException;
@@ -41,8 +43,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>The classes of the deployment are not loaded from the archive: the harness compiles the
  * TCK's applications with the annotation processors of Micronaut GraphQL, and they are on the
  * classpath already. From the archive, the container reads the
- * {@code microprofile-config.properties} that configure the applications, through a
- * {@link MicroProfileConfigPropertySource}.</p>
+ * {@code microprofile-config.properties} that configures the applications, which an application
+ * has on its classpath: its properties are given to the application where the module of
+ * MicroProfile GraphQL puts those of that file, which maps their {@code mp.graphql} keys.</p>
  */
 public class MicronautDeployableContainer implements DeployableContainer<MicronautContainerConfiguration> {
 
@@ -72,9 +75,10 @@ public class MicronautDeployableContainer implements DeployableContainer<Microna
 
     @Override
     public ProtocolMetaData deploy(Archive<?> archive) throws DeploymentException {
-        Properties properties = configProperties(archive);
         ApplicationContext context = ApplicationContext.builder()
-            .propertySources(MicroProfileConfigPropertySource.of(properties))
+            // ahead of the file of the jar of the TCK, which the module reads from the classpath
+            .propertySources(PropertySource.of("microprofile-config", configProperties(archive),
+                MicroProfilePropertySourceLoader.POSITION + 1))
             .properties(Map.of("micronaut.server.port", configuration.getPort()))
             .build();
         EmbeddedServer server;
@@ -110,7 +114,7 @@ public class MicronautDeployableContainer implements DeployableContainer<Microna
         return Optional.ofNullable(DEPLOYED.get(archiveName));
     }
 
-    private static Properties configProperties(Archive<?> archive) throws DeploymentException {
+    private static Map<String, Object> configProperties(Archive<?> archive) throws DeploymentException {
         Properties properties = new Properties();
         for (Map.Entry<ArchivePath, Node> entry : archive.getContent().entrySet()) {
             Node node = entry.getValue();
@@ -122,6 +126,8 @@ public class MicronautDeployableContainer implements DeployableContainer<Microna
                 }
             }
         }
-        return properties;
+        Map<String, Object> values = new HashMap<>();
+        properties.stringPropertyNames().forEach(key -> values.put(key, properties.getProperty(key)));
+        return values;
     }
 }

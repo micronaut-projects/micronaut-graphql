@@ -24,12 +24,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
 
 /**
  * Reports the TCK tests that are known to fail as skipped, with the reason, and fails a test that
@@ -38,7 +41,8 @@ import java.util.logging.Logger;
  * <p>The list is the properties file named by the {@code tck.knownFailures} system property. Each
  * key is a test: {@code schema/<csv file>/<row>} for a row of the schema tests,
  * {@code execution/<test name>} for an execution test, and {@code schema/response} for the
- * download of the schema. Its value is a cause, which a {@code cause.<name>} key describes.</p>
+ * download of the schema. Its value is its causes, separated by commas, each of which a
+ * {@code cause.<name>} key must describe; a cause that no test has is an error too.</p>
  *
  * <p>The outcome of each test, and each known failure that did not run, is written to the file
  * named by the {@code tck.report} system property, one line for each test.</p>
@@ -80,7 +84,9 @@ public class KnownFailuresListener implements IInvokedMethodListener {
             record(id, result);
             return;
         }
-        String reason = knownFailures.getProperty(CAUSE + cause, cause);
+        String reason = causes(cause).stream()
+            .map(name -> knownFailures.getProperty(CAUSE + name))
+            .collect(Collectors.joining("; "));
         if (result.getStatus() == ITestResult.FAILURE) {
             Throwable failure = result.getThrowable();
             SkipException skip = new SkipException("Known failure of " + id + " (" + reason + "): "
@@ -160,6 +166,10 @@ public class KnownFailuresListener implements IInvokedMethodListener {
         }
     }
 
+    private static List<String> causes(String value) {
+        return Arrays.stream(value.split(",")).map(String::strip).filter(name -> !name.isEmpty()).toList();
+    }
+
     private static Properties load() {
         Properties properties = new Properties();
         String file = System.getProperty("tck.knownFailures");
@@ -170,6 +180,23 @@ public class KnownFailuresListener implements IInvokedMethodListener {
             properties.load(in);
         } catch (IOException e) {
             throw new IllegalStateException("Unable to read the known failures " + file, e);
+        }
+        Set<String> described = new HashSet<>();
+        Set<String> used = new HashSet<>();
+        for (String key : properties.stringPropertyNames()) {
+            if (key.startsWith(CAUSE)) {
+                described.add(key.substring(CAUSE.length()));
+            } else {
+                used.addAll(causes(properties.getProperty(key)));
+            }
+        }
+        if (!described.equals(used)) {
+            Set<String> undescribed = new HashSet<>(used);
+            undescribed.removeAll(described);
+            Set<String> unused = new HashSet<>(described);
+            unused.removeAll(used);
+            throw new IllegalStateException("The known failures " + file + " have causes without a description "
+                + undescribed + ", and descriptions of causes that no test has " + unused);
         }
         return properties;
     }

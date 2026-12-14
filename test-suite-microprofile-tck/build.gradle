@@ -49,10 +49,13 @@ dependencies {
     testAnnotationProcessor(mnSerde.micronaut.serde.processor)
 
     implementation(projects.micronautGraphql)
+    // the runtime half of the module: the configuration of MicroProfile Config, legacy status
+    // codes, the schema at /graphql/schema.graphql, error messages and partial results
+    implementation(projects.micronautGraphqlMicroprofile)
     implementation(libs.managed.microprofile.graphql.api)
     implementation(mnSerde.micronaut.serde.jackson)
-    // the TCK's applications use CDI and JSON-B: the CDI annotations are emulated by the harness,
-    // and JSON-B loads the applications' data
+    // the TCK's applications use CDI and JSON-B: the module maps the CDI scopes, and JSON-B loads
+    // the applications' data
     implementation(libs.jakarta.cdi.api)
     implementation(libs.jakarta.json.bind.api)
     runtimeOnly(libs.yasson)
@@ -72,8 +75,8 @@ dependencies {
 
 // The harness compiles the TCK's applications as they are, but for a few changes that the
 // TckSourcePatches class below lists and checks: each makes a class into what Micronaut needs where
-// CDI or JSON-B would use reflection, or removes an annotation that Micronaut GraphQL rejects at
-// build time, rather than ignore, so that the rest of the TCK can run. The tests that depend on what
+// CDI or JSON-B would use reflection or scanning, or removes an annotation that Micronaut GraphQL
+// rejects at build time, rather than ignore, so that the rest of the TCK can run. The tests that depend on what
 // a change removes are listed in src/test/resources/tck-known-failures.properties.
 def tckApps = layout.buildDirectory.dir("generated/tck-apps")
 def unpackTckApps = tasks.register("unpackTckApps", Sync) {
@@ -139,6 +142,34 @@ tasks.named("test", Test) {
     inputs.file("src/test/resources/tck-known-failures.properties")
 }
 
+// Fails the build unless each test of the TCK passed, or failed as a known failure, and each known
+// failure ran: a known failure that passes or no longer runs must leave the list, so that it cannot
+// rot. KnownFailuresListener fails a known failure that passes already; this check also catches one
+// that did not run and a test skipped for another reason, such as a deployment that failed. It reads
+// the report of the test task, so it checks a result restored from the build cache too, and does not
+// run when the tests are filtered, which leaves known failures out.
+def tckOutcomes = layout.buildDirectory.file("reports/tck-outcomes.txt")
+def verifyTckOutcomes = tasks.register("verifyTckOutcomes") {
+    description = "Checks that the outcomes of the TCK match its known failures"
+    def unfiltered = provider { tasks.named("test", Test).get().filter.commandLineIncludePatterns.isEmpty() }
+    onlyIf { unfiltered.get() }
+    inputs.file(tckOutcomes)
+    doLast {
+        List<String> lines = tckOutcomes.get().asFile.readLines().findAll { !it.isBlank() }
+        List<String> unexpected = lines.findAll { String line ->
+            String outcome = line.substring(line.indexOf(' ') + 1)
+            !(outcome == "passed" || outcome.startsWith("skipped Known failure of "))
+        }
+        if (lines.isEmpty() || !unexpected.isEmpty()) {
+            throw new GradleException("The outcomes of the TCK do not match src/test/resources/tck-known-failures.properties:\n"
+                    + (lines.isEmpty() ? "no test ran" : unexpected.join("\n")))
+        }
+    }
+}
+tasks.named("test") {
+    finalizedBy(verifyTckOutcomes)
+}
+
 /**
  * The changes the harness makes to the sources of the TCK's applications. Each must change the
  * number of lines it expects, so that a new version of the TCK cannot silently change what runs.
@@ -159,8 +190,6 @@ class TckSourcePatches {
             // adaptations: what Micronaut needs where CDI and JSON-B use reflection and scanning
             [name: "introspected", expected: MODEL.size(), files: MODEL,
              pattern: /^(public (abstract )?(class|interface) .*)/, replacement: '@io.micronaut.core.annotation.Introspected $1'],
-            [name: "application scope as singleton", expected: 3,
-             pattern: /^(@ApplicationScoped\s*)$/, replacement: '@jakarta.inject.Singleton $1'],
             // Micronaut GraphQL knows the implementations of an interface when the application
             // compiles from a sealed interface, where MicroProfile GraphQL finds them by scanning
             [name: "sealed interface Character", expected: 1,
@@ -170,8 +199,6 @@ class TckSourcePatches {
             [name: "implementations of sealed interfaces", expected: 4,
              pattern: /public class (\w+) implements (Character|BasicInterface) \{/, replacement: 'public non-sealed class $1 implements $2 {'],
             // removals: what Micronaut GraphQL rejects at build time, rather than ignore it
-            [name: "date and number formats", expected: 11,
-             pattern: /@(DateFormat|NumberFormat)\([^)]*\)\s*/, replacement: ''],
             [name: "default values of fields", expected: 3, files: MODEL,
              pattern: /@DefaultValue\([^)]*\)\s*/, replacement: ''],
             // a JSON object default is supported, but this one gives its dates in the JSON-B formats
