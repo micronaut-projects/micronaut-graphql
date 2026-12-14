@@ -13,6 +13,8 @@ dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 
 The legacy `todo-java-tools` and `todo-spqr` examples and the `graphql-java-tools` / `spqr` managed BOM entries have been removed. You can still wire any custom `graphql.GraphQL` bean manually (<<graphql-bean, Configuring the GraphQL Bean>>), or migrate directly to Micronaut's compile-time <<annotated-resolvers, annotated resolvers>> and <<code-first, code-first schemas>>.
 
+If your application keeps using GraphQL Java Tools or SPQR, the Micronaut GraphQL BOM no longer gives their versions, so a dependency on `com.graphql-java-kickstart:graphql-java-tools` or `io.leangen.graphql:spqr` without a version no longer resolves. Before upgrading, declare the version on the dependency, or give it in your own version catalog or constraints. The 5.x BOM managed `graphql-java-tools` 14.0.1 and `spqr` 0.12.4; check that the version you choose supports the GraphQL Java version of Micronaut GraphQL 6.0.
+
 == Package relocation
 
 All core classes moved from `io.micronaut.configuration.graphql` to `io.micronaut.graphql` (including subpackages such as `io.micronaut.graphql.ws`).
@@ -95,7 +97,7 @@ Micronaut GraphQL 6.0 ships safe-by-default limits and protocol checks:
 
 | GraphQL over HTTP status codes
 | `400` / `422` for pre-execution failures
-| `graphql.http.legacy-status-codes: true` (for `application/json` clients)
+| `graphql.http.legacy-status-codes: true` answers GraphQL document parse, validation, and variable coercion errors with `200 OK` when the response is `application/json`. Requests that are not GraphQL requests, such as malformed JSON (`400`) or a body without `query` (`422`), keep their status codes
 |===
 
 [[migration-configuration]]
@@ -117,6 +119,7 @@ HTTP endpoints now conform strictly to the GraphQL over HTTP specification (<<ht
 
 * Prefer `@Batched` resolver methods (<<batched-fields, Batched fields and DataLoaders>>) or api:graphql.DataLoaderRegistrar[] beans so each request owns an isolated registry.
 * If you declare a custom `DataLoaderRegistry` bean directly, scope it `@Prototype` rather than `@RequestScope` (since `graphql-ws` has no HTTP request scope) and close resources with `@PreDestroy` (<<observability-instrumentations, Custom instrumentations and DataLoader registries>>).
+* `DataLoaderInstrumentation` beans, such as batch metrics or tracing, are applied to the registry that Micronaut GraphQL builds for an operation when there are `DataLoaderRegistrar` beans or `@Batched` methods. Without them, a `DataLoaderRegistry` bean is used as it is and keeps only its own instrumentation: configure batch metrics or tracing on that registry, for example with `DataLoaderRegistry.newRegistry().instrumentation(...)`.
 
 == Automatic wiring of the GraphQL bean
 
@@ -125,4 +128,4 @@ Even when you provide a custom `graphql.GraphQL` bean, Micronaut GraphQL 6.0 aut
 * the parsed document cache (unless you already configured a `PreparsedDocumentProvider`);
 * transport operation-type validation instrumentation;
 * `graphql.execution.limits` (`max-depth`, `max-complexity`) and registered `Instrumentation` beans (avoid registering an instance you already manually wired onto the `GraphQL` builder twice);
-* metrics and tracing instrumentations, plus `DataLoaderInstrumentation` beans.
+* metrics and tracing instrumentations. `DataLoaderInstrumentation` beans apply to data loader registries instead, as described in the previous section.
