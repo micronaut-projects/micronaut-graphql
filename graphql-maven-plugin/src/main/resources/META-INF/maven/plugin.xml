@@ -44,11 +44,18 @@
           <description>Whether to read the schema the annotation processor generates instead of schemaDirectory.</description>
         </parameter>
         <parameter>
+          <name>moduleId</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The id of the module whose generated schema to read; unset, the schema of any module is read.</description>
+        </parameter>
+        <parameter>
           <name>generatedSchemaPath</name>
           <type>java.lang.String</type>
           <required>false</required>
           <editable>true</editable>
-          <description>The path of the SDL file the annotation processor generates, relative to target/classes.</description>
+          <description>The glob pattern of the SDL file the annotation processor generates, relative to target/classes.</description>
         </parameter>
         <parameter>
           <name>skip</name>
@@ -82,7 +89,8 @@
       <configuration>
         <schemaDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/resources/graphql">${graphql.schemaDirectory}</schemaDirectory>
         <codeFirst implementation="boolean" default-value="false">${graphql.codeFirst}</codeFirst>
-        <generatedSchemaPath implementation="java.lang.String" default-value="META-INF/graphql/schema.graphqls">${graphql.generatedSchemaPath}</generatedSchemaPath>
+        <moduleId implementation="java.lang.String">${graphql.moduleId}</moduleId>
+        <generatedSchemaPath implementation="java.lang.String">${graphql.generatedSchemaPath}</generatedSchemaPath>
         <skip implementation="boolean" default-value="false">${graphql.skip}</skip>
         <operationsDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/graphql">${graphql.operationsDirectory}</operationsDirectory>
         <reportFile implementation="java.io.File" default-value="${project.build.directory}/graphql/validation.txt">${graphql.validationReport}</reportFile>
@@ -127,11 +135,18 @@
           <description>Whether to read the schema the annotation processor generates instead of schemaDirectory.</description>
         </parameter>
         <parameter>
+          <name>moduleId</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The id of the module whose generated schema to read; unset, the schema of any module is read.</description>
+        </parameter>
+        <parameter>
           <name>generatedSchemaPath</name>
           <type>java.lang.String</type>
           <required>false</required>
           <editable>true</editable>
-          <description>The path of the SDL file the annotation processor generates, relative to target/classes.</description>
+          <description>The glob pattern of the SDL file the annotation processor generates, relative to target/classes.</description>
         </parameter>
         <parameter>
           <name>skip</name>
@@ -172,7 +187,8 @@
       <configuration>
         <schemaDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/resources/graphql">${graphql.schemaDirectory}</schemaDirectory>
         <codeFirst implementation="boolean" default-value="false">${graphql.codeFirst}</codeFirst>
-        <generatedSchemaPath implementation="java.lang.String" default-value="META-INF/graphql/schema.graphqls">${graphql.generatedSchemaPath}</generatedSchemaPath>
+        <moduleId implementation="java.lang.String">${graphql.moduleId}</moduleId>
+        <generatedSchemaPath implementation="java.lang.String">${graphql.generatedSchemaPath}</generatedSchemaPath>
         <skip implementation="boolean" default-value="false">${graphql.skip}</skip>
         <baselineFile implementation="java.io.File" default-value="${project.basedir}/graphql/schema-baseline.graphqls">${graphql.baselineFile}</baselineFile>
         <allowBreakingChanges implementation="boolean" default-value="false">${graphql.allowBreakingChanges}</allowBreakingChanges>
@@ -217,11 +233,18 @@
           <description>Whether to read the schema the annotation processor generates instead of schemaDirectory.</description>
         </parameter>
         <parameter>
+          <name>moduleId</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The id of the module whose generated schema to read; unset, the schema of any module is read.</description>
+        </parameter>
+        <parameter>
           <name>generatedSchemaPath</name>
           <type>java.lang.String</type>
           <required>false</required>
           <editable>true</editable>
-          <description>The path of the SDL file the annotation processor generates, relative to target/classes.</description>
+          <description>The glob pattern of the SDL file the annotation processor generates, relative to target/classes.</description>
         </parameter>
         <parameter>
           <name>skip</name>
@@ -248,7 +271,8 @@
       <configuration>
         <schemaDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/resources/graphql">${graphql.schemaDirectory}</schemaDirectory>
         <codeFirst implementation="boolean" default-value="false">${graphql.codeFirst}</codeFirst>
-        <generatedSchemaPath implementation="java.lang.String" default-value="META-INF/graphql/schema.graphqls">${graphql.generatedSchemaPath}</generatedSchemaPath>
+        <moduleId implementation="java.lang.String">${graphql.moduleId}</moduleId>
+        <generatedSchemaPath implementation="java.lang.String">${graphql.generatedSchemaPath}</generatedSchemaPath>
         <skip implementation="boolean" default-value="false">${graphql.skip}</skip>
         <baselineFile implementation="java.io.File" default-value="${project.basedir}/graphql/schema-baseline.graphqls">${graphql.baselineFile}</baselineFile>
         <project implementation="org.apache.maven.project.MavenProject" default-value="${project}" />
@@ -292,11 +316,18 @@
           <description>Whether to read the schema the annotation processor generates instead of schemaDirectory.</description>
         </parameter>
         <parameter>
+          <name>moduleId</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The id of the module whose generated schema to read; unset, the schema of any module is read.</description>
+        </parameter>
+        <parameter>
           <name>generatedSchemaPath</name>
           <type>java.lang.String</type>
           <required>false</required>
           <editable>true</editable>
-          <description>The path of the SDL file the annotation processor generates, relative to target/classes.</description>
+          <description>The glob pattern of the SDL file the annotation processor generates, relative to target/classes.</description>
         </parameter>
         <parameter>
           <name>skip</name>
@@ -351,7 +382,8 @@
       <configuration>
         <schemaDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/resources/graphql">${graphql.schemaDirectory}</schemaDirectory>
         <codeFirst implementation="boolean" default-value="false">${graphql.codeFirst}</codeFirst>
-        <generatedSchemaPath implementation="java.lang.String" default-value="META-INF/graphql/schema.graphqls">${graphql.generatedSchemaPath}</generatedSchemaPath>
+        <moduleId implementation="java.lang.String">${graphql.moduleId}</moduleId>
+        <generatedSchemaPath implementation="java.lang.String">${graphql.generatedSchemaPath}</generatedSchemaPath>
         <skip implementation="boolean" default-value="false">${graphql.skip}</skip>
         <operationsDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/graphql">${graphql.operationsDirectory}</operationsDirectory>
         <packageName implementation="java.lang.String" default-value="graphql.client">${graphql.packageName}</packageName>

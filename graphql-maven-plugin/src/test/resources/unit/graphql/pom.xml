@@ -16,7 +16,7 @@
             <schemaFile>api/schema.graphqls</schemaFile>
           </schemaFiles>
           <codeFirst>true</codeFirst>
-          <generatedSchemaPath>META-INF/custom/schema.graphqls</generatedSchemaPath>
+          <moduleId>books-api</moduleId>
           <operationsDirectory>src/main/operations</operationsDirectory>
           <reportFile>target/graphql/report.txt</reportFile>
           <baselineFile>schema/baseline.graphqls</baselineFile>

@@ -42,12 +42,18 @@ class GraphQLGradlePluginFunctionalTest {
         scalar Date
         """;
 
-    private static final String BUILD = """
+    private static final String PLUGINS = """
         plugins {
             id 'java'
             id 'io.micronaut.graphql'
         }
         """;
+
+    private static final String GENERATOR = "";
+
+    private static final String BUILD = PLUGINS + GENERATOR;
+
+    private static final String CODE_FIRST_SCHEMA = "META-INF/micronaut/graphql/generated/0123456789abcdef/schema.graphqls";
 
     @TempDir
     Path projectDir;
@@ -211,7 +217,7 @@ class GraphQLGradlePluginFunctionalTest {
 
     @Test
     void codeFirstReadsTheSchemaGeneratedByTheCompilation() {
-        // stands in for the annotation processor, which writes the schema next to the classes
+        // stands in for the annotation processor, which writes the schema of the module next to the classes
         write("build.gradle", BUILD + """
 
             graphql {
@@ -219,31 +225,107 @@ class GraphQLGradlePluginFunctionalTest {
             }
 
             tasks.named('compileJava') {
-                def schema = destinationDirectory.file('META-INF/graphql/schema.graphqls')
+                def schema = destinationDirectory.file('%s')
                 doLast {
                     def file = schema.get().asFile
                     file.parentFile.mkdirs()
                     file.text = 'type Query { hello: String }\\n'
                 }
             }
-            """);
+            """.formatted(CODE_FIRST_SCHEMA));
         write("src/main/java/example/Api.java", "package example;\npublic class Api {}\n");
         write("src/main/graphql/hello.graphql", "query Hello { hello }");
 
-        BuildResult result = run("graphqlValidate");
+        BuildResult result = run("--configuration-cache", "graphqlValidate", "compileJava");
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":compileJava").getOutcome());
         assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlValidate").getOutcome());
         // the client generation does not read the compiled schema, which would be a cycle, and has no schema of its own
         assertEquals(TaskOutcome.SKIPPED, result.task(":graphqlGenerateClient").getOutcome());
+        assertTrue(read("build/reports/graphql/validation.txt").contains("1 schema file(s), 1 operation file(s), 0 problem(s)"));
+
+        result = run("--configuration-cache", "graphqlValidate", "compileJava");
+        assertTrue(result.getOutput().contains("Reusing configuration cache"), result.getOutput());
+        assertEquals(TaskOutcome.UP_TO_DATE, result.task(":graphqlValidate").getOutcome());
 
         write("src/main/graphql/hello.graphql", "query Hello { bye }");
-        result = runAndFail("graphqlValidate");
+        result = runAndFail("--configuration-cache", "graphqlValidate");
         assertTrue(result.getOutput().contains("src/main/graphql/hello.graphql:1:15:"), result.getOutput());
 
         result = run("graphqlUpdateBaseline");
         assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlUpdateBaseline").getOutcome());
         assertTrue(read("graphql/schema-baseline.graphqls").contains("hello: String"));
+    }
+
+    @Test
+    void codeFirstReadsTheSchemaOfTheConfiguredModule() {
+        write("build.gradle", BUILD + """
+
+            graphql {
+                codeFirst()
+            }
+
+            tasks.named('compileJava') {
+                options.compilerArgs.add('-Amicronaut.graphql.module=books-api')
+                def classes = destinationDirectory
+                doLast {
+                    def books = classes.file('META-INF/micronaut/graphql/generated/books_api/schema.graphqls').get().asFile
+                    books.parentFile.mkdirs()
+                    books.text = 'type Query { books: [String] }\\n'
+                    // the schema of another module, such as a stale one, is not read
+                    def other = classes.file('%s').get().asFile
+                    other.parentFile.mkdirs()
+                    other.text = 'type Query { other: String }\\n'
+                }
+            }
+
+            tasks.register('printSchemaPath') {
+                def path = graphql.generatedSchemaPath
+                doLast { println("schema path: " + path.get()) }
+            }
+            """.formatted(CODE_FIRST_SCHEMA));
+        write("src/main/java/example/Api.java", "package example;\npublic class Api {}\n");
+        write("src/main/graphql/books.graphql", "query Books { books }");
+
+        BuildResult result = run("graphqlValidate", "printSchemaPath");
+
+        assertTrue(result.getOutput().contains("schema path: META-INF/micronaut/graphql/generated/books_api/schema.graphqls"), result.getOutput());
+        assertTrue(read("build/reports/graphql/validation.txt").contains("1 schema file(s)"));
+    }
+
+    @Test
+    void codeFirstReadsTheSchemaGeneratedByKsp() {
+        // stands in for the KSP plugin, which writes the resources of the Micronaut processor to build/generated/ksp
+        write("fake-ksp/settings.gradle", "rootProject.name = 'fake-ksp'\n");
+        write("fake-ksp/build.gradle", "plugins { id 'groovy-gradle-plugin' }\n");
+        write("fake-ksp/src/main/groovy/com.google.devtools.ksp.gradle", """
+            def schema = layout.buildDirectory.file('generated/ksp/main/resources/%s')
+            tasks.register('kspKotlin') {
+                outputs.file(schema)
+                doLast {
+                    def file = schema.get().asFile
+                    file.parentFile.mkdirs()
+                    file.text = 'type Query { fromKotlin: String }\\n'
+                }
+            }
+            """.formatted(CODE_FIRST_SCHEMA));
+        write("settings.gradle", "pluginManagement { includeBuild('fake-ksp') }\nrootProject.name = 'ksp'\n");
+        write("build.gradle", """
+            plugins {
+                id 'com.google.devtools.ksp'
+                id 'io.micronaut.graphql'
+            }
+
+            graphql {
+                codeFirst()
+            }
+            """ + GENERATOR);
+        write("src/main/graphql/kotlin.graphql", "query FromKotlin { fromKotlin }");
+
+        BuildResult result = run("--configuration-cache", "graphqlValidate");
+
+        assertEquals(TaskOutcome.SUCCESS, result.task(":kspKotlin").getOutcome());
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlValidate").getOutcome());
     }
 
     private BuildResult run(String... args) {

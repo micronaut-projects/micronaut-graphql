@@ -17,12 +17,12 @@ package io.micronaut.graphql.gradle;
 
 import org.gradle.api.Action;
 import org.gradle.api.file.ConfigurableFileCollection;
-import org.gradle.api.file.Directory;
 import org.gradle.api.file.DirectoryProperty;
 import org.gradle.api.file.FileCollection;
 import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.model.ObjectFactory;
 import org.gradle.api.provider.Property;
+import org.gradle.api.provider.Provider;
 
 import javax.inject.Inject;
 
@@ -34,11 +34,17 @@ import javax.inject.Inject;
 public abstract class GraphQLExtension {
 
     /**
-     * The default path of the SDL file the annotation processor generates for a code-first schema, relative to
-     * the classes directory.
+     * The directory, relative to a class output directory, under which the annotation processor writes the
+     * schema it generates for a code-first module: {@code <module id>/schema.graphqls}.
      */
-    public static final String DEFAULT_GENERATED_SCHEMA_PATH = "META-INF/graphql/schema.graphqls";
+    public static final String GENERATED_SCHEMAS_DIRECTORY = "META-INF/micronaut/graphql/generated/";
 
+    /**
+     * The default pattern of the generated schema, which matches the schema of any module id.
+     */
+    public static final String DEFAULT_GENERATED_SCHEMA_PATH = GENERATED_SCHEMAS_DIRECTORY + "*/schema.graphqls";
+
+    private final ObjectFactory objects;
     private final GraphQLClientExtension client;
     private FileCollection defaultSchemaFiles;
 
@@ -47,6 +53,7 @@ public abstract class GraphQLExtension {
      */
     @Inject
     public GraphQLExtension(ObjectFactory objects) {
+        this.objects = objects;
         client = objects.newInstance(GraphQLClientExtension.class);
     }
 
@@ -78,14 +85,25 @@ public abstract class GraphQLExtension {
     public abstract DirectoryProperty getReportsDirectory();
 
     /**
-     * @return the directory the Java compiler writes classes and annotation processor resources to, by
-     * default the destination of {@code compileJava}; {@link #codeFirst()} reads the generated schema from it
+     * @return the directories the annotation processor writes its resources to, which {@link #codeFirst()}
+     * searches for the generated schema: the destination of {@code compileJava}, plus the one of
+     * {@code compileGroovy} with the {@code groovy} plugin, the KSP resources with the
+     * {@code com.google.devtools.ksp} plugin and the kapt classes with the {@code org.jetbrains.kotlin.kapt}
+     * plugin
      */
-    public abstract DirectoryProperty getClassesDirectory();
+    public abstract ConfigurableFileCollection getClassesDirectories();
 
     /**
-     * @return the path of the SDL file the annotation processor generates for a code-first schema, relative
-     * to the classes directory, by default {@value #DEFAULT_GENERATED_SCHEMA_PATH}
+     * @return the id of the module whose generated schema {@link #codeFirst()} reads: the value of the
+     * {@code micronaut.graphql.module} annotation processor option, which the plugin reads from the compiler
+     * arguments of {@code compileJava}; unset, any module's schema is read
+     */
+    public abstract Property<String> getModuleId();
+
+    /**
+     * @return the pattern of the generated schema relative to the classes directories, by default
+     * {@code META-INF/micronaut/graphql/generated/<module id>/schema.graphqls} when the module id is known,
+     * else {@value #DEFAULT_GENERATED_SCHEMA_PATH}
      */
     public abstract Property<String> getGeneratedSchemaPath();
 
@@ -107,13 +125,18 @@ public abstract class GraphQLExtension {
 
     /**
      * Reads the schema from the SDL file the annotation processor generates from the {@code @GraphQLApi}
-     * classes of the project ({@link #getGeneratedSchemaPath()} in {@link #getClassesDirectory()}), so the
-     * tasks that read the schema run after {@code compileJava}. The client generation keeps reading
+     * classes of the project ({@link #getGeneratedSchemaPath()} in {@link #getClassesDirectories()}), so the
+     * tasks that read the schema run after the compilation. The client generation keeps reading
      * {@code src/main/resources/graphql}, because the sources it generates are compiled by
      * {@code compileJava}: set {@code client.schemaFiles} to the schema of the API the client calls.
      */
     public void codeFirst() {
-        getSchemaFiles().setFrom(getClassesDirectory().zip(getGeneratedSchemaPath(), Directory::file));
+        FileCollection directories = getClassesDirectories();
+        Provider<String> pattern = getGeneratedSchemaPath();
+        ConfigurableFileCollection generated = objects.fileCollection();
+        generated.from(pattern.map(path -> directories.getAsFileTree().matching(filter -> filter.include(path))));
+        generated.builtBy(directories);
+        getSchemaFiles().setFrom(generated);
         if (defaultSchemaFiles != null) {
             client.getSchemaFiles().setFrom(defaultSchemaFiles);
         }
@@ -126,5 +149,17 @@ public abstract class GraphQLExtension {
      */
     void setDefaultSchemaFiles(FileCollection files) {
         this.defaultSchemaFiles = files;
+    }
+
+    /**
+     * @param moduleId the id of a module, as given to the annotation processor
+     * @return the path of the schema the annotation processor generates for the module
+     */
+    static String generatedSchemaPath(String moduleId) {
+        StringBuilder id = new StringBuilder();
+        for (char c : moduleId.toCharArray()) {
+            id.append(Character.isLetterOrDigit(c) && c < 128 ? c : '_');
+        }
+        return GENERATED_SCHEMAS_DIRECTORY + id + "/schema.graphqls";
     }
 }

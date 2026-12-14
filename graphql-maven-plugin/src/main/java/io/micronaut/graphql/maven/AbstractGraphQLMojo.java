@@ -21,8 +21,14 @@ import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.project.MavenProject;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.PathMatcher;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * The parameters shared by the goals that read a GraphQL schema.
@@ -32,10 +38,15 @@ import java.util.List;
 public abstract class AbstractGraphQLMojo extends AbstractMojo {
 
     /**
-     * The default path of the SDL file the annotation processor generates for a code-first schema, relative to
-     * the output directory of the build.
+     * The directory, relative to the output directory of the build, under which the annotation processor writes
+     * the schema it generates for a code-first module: {@code <module id>/schema.graphqls}.
      */
-    public static final String DEFAULT_GENERATED_SCHEMA_PATH = "META-INF/graphql/schema.graphqls";
+    public static final String GENERATED_SCHEMAS_DIRECTORY = "META-INF/micronaut/graphql/generated/";
+
+    /**
+     * The default pattern of the generated schema, which matches the schema of any module id.
+     */
+    public static final String DEFAULT_GENERATED_SCHEMA_PATH = GENERATED_SCHEMAS_DIRECTORY + "*/schema.graphqls";
 
     /**
      * The directory of the SDL files ({@code .graphqls}, {@code .gqls} and {@code .graphql}) of the schema.
@@ -57,10 +68,19 @@ public abstract class AbstractGraphQLMojo extends AbstractMojo {
     boolean codeFirst;
 
     /**
-     * The path of the SDL file the annotation processor generates, relative to {@code target/classes}.
+     * The id of the module whose generated schema to read, the value of the {@code micronaut.graphql.module}
+     * annotation processor option; unset, the schema of any module is read.
      */
-    @Parameter(property = "graphql.generatedSchemaPath", defaultValue = DEFAULT_GENERATED_SCHEMA_PATH)
-    String generatedSchemaPath = DEFAULT_GENERATED_SCHEMA_PATH;
+    @Parameter(property = "graphql.moduleId")
+    String moduleId;
+
+    /**
+     * The glob pattern of the SDL file the annotation processor generates, relative to {@code target/classes}:
+     * by default {@code META-INF/micronaut/graphql/generated/<moduleId>/schema.graphqls}, or
+     * {@value #DEFAULT_GENERATED_SCHEMA_PATH} without module id.
+     */
+    @Parameter(property = "graphql.generatedSchemaPath")
+    String generatedSchemaPath;
 
     /**
      * Skips the GraphQL goals.
@@ -82,9 +102,31 @@ public abstract class AbstractGraphQLMojo extends AbstractMojo {
             return schemaFiles.stream().map(File::toPath).toList();
         }
         if (codeFirst) {
-            return List.of(Path.of(project.getBuild().getOutputDirectory()).resolve(generatedSchemaPath));
+            return generatedSchemas(Path.of(project.getBuild().getOutputDirectory()), getGeneratedSchemaPath());
         }
         return List.of(schemaDirectory.toPath());
+    }
+
+    /**
+     * Finds the schemas the annotation processor generated.
+     *
+     * @param outputDirectory the output directory of the build
+     * @param pattern         the glob pattern of the schemas, relative to the output directory
+     * @return the schemas, sorted
+     */
+    static List<Path> generatedSchemas(Path outputDirectory, String pattern) {
+        if (!Files.isDirectory(outputDirectory)) {
+            return List.of();
+        }
+        PathMatcher matcher = FileSystems.getDefault().getPathMatcher("glob:" + pattern);
+        try (Stream<Path> walk = Files.walk(outputDirectory)) {
+            return walk.filter(Files::isRegularFile)
+                .filter(file -> matcher.matches(Path.of(outputDirectory.relativize(file).toString().replace('\\', '/'))))
+                .sorted()
+                .toList();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to search " + outputDirectory + ": " + e.getMessage(), e);
+        }
     }
 
     /**
@@ -138,9 +180,26 @@ public abstract class AbstractGraphQLMojo extends AbstractMojo {
     }
 
     /**
-     * @return the path of the generated SDL file, relative to the output directory
+     * @return the id of the module whose generated schema is read, or {@code null}
+     */
+    public String getModuleId() {
+        return moduleId;
+    }
+
+    /**
+     * @return the glob pattern of the generated SDL file, relative to the output directory
      */
     public String getGeneratedSchemaPath() {
-        return generatedSchemaPath;
+        if (generatedSchemaPath != null && !generatedSchemaPath.isBlank()) {
+            return generatedSchemaPath;
+        }
+        if (moduleId != null && !moduleId.isBlank()) {
+            StringBuilder id = new StringBuilder();
+            for (char c : moduleId.toCharArray()) {
+                id.append(Character.isLetterOrDigit(c) && c < 128 ? c : '_');
+            }
+            return GENERATED_SCHEMAS_DIRECTORY + id + "/schema.graphqls";
+        }
+        return DEFAULT_GENERATED_SCHEMA_PATH;
     }
 }

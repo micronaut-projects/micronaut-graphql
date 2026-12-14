@@ -80,10 +80,17 @@ class GraphQLMojoTest {
         mojo.execute();
         assertFalse(Files.exists(dir.resolve("target/graphql/validation.txt")), "skipped without schema");
 
-        write("target/classes/META-INF/graphql/schema.graphqls", "type Query { hello: String }");
+        write("target/classes/META-INF/micronaut/graphql/generated/0123456789abcdef/schema.graphqls", "type Query { hello: String }");
         write("src/main/graphql/hello.graphql", "query Hello { hello }");
         mojo.execute();
-        assertTrue(Files.exists(dir.resolve("target/graphql/validation.txt")));
+        assertTrue(Files.readString(dir.resolve("target/graphql/validation.txt")).contains("1 schema file(s), 1 operation file(s), 0 problem(s)"));
+
+        // with a module id, only the schema of that module is read
+        write("target/classes/META-INF/micronaut/graphql/generated/books_api/schema.graphqls", "type Query { books: [String] }");
+        write("src/main/graphql/hello.graphql", "query Books { books }");
+        mojo.moduleId = "books-api";
+        mojo.execute();
+        assertTrue(Files.readString(dir.resolve("target/graphql/validation.txt")).contains("1 schema file(s), 1 operation file(s), 0 problem(s)"));
     }
 
     @Test

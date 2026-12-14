@@ -60,7 +60,8 @@ class GraphQLMojoHarnessTest {
         assertTrue(mojo.getSchemaDirectory().toPath().endsWith("src/main/graphql-schema"));
         assertEquals(List.of("schema.graphqls"), mojo.getSchemaFiles().stream().map(File::getName).toList());
         assertTrue(mojo.isCodeFirst());
-        assertEquals("META-INF/custom/schema.graphqls", mojo.getGeneratedSchemaPath());
+        assertEquals("books-api", mojo.getModuleId());
+        assertEquals("META-INF/micronaut/graphql/generated/books_api/schema.graphqls", mojo.getGeneratedSchemaPath());
         assertTrue(mojo.isSkip());
     }
 }

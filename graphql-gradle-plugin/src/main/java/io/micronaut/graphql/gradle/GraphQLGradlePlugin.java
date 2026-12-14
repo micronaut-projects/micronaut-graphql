@@ -15,16 +15,17 @@
  */
 package io.micronaut.graphql.gradle;
 
-import io.micronaut.graphql.generator.client.ClientGeneratorConfig;
 import org.gradle.api.Plugin;
 import org.gradle.api.Project;
 import org.gradle.api.file.ConfigurableFileTree;
 import org.gradle.api.file.Directory;
 import org.gradle.api.file.ProjectLayout;
+import org.gradle.api.plugins.GroovyPlugin;
 import org.gradle.api.plugins.JavaPlugin;
 import org.gradle.api.tasks.SourceSetContainer;
 import org.gradle.api.tasks.TaskContainer;
 import org.gradle.api.tasks.TaskProvider;
+import org.gradle.api.tasks.compile.GroovyCompile;
 import org.gradle.api.tasks.compile.JavaCompile;
 import org.gradle.language.base.plugins.LifecycleBasePlugin;
 
@@ -72,6 +73,8 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
     public static final String GENERATE_CLIENT_TASK = "graphqlGenerateClient";
 
     private static final String GROUP = "graphql";
+    private static final String DEFAULT_PACKAGE = "graphql.client";
+    private static final String MODULE_OPTION = "-Amicronaut.graphql.module=";
 
     /**
      * Applies the plugin.
@@ -91,11 +94,11 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
         extension.getBaselineFile().convention(layout.getProjectDirectory().file("graphql/schema-baseline.graphqls"));
         extension.getAllowBreakingChanges().convention(false);
         extension.getReportsDirectory().convention(layout.getBuildDirectory().dir("reports/graphql"));
-        extension.getClassesDirectory().convention(layout.getBuildDirectory().dir("classes/java/main"));
-        extension.getGeneratedSchemaPath().convention(GraphQLExtension.DEFAULT_GENERATED_SCHEMA_PATH);
+        extension.getGeneratedSchemaPath().convention(extension.getModuleId().map(GraphQLExtension::generatedSchemaPath)
+            .orElse(GraphQLExtension.DEFAULT_GENERATED_SCHEMA_PATH));
         GraphQLClientExtension client = extension.getClient();
         client.getSchemaFiles().from(extension.getSchemaFiles());
-        client.getPackageName().convention(ClientGeneratorConfig.DEFAULT_PACKAGE);
+        client.getPackageName().convention(DEFAULT_PACKAGE);
         client.getSerdeable().convention(false);
         client.getScalars().convention(Map.of());
         client.getOutputDirectory().convention(layout.getBuildDirectory().dir("generated/sources/graphql-client"));
@@ -142,9 +145,26 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
             tasks.named(LifecycleBasePlugin.CHECK_TASK_NAME).configure(check -> check.dependsOn(validate, diff)));
         project.getPlugins().withType(JavaPlugin.class, ignored -> {
             TaskProvider<JavaCompile> compileJava = tasks.named(JavaPlugin.COMPILE_JAVA_TASK_NAME, JavaCompile.class);
-            extension.getClassesDirectory().convention(compileJava.flatMap(JavaCompile::getDestinationDirectory));
+            extension.getClassesDirectories().from(compileJava.flatMap(JavaCompile::getDestinationDirectory));
+            extension.getModuleId().convention(project.getProviders().provider(() -> moduleOption(compileJava.get().getOptions().getCompilerArgs())));
             SourceSetContainer sourceSets = project.getExtensions().getByType(SourceSetContainer.class);
             sourceSets.named("main", main -> main.getJava().srcDir(generateClient.flatMap(GraphQLGenerateClientTask::getOutputDirectory)));
         });
+        project.getPlugins().withType(GroovyPlugin.class, ignored -> extension.getClassesDirectories()
+            .from(tasks.named("compileGroovy", GroovyCompile.class).flatMap(GroovyCompile::getDestinationDirectory)));
+        // the KSP and kapt plugins are not on the class path of this plugin: their outputs are wired by path
+        project.getPluginManager().withPlugin("com.google.devtools.ksp", ignored -> extension.getClassesDirectories()
+            .from(project.files(layout.getBuildDirectory().dir("generated/ksp/main/resources")).builtBy("kspKotlin")));
+        project.getPluginManager().withPlugin("org.jetbrains.kotlin.kapt", ignored -> extension.getClassesDirectories()
+            .from(project.files(layout.getBuildDirectory().dir("tmp/kapt3/classes/main")).builtBy("kaptKotlin")));
+    }
+
+    private static String moduleOption(List<String> compilerArgs) {
+        for (String arg : compilerArgs) {
+            if (arg.startsWith(MODULE_OPTION) && arg.length() > MODULE_OPTION.length()) {
+                return arg.substring(MODULE_OPTION.length());
+            }
+        }
+        return null;
     }
 }
