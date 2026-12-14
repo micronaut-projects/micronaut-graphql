@@ -384,13 +384,21 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         DataLoaderRegistry beanRegistry = operationRegistry.registry();
         Runnable release = operationRegistry.release();
         CompletionStage<ExecutionResult> stage = executeRequest(request, beanRegistry, release, threads, propagatedContext);
-        // a subscription releases the registry when its events end
-        stage.whenComplete((result, error) -> {
+        // the registry is released before the result completes, so that whoever waits for the
+        // result sees it closed; a subscription releases it when its events end
+        CompletableFuture<ExecutionResult> execution = stage.toCompletableFuture();
+        CompletableFuture<ExecutionResult> released = execution.whenComplete((result, error) -> {
             if (error != null || !isSubscription(result)) {
                 release.run();
             }
         });
-        return stage;
+        // cancelling the result cancels the execution
+        released.whenComplete((result, error) -> {
+            if (released.isCancelled()) {
+                execution.cancel(false);
+            }
+        });
+        return released;
     }
 
     private static boolean isSubscription(@Nullable ExecutionResult result) {
