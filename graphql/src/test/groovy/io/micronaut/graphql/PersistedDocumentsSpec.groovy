@@ -272,7 +272,28 @@ class PersistedDocumentsSpec extends Specification {
         post([extensions: apq(HELLO)]).body.data == [hello: "world"]
         post([query: echo]).body.errors[0].extensions.classification == "PERSISTED_DOCUMENT_REQUIRED"
         post([query: echo, extensions: apq(echo)]).body.errors[0].extensions.classification == "PERSISTED_DOCUMENT_REQUIRED"
-        post([extensions: apq(echo)]).body.errors[0].message == "PersistedQueryNotFound"
+        post([extensions: apq(echo)]).body.errors[0].message == "PersistedQueryNotSupported"
+        post([extensions: apq(echo)]).body.errors[0].extensions.code == "PERSISTED_QUERY_NOT_SUPPORTED"
+    }
+
+    void "with registration off, a hash that no store has is not supported, so that an Apollo client stops sending hashes"() {
+        given:
+        start(["graphql.persisted-documents.manifests"        : [manifest([(sha256(HELLO)): HELLO])],
+               "graphql.persisted-documents.automatic.enabled": false])
+        String echo = "{ echo(n: 1) }"
+
+        when:
+        def unknown = post([extensions: apq(echo)])
+
+        then: "the message and code that Apollo's persisted queries link looks for"
+        unknown.body.errors[0].message == "PersistedQueryNotSupported"
+        unknown.body.errors[0].extensions.code == "PERSISTED_QUERY_NOT_SUPPORTED"
+        unknown.body.errors[0].extensions.classification == "PERSISTED_DOCUMENT_NOT_SUPPORTED"
+        !unknown.body.containsKey("data")
+
+        and: "a document the stores have is still found by its hash, and a document sent with its hash executes"
+        post([extensions: apq(HELLO)]).body.data == [hello: "world"]
+        post([query: echo, extensions: apq(echo)]).body.data == [echo: 1]
     }
 
     void "trusted-only turns persisted documents on, without enabled"() {

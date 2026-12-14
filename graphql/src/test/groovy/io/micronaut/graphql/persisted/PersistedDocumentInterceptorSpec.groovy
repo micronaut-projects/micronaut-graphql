@@ -148,8 +148,8 @@ class PersistedDocumentInterceptorSpec extends Specification {
         disabledInterceptor.intercept(GraphQLRequest.builder(HELLO).extensions(extensions).build(), okChain).toCompletableFuture().join()
         ExecutionResult miss = disabledInterceptor.intercept(GraphQLRequest.builder("").extensions(extensions).build(), okChain).toCompletableFuture().join()
 
-        then:
-        miss.errors[0].message == "PersistedQueryNotFound"
+        then: "nothing can be registered, which a client is told so that it stops sending hashes"
+        miss.errors[0].message == "PersistedQueryNotSupported"
 
         when: "oversized APQ document"
         def smallConfig = new PersistedDocumentsConfiguration()

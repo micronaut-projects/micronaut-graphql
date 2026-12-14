@@ -67,6 +67,8 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
 
     private static final String NOT_FOUND = "PersistedQueryNotFound";
     private static final String NOT_FOUND_CODE = "PERSISTED_QUERY_NOT_FOUND";
+    private static final String NOT_SUPPORTED = "PersistedQueryNotSupported";
+    private static final String NOT_SUPPORTED_CODE = "PERSISTED_QUERY_NOT_SUPPORTED";
     private static final String SHA256_HASH = "sha256Hash";
     private static final int MAX_DESCRIBED_ID = 64;
     private static final Logger LOG = LoggerFactory.getLogger(PersistedDocumentInterceptor.class);
@@ -131,9 +133,14 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         if (document.isEmpty()) {
             return then(trusted(hash), found -> {
                 String resolved = found != null ? found : registered(hash);
-                return resolved == null
-                        ? error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND, NOT_FOUND, NOT_FOUND_CODE)
-                        : chain.proceed(request.mutate().document(resolved).build());
+                if (resolved != null) {
+                    return chain.proceed(request.mutate().document(resolved).build());
+                }
+                // a client that is told the document is not found sends it to register it, which
+                // it would do for every request if registration were off: it stops sending hashes
+                return registered == null
+                        ? error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED, NOT_SUPPORTED, NOT_SUPPORTED_CODE)
+                        : error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND, NOT_FOUND, NOT_FOUND_CODE);
             });
         }
         String mismatch = DocumentIds.mismatch(hash, document);
