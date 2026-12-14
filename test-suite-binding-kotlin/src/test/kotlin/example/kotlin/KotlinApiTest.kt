@@ -16,6 +16,10 @@
 package example.kotlin
 
 import graphql.ExecutionResult
+import graphql.GraphQL
+import graphql.GraphQLContext
+import graphql.schema.DataFetchingEnvironmentImpl
+import graphql.schema.FieldCoordinates
 import io.micronaut.core.type.Argument
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
@@ -26,8 +30,11 @@ import io.micronaut.json.JsonMapper
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import jakarta.inject.Inject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
@@ -41,6 +48,29 @@ class KotlinApiTest {
 
     @Inject
     lateinit var executor: GraphQLExecutor
+
+    @Inject
+    lateinit var graphQL: GraphQL
+
+    @Test
+    fun cancellingTheStageOfASuspendResolverCancelsItsCoroutine() {
+        KotlinApi.started = CountDownLatch(1)
+        KotlinApi.cancelled = CountDownLatch(1)
+        val schema = graphQL.graphQLSchema
+        val definition = schema.queryType.getFieldDefinition("slowGreeting")
+        val fetcher = schema.codeRegistry.getDataFetcher(FieldCoordinates.coordinates("Query", "slowGreeting"), definition)
+        val environment = DataFetchingEnvironmentImpl.newDataFetchingEnvironment()
+            .graphQLContext(GraphQLContext.newContext().build())
+            .fieldDefinition(definition)
+            .fieldType(definition.type)
+            .build()
+
+        val stage = fetcher.get(environment) as CompletableFuture<*>
+        assertTrue(KotlinApi.started.await(5, TimeUnit.SECONDS))
+        stage.cancel(false)
+
+        assertTrue(KotlinApi.cancelled.await(5, TimeUnit.SECONDS))
+    }
 
     @Test
     fun aMutationRootNamedByASchemaExtensionIsBound() {
@@ -116,7 +146,9 @@ class KotlinApiTest {
 
     @Test
     fun aKotlinInputClassIsRegisteredForReflectionOnItsConstructors() {
-        val config = javaClass.classLoader.getResource("META-INF/native-image/io.micronaut.graphql/inputs/reflect-config.json")
+        // KSP writes the directory io.micronaut.graphql as io/micronaut/graphql, which native-image reads all the same
+        val config = (javaClass.classLoader.getResource("META-INF/native-image/io.micronaut.graphql/inputs-kotlinBinding/reflect-config.json")
+            ?: javaClass.classLoader.getResource("META-INF/native-image/io/micronaut/graphql/inputs-kotlinBinding/reflect-config.json"))
             ?.readText()
 
         val entries = JsonMapper.createDefault().readValue(config ?: "[]",

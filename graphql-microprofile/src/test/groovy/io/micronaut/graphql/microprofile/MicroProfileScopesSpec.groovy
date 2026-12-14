@@ -15,13 +15,12 @@
  */
 package io.micronaut.graphql.microprofile
 
-import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.runtime.http.scope.RequestScope
 import jakarta.inject.Singleton
 
-class MicroProfileScopesSpec extends AbstractTypeElementSpec {
+class MicroProfileScopesSpec extends CompilingSpec {
 
     void "the CDI scope #scope of a @GraphQLApi class maps onto the Micronaut scope #expected"() {
         when:

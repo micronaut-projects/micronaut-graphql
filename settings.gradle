@@ -87,4 +87,6 @@ include 'benchmarks-app'
 project(':benchmarks-schema-first').projectDir = new File(settingsDir, 'benchmarks/schema-first')
 project(':benchmarks-code-first').projectDir = new File(settingsDir, 'benchmarks/code-first')
 project(':benchmarks-app').projectDir = new File(settingsDir, 'benchmarks/app')
+include 'test-suite-binding-ksp'
+include 'test-suite-incremental'
 include 'test-suite-http-conformance'

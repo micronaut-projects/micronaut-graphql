@@ -37,6 +37,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import java.util.concurrent.CountDownLatch
 
 fun main(args: Array<String>) {
     Micronaut.run(*args)
@@ -82,6 +83,21 @@ open class KotlinApi {
         return TaggedItem("item-1", "${filter.query}:${filter.limit}")
     }
 
+    /**
+     * Counts down [started] when it runs and [cancelled] when its coroutine is cancelled.
+     */
+    @Query
+    open suspend fun slowGreeting(): String {
+        started.countDown()
+        try {
+            delay(30_000)
+            return "Too late"
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            cancelled.countDown()
+            throw e
+        }
+    }
+
     @Field
     open suspend fun blurb(@Source book: Book): String {
         delay(1)
@@ -114,5 +130,13 @@ open class KotlinApi {
     open suspend fun suspendTicks(count: Int): Flow<Int> {
         delay(1)
         return ticks(count)
+    }
+
+    companion object {
+        @Volatile
+        var started = CountDownLatch(1)
+
+        @Volatile
+        var cancelled = CountDownLatch(1)
     }
 }

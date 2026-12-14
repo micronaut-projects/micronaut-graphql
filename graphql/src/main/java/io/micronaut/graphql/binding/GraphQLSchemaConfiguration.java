@@ -41,12 +41,24 @@ public class GraphQLSchemaConfiguration {
     public static final String PRINTER_ENABLED_CONFIG = PREFIX + ".printer.enabled";
 
     /**
+     * The property that enables the check that the SDL files on the classpath are those that the
+     * application was compiled with.
+     */
+    public static final String CHECK_FILES_CONFIG = PREFIX + ".check-files";
+
+    /**
+     * The default value of whether the SDL files on the classpath are checked.
+     */
+    public static final boolean DEFAULT_CHECK_FILES = true;
+
+    /**
      * The default value of whether blocking resolver methods run on an executor.
      */
     public static final boolean DEFAULT_OFFLOAD_BLOCKING = true;
 
     private List<String> locations = List.of();
     private boolean offloadBlocking = DEFAULT_OFFLOAD_BLOCKING;
+    private boolean checkFiles = DEFAULT_CHECK_FILES;
     private String blockingExecutor = TaskExecutors.BLOCKING;
     private PrinterConfiguration printer = new PrinterConfiguration();
 
@@ -66,6 +78,25 @@ public class GraphQLSchemaConfiguration {
      */
     public void setLocations(List<String> locations) {
         this.locations = List.copyOf(locations);
+    }
+
+    /**
+     * @return whether the SDL files on the classpath are checked
+     */
+    public boolean isCheckFiles() {
+        return checkFiles;
+    }
+
+    /**
+     * Sets whether the application fails to start when an SDL file on the classpath is not the
+     * one that the application was compiled with: one that changed, was added or was deleted
+     * since, which the application would not load, as it loads the copies of the SDL files that
+     * the annotation processor wrote. Default {@value #DEFAULT_CHECK_FILES}.
+     *
+     * @param checkFiles whether the SDL files on the classpath are checked
+     */
+    public void setCheckFiles(boolean checkFiles) {
+        this.checkFiles = checkFiles;
     }
 
     /**

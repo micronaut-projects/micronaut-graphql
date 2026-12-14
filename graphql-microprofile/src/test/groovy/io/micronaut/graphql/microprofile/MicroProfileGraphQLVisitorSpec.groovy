@@ -15,19 +15,17 @@
  */
 package io.micronaut.graphql.microprofile
 
-import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.graphql.annotation.Argument
 import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Mutation
 import io.micronaut.graphql.annotation.Query
-import io.micronaut.graphql.processor.GraphQLApiVisitor
 import io.micronaut.inject.BeanDefinition
 
 import java.nio.file.Files
 
-class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
+class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
 
     void "the annotations of MicroProfile GraphQL are mapped onto those of Micronaut GraphQL"() {
         when:
@@ -96,10 +94,9 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
     void "a model class is named for output and input apart, and @Name and @Ignore apply where they are placed"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when:
-        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", '''
+        String sdl = buildAndReadResourceAsString(GENERATED, '''
             package test;
 
             import org.eclipse.microprofile.graphql.*;
@@ -154,9 +151,6 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
         and: "a mutation with a source is named as a setter is, and its field of the source's type as a getter is"
         sdl.contains("getStatus(draft: DraftInput): String")
-
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "#description fails the build"() {
@@ -180,10 +174,9 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
     void "broadened @DefaultValue types and @Type vs @Name precedence are supported"() {
         given:
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when:
-        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", '''
+        String sdl = buildAndReadResourceAsString(GENERATED, '''
             package test;
 
             import org.eclipse.microprofile.graphql.*;
@@ -228,17 +221,13 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         sdl.contains('ids: [Int] = [1, 2]')
         sdl.contains('kinds: [Kind] = [A, B]')
         sdl.contains('filter: Secondary = {title : "Hi", kind : B}')
-
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "a string default is the value itself, even one that starts as JSON does, and a JSON default may escape a control character"() {
         given:
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when:
-        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", '''
+        String sdl = buildAndReadResourceAsString(GENERATED, '''
             package test;
 
             import org.eclipse.microprofile.graphql.*;
@@ -265,9 +254,6 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         sdl.contains('bracketed: String = "[draft]"')
         sdl.contains('braced: String = "{braced}"')
         sdl.contains('book: BookInput = {title : "a\\tb"}')
-
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     @spock.lang.Unroll
