@@ -114,7 +114,7 @@ graphql:
 
 The depth and complexity limits apply even when they are not configured, so an application that sends deeper or more complex operations must raise them.
 
-Cancelling the `CompletionStage` that `GraphQLExecutor` returns also stops the execution; the graphql-ws handler does this when the client completes an operation or closes the connection.
+Cancelling the `CompletionStage` that `GraphQLExecutor` returns also stops the execution; the graphql-ws handler does this when the client completes an operation or closes the connection, and the HTTP endpoint does it when the client closes the connection, or resets the HTTP/2 stream, before the response is written.
 
 [[document-cache]]
 === Document cache

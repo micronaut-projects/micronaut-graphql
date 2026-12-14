@@ -172,7 +172,7 @@ public class GraphQLController {
             GraphQLRequest request = graphQLRequest(query, emptyToNull(operationName),
                     decodeParameter(VARIABLES, variables), decodeParameter(EXTENSIONS, extensions),
                     GET_OPERATIONS, httpRequest, httpResponse);
-            return execute(request, httpResponse, responseType);
+            return cancelWhenAbandoned(httpRequest, execute(request, httpResponse, responseType));
         } catch (GraphQLRequestException e) {
             return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
         }
@@ -212,10 +212,10 @@ public class GraphQLController {
                     return CompletableFuture.completedFuture(statusMapper.requestError(UNSUPPORTED_MEDIA_TYPE,
                             "GraphQL SSE requests must use the " + APPLICATION_JSON + " content type"));
                 }
-                return postEventStream(httpRequest);
+                return cancelWhenAbandoned(httpRequest, postEventStream(httpRequest));
             }
         }
-        return (CompletionStage) postResponse(query, operationName, variables, extensions, httpRequest);
+        return (CompletionStage) cancelWhenAbandoned(httpRequest, postResponse(query, operationName, variables, extensions, httpRequest));
     }
 
     private CompletionStage<MutableHttpResponse<byte[]>> postResponse(@Nullable String query,
@@ -399,7 +399,51 @@ public class GraphQLController {
         }, blockingExecutor);
         CompletableFuture<MutableHttpResponse<byte[]>> response = execution.exceptionally(e -> statusMapper.failed(HttpResponse.ok(), e));
         propagateCancellation(response, execution);
+        return cancelWhenAbandoned(httpRequest, response);
+    }
+
+    /**
+     * Cancels the response, and so the reading of the body, or the execution once it has started,
+     * when the client abandons the request before the response is written: it closes the HTTP/1.1
+     * connection or resets the HTTP/2 stream. Micronaut adapts the stage that a route returns into a
+     * stage of its own, which it does not cancel the stage of the route through.
+     *
+     * @param httpRequest the HTTP request
+     * @param response    the response
+     * @param <T>         the type of the response
+     * @return the response
+     */
+    private static <T> CompletionStage<T> cancelWhenAbandoned(HttpRequest<?> httpRequest, CompletionStage<T> response) {
+        if (!(response instanceof CompletableFuture<T> future) || future.isDone()) {
+            return response;
+        }
+        ServerHttpRequest<?> serverRequest = serverRequest(httpRequest);
+        if (serverRequest == null) {
+            return response;
+        }
+        // runs on the event loop of the connection: cancelling only signals the stages in progress
+        Runnable remove = serverRequest.whenAbandoned(() -> future.cancel(false));
+        if (remove != null) {
+            future.whenComplete((r, e) -> remove.run());
+        }
         return response;
+    }
+
+    /**
+     * @return the server request that the request is, or wraps, e.g. as a request that a filter
+     * continued with, or {@code null} if it is none
+     */
+    private static @Nullable ServerHttpRequest<?> serverRequest(HttpRequest<?> httpRequest) {
+        HttpRequest<?> current = httpRequest;
+        while (true) {
+            if (current instanceof ServerHttpRequest<?> serverRequest) {
+                return serverRequest;
+            }
+            if (!(current instanceof HttpRequestWrapper<?> wrapper)) {
+                return null;
+            }
+            current = wrapper.getDelegate();
+        }
     }
 
     /**

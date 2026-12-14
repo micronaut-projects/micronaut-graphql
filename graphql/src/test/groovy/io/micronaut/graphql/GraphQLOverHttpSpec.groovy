@@ -34,6 +34,8 @@ import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.CountDownLatch
@@ -51,6 +53,8 @@ class GraphQLOverHttpSpec extends Specification {
     static final AtomicInteger EXECUTIONS = new AtomicInteger()
     static final AtomicReference<CountDownLatch> BLOCKED_RELEASE = new AtomicReference<>(new CountDownLatch(0))
     static final AtomicBoolean BLOCKED_RETURNED = new AtomicBoolean()
+    static final AtomicReference<CountDownLatch> HANG_STARTED = new AtomicReference<>(new CountDownLatch(0))
+    static final AtomicReference<CountDownLatch> WATCHED_CANCELLED = new AtomicReference<>(new CountDownLatch(0))
 
     @AutoCleanup
     EmbeddedServer embeddedServer
@@ -417,6 +421,35 @@ class GraphQLOverHttpSpec extends Specification {
         BLOCKED_RELEASE.get().countDown()
     }
 
+    void "a client that disconnects before the answer cancels the operation: #description"() {
+        given:
+        start(["graphql.http.batching.enabled": true])
+        HANG_STARTED.set(new CountDownLatch(1))
+        WATCHED_CANCELLED.set(new CountDownLatch(1))
+        String operation = '{"query":"{ hang }","extensions":{"watch":true}}'
+        byte[] bytes = (batch ? "[" + operation + "]" : operation).getBytes(StandardCharsets.UTF_8)
+
+        when: "the client sends a request, and closes the connection while the operation runs"
+        Socket socket = new Socket("localhost", embeddedServer.port)
+        socket.outputStream.write(("POST /graphql HTTP/1.1\r\nHost: localhost\r\n"
+                + "Content-Type: application/json\r\nAccept: ${accept}\r\n"
+                + "Content-Length: ${bytes.length}\r\n\r\n").getBytes(StandardCharsets.US_ASCII))
+        socket.outputStream.write(bytes)
+        socket.outputStream.flush()
+        boolean started = HANG_STARTED.get().await(10, TimeUnit.SECONDS)
+        socket.close()
+
+        then: "the operation is cancelled"
+        started
+        WATCHED_CANCELLED.get().await(10, TimeUnit.SECONDS)
+
+        where:
+        description | accept              | batch
+        "JSON"      | "application/json"  | false
+        "a batch"   | "application/json"  | true
+        "SSE"       | "text/event-stream" | false
+    }
+
     void "a document deeper than the limit is not executed"() {
         given:
         start(["graphql.execution.limits.max-depth": 2])
@@ -697,6 +730,7 @@ class GraphQLOverHttpSpec extends Specification {
                     slow: String
                     slowSync: String
                     blockedSync: String
+                    hang: String
                     tenant: String
                     locale: String
                     threadName: String
@@ -719,6 +753,7 @@ class GraphQLOverHttpSpec extends Specification {
                             .dataFetcher("resolved", { throw new ResolvableException() } as DataFetcher)
                             .dataFetcher("slow", { env -> CompletableFuture.supplyAsync { sleep(2000); "late" } } as DataFetcher)
                             .dataFetcher("slowSync", { env -> sleep(1000); "late" } as DataFetcher)
+                            .dataFetcher("hang", { env -> HANG_STARTED.get().countDown(); new CompletableFuture<String>() } as DataFetcher)
                             .dataFetcher("blockedSync", { env ->
                                 BLOCKED_RELEASE.get().await(10, TimeUnit.SECONDS)
                                 BLOCKED_RETURNED.set(true)
@@ -751,6 +786,23 @@ class GraphQLOverHttpSpec extends Specification {
                     : kind == "map" ? [query: "{ echo(n: 7) }"]
                     : body
             return request.mutate().body(replacement)
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLOverHttpSpec")
+    static class CancellationWatcher implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            CompletionStage<ExecutionResult> stage = chain.proceed(request)
+            if (request.extensions.get("watch")) {
+                stage.whenComplete { r, e ->
+                    if (e instanceof CancellationException) {
+                        WATCHED_CANCELLED.get().countDown()
+                    }
+                }
+            }
+            return stage
         }
     }
 
