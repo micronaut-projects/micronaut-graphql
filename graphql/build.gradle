@@ -29,6 +29,8 @@ dependencies {
     testImplementation(platform(mnTracing.boms.opentelemetry))
     testImplementation(mnMicrometer.micrometer.core)
     testImplementation(libs.opentelemetry.sdk.testing)
+    // a test reads what a logger of the server logged
+    testImplementation(mnLogging.logback.classic)
     testRuntimeOnly(mn.snakeyaml)
     testRuntimeOnly(mnReactor.micronaut.reactor)
     testRuntimeOnly(mnReactor.micrometer.context.propagation)

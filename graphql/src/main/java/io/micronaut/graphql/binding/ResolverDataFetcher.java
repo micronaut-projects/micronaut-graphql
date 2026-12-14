@@ -20,8 +20,6 @@ import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.DataFetchingFieldSelectionSet;
 import graphql.schema.GraphQLArgument;
-import graphql.schema.GraphQLFieldDefinition;
-import graphql.schema.GraphQLInputType;
 import graphql.schema.GraphQLList;
 import graphql.schema.GraphQLTypeUtil;
 import io.micronaut.core.annotation.AnnotationMetadata;
@@ -112,10 +110,9 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                 .filter(s -> !s.isEmpty())
                 .orElseGet(() -> InputConverter.graphQLName(annotationMetadata, argument.getName()));
         return environment -> {
-            GraphQLFieldDefinition fieldDefinition = environment.getFieldDefinition();
-            GraphQLArgument graphQLArgument = fieldDefinition != null ? fieldDefinition.getArgument(name) : null;
-            GraphQLInputType inputType = graphQLArgument != null ? graphQLArgument.getType() : null;
-            return converter.convert(environment.containsArgument(name), environment.getArgument(name), argument, inputType);
+            GraphQLArgument definition = environment.getFieldDefinition().getArgument(name);
+            return converter.convert(environment.containsArgument(name), environment.getArgument(name), argument,
+                    definition == null ? null : definition.getType());
         };
     }
 

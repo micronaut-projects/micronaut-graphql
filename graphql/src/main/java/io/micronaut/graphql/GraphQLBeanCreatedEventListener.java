@@ -19,8 +19,11 @@ import graphql.GraphQL;
 import graphql.analysis.MaxQueryComplexityInstrumentation;
 import graphql.analysis.MaxQueryDepthInstrumentation;
 import graphql.execution.instrumentation.ChainedInstrumentation;
+import graphql.execution.instrumentation.DocumentAndVariables;
 import graphql.execution.instrumentation.Instrumentation;
+import graphql.execution.instrumentation.InstrumentationState;
 import graphql.execution.instrumentation.SimplePerformantInstrumentation;
+import graphql.execution.instrumentation.parameters.InstrumentationExecutionParameters;
 import graphql.execution.preparsed.NoOpPreparsedDocumentProvider;
 import graphql.schema.GraphQLCodeRegistry;
 import graphql.schema.GraphQLSchema;
@@ -44,7 +47,9 @@ import java.util.Set;
  *     fetcher of the application's own;</li>
  *     <li>adds the {@link OperationTypeInstrumentation} that enforces the operation types a
  *     request may execute, and the configured depth and complexity limits;</li>
- *     <li>adds a cache of parsed documents, unless the bean has a document provider of its own;</li>
+ *     <li>adds a cache of parsed documents, unless the bean has a document provider of its own or
+ *     an instrumentation that changes the document or the variables of a request, which GraphQL
+ *     Java calls only when it parses a document;</li>
  *     <li>adds the {@link Instrumentation} beans of the application, in order.</li>
  * </ul>
  *
@@ -69,8 +74,11 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
         GraphQLSchema graphQLSchema = graphQL.getGraphQLSchema();
         Instrumentation instrumentation = instrumentation(graphQL.getInstrumentation());
         GraphQLExecutionConfiguration.DocumentCacheConfiguration documentCache = configuration.getDocumentCache();
+        // GraphQL Java instruments the document and the variables of a request only when it parses
+        // the document, so a cached document would skip an instrumentation that changes either
         boolean cacheDocuments = documentCache.isEnabled()
-                && graphQL.getPreparsedDocumentProvider() == NoOpPreparsedDocumentProvider.INSTANCE;
+                && graphQL.getPreparsedDocumentProvider() == NoOpPreparsedDocumentProvider.INSTANCE
+                && !instrumentsDocumentAndVariables(instrumentation);
         GraphQLSchema schema = usesSingletonPropertyDataFetcher(graphQLSchema.getCodeRegistry())
                 ? graphQLSchema.transform(builder -> builder.codeRegistry(graphQLSchema.getCodeRegistry().transform(codeRegistry ->
                         codeRegistry.defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory()))))
@@ -155,6 +163,33 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
                 delegatesOfSubclasses(delegate, subclass, seen);
             }
         }
+    }
+
+    /**
+     * Whether the instrumentation, or one that it chains, may change the document or the variables
+     * of a request, in {@link Instrumentation#instrumentDocumentAndVariables}, which the
+     * instrumentations that do nothing there do not override.
+     *
+     * @param instrumentation the instrumentation
+     * @return whether it may change the document or the variables of a request
+     */
+    static boolean instrumentsDocumentAndVariables(Instrumentation instrumentation) {
+        Class<?> declaring;
+        try {
+            declaring = instrumentation.getClass().getMethod("instrumentDocumentAndVariables",
+                    DocumentAndVariables.class, InstrumentationExecutionParameters.class, InstrumentationState.class).getDeclaringClass();
+        } catch (NoSuchMethodException e) {
+            return true;
+        }
+        if (declaring == ChainedInstrumentation.class) {
+            for (Instrumentation chained : ((ChainedInstrumentation) instrumentation).getInstrumentations()) {
+                if (instrumentsDocumentAndVariables(chained)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return declaring != Instrumentation.class && declaring != SimplePerformantInstrumentation.class;
     }
 
     private boolean usesSingletonPropertyDataFetcher(GraphQLCodeRegistry codeRegistry) {

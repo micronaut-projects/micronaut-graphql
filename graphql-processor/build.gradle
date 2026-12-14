@@ -10,6 +10,8 @@ dependencies {
     implementation(libs.managed.graphql.java)
     // only to recognize the stubs of Kotlin classes when kapt runs the processor in javac
     compileOnly(mn.micronaut.inject.java)
+    // only to recognize Kotlin classes from libraries when the processor runs in Groovy
+    compileOnly(mn.micronaut.inject.groovy)
 
     testImplementation(mn.micronaut.inject.java.test)
     testImplementation(mn.micronaut.inject.groovy.test)
@@ -20,7 +22,8 @@ dependencies {
     testImplementation(mnSecurity.micronaut.security.annotations)
     // the API of MicroProfile GraphQL without the mappers of micronaut-graphql-microprofile
     testImplementation(libs.managed.microprofile.graphql.api)
-    // the Continuation of the stubs kapt writes for suspend functions
+    // the Continuation of the stubs kapt writes for suspend functions, and the kotlin.Metadata
+    // of a class that stands for one from a Kotlin library
     testImplementation("org.jetbrains.kotlin:kotlin-stdlib")
     testRuntimeOnly(mn.snakeyaml)
 }

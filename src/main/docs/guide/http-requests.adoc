@@ -92,7 +92,7 @@ graphql:
 [[http-batching]]
 == Batched requests
 
-When `graphql.http.batching.enabled` is `true`, a `POST` request may submit a JSON array of operations (up to `max-size`, default `10`). Operations run sequentially and return a JSON array with status `200`. Over-limit arrays fail with `400 Bad Request`.
+When `graphql.http.batching.enabled` is `true`, a `POST` request may submit a JSON array of operations (up to `max-size`, default `10`). Operations run sequentially and return a JSON array with status `200`. An element that is not a valid request gets an error result in its place, and so does an operation that fails, for example one that an interceptor refuses with an `HttpStatusException`: the operations after it still run. Over-limit arrays fail with `400 Bad Request`.
 
 .src/main/resources/application.yml
 [configuration]

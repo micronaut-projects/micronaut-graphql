@@ -242,6 +242,14 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         dataFetcher.get(fieldDefinition("label"), book, { null }) == null
     }
 
+    void "a property named for a field reads it, though a plain property of that name comes first or last: #source.class.simpleName"() {
+        expect:
+        dataFetcher().get(fieldDefinition("title"), source, { null }) == "Dune (displayed)"
+
+        where:
+        source << [new PlainTitleFirstBook(), new PlainTitleLastBook()]
+    }
+
     void "an ignored or write-only property renamed to a field does not hide the readable property of the field's name"() {
         given:
         def dataFetcher = dataFetcher()
@@ -561,6 +569,30 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         @GraphQLName("title")
         String getLabel() {
             return label
+        }
+    }
+
+    @Introspected
+    static class PlainTitleFirstBook {
+        String getTitle() {
+            return "Dune"
+        }
+
+        @GraphQLName("title")
+        String getDisplayTitle() {
+            return "Dune (displayed)"
+        }
+    }
+
+    @Introspected
+    static class PlainTitleLastBook {
+        @GraphQLName("title")
+        String getDisplayTitle() {
+            return "Dune (displayed)"
+        }
+
+        String getTitle() {
+            return "Dune"
         }
     }
 
