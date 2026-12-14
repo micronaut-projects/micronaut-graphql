@@ -78,7 +78,7 @@ include 'test-suite-security'
 include 'test-suite-observability'
 include 'test-suite-microprofile'
 
-// JMH benchmarks: not published, not part of check. The schema-first and code-first APIs they
+// JMH benchmarks: not published; check compiles them without running them. The schema-first and code-first APIs they
 // measure are separate modules, since the annotation processor decides the style per module.
 include 'benchmarks'
 include 'benchmarks-schema-first'

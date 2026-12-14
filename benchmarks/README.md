@@ -1,7 +1,9 @@
 # Micronaut GraphQL benchmarks
 
 JMH benchmarks of Micronaut GraphQL 6. Each one answers a question that a user or a maintainer
-of 6.0 has. The module is not published, is not part of `check`, and Sonar skips it.
+of 6.0 has. The module is not published, and Sonar skips it. `check` compiles the benchmarks, the
+classes that JMH generates for them, the startup application and its harness, without running a
+benchmark. The 5.x build in `benchmarks/v5` is not part of the repository's build.
 
 ## Layout
 

@@ -6,7 +6,8 @@ plugins {
     alias(libs.plugins.jmh)
 }
 
-// JMH benchmarks of Micronaut GraphQL. Not published, and not part of check: run them with
+// JMH benchmarks of Micronaut GraphQL. Not published. check compiles them, and the code that JMH
+// generates for them, without running a benchmark. Run them with
 //   ./gradlew :benchmarks:jmh                 (the settings of each benchmark's annotations)
 //   ./gradlew :benchmarks:jmh -PjmhSmoke      (1 fork, 1 short warm-up and measurement: proves they run)
 // See README.md for the other properties.
@@ -84,6 +85,12 @@ jmh {
     stringProperty("jmh.timeOnIteration")?.with { timeOnIteration = it }
     stringProperty("jmh.threads")?.with { threads = it as int }
     stringProperty("jmh.benchmarkMode")?.with { benchmarkMode = [it] }
+}
+
+// so that CI compiles the benchmarks: the JMH sources, and the classes that JMH generates from their
+// annotations, which fail to compile if an annotation is misused
+tasks.named("check") {
+    dependsOn("jmhCompileGeneratedClasses")
 }
 
 // The benchmark jar is a fat jar, which would keep only the first META-INF/services file of each
