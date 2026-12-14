@@ -126,10 +126,7 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
   book(id: ID!): Book
   bookPage(first: Int!, after: String): BookConnection!
   "Lists the books"
-  books(
-    first: Int
-    genre: Genre
-  ): [Book!]!
+  books(first: Int, genre: Genre): [Book!]!
   search(text: String!): [SearchResult]
 }''')
         sdl.contains('''type Mutation {
@@ -347,7 +344,7 @@ enum Genre {
         registry.getType("Kind").get().enumValueDefinitions[0].description.content == 'a """ value'
     }
 
-    void "the arguments of a field are each on a line of their own when the field or one of them has a description"() {
+    void "the arguments of a field are each on a line of their own when one of them has a description"() {
         when:
         String sdl = generate('''
             package test;
@@ -370,7 +367,7 @@ enum Genre {
             }
             ''')
 
-        then: "each argument is indented below the field, and a field without described arguments keeps them on its line"
+        then: "each argument is indented below the field, and a field without described arguments, described or not, keeps them on its line"
         sdl.contains('''type Query {
   day(
     "The date"
@@ -379,9 +376,7 @@ enum Genre {
     zone: String
   ): String
   "The week"
-  week(
-    date: String
-  ): String @deprecated
+  week(date: String): String @deprecated
   year(date: String, offset: Int!): String
 }''')
         new SchemaParser().parse(sdl).getType("Query").get().fieldDefinitions*.name == ["day", "week", "year"]
