@@ -23,8 +23,10 @@ import graphql.schema.PropertyDataFetcher;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
+import io.micronaut.core.convert.ConversionService;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.graphql.binding.FormattedValues;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Map;
@@ -95,14 +97,29 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         if (resolution == HIDDEN) {
             return null;
         }
+        if (resolution instanceof FormattedProperty formatted) {
+            // a date, a time or a number in the format of its @Format
+            return FormattedValues.format(formatted.property().get(source), formatted.property().getAnnotationMetadata(),
+                    ConversionService.SHARED);
+        }
         return ((BeanProperty<Object, Object>) resolution).get(source);
     }
 
     /**
-     * @return the property that the field reads, {@link #HIDDEN} when the field reads nothing,
+     * @return the property that the field reads, as a {@link FormattedProperty} if its value is
+     * formatted, {@link #HIDDEN} when the field reads nothing,
      * or {@link #UNRESOLVED} when the type is not introspected or has no such property
      */
+    @SuppressWarnings("unchecked")
     private static Object resolve(Class<?> type, String propertyName) {
+        Object resolution = resolveProperty(type, propertyName);
+        if (resolution instanceof BeanProperty<?, ?> property && FormattedValues.isFormatted(property.getAnnotationMetadata())) {
+            return new FormattedProperty((BeanProperty<Object, Object>) property);
+        }
+        return resolution;
+    }
+
+    private static Object resolveProperty(Class<?> type, String propertyName) {
         BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(type).orElse(null);
         if (introspection == null) {
             return UNRESOLVED;
@@ -154,5 +171,13 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             return optionalDouble.isPresent() ? optionalDouble.getAsDouble() : null;
         }
         return value;
+    }
+
+    /**
+     * A property whose value is formatted, as its {@code @Format} says.
+     *
+     * @param property the property
+     */
+    private record FormattedProperty(BeanProperty<Object, Object> property) {
     }
 }

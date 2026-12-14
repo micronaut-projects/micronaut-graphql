@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding;
 
 import graphql.GraphQLContext;
+import graphql.execution.DataFetcherResult;
 import graphql.execution.ValuesResolver;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
@@ -24,6 +25,7 @@ import graphql.schema.GraphQLArgument;
 import graphql.schema.GraphQLList;
 import graphql.schema.GraphQLTypeUtil;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.annotation.ContextValue;
@@ -32,6 +34,8 @@ import io.micronaut.graphql.annotation.Source;
 import io.micronaut.http.HttpRequest;
 import org.dataloader.DataLoader;
 import org.jspecify.annotations.Nullable;
+
+import java.util.concurrent.CompletionStage;
 
 import java.util.Locale;
 
@@ -48,6 +52,7 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
     private final ParameterBinder[] binders;
     private final boolean subscription;
     private final boolean singleValued;
+    private final @Nullable ConversionService formatter;
 
     /**
      * @param method         the resolver method
@@ -60,6 +65,9 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         this.method = method;
         this.subscription = subscription;
         this.singleValued = method.singleValued();
+        // the value of a method with @Format is formatted into a string, as is each element of a list
+        this.formatter = !subscription && FormattedValues.isFormatted(method.method().getAnnotationMetadata())
+                ? converter.conversionService() : null;
         Argument<?>[] arguments = method.method().getArguments();
         this.binders = new ParameterBinder[arguments.length];
         for (int i = 0; i < arguments.length; i++) {
@@ -83,7 +91,19 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                 : ResolverMethod.ResultAdapter.field(
                         GraphQLTypeUtil.unwrapNonNull(environment.getFieldType()) instanceof GraphQLList,
                         singleValued);
-        return method.invoke(arguments, adapter);
+        Object result = method.invoke(arguments, adapter);
+        return formatter == null ? result : format(result);
+    }
+
+    private @Nullable Object format(@Nullable Object result) {
+        AnnotationMetadata annotationMetadata = method.method().getAnnotationMetadata();
+        if (result instanceof CompletionStage<?> stage) {
+            return stage.thenApply(this::format);
+        }
+        if (result instanceof DataFetcherResult<?> fetcherResult) {
+            return fetcherResult.map(data -> FormattedValues.format(data, annotationMetadata, formatter));
+        }
+        return FormattedValues.format(result, annotationMetadata, formatter);
     }
 
     private static ParameterBinder binder(Argument<?> argument, InputConverter converter, boolean sourceArgument) {
