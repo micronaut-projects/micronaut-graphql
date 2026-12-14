@@ -21,6 +21,7 @@ import io.micronaut.data.model.Pageable;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
 import io.micronaut.graphql.annotation.GraphQLDescription;
+import io.micronaut.graphql.annotation.GraphQLDirectiveDefinition;
 import io.micronaut.graphql.annotation.GraphQLId;
 import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
@@ -45,6 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * A code-first API: the schema is generated from these methods and the types they reach.
  */
 @GraphQLApi
+@GraphQLDirectiveDefinition("directive @key(fields: String!) repeatable on OBJECT | INTERFACE")
 public class CatalogApi {
 
     private final AtomicInteger pageInfoResolved = new AtomicInteger();
