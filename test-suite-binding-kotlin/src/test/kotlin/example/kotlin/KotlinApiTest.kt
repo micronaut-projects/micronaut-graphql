@@ -114,6 +114,26 @@ class KotlinApiTest {
     }
 
     @Test
+    fun aKotlinInputClassIsRegisteredForReflectionOnItsConstructors() {
+        val config = javaClass.classLoader.getResource("META-INF/native-image/io.micronaut.graphql/inputs/reflect-config.json")
+            ?.readText()
+
+        // the runtime looks up the synthetic constructor that applies the default arguments
+        assertEquals(true, config?.contains("\"name\": \"example.kotlin.ShelfFilter\""), config)
+    }
+
+    @Test
+    fun anExplicitNullInputFieldIsNullAndNotItsKotlinDefault() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ a: filtered(filter: {prefix: \"Dune\", suffix: null}) b: filtered(filter: {prefix: \"Dune\", suffix: null, limit: null}) }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(mapOf("a" to "Dune (null) x10", "b" to "Dune (null) xnull"), response["data"])
+    }
+
+    @Test
     fun flowResolvesASubscription() {
         val result = executor.execute(GraphQLRequest.builder("subscription { ticks(count: 3) }").build())
             .toCompletableFuture().join()

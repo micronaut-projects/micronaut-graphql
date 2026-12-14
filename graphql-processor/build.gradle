@@ -8,6 +8,8 @@ dependencies {
     api(projects.micronautGraphqlAnnotations)
     api(mn.micronaut.core.processor)
     implementation(libs.managed.graphql.java)
+    // only to recognize the stubs of Kotlin classes when kapt runs the processor in javac
+    compileOnly(mn.micronaut.inject.java)
 
     testImplementation(mn.micronaut.inject.java.test)
     testImplementation(mn.micronaut.inject.groovy.test)
