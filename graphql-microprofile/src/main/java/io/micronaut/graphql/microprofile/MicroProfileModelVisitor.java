@@ -83,6 +83,24 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
             // MicroProfileGraphQLVisitor maps it
             return;
         }
+        map(element);
+        for (Element member : element.getEnclosedElements(ElementQuery.ALL_FIELDS.includeHiddenElements())) {
+            model(member, context);
+        }
+        for (Element member : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
+            model(member, context);
+        }
+    }
+
+    /**
+     * Maps a model class: names its object type and its input type, and names and leaves out its
+     * properties, as their annotations say. {@link MicroProfileGraphQLVisitor} maps the classes of
+     * the model that the resolvers of a module use but another module compiled, which this visitor
+     * does not see, so that the schema reads them as their own module's introspections do.
+     *
+     * @param element a class of the model
+     */
+    static void map(ClassElement element) {
         if (element.hasAnnotation(TYPE) || element.hasAnnotation(INPUT) || element.hasAnnotation(NAME)) {
             // @Type takes precedence over @Name for the output type; @Input takes precedence over @Name for the input type.
             String output = element.stringValue(TYPE).filter(s -> !s.isEmpty())
@@ -104,12 +122,6 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
         for (PropertyElement property : element.getBeanProperties()) {
             name(property);
             ignore(property);
-        }
-        for (Element member : element.getEnclosedElements(ElementQuery.ALL_FIELDS.includeHiddenElements())) {
-            model(member, context);
-        }
-        for (Element member : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
-            model(member, context);
         }
     }
 

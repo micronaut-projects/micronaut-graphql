@@ -27,12 +27,15 @@ import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Subscription;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 
 import java.lang.annotation.Annotation;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -50,11 +53,14 @@ import java.util.Set;
  *     named the same way or by the name of {@code @Source}, and {@link Batched} if the
  *     parameter is a list of sources, as well as a root field if it is a {@code @Query} or a
  *     {@code @Mutation};</li>
+ *     <li>maps the classes of the model that the resolvers use, but that another module compiled,
+ *     as {@link MicroProfileModelVisitor} maps those of this module, so that the schema names and
+ *     leaves out their fields as their introspections do;</li>
  *     <li>fails the build for an annotation that Micronaut GraphQL does not support, rather than
  *     ignoring what it changes.</li>
  * </ul>
  *
- * <p>{@link MicroProfileModelVisitor} maps the model classes.</p>
+ * <p>{@link MicroProfileModelVisitor} maps the model classes of the module.</p>
  *
  * @since 6.0.0
  */
@@ -103,6 +109,21 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         // in the aggregating processor, which javac then gives the classes annotated with the
         // @GraphQLApi of MicroProfile GraphQL, so that the processor of Micronaut GraphQL sees them
         return VisitorKind.AGGREGATING;
+    }
+
+    @Override
+    public void visitClass(ClassElement element, VisitorContext context) {
+        if (!element.hasAnnotation(GRAPHQL_API)) {
+            return;
+        }
+        // the classes of the model that another module compiled: MicroProfileModelVisitor maps those of this one
+        Set<String> seen = new HashSet<>();
+        for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
+            mapModel(method.getGenericReturnType(), seen, context);
+            for (ParameterElement parameter : method.getParameters()) {
+                mapModel(parameter.getGenericType(), seen, context);
+            }
+        }
     }
 
     @Override
@@ -175,6 +196,37 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         // primitive or a @NonNull one, so that a client may leave it out or send null for the default
         parameter.annotate(AnnotationUtil.NULLABLE);
         return true;
+    }
+
+    /**
+     * Maps a class of the model that the resolvers use, as {@link MicroProfileModelVisitor} maps
+     * the classes it sees, and the classes it reaches: those of its properties, of its type
+     * arguments, and of the subtypes of a sealed type. The classes of a module are mapped again,
+     * to the same annotations.
+     */
+    private static void mapModel(ClassElement type, Set<String> seen, VisitorContext context) {
+        if (type.isArray()) {
+            mapModel(type.fromArray(), seen, context);
+            return;
+        }
+        for (ClassElement argument : type.getTypeArguments().values()) {
+            mapModel(argument, seen, context);
+        }
+        String name = type.getName();
+        if (type.isPrimitive() || name.startsWith("java.") || name.startsWith("javax.") || name.startsWith("kotlin.")
+            || !seen.add(name)) {
+            return;
+        }
+        // the declaration of the class: the annotations added to a use of it, such as the type of a
+        // parameter, would be annotations of that type use only
+        ClassElement declaration = context.getClassElement(name).orElse(type);
+        MicroProfileModelVisitor.map(declaration);
+        for (PropertyElement property : declaration.getBeanProperties()) {
+            mapModel(property.getGenericType(), seen, context);
+        }
+        for (ClassElement subtype : declaration.getPermittedSubclasses()) {
+            mapModel(subtype, seen, context);
+        }
     }
 
     private static String name(MethodElement method, List<String> prefixes) {
