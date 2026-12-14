@@ -21,7 +21,7 @@ graphql:
 ----
 <1> Enables/disables the graphql-ws implementation of GraphQL over web sockets. Default `false`.
 <2> Configures the graphql-ws endpoint path. Default `/graphql-ws`. The path can be that of the HTTP endpoint, `/graphql`, since a WebSocket upgrade request is routed apart from other requests.
-<3> Configures the maximum time allowed for a client to initiate a graphql-ws connection after the WebSocket is initially opened. Default `15s`.
+<3> Configures the maximum time allowed for a client to initiate a graphql-ws connection after the WebSocket is initially opened, until the connection is acknowledged: it includes the time the connection interceptors take. A connection not acknowledged by then is closed with code `4408`. Default `15s`.
 <4> The interval at which the server sends a `ping` message on an acknowledged connection, so that proxies keep it open. Default none.
 <5> The maximum number of operations a connection may run at once. A `subscribe` message beyond it is answered with an `error` message for its id, and the connection stays open. Zero or less sets no limit. Default `100`.
 <6> How long an acknowledged connection may run no operation before it is closed with code `1000`. Pings do not count as activity. Default none.
@@ -56,7 +56,7 @@ class TokenInterceptor implements GraphQLWsConnectionInterceptor {
 
 The `WebSocketSession` and the payload of the `connection_init` message are in the `GraphQLContext` of every operation of the connection. They are under the keys `GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY` and `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY`, so a resolver can read them with `@ContextValue`.
 
-A `subscribe` message sent before any `connection_init` message closes the connection with `4401`. Once the client has sent `connection_init`, the connection reads no further message until the interceptors have finished. A `subscribe` message the client sends meanwhile waits, and its operation runs after the `connection_ack`. If an interceptor rejects the connection, it is closed with `4403` and the waiting messages are never run. A second `connection_init` message closes the connection with `4429`.
+A `subscribe` message sent before any `connection_init` message closes the connection with `4401`. Once the client has sent `connection_init`, the connection reads no further message until the interceptors have finished. A `subscribe` message the client sends meanwhile waits, and its operation runs after the `connection_ack`. If an interceptor rejects the connection, it is closed with `4403` and the waiting messages are never run. If the interceptors have not finished when the `connection-init-wait-timeout` elapses, the connection is closed with `4408` and the interceptors are cancelled. A second `connection_init` message closes the connection with `4429`.
 
 === Operations
 

@@ -28,6 +28,7 @@ import io.micronaut.http.exceptions.HttpStatusException
 import org.slf4j.LoggerFactory
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.atomic.AtomicBoolean
 import io.micronaut.context.annotation.Requires
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.client.HttpClient
@@ -117,6 +118,24 @@ class GraphQLWsConnectionSpec extends Specification {
         eventually { client.closed }
         client.closeReason.code == 4403
         client.closeReason.reason == "Forbidden."
+    }
+
+    void "the connection initialisation timeout closes a connection whose interceptor does not finish"() {
+        given:
+        HangingInterceptor.CANCELLED.set(false)
+        GraphQLWsClient client = start(["spec.interceptor": "hang", "graphql.graphql-ws.connection-init-wait-timeout": "500ms"])
+
+        when:
+        client.send(new ConnectionInitMessage())
+
+        then: "the connection is closed as one that did not initialise in time"
+        client.nextResponse() == null
+        eventually { client.closed }
+        client.closeReason.code == 4408
+        client.closeReason.reason == "Connection initialisation timeout."
+
+        and: "the interceptor is cancelled"
+        eventually { HangingInterceptor.CANCELLED.get() }
     }
 
     void "an operation that an interceptor refuses with an HTTP status tells the client why, without logging an error"() {
@@ -266,6 +285,17 @@ class GraphQLWsConnectionSpec extends Specification {
                 session.put("user", "alice")
                 return [user: "alice"] as Map<String, Object>
             })
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "hang")
+    static class HangingInterceptor implements GraphQLWsConnectionInterceptor {
+        static final AtomicBoolean CANCELLED = new AtomicBoolean()
+
+        @Override
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
+            return Mono.<Map<String, Object>> never().doOnCancel { CANCELLED.set(true) }
         }
     }
 

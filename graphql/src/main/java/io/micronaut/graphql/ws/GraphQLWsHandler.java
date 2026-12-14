@@ -43,6 +43,7 @@ import reactor.core.Disposable;
 import reactor.core.Disposables;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.util.context.ContextView;
 
 import java.nio.ByteBuffer;
@@ -176,8 +177,10 @@ public class GraphQLWsHandler {
     public void onOpen(WebSocketSession session, HttpRequest request) {
         SessionState state = new SessionState(request);
         sessions.put(new SessionKey(session), state);
+        // runs until the connection is acknowledged or rejected, so that it also ends a connection
+        // whose interceptors do not finish
         state.setInitTimeout(scheduler.schedule(configuration.getConnectionInitWaitTimeout(), () -> {
-            if (state.init.get() == SessionState.NOT_INITIALISED && session.isOpen()) {
+            if (state.claimInitClose() && session.isOpen()) {
                 session.close(new CloseReason(4408, "Connection initialisation timeout."));
             }
         }));
@@ -209,7 +212,6 @@ public class GraphQLWsHandler {
             if (!state.init.compareAndSet(SessionState.NOT_INITIALISED, SessionState.INITIALISING)) {
                 return tooManyInitialisationRequests(session);
             }
-            state.clearInitTimeout();
             return initialise(init, session, state);
         } else if (message instanceof PingMessage ping) {
             if (LOG.isTraceEnabled()) {
@@ -248,28 +250,31 @@ public class GraphQLWsHandler {
      * Runs the connection interceptors, then acknowledges the connection, or closes it with
      * {@code 4403} if one of them fails. The connection reads no further message until this
      * completes, so a {@code subscribe} message sent meanwhile waits for the acknowledgement.
+     * The connection initialisation timeout keeps running meanwhile, and closing the connection
+     * cancels the interceptors.
      */
     private Mono<Message> initialise(ConnectionInitMessage init, WebSocketSession session, SessionState state) {
         Map<String, Object> payload = init.getPayload() == null ? Map.of() : Collections.unmodifiableMap(init.getPayload());
         state.initPayload = payload;
         Mono<Map<String, Object>> ackPayload = Flux.fromIterable(interceptors)
             .concatMap(interceptor -> interceptor.onConnectionInit(payload, session))
+            .takeUntilOther(state.whenClosed())
             .collect(LinkedHashMap<String, Object>::new, Map::putAll)
             .map(map -> (Map<String, Object>) map)
             .onErrorResume(e -> {
                 if (LOG.isDebugEnabled()) {
                     LOG.debug("Rejected the graphql-ws connection with session id {}: {}", session.getId(), e.getMessage());
                 }
-                if (session.isOpen()) {
+                if (state.claimInitClose() && session.isOpen()) {
                     session.close(new CloseReason(4403, "Forbidden."));
                 }
                 return Mono.empty();
             });
         return ackPayload.flatMap(entries -> {
-            if (state.closed || !session.isOpen()) {
+            // the initialisation timeout may have closed the connection meanwhile
+            if (!state.acknowledge() || !session.isOpen()) {
                 return Mono.empty();
             }
-            state.init.set(SessionState.ACKNOWLEDGED);
             startKeepAlive(session, state);
             armIdleTimer(session, state);
             return Mono.from(session.send(entries.isEmpty() ? new ConnectionAckMessage() : new ConnectionAckMessage(entries)));
@@ -542,6 +547,7 @@ public class GraphQLWsHandler {
         static final int NOT_INITIALISED = 0;
         static final int INITIALISING = 1;
         static final int ACKNOWLEDGED = 2;
+        static final int INIT_CLOSING = 3;
 
         private final AtomicInteger init = new AtomicInteger(NOT_INITIALISED);
 
@@ -561,6 +567,8 @@ public class GraphQLWsHandler {
 
         private volatile Map<String, Object> initPayload = Map.of();
 
+        private final Sinks.Empty<Void> closedSignal = Sinks.empty();
+
         private final @Nullable HttpRequest<?> httpRequest;
 
         SessionState() {
@@ -578,8 +586,43 @@ public class GraphQLWsHandler {
             replace(initTimeout, timer);
         }
 
-        private void clearInitTimeout() {
+        /**
+         * Acknowledges the connection, which ends its initialisation timeout, unless the timeout
+         * or a rejection has claimed its close.
+         *
+         * @return whether the connection is acknowledged
+         */
+        private boolean acknowledge() {
+            if (closed || !init.compareAndSet(INITIALISING, ACKNOWLEDGED)) {
+                return false;
+            }
             replace(initTimeout, null);
+            return true;
+        }
+
+        /**
+         * Claims the close of a connection that is not acknowledged, for the initialisation
+         * timeout or a rejection, which ends the initialisation timeout.
+         *
+         * @return whether the connection was not acknowledged, and its close not yet claimed
+         */
+        private boolean claimInitClose() {
+            int current = init.get();
+            while (current == NOT_INITIALISED || current == INITIALISING) {
+                if (init.compareAndSet(current, INIT_CLOSING)) {
+                    replace(initTimeout, null);
+                    return true;
+                }
+                current = init.get();
+            }
+            return false;
+        }
+
+        /**
+         * @return a publisher that completes when the connection closes
+         */
+        private Mono<Void> whenClosed() {
+            return closedSignal.asMono();
         }
 
         private void setKeepAlive(ScheduledFuture<?> timer) {
@@ -700,6 +743,7 @@ public class GraphQLWsHandler {
 
         private synchronized void dispose() {
             closed = true;
+            closedSignal.tryEmitEmpty();
             replace(initTimeout, null);
             replace(keepAlive, null);
             replace(idleTimer, null);
