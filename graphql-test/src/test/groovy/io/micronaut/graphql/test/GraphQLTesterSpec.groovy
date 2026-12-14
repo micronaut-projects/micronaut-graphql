@@ -42,6 +42,7 @@ import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.RequestFilter
 import io.micronaut.http.annotation.ServerFilter
+import io.micronaut.http.context.ServerRequestContext
 import io.micronaut.http.client.HttpClient
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
@@ -776,6 +777,64 @@ class GraphQLTesterSpec extends Specification {
         tester.document("{ books { title } }").execute().path("books").entityList(Book).hasSize(0)
     }
 
+    void "a request runs as the user of the tester, the principal of its HTTP request"() {
+        given:
+        def alice = new java.security.Principal() {
+            @Override String getName() { "alice" }
+        }
+
+        when:
+        def response = inProcess.withUser(alice).document("{ user current }").execute()
+
+        then:
+        response.path("user").entity(String).isEqualTo("alice")
+        response.path("current").entity(String).isEqualTo("alice")
+
+        when: "the tester it was made from"
+        def anonymous = inProcess.document("{ user current }").execute()
+
+        then: "runs requests without a user"
+        anonymous.path("user").valueIsNull()
+        anonymous.path("current").valueIsNull()
+
+        when: "a subscription"
+        def events = inProcess.withUser(alice).withTimeout(Duration.ofSeconds(10)).document("subscription { user }").executeSubscription().take(1)
+
+        then:
+        events[0].path("user").entity(String).isEqualTo("alice")
+    }
+
+    void "a user cannot be given to a request over HTTP, which sends credentials instead"() {
+        given:
+        def alice = new java.security.Principal() {
+            @Override String getName() { "alice" }
+        }
+
+        when:
+        overHttp.withUser(alice).document("{ books { title } }").execute()
+
+        then:
+        IllegalStateException e = thrown()
+        e.cause instanceof UnsupportedOperationException
+        e.message.endsWith("cannot run a request as a user: send the credentials of the user, such as an Authorization header, with header(name, value)")
+
+        when:
+        overHttp.withUser(alice).document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        UnsupportedOperationException streamed = thrown()
+        streamed.message.endsWith("cannot run a request as a user: send the credentials of the user, such as an Authorization header, with header(name, value)")
+    }
+
+    void "a user with roles needs Micronaut Security, which makes the Authentication"() {
+        when:
+        inProcess.withUser("alice", "ADMIN")
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "withUser(name, roles) gives the user an Authentication of Micronaut Security, which is not on the classpath: pass a Principal to withUser(Principal) instead"
+    }
+
     static final AtomicReference<CountDownLatch> INTERRUPTED = new AtomicReference<>(new CountDownLatch(1))
     static final AtomicReference<CountDownLatch> FETCHING = new AtomicReference<>(new CountDownLatch(1))
 
@@ -875,9 +934,9 @@ class GraphQLTesterSpec extends Specification {
         @Bean
         GraphQL graphQL() {
             def registry = new SchemaParser().parse('''
-                type Query { books(minPages: Int): [Book!]!, partial: String, slow: String, blocking: String, interruptible: String, contextual: String, hanging: String, tenant: String, header(name: String!): String }
+                type Query { books(minPages: Int): [Book!]!, partial: String, slow: String, blocking: String, interruptible: String, contextual: String, hanging: String, tenant: String, header(name: String!): String, user: String, current: String }
                 type Book { title: String!, pages: Int! }
-                type Subscription { ticks: Int, tenant: String }
+                type Subscription { ticks: Int, tenant: String, user: String }
                 ''')
             def books = [[title: "Excession", pages: 451], [title: "The Dispossessed", pages: 387]]
             def wiring = RuntimeWiring.newRuntimeWiring()
@@ -909,6 +968,13 @@ class GraphQLTesterSpec extends Specification {
                                 HttpRequest<?> request = env.graphQlContext.get(HttpRequest)
                                 request?.headers?.get(env.getArgument("name") as String)
                             } as DataFetcher)
+                            .dataFetcher("user", { env ->
+                                HttpRequest<?> request = env.graphQlContext.get(HttpRequest)
+                                request?.userPrincipal?.map { it.name }?.orElse(null)
+                            } as DataFetcher)
+                            .dataFetcher("current", { env ->
+                                ServerRequestContext.currentRequest().flatMap { it.userPrincipal }.map { it.name }.orElse(null)
+                            } as DataFetcher)
                             .dataFetcher("hanging", { env -> new CompletableFuture<String>() } as DataFetcher)
                             .dataFetcher("blocking", { env ->
                                 Thread.sleep(500)
@@ -920,7 +986,11 @@ class GraphQLTesterSpec extends Specification {
                             } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Subscription")
                             .dataFetcher("ticks", { Flux.just(1, 2, 3) } as DataFetcher)
-                            .dataFetcher("tenant", { env -> Flux.just(env.graphQlContext.get("tenant")) } as DataFetcher))
+                            .dataFetcher("tenant", { env -> Flux.just(env.graphQlContext.get("tenant")) } as DataFetcher)
+                            .dataFetcher("user", { env ->
+                                HttpRequest<?> request = env.graphQlContext.get(HttpRequest)
+                                Flux.just(request?.userPrincipal?.map { it.name }?.orElse("anonymous") ?: "anonymous")
+                            } as DataFetcher))
                     .build()
             GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         }

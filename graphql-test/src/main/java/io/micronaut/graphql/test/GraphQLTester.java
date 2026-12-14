@@ -21,6 +21,7 @@ import io.micronaut.json.JsonMapper;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
+import java.security.Principal;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -77,6 +78,33 @@ public interface GraphQLTester {
     GraphQLTester withTimeout(Duration timeout);
 
     /**
+     * Runs requests as a user. In process, a request is given an HTTP request whose principal is
+     * the user, so that {@code HttpRequest.getUserPrincipal()}, a resolver parameter of type
+     * {@code Authentication} or {@code Principal}, and the roles resolver of access annotations
+     * such as {@code @RolesAllowed} and {@code @Secured}, which reads the roles of an
+     * {@code Authentication}, all find it. Over HTTP, a request cannot be given a user: send the
+     * credentials the application authenticates, such as an {@code Authorization} header, with
+     * {@link Request#header(String, String)}. A transport that cannot run a request as a user
+     * fails the request.
+     *
+     * @param user the user, such as an {@code Authentication} of Micronaut Security
+     * @return a tester that runs requests as the user; this tester runs them as it did
+     * @since 6.0.0
+     */
+    GraphQLTester withUser(Principal user);
+
+    /**
+     * Runs requests as a user with roles: an {@code Authentication} of Micronaut Security, which
+     * must be on the classpath, as {@link #withUser(Principal)} does.
+     *
+     * @param name  the name of the user
+     * @param roles the roles of the user
+     * @return a tester that runs requests as the user; this tester runs them as it did
+     * @since 6.0.0
+     */
+    GraphQLTester withUser(String name, String... roles);
+
+    /**
      * Creates a tester that runs requests in process.
      *
      * @param executor   the executor
@@ -95,7 +123,7 @@ public interface GraphQLTester {
      * @return the tester
      */
     static GraphQLTester create(GraphQLTransport transport, JsonMapper jsonMapper) {
-        return new DefaultGraphQLTester(transport, jsonMapper, DefaultGraphQLTester.DEFAULT_TIMEOUT);
+        return new DefaultGraphQLTester(transport, jsonMapper, DefaultGraphQLTester.DEFAULT_TIMEOUT, null);
     }
 
     /**

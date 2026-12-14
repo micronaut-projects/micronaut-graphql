@@ -45,7 +45,36 @@ tester.document("{ books { title } }")
     .executeAndVerify();
 ----
 
-In process, a request with headers is given an HTTP request that carries them, a `POST` to `/graphql` that is not sent anywhere, so that the interceptors, the execution input customizers and the resolvers read them as they read those of a request that came over HTTP; `ServerRequestContext` gives it as the current request. A request without headers has no HTTP request, as one executed programmatically with the api:graphql.GraphQLExecutor[] has not. A custom api:graphql.test.GraphQLTransport[] that cannot send headers fails a request that has some, rather than sending it without them.
+In process, a request with headers is given an HTTP request that carries them, a `POST` to `/graphql` that is not sent anywhere, so that the interceptors, the execution input customizers and the resolvers read them as they read those of a request that came over HTTP; `ServerRequestContext` gives it as the current request. A request without headers or a user has no HTTP request, as one executed programmatically with the api:graphql.GraphQLExecutor[] has not. A custom api:graphql.test.GraphQLTransport[] that cannot send headers fails a request that has some, rather than sending it without them.
+
+==== Users
+
+A request that the tester runs in process has no HTTP request, so no user: a field with an access annotation such as `@RolesAllowed` or `@Secured` is denied to it. `withUser` gives a tester that runs requests as a user:
+
+[source,java]
+----
+tester.document("{ accounts }") // <1>
+    .execute()
+    .errors()
+    .expect(error -> "UNAUTHORIZED".equals(error.classification()));
+
+tester.withUser("root", "ADMIN") // <2>
+    .document("{ accounts }")
+    .execute()
+    .path("accounts").entity(Integer.class).isEqualTo(42);
+
+tester.withUser(Authentication.build("alice", List.of("USER"))) // <3>
+    .document("{ whoami }")
+    .execute()
+    .path("whoami").entity(String.class).isEqualTo("alice");
+----
+<1> Without a user, the field is denied.
+<2> A user with roles, an `Authentication` of Micronaut Security, which must be on the classpath of the tests.
+<3> Any `java.security.Principal`.
+
+The request is given an HTTP request whose principal is the user, as the security filter of the application would have made it, so that `HttpRequest.getUserPrincipal()`, a resolver parameter of type `Authentication` or `Principal`, and the roles resolver of access annotations, which reads the roles of the `Authentication`, all find it. The tester that `withUser` was called on still runs requests without a user.
+
+Over HTTP, the user is whoever the credentials of the request authenticate: send them with `header`, such as `.header("Authorization", "Basic " + credentials)`. A tester over HTTP fails a request it is asked to run with `withUser`.
 
 ==== Timeouts
 

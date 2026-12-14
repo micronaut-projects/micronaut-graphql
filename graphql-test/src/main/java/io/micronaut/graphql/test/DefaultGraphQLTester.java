@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.security.Principal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -64,11 +65,13 @@ final class DefaultGraphQLTester implements GraphQLTester {
     private final GraphQLTransport transport;
     private final JsonMapper jsonMapper;
     private final Duration timeout;
+    private final @Nullable Principal user;
 
-    DefaultGraphQLTester(GraphQLTransport transport, JsonMapper jsonMapper, Duration timeout) {
+    DefaultGraphQLTester(GraphQLTransport transport, JsonMapper jsonMapper, Duration timeout, @Nullable Principal user) {
         this.transport = transport;
         this.jsonMapper = jsonMapper;
         this.timeout = timeout;
+        this.user = user;
     }
 
     @Override
@@ -96,7 +99,26 @@ final class DefaultGraphQLTester implements GraphQLTester {
 
     @Override
     public GraphQLTester withTimeout(Duration timeout) {
-        return new DefaultGraphQLTester(transport, jsonMapper, timeout);
+        return new DefaultGraphQLTester(transport, jsonMapper, timeout, user);
+    }
+
+    @Override
+    public GraphQLTester withUser(Principal user) {
+        return new DefaultGraphQLTester(transport, jsonMapper, timeout, Objects.requireNonNull(user, "user"));
+    }
+
+    @Override
+    public GraphQLTester withUser(String name, String... roles) {
+        Objects.requireNonNull(name, "name");
+        List<String> roleList = List.of(roles);
+        Principal authentication;
+        try {
+            authentication = Authentications.of(name, roleList);
+        } catch (NoClassDefFoundError e) {
+            throw new IllegalStateException("withUser(name, roles) gives the user an Authentication of Micronaut Security, "
+                + "which is not on the classpath: pass a Principal to withUser(Principal) instead", e);
+        }
+        return withUser(authentication);
     }
 
     private static AssertionError fail(String message) {
@@ -164,9 +186,14 @@ final class DefaultGraphQLTester implements GraphQLTester {
             // thread runs in the caller's propagated context, as the fetchers would otherwise
             Thread dispatch = Thread.ofVirtual().name("graphql-tester").unstarted(PropagatedContext.wrapCurrent(() -> {
                 try {
-                    CompletionStage<Map<String, Object>> stage = headersSnapshot.isEmpty()
-                        ? transport.execute(request)
-                        : transport.execute(request, headersSnapshot);
+                    CompletionStage<Map<String, Object>> stage;
+                    if (user != null) {
+                        stage = transport.execute(request, headersSnapshot, user);
+                    } else if (headersSnapshot.isEmpty()) {
+                        stage = transport.execute(request);
+                    } else {
+                        stage = transport.execute(request, headersSnapshot);
+                    }
                     if (!dispatched.compareAndSet(null, stage)) {
                         cancel(stage);
                         return;
@@ -231,9 +258,14 @@ final class DefaultGraphQLTester implements GraphQLTester {
         public Subscription executeSubscription() {
             GraphQLRequest request = request();
             Map<String, String> headersSnapshot = headers.isEmpty() ? Map.of() : Map.copyOf(headers);
-            Publisher<Map<String, Object>> responses = headersSnapshot.isEmpty()
-                ? transport.executeSubscription(request)
-                : transport.executeSubscription(request, headersSnapshot);
+            Publisher<Map<String, Object>> responses;
+            if (user != null) {
+                responses = transport.executeSubscription(request, headersSnapshot, user);
+            } else if (headersSnapshot.isEmpty()) {
+                responses = transport.executeSubscription(request);
+            } else {
+                responses = transport.executeSubscription(request, headersSnapshot);
+            }
             return new Subscription() {
                 @Override
                 public Publisher<Response> toPublisher() {
