@@ -135,6 +135,9 @@ final class KotlinSupport {
     @SuppressWarnings("unchecked")
     static CompletableFuture<Object> deferred(Object deferred) {
         Deferred<Object> d = (Deferred<Object>) deferred;
+        // a deferred created with CoroutineStart.LAZY runs only once started, which waiting on its
+        // completion does not do; starting one that runs already does nothing
+        d.start();
         CompletableFuture<Object> future = new CompletableFuture<>();
         d.invokeOnCompletion(cause -> {
             if (cause != null) {
@@ -176,6 +179,10 @@ final class KotlinSupport {
     }
 
     private static boolean implementsNamedInterface(Class<?> type, String interfaceName) {
+        if (type.getName().equals(interfaceName)) {
+            // the interface itself, as a resolver method declares it
+            return true;
+        }
         for (Class<?> candidate = type; candidate != null; candidate = candidate.getSuperclass()) {
             for (Class<?> implemented : candidate.getInterfaces()) {
                 if (implemented.getName().equals(interfaceName) || implementsNamedInterface(implemented, interfaceName)) {

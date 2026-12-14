@@ -26,6 +26,8 @@ import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
+
+import java.time.Duration
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
@@ -72,6 +74,23 @@ class GraphQLWsConnectionSpec extends Specification {
         then:
         next instanceof NextMessage
         ((NextMessage) next).payload == [data: [connection: "secret/alice"]]
+    }
+
+    void "a subscribe message sent while an interceptor runs waits for the acknowledgement"() {
+        given:
+        GraphQLWsClient client = start(["spec.interceptor": "slow"])
+
+        when: "the client subscribes without waiting for the acknowledgement"
+        client.send(new ConnectionInitMessage([token: "secret"]))
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload("{ connection }")))
+        Message ack = client.nextResponse()
+        Message next = client.nextResponse()
+
+        then: "the operation runs after the acknowledgement, and the connection stays open"
+        ack instanceof ConnectionAckMessage
+        next instanceof NextMessage
+        ((NextMessage) next).payload == [data: [connection: "secret/alice"]]
+        !client.closed
     }
 
     void "an interceptor that fails rejects the connection with 4403"() {
@@ -196,6 +215,18 @@ class GraphQLWsConnectionSpec extends Specification {
         Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
             session.put("user", "alice")
             return Mono.just([user: "alice"] as Map<String, Object>)
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "slow")
+    static class SlowInterceptor implements GraphQLWsConnectionInterceptor {
+        @Override
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
+            return Mono.delay(Duration.ofMillis(300)).then(Mono.fromCallable {
+                session.put("user", "alice")
+                return [user: "alice"] as Map<String, Object>
+            })
         }
     }
 
