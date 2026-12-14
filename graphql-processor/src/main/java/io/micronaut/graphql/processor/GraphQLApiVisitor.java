@@ -61,7 +61,7 @@ import java.util.Set;
 public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, Object> {
 
     /**
-     * The option, or system property, that sets the directory of the SDL files, absolute or
+     * The annotation processor option that sets the directory of the SDL files, absolute or
      * relative to the project directory. Default {@code src/main/resources/graphql}.
      */
     public static final String SCHEMA_DIR_OPTION = "micronaut.graphql.schema.dir";

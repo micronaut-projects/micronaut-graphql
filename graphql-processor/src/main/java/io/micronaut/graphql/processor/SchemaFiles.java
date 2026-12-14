@@ -107,10 +107,9 @@ record SchemaFiles(Map<String, String> ownFiles, Map<String, String> externalFil
     }
 
     private static @Nullable Path schemaDir(VisitorContext context) {
-        String option = context.getOptions().get(GraphQLApiVisitor.SCHEMA_DIR_OPTION);
-        if (option == null) {
-            option = System.getProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION);
-        }
+        // only the options of this compilation: the system properties of the compiler's JVM can be
+        // those of another compilation that runs in it at the same time
+        String option = ProcessorOptions.get(context, GraphQLApiVisitor.SCHEMA_DIR_OPTION);
         Path projectDir = context.getProjectDir().orElse(null);
         if (option == null) {
             return projectDir == null ? null : projectDir.resolve(DEFAULT_DIR);

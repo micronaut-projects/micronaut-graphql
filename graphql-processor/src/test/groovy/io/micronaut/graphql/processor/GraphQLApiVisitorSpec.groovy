@@ -93,12 +93,13 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
     List<Processor> extraProcessors = []
 
-    void setup() {
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, schemaDir.toString())
-    }
+    /**
+     * The annotation processor options of the compilation.
+     */
+    Map<String, String> options = [:]
 
-    void cleanup() {
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    void setup() {
+        options[GraphQLApiVisitor.SCHEMA_DIR_OPTION] = schemaDir.toString()
     }
 
     void "resolvers that match the schema compile, and a field method records its type"() {
@@ -173,6 +174,28 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         then: "the module is checked and indexed with both classes"
         bindings != null
         bindings.getCharContent(true).toString().readLines().toSet() == ["@query.books", "@query.book", "@mutation.addBook", "Book.author", "@query.shelf"] as Set
+    }
+
+    void "a schema directory set as a system property, as by another compilation in the same JVM, is not read"() {
+        given: "a schema that the resolvers do not match, in a directory that only a system property names"
+        Path other = Files.createDirectory(libraryDir.resolve("other"))
+        Files.writeString(other.resolve("other.graphqls"), "type Query { other: String }")
+        options.remove(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, other.toString())
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+
+        then: "the compilation reads only its own options"
+        files.find { it.toUri().toString().endsWith("META-INF/" + GraphQLApiVisitor.SCHEMA_INDEX) } == null
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "#description is rejected without a schema"() {
@@ -397,7 +420,15 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
     @Override
     protected JavaParser newJavaParser() {
         List<Processor> extra = extraProcessors
+        Map<String, String> processorOptions = options
         return new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                Set<String> compilerOptions = new LinkedHashSet<>(super.getCompilerOptions())
+                processorOptions.each { name, value -> compilerOptions << ("-A" + name + "=" + value).toString() }
+                return compilerOptions
+            }
+
             @Override
             protected List<Processor> getAnnotationProcessors() {
                 List<Processor> processors = super.getAnnotationProcessors()
