@@ -108,7 +108,7 @@ graphql:
 [[http-sse]]
 === Server-sent events
 
-A `POST` request with an `application/json` body can ask for its results as a stream of server-sent events. To get one, its `Accept` header names `text/event-stream` and prefers it at least as much as the JSON media types. The response follows the distinct connections mode of the https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md[GraphQL over Server-Sent Events protocol]. This is how a subscription can be run over HTTP. A query or a mutation gives a single result.
+A `POST` request with an `application/json` body can ask for its results as a stream of server-sent events. To get one, its `Accept` header names `text/event-stream` and prefers it to the JSON media types. A request that accepts `text/event-stream` exactly as much as the better of the JSON media types, such as one with `Accept: application/graphql-response+json, application/json, text/event-stream`, gets a stream for a subscription only, which a JSON response cannot carry, and a JSON response for a query or a mutation. Which the operation is, is told from the `query` and `operationName` of the body: a body without a document, such as one for a persisted document, gets a JSON response, so a client that sends one for a subscription should prefer `text/event-stream`. The response follows the distinct connections mode of the https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md[GraphQL over Server-Sent Events protocol]. This is how a subscription can be run over HTTP. A query or a mutation gives a single result.
 
 [source]
 ----
