@@ -5,6 +5,9 @@ managed-graphql-java-tools = "14.0.1"
 managed-graphql-spqr = "0.12.4"
 
 graal-svm = "25.0.5"
+# the Kotlin and KSP Gradle plugins that the sample builds of test-suite-incremental apply, those of the build's Kotlin conventions
+sample-kotlin = "2.3.21"
+sample-ksp = "2.3.13"
 shadow = '9.6.1'
 
 micronaut = "5.2.25"

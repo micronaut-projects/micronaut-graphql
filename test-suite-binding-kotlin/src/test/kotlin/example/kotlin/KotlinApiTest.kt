@@ -116,7 +116,7 @@ class KotlinApiTest {
 
     @Test
     fun aKotlinInputClassIsRegisteredForReflectionOnItsConstructors() {
-        val config = javaClass.classLoader.getResource("META-INF/native-image/io.micronaut.graphql/inputs/reflect-config.json")
+        val config = javaClass.classLoader.getResource("META-INF/native-image/io.micronaut.graphql/inputs-kotlinBinding/reflect-config.json")
             ?.readText()
 
         val entries = JsonMapper.createDefault().readValue(config ?: "[]",

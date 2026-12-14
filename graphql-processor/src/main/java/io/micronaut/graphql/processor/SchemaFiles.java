@@ -15,21 +15,19 @@
  */
 package io.micronaut.graphql.processor;
 
+import io.micronaut.graphql.annotation.GraphQLModule;
+import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
-import java.util.Iterator;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -38,18 +36,25 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 /**
- * The SDL that a module compiles against: its own files, and those that the modules on its
- * classpath indexed, with the fields that their resolver methods resolve.
+ * The SDL that a module compiles against: its own files, and those of the modules it depends on,
+ * with the fields that their resolver methods resolve. Each module compiled with the processor
+ * describes them in a class it generates, which the compilations of the modules that depend on it
+ * find on their classpath.
  *
- * @param ownFiles         the module's SDL files, by classpath path
- * @param externalFiles    the SDL files of the classpath, by classpath path
- * @param externalBindings   the fields resolved by the classpath's resolver methods
- * @param externalEnumValues the Java constants that the classpath's Java enums bind schema enum
+ * @param ownFiles           the module's SDL files, by classpath path
+ * @param externalFiles      the SDL files of the dependencies
+ * @param externalBindings   the fields resolved by the dependencies' resolver methods
+ * @param externalEnumValues the Java constants that the dependencies' Java enums bind schema enum
  *                           values to, as {@code Enum.VALUE=CONSTANT}
  * @since 6.0.0
  */
-record SchemaFiles(Map<String, String> ownFiles, Map<String, String> externalFiles, Set<String> externalBindings,
+record SchemaFiles(Map<String, String> ownFiles, List<Fragment> externalFiles, Set<String> externalBindings,
                    Set<String> externalEnumValues) {
+
+    /**
+     * The name of this module in messages.
+     */
+    static final String THIS_MODULE = "this module";
 
     private static final String DEFAULT_DIR = "src/main/resources/graphql";
     private static final String RESOURCES = "resources";
@@ -61,27 +66,54 @@ record SchemaFiles(Map<String, String> ownFiles, Map<String, String> externalFil
     }
 
     /**
-     * @return every SDL file, by classpath path
+     * @return every SDL file: those of the dependencies, then the module's own
      */
-    Map<String, String> allFiles() {
-        Map<String, String> all = new LinkedHashMap<>(externalFiles);
-        all.putAll(ownFiles);
+    List<Fragment> allFiles() {
+        List<Fragment> all = new ArrayList<>(externalFiles);
+        ownFiles.forEach((path, content) -> all.add(new Fragment(THIS_MODULE, path, content)));
         return all;
     }
 
-    static SchemaFiles load(VisitorContext context) {
+    /**
+     * @param context   the visitor context
+     * @param ownModule the name of the class that describes this module, which a later round of
+     *                  the compilation may already see
+     * @return the SDL of the module and its dependencies
+     */
+    static SchemaFiles load(VisitorContext context, String ownModule) {
         Map<String, String> own = ownFiles(context);
-        Map<String, String> external = new LinkedHashMap<>();
-        for (String path : lines(context, "META-INF/" + GraphQLApiVisitor.SCHEMA_INDEX)) {
-            if (!own.containsKey(path)) {
-                String content = resource(context, path);
-                if (content != null) {
-                    external.put(path, content);
-                }
+        List<Fragment> external = new ArrayList<>();
+        Set<String> bindings = new LinkedHashSet<>();
+        Set<String> enumValues = new LinkedHashSet<>();
+        List<ClassElement> modules = new ArrayList<>(List.of(context.getClassElements(GraphQLModule.PACKAGE, GraphQLModule.class.getName())));
+        modules.sort(Comparator.comparing(ClassElement::getName));
+        for (ClassElement module : modules) {
+            if (module.getName().equals(ownModule)) {
+                continue;
             }
+            String name = module.stringValue(GraphQLModule.class, "name").orElse(module.getName());
+            String[] files = module.stringValues(GraphQLModule.class, "files");
+            int[] chunks = module.getValue(GraphQLModule.class, "chunks", int[].class).orElse(new int[0]);
+            String[] schema = module.stringValues(GraphQLModule.class, "schema");
+            int next = 0;
+            for (int i = 0; i < files.length && i < chunks.length; i++) {
+                StringBuilder content = new StringBuilder();
+                for (int chunk = 0; chunk < chunks[i] && next < schema.length; chunk++) {
+                    content.append(schema[next++]);
+                }
+                String path = files[i];
+                String text = content.toString();
+                // the same file, which the module compiles against as a dependency's, such as the
+                // main SDL files that the test compilation of the module also finds
+                if (text.equals(own.get(path))) {
+                    own.remove(path);
+                }
+                external.add(new Fragment(name, path, text));
+            }
+            bindings.addAll(List.of(module.stringValues(GraphQLModule.class, "bindings")));
+            enumValues.addAll(List.of(module.stringValues(GraphQLModule.class, "enumValues")));
         }
-        return new SchemaFiles(own, external, lines(context, "META-INF/" + GraphQLApiVisitor.BINDINGS_INDEX),
-                lines(context, "META-INF/" + GraphQLApiVisitor.ENUM_VALUES_INDEX));
+        return new SchemaFiles(own, external, bindings, enumValues);
     }
 
     private static Map<String, String> ownFiles(VisitorContext context) {
@@ -139,43 +171,13 @@ record SchemaFiles(Map<String, String> ownFiles, Map<String, String> externalFil
         return String.join("/", names.subList(resources + 1, names.size()));
     }
 
-    private static Set<String> lines(VisitorContext context, String path) {
-        Set<String> lines = new LinkedHashSet<>();
-        for (URL url : classpathResources(context, path)) {
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(url.openStream(), StandardCharsets.UTF_8))) {
-                reader.lines()
-                        .map(String::trim)
-                        .filter(line -> !line.isEmpty() && !line.startsWith("#"))
-                        .forEach(lines::add);
-            } catch (IOException e) {
-                throw new UncheckedIOException("Unable to read " + url, e);
-            }
-        }
-        return lines;
-    }
-
     /**
-     * Finds resources on the compile classpath. Where the compiler gives no access to its
-     * classpath, the modules on it are not checked against.
+     * An SDL file of a module.
+     *
+     * @param module  the module, for messages
+     * @param path    the classpath path of the file
+     * @param content the content of the file
      */
-    private static Iterable<URL> classpathResources(VisitorContext context, String path) {
-        try {
-            return context.getClasspathResources(path);
-        } catch (RuntimeException e) {
-            context.warn("Unable to inspect compile classpath for " + path + ": " + e.getMessage(), null);
-            return List.of();
-        }
-    }
-
-    private static @Nullable String resource(VisitorContext context, String path) {
-        Iterator<URL> urls = classpathResources(context, path).iterator();
-        if (!urls.hasNext()) {
-            return null;
-        }
-        try (InputStream stream = urls.next().openStream()) {
-            return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new UncheckedIOException("Unable to read " + path, e);
-        }
+    record Fragment(String module, String path, String content) {
     }
 }

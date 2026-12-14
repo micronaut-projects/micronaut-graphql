@@ -201,11 +201,24 @@ final class SchemaValidator {
     private @Nullable TypeDefinitionRegistry parse() {
         TypeDefinitionRegistry parsed = new TypeDefinitionRegistry();
         SchemaParser parser = new SchemaParser();
-        for (Map.Entry<String, String> file : files.allFiles().entrySet()) {
+        List<TypeDefinitionRegistry> parsedFiles = new ArrayList<>();
+        for (SchemaFiles.Fragment file : files.allFiles()) {
             try {
-                parsed.merge(parser.parse(file.getValue()));
+                parsedFiles.add(parser.parse(file.content()));
             } catch (SchemaProblem e) {
-                fail("The GraphQL schema file " + file.getKey() + " is invalid: " + messages(e.getErrors()), fallback);
+                fail("The GraphQL schema file " + file.path() + (file.module().equals(SchemaFiles.THIS_MODULE) ? "" : " of " + file.module())
+                        + " is invalid: " + messages(e.getErrors()), fallback);
+                return null;
+            }
+        }
+        if (!checkModules(files.allFiles(), parsedFiles)) {
+            return null;
+        }
+        for (TypeDefinitionRegistry file : parsedFiles) {
+            try {
+                parsed.merge(file);
+            } catch (SchemaProblem e) {
+                fail("The GraphQL schema is invalid: " + messages(e.getErrors()), fallback);
                 return null;
             }
         }
@@ -216,6 +229,86 @@ final class SchemaValidator {
             return null;
         }
         return parsed;
+    }
+
+    /**
+     * Checks that no two modules define the same type, schema definition or field. Each module is
+     * compiled apart, so a type that two modules define is checked against neither: one defines it,
+     * and the others extend it.
+     *
+     * @return whether the modules are compatible
+     */
+    private boolean checkModules(List<SchemaFiles.Fragment> fragments, List<TypeDefinitionRegistry> registries) {
+        Map<String, SchemaFiles.Fragment> types = new HashMap<>();
+        Map<String, SchemaFiles.Fragment> fields = new HashMap<>();
+        SchemaFiles.Fragment schemaDefinition = null;
+        boolean compatible = true;
+        for (int i = 0; i < fragments.size(); i++) {
+            SchemaFiles.Fragment fragment = fragments.get(i);
+            TypeDefinitionRegistry file = registries.get(i);
+            if (file.schemaDefinition().isPresent()) {
+                if (schemaDefinition != null && !schemaDefinition.module().equals(fragment.module())) {
+                    fail("The GraphQL schema definition is declared both by " + where(schemaDefinition) + " and by " + where(fragment)
+                            + ". Declare it in one module, and add operation types in the others with 'extend schema'", fallback);
+                    compatible = false;
+                }
+                schemaDefinition = fragment;
+            }
+            for (TypeDefinition<?> type : file.types().values()) {
+                compatible &= checkModule(types, type.getName(), fragment, "type " + type.getName(),
+                        ". Define each type in one module, and add to it in the others with 'extend " + kind(type) + "'");
+                compatible &= checkFields(fields, type, fragment);
+            }
+            for (TypeDefinition<?> scalar : file.scalars().values()) {
+                if (!BUILT_IN_SCALARS.contains(scalar.getName()) && scalar.getSourceLocation() != null) {
+                    compatible &= checkModule(types, scalar.getName(), fragment, "scalar " + scalar.getName(),
+                            ". Declare each scalar in one module");
+                }
+            }
+            for (List<? extends TypeDefinition<?>> extensions : List.of(
+                    file.objectTypeExtensions().values().stream().flatMap(List::stream).toList(),
+                    file.interfaceTypeExtensions().values().stream().flatMap(List::stream).toList())) {
+                for (TypeDefinition<?> extension : extensions) {
+                    compatible &= checkFields(fields, extension, fragment);
+                }
+            }
+        }
+        return compatible;
+    }
+
+    private boolean checkFields(Map<String, SchemaFiles.Fragment> fields, TypeDefinition<?> type, SchemaFiles.Fragment fragment) {
+        List<FieldDefinition> definitions = type instanceof ObjectTypeDefinition object ? object.getFieldDefinitions()
+                : type instanceof InterfaceTypeDefinition object ? object.getFieldDefinitions() : List.of();
+        boolean compatible = true;
+        for (FieldDefinition field : definitions) {
+            String coordinate = type.getName() + "." + field.getName();
+            compatible &= checkModule(fields, coordinate, fragment, "field " + coordinate, ". Define each field in one module");
+        }
+        return compatible;
+    }
+
+    private boolean checkModule(Map<String, SchemaFiles.Fragment> defined, String name, SchemaFiles.Fragment fragment,
+                                String what, String advice) {
+        SchemaFiles.Fragment previous = defined.putIfAbsent(name, fragment);
+        if (previous != null && !previous.module().equals(fragment.module())) {
+            fail("The GraphQL " + what + " is defined both by " + where(previous) + " and by " + where(fragment) + advice, fallback);
+            return false;
+        }
+        return true;
+    }
+
+    private static String where(SchemaFiles.Fragment fragment) {
+        return fragment.module() + ", in " + fragment.path();
+    }
+
+    private static String kind(TypeDefinition<?> type) {
+        return switch (type) {
+            case InterfaceTypeDefinition ignored -> "interface";
+            case UnionTypeDefinition ignored -> "union";
+            case EnumTypeDefinition ignored -> "enum";
+            case InputObjectTypeDefinition ignored -> "input";
+            default -> "type";
+        };
     }
 
     private static String messages(List<GraphQLError> errors) {
