@@ -23,6 +23,7 @@ import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeRuntimeWiring
+import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.security.GraphQLRolesResolver
 import org.reactivestreams.Publisher
@@ -108,16 +109,76 @@ class SecuredDataFetcherSpec extends Specification {
         calls.get() == 2
     }
 
+    void "the rule of the subscribed field is checked again for each event, and a failed check ends the subscription"() {
+        given:
+        List<List<String>> answers = [["ADMIN"], ["ADMIN"], ["USER"], ["ADMIN"]]
+        AtomicInteger calls = new AtomicInteger()
+        GraphQLRolesResolver resolver = { request, context ->
+            answers[Math.min(calls.getAndIncrement(), answers.size() - 1)]
+        } as GraphQLRolesResolver
+        AtomicInteger cancelled = new AtomicInteger()
+        GraphQL graphQL = graphQL(resolver, [
+                Subscription: [ticks: { env -> Flux.just([n: 1], [n: 2], [n: 3]).doOnCancel { cancelled.incrementAndGet() } } as DataFetcher]
+        ], null, true)
+
+        when:
+        ExecutionResult result = graphQL.execute(input("subscription { ticks { n } }"))
+        List<ExecutionResult> events = Flux.from((Publisher<ExecutionResult>) result.data).collectList().block()
+
+        then: "the roles are found when it subscribes and before each event; the second event finds the role revoked"
+        events.size() == 2
+        events[0].data == [ticks: [n: 1]]
+        events[0].errors.isEmpty()
+        events[1].data == [ticks: null]
+        events[1].errors*.message == ["Forbidden"]
+        events[1].errors*.errorType == [GraphQLErrorType.FORBIDDEN]
+        events[1].errors[0].path == ["ticks"]
+
+        and: "the subscription ended: the source was cancelled, and the third event was not checked"
+        cancelled.get() == 1
+        calls.get() == 3
+    }
+
+    void "a subscribed field whose stream is given later is checked for each event too"() {
+        given:
+        List<List<String>> answers = [["ADMIN"], null]
+        AtomicInteger calls = new AtomicInteger()
+        GraphQLRolesResolver resolver = { request, context ->
+            answers[Math.min(calls.getAndIncrement(), answers.size() - 1)]
+        } as GraphQLRolesResolver
+        GraphQL graphQL = graphQL(resolver, [
+                Subscription: [ticks: { env -> CompletableFuture.completedFuture(Flux.just([n: 1])) } as DataFetcher]
+        ], null, true)
+
+        when:
+        ExecutionResult result = graphQL.execute(input("subscription { ticks { n } }"))
+        List<ExecutionResult> events = Flux.from((Publisher<ExecutionResult>) result.data).collectList().block()
+
+        then:
+        events.size() == 1
+        events[0].data == [ticks: null]
+        events[0].errors*.errorType == [GraphQLErrorType.UNAUTHORIZED]
+    }
+
     /**
      * A GraphQL whose fields are secured for the ADMIN role, except the subscribed field.
      */
     private static GraphQL graphQL(GraphQLRolesResolver resolver, Map<String, Map<String, DataFetcher<?>>> fetchers,
                                    Closure<DataFetcher<?>> wrap) {
+        return graphQL(resolver, fetchers, wrap, false)
+    }
+
+    /**
+     * A GraphQL whose fields are secured for the ADMIN role, and the subscribed field too if
+     * {@code subscription} is set.
+     */
+    private static GraphQL graphQL(GraphQLRolesResolver resolver, Map<String, Map<String, DataFetcher<?>>> fetchers,
+                                   Closure<DataFetcher<?>> wrap, boolean subscription) {
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring()
         fetchers.each { type, fields ->
             TypeRuntimeWiring.Builder typeWiring = TypeRuntimeWiring.newTypeWiring(type)
             fields.each { name, fetcher ->
-                DataFetcher<?> secured = type == "Subscription" ? fetcher : new SecuredDataFetcher(ADMIN, resolver, fetcher)
+                DataFetcher<?> secured = type == "Subscription" && !subscription ? fetcher : new SecuredDataFetcher(ADMIN, resolver, fetcher)
                 typeWiring.dataFetcher(name, wrap == null ? secured : wrap(secured))
             }
             wiring.type(typeWiring)
