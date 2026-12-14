@@ -4,7 +4,7 @@
 [![Build Status](https://github.com/micronaut-projects/micronaut-graphql/workflows/Java%20CI/badge.svg)](https://github.com/micronaut-projects/micronaut-graphql/actions)
 [![Revved up by Develocity](https://img.shields.io/badge/Revved%20up%20by-Develocity-06A0CE?logo=Gradle&labelColor=02303A)](https://develocity.micronaut.io/scans)
 
-Integration between [Micronaut](https://micronaut.io) and [GraphQL Java](https://www.graphql-java.com/) with compile-time annotation processing, zero-reflection GraalVM native image support, MicroProfile GraphQL compatibility, a declarative GraphQL client, and GraphQL over HTTP / WebSockets / SSE transports.
+Integration between [Micronaut](https://micronaut.io) and [GraphQL Java](https://www.graphql-java.com/) with compile-time annotation processing, zero-reflection GraalVM native image support, MicroProfile GraphQL compatibility, a `GraphQLTester` for in-process and HTTP tests, and GraphQL over HTTP / WebSockets / SSE transports.
 
 ## Features
 
