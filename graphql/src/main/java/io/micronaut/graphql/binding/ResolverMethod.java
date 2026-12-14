@@ -38,6 +38,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
+import java.util.concurrent.FutureTask;
 import java.util.function.Supplier;
 
 /**
@@ -123,18 +124,28 @@ final class ResolverMethod {
     }
 
     /**
-     * Invokes the method, on the executor when it blocks.
+     * Invokes the method, on the executor when it blocks, within the context the operation
+     * started in: data fetchers run on whichever thread completed the value of the parent field,
+     * which may have none, or another.
      *
-     * @param arguments the arguments
-     * @param adapter   adapts a result that is neither {@code null} nor a {@link CompletionStage}
+     * @param arguments         the arguments
+     * @param adapter           adapts a result that is neither {@code null} nor a {@link CompletionStage}
+     * @param propagatedContext the context the operation started in, or {@code null} to use the
+     *                          current one
      * @return the result, or a {@link CompletionStage} of it
      */
-    @Nullable Object invoke(Object[] arguments, ResultAdapter adapter) {
+    @Nullable Object invoke(Object[] arguments, ResultAdapter adapter, @Nullable PropagatedContext propagatedContext) {
         if (executor == null) {
-            return adaptInvocation(call(arguments), adapter);
+            if (propagatedContext == null) {
+                return adaptInvocation(call(arguments), adapter);
+            }
+            try (PropagatedContext.Scope ignore = propagatedContext.propagate()) {
+                return adaptInvocation(call(arguments), adapter);
+            }
         }
+        PropagatedContext context = propagatedContext == null ? PropagatedContext.getOrEmpty() : propagatedContext;
         CompletableFuture<Object> future = new CompletableFuture<>();
-        executor.execute(PropagatedContext.wrapCurrent(() -> {
+        FutureTask<@Nullable Void> task = new FutureTask<>(context.wrap(() -> {
             try {
                 Object result = adaptInvocation(call(arguments), adapter);
                 if (result instanceof CompletionStage<?> stage) {
@@ -150,7 +161,15 @@ final class ResolverMethod {
             } catch (Throwable e) {
                 future.completeExceptionally(e);
             }
-        }));
+        }), null);
+        // cancelling the result, when the operation is cancelled or times out, interrupts the
+        // method if it runs, and stops it from running if it has not started
+        future.whenComplete((r, e) -> {
+            if (e instanceof CancellationException) {
+                task.cancel(true);
+            }
+        });
+        executor.execute(task);
         return future;
     }
 

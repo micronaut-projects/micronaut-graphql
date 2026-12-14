@@ -2,10 +2,8 @@
   "resources":{
   "includes":[
     {"pattern":"\\Qgraphiql/index.html\\E"},
-    {"pattern":"\\QMETA-INF/micronaut/graphql/schema-files\\E"},
-    {"pattern":"\\QMETA-INF/micronaut/graphql/enum-values\\E"},
-    {"pattern":"graphql/.*\\.(graphqls|gqls|graphql)"},
-    {"pattern":"META-INF/graphql/.*\\.(graphqls|gqls|graphql)"}
+    {"pattern":"\\QMETA-INF/micronaut/graphql/modules/\\E.*"},
+    {"pattern":"graphql/.*\\.(graphqls|gqls|graphql)"}
   ]},
   "bundles":[]
 }

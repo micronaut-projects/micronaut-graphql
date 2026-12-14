@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.graphql;
+package io.micronaut.graphql.annotation;
 
 import io.micronaut.context.annotation.Executable;
 
@@ -26,12 +26,12 @@ import java.lang.annotation.Target;
 /**
  * Marks a method of a bean that turns an exception that a data fetcher threw into the error, or
  * errors, that are reported to the client. The method's first parameter is the exception, of the
- * type that the method handles; it may also take the {@link graphql.schema.DataFetchingEnvironment}
- * of the field that failed, and the {@link graphql.GraphQLError} GraphQL Java made of the exception.
- * It returns a {@link graphql.GraphQLError}, a list of them, or {@code null} to leave the exception
+ * type that the method handles; it may also take the {@code graphql.schema.DataFetchingEnvironment}
+ * of the field that failed, and the {@code graphql.GraphQLError} GraphQL Java made of the exception.
+ * It returns a {@code graphql.GraphQLError}, a list of them, or {@code null} to leave the exception
  * to the next handler. The methods are found when the application starts, without reflection.
  *
- * <p>The method, or {@link GraphQLExceptionHandler}, of the most specific type that the exception
+ * <p>The method, or {@code io.micronaut.graphql.GraphQLExceptionHandler}, of the most specific type that the exception
  * is an instance of is asked first. The errors that it returns are reported with the path and the
  * locations of the field that failed, unless they have their own.</p>
  *
