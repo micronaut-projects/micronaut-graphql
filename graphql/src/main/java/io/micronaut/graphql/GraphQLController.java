@@ -268,7 +268,8 @@ public class GraphQLController {
      */
     private CompletionStage<MutableHttpResponse<?>> postEventStream(HttpRequest<?> httpRequest) {
         GraphQLHttpConfiguration.SseConfiguration sse = httpConfiguration.getSse();
-        return readBody(httpRequest).thenCompose(body -> {
+        // cancelling the response cancels the reading of the body, or the execution once it has started
+        return composeCancellable(readBody(httpRequest), body -> {
             MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
             GraphQLRequest request;
             try {
@@ -290,7 +291,8 @@ public class GraphQLController {
             } catch (GraphQLRequestException e) {
                 return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
             }
-            return executeSafely(request).handle((result, e) -> {
+            CompletionStage<ExecutionResult> execution = executeSafely(request);
+            CompletableFuture<MutableHttpResponse<?>> response = execution.<MutableHttpResponse<?>>handle((result, e) -> {
                 if (e != null) {
                     return statusMapper.failed(httpResponse, e);
                 }
@@ -304,8 +306,10 @@ public class GraphQLController {
                         .contentType(MediaType.TEXT_EVENT_STREAM_TYPE)
                         .header(HttpHeaders.CACHE_CONTROL, "no-cache")
                         .body(streamWriter.events(result, sse.getKeepAlive()));
-            });
-        });
+            }).toCompletableFuture();
+            propagateCancellation(response, execution);
+            return response;
+        }, null);
     }
 
     private static CompletionStage<byte[]> readBody(HttpRequest<?> httpRequest) {

@@ -169,6 +169,45 @@ class GraphQLControllerCancellationSpec extends Specification {
         executions.empty
     }
 
+    void "cancelling an event stream response while its body is buffered never starts the operation"() {
+        given:
+        httpConfiguration.sse.enabled = true
+        CompletableFuture<CloseableAvailableByteBody> buffered = new CompletableFuture<>()
+        ByteBody byteBody = Stub(CloseableByteBody) {
+            buffer() >> buffered
+        }
+        CloseableAvailableByteBody body = Mock(CloseableAvailableByteBody)
+
+        when: "the response is cancelled while the body is still being buffered, and the body arrives after"
+        CompletionStage<?> response = controller.post(null, null, null, null,
+                serverRequest(eventStream('{"query":"{ slow }"}'), byteBody))
+        response.toCompletableFuture().cancel(false)
+        buffered.complete(body)
+
+        then:
+        1 * body.close()
+        0 * body.toByteArray()
+        executions.empty
+    }
+
+    void "cancelling an event stream response while the operation runs cancels the execution"() {
+        given:
+        httpConfiguration.sse.enabled = true
+
+        when:
+        CompletionStage<?> response = controller.post(null, null, null, null, eventStream('{"query":"{ slow }"}'))
+
+        then: "the body is read, and the operation is running"
+        executions.size() == 1
+        !executions[0].done
+
+        when:
+        response.toCompletableFuture().cancel(false)
+
+        then:
+        executions[0].cancelled
+    }
+
     void "a POST body that is buffered is read and executed"() {
         given:
         CloseableAvailableByteBody body = Mock(CloseableAvailableByteBody)
@@ -221,6 +260,10 @@ class GraphQLControllerCancellationSpec extends Specification {
 
     private static HttpRequest<?> json(String body) {
         HttpRequest.POST("/graphql", body.getBytes(StandardCharsets.UTF_8)).contentType(MediaType.APPLICATION_JSON_TYPE)
+    }
+
+    private static HttpRequest<?> eventStream(String body) {
+        json(body).accept(MediaType.TEXT_EVENT_STREAM_TYPE)
     }
 
     private HttpRequest<?> multipartRequest() {
