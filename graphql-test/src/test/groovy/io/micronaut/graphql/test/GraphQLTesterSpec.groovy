@@ -835,6 +835,32 @@ class GraphQLTesterSpec extends Specification {
         e.message == "withUser(name, roles) gives the user an Authentication of Micronaut Security, which is not on the classpath: pass a Principal to withUser(Principal) instead"
     }
 
+    @Unroll
+    void "a subscription run with execute() fails, pointing at executeSubscription() #transport"() {
+        when:
+        tester.document("subscription { ticks }").execute()
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "The operation is a subscription: run it with executeSubscription(), which gives its responses"
+
+        when: "the operation name picks the subscription of a document"
+        tester.document("query Books { books { title } } subscription Ticks { ticks }").operationName("Ticks").executeAndVerify()
+
+        then:
+        e = thrown()
+        e.message == "The operation is a subscription: run it with executeSubscription(), which gives its responses"
+
+        expect: "the query of the same document runs"
+        tester.document("query Books { books { title } } subscription Ticks { ticks }").operationName("Books")
+                .execute().path("books").entityList(Book).hasSize(2)
+
+        where:
+        transport    | tester
+        "in process" | inProcess
+        "over HTTP"  | overHttp
+    }
+
     static final AtomicReference<CountDownLatch> INTERRUPTED = new AtomicReference<>(new CountDownLatch(1))
     static final AtomicReference<CountDownLatch> FETCHING = new AtomicReference<>(new CountDownLatch(1))
 

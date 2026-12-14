@@ -15,6 +15,9 @@
  */
 package io.micronaut.graphql.test;
 
+import graphql.language.Document;
+import graphql.language.OperationDefinition;
+import graphql.parser.Parser;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
@@ -175,6 +178,10 @@ final class DefaultGraphQLTester implements GraphQLTester {
 
         @Override
         public Response execute() {
+            if (operation() == OperationDefinition.Operation.SUBSCRIPTION) {
+                // its response would be a stream of responses, which execute() cannot give
+                throw new IllegalStateException("The operation is a subscription: run it with executeSubscription(), which gives its responses");
+            }
             GraphQLRequest request = request();
             Map<String, String> headersSnapshot = headers.isEmpty() ? Map.of() : Map.copyOf(headers);
             CompletableFuture<Map<String, Object>> response = new CompletableFuture<>();
@@ -337,6 +344,30 @@ final class DefaultGraphQLTester implements GraphQLTester {
         private static void stopSubscription(Thread runner, Disposable subscriber) {
             subscriber.dispose();
             runner.interrupt();
+        }
+
+        /**
+         * @return the type of the operation the request runs, or {@code null} if it is not known,
+         * because the document does not parse or the operation is not in it, which the server
+         * reports
+         */
+        private OperationDefinition.@Nullable Operation operation() {
+            Document parsed;
+            try {
+                parsed = Parser.parse(document);
+            } catch (RuntimeException e) {
+                return null;
+            }
+            List<OperationDefinition> operations = parsed.getDefinitionsOfType(OperationDefinition.class);
+            if (operationName == null) {
+                return operations.size() == 1 ? operations.get(0).getOperation() : null;
+            }
+            for (OperationDefinition operation : operations) {
+                if (operationName.equals(operation.getName())) {
+                    return operation.getOperation();
+                }
+            }
+            return null;
         }
 
         private GraphQLRequest request() {

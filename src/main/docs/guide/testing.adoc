@@ -116,6 +116,8 @@ List<GraphQLTester.Response> responses = tester.document("subscription { ticks }
     .take(3);
 ----
 
+`execute()` gives one response, so it does not run a subscription, whose responses are a stream: it throws an `IllegalStateException` that points at `executeSubscription()`, whichever transport the tester has. The operation is that of the document, or the one `operationName` picks.
+
 ==== Over HTTP
 
 To test the HTTP layer too, create a tester with an api:graphql.test.HttpGraphQLTransport[], which sends a query or a mutation as a JSON `POST`, and a subscription as a `POST` whose response is a stream of server-sent events, as the GraphQL over HTTP specification defines:

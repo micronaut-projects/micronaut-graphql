@@ -180,7 +180,9 @@ public interface GraphQLTester {
         Request headers(Map<String, String> headers);
 
         /**
-         * Runs the request and waits for its response.
+         * Runs the request and waits for its response. A subscription, whose responses are a
+         * stream, is run with {@link #executeSubscription()}: this method throws an
+         * {@link IllegalStateException} for one.
          *
          * @return the response
          */
