@@ -11,6 +11,9 @@ of 6.0 has. The module is not published, is not part of `check`, and Sonar skips
 | `benchmarks/schema-first/` | `:benchmarks-schema-first` | The API schema first: the SDL in `src/main/resources/graphql/library.graphqls`, the annotated `LibraryApi`, and `HandWrittenWiring`, which wires the same SDL with `DataFetcher`s and `DataLoader`s. |
 | `benchmarks/code-first/` | `:benchmarks-code-first` | The same API code first. The annotation processor generates `META-INF/graphql/schema.graphqls`, which is the same schema as `library.graphqls`. |
 | `benchmarks/app/` | `:benchmarks-app` | The application of the startup harness, which runs on the JVM or as a native image, and the harness, `StartupHarness`, in `src/harness/java`. See [Startup and memory](#startup-and-memory). |
+| `benchmarks/v5/` | none: a build of its own | The HTTP benchmark on Micronaut GraphQL 5.x: `src/portable/java` compiled against the published 5.x artifacts. See [Comparing with 5.x](#comparing-with-5x). |
+| `benchmarks/scripts/` | | `record.sh`, which runs a part of the suite and records its results. See [Recording results](#recording-results). |
+| `benchmarks/results/` | | Recorded results, as JSON, and in `reference/` the numbers of other frameworks. |
 
 The two styles have to be separate modules, because the annotation processor decides between
 schema first and code first for each module, by whether it has SDL files. Each benchmark starts an
@@ -56,6 +59,9 @@ warm-up and measurement, so a plain run uses them:
 ./gradlew :benchmarks:jmh
 ./gradlew :benchmarks:jmh -Pjmh.includes=NPlusOne,DocumentCache -Pjmh.profilers=gc
 ```
+
+To record results as JSON in `benchmarks/results/`, use `benchmarks/scripts/record.sh`: see
+[Recording results](#recording-results).
 
 These Gradle properties override the annotations: `jmh.includes`, `jmh.excludes`, `jmh.fork`,
 `jmh.warmupIterations`, `jmh.iterations`, `jmh.warmup`, `jmh.timeOnIteration`, `jmh.threads`,
@@ -123,6 +129,9 @@ java -cp benchmarks/app/build/classes/java/harness io.micronaut.graphql.benchmar
     -- benchmarks/app/build/native/nativeCompile/benchmarks-app
 ```
 
+`benchmarks/scripts/record.sh startup-jvm <label>` and `startup-native <label>` run these commands
+and record the results: see [Recording results](#recording-results).
+
 The harness options are `--runs` (20), `--discard` (1: runs made first and left out, which warm the
 file system cache), `--load` (1000), `--api` and `--label`. Close other applications: the first
 response of a JVM depends on the free cores, and the RSS on the memory.
@@ -161,63 +170,68 @@ response of a JVM depends on the free cores, and the RSS on the memory.
   `batched` case checks the data, but not the number of backend calls, which only the in-process
   `NPlusOneBenchmark` can count.
 
-## Comparing with 5.x
+## Recording results
 
-This is mostly not feasible. 5.x has no `GraphQLExecutor`, no annotated resolvers, no `@Batched`,
-no code-first schemas and no document cache. Benchmarks 1 to 5 measure features that only 6.0
-has. They are written against the 6.0 API, under the 6.0 package `io.micronaut.graphql`, so they
-don't compile against 5.x.
+`benchmarks/scripts/record.sh` runs a part of the suite and writes its results as JSON to
+`benchmarks/results/<yyyy-mm-dd>-<label>-<part>.json`, with the commit, the OS, the processors
+and the JDK of the run in `<...>.env.json` next to it:
 
-Only `HttpEndToEndBenchmark` with `api=ping` measures something that both versions have: a
-`GraphQL` bean of the application's own, served over HTTP. That case is built from two classes,
-`HttpEndToEndBenchmark` and `PingGraphQLFactory`, which use only Micronaut, GraphQL Java and JMH,
-and no Micronaut GraphQL type. The same two files therefore compile against 5.x. The 5.x side is
-not wired up in this repository. To build it, create a standalone Gradle project outside it:
-
-```groovy
-// build.gradle
-plugins {
-    id 'java'
-}
-
-repositories {
-    mavenCentral()
-}
-
-dependencies {
-    // the Micronaut core and serde versions of this repository's gradle/libs.versions.toml, so that
-    // only Micronaut GraphQL and GraphQL Java differ
-    def core = platform('io.micronaut:micronaut-core-bom:5.3.1')
-    annotationProcessor(core)
-    annotationProcessor('io.micronaut:micronaut-inject-java')
-    annotationProcessor('org.openjdk.jmh:jmh-generator-annprocess:1.37')
-
-    implementation(core)
-    implementation(platform('io.micronaut.serde:micronaut-serde-bom:3.2.6'))
-    implementation('io.micronaut.graphql:micronaut-graphql:5.1.0')
-    implementation('io.micronaut:micronaut-http-server-netty')
-    implementation('io.micronaut:micronaut-http-client')
-    implementation('io.micronaut.serde:micronaut-serde-jackson')
-    implementation('org.openjdk.jmh:jmh-core:1.37')
-}
-
-tasks.register('jmh', JavaExec) {
-    classpath = sourceSets.main.runtimeClasspath
-    mainClass = 'org.openjdk.jmh.Main'
-    args 'HttpEndToEnd', '-p', 'api=ping', '-f', '5', '-prof', 'gc'
-}
+```
+benchmarks/scripts/record.sh suite baseline            # every JMH benchmark, with its annotations' settings
+benchmarks/scripts/record.sh http baseline             # the four HTTP cases: throughput and latency percentiles
+benchmarks/scripts/record.sh compare-5x baseline       # the HTTP cases on 6.0 and on 5.x: see below
+benchmarks/scripts/record.sh startup-jvm baseline      # the startup harness on the JVM
+benchmarks/scripts/record.sh startup-native baseline   # the startup harness on a native image
 ```
 
-1. Copy `HttpEndToEndBenchmark.java` and `PingGraphQLFactory.java` into its
-   `src/main/java/io/micronaut/graphql/benchmarks/`. The two files refer to no other class of this
-   module, only to each other.
-2. Run `./gradlew jmh` there. Then run
-   `java -jar benchmarks/build/libs/benchmarks-*-jmh.jar HttpEndToEnd -p api=ping -f 5 -prof gc`
-   here, with the same JDK, on the same quiet machine.
+The JMH parts write JMH's own JSON (`-rf json`), whose `primaryMetric` has the score, its error
+and, for `latency`, the percentiles in `scorePercentiles`. Options after the label go to JMH, such as
+`-f 5 -prof gc` or `-p query=list`, or to the startup harness, such as `--runs 30 --api code-first`.
+`RESULTS_DIR` writes elsewhere, and `SMOKE=1` proves that a part runs, with 1 fork and 1 short
+iteration, or 2 startup runs: its numbers mean nothing, so give it a `RESULTS_DIR` of its own.
 
+A baseline is the five parts with the same label, run one after another on a quiet machine, with
+the same JDK. Commit the files of a baseline that the team should compare against. The machine and
+the JDK matter more than the commit: compare only results of the same machine and JDK.
+
+## Comparing with 5.x
+
+Most of the suite measures what only 6.0 has. 5.x has no `GraphQLExecutor`, no annotated
+resolvers, no `@Batched`, no code-first schemas and no document cache, and the in-process
+benchmarks are written against the 6.0 API, under the 6.0 package `io.micronaut.graphql`.
+
+What both versions have is an application's own `GraphQL` bean served over HTTP, with a
+`DataLoaderRegistry` bean for each request. That is the `graphql-bean` case of
+`HttpEndToEndBenchmark`: `PortableGraphQLFactory` wires the schema of `library.graphqls` with
+`DataFetcher`s and data loaders, and the classes of `src/portable/java` use only Micronaut, GraphQL
+Java and JMH. So all four HTTP cases run on both versions.
+
+`benchmarks/v5/` is a build of its own, outside the repository's build, which compiles
+`src/portable/java` and the SDL against the published Micronaut GraphQL 5.x artifacts. Its
+`gradle.properties` sets the 5.x release (`micronautGraphqlVersion`, 5.1.0) and the Micronaut core
+and serde versions, which are this repository's, so that only Micronaut GraphQL and GraphQL Java
+differ. `record.sh compare-5x` runs the cases on both versions, with the same JMH options:
+
+```
+benchmarks/scripts/record.sh compare-5x baseline       # writes <...>-compare-5x-6.0.json and <...>-compare-5x-5.x.json
+./gradlew -p benchmarks/v5 jmh                         # the 5.x side alone
+./gradlew -p benchmarks/v5 jmh -Pjmh.args="HttpEndToEnd -p api=graphql-bean -p query=list -f 5"
+```
+
+Both sides use `accept=application/json`, which both versions answer with `application/json`.
 Two differences remain:
 
 - GraphQL Java differs: 5.1.0 uses 26.0 and 6.0 uses 26.2, so part of any difference belongs to
   GraphQL Java.
-- The 5.x project runs from its classpath, while this module runs from a fat jar. That affects
-  class loading at startup, not the steady-state throughput that the benchmark measures.
+- The 5.x side runs from its classpath, while the 6.0 side runs from the fat benchmark jar. That
+  affects class loading, not the steady state that the benchmark measures.
+
+The startup harness doesn't run on 5.x: its application uses the 6.0 annotated API.
+
+## Reference numbers: Spring for GraphQL and Quarkus
+
+`benchmarks/results/reference/` holds numbers of other frameworks for the same cases, to put the
+6.0 numbers in context: one file for each framework and version, in the format of
+`TEMPLATE.json`, with how the numbers were obtained in `source`. There are none yet. Numbers of
+another machine or JDK are an order of magnitude, not a comparison: to compare, run the other
+framework's application with the same four HTTP cases on the same machine, and record it there.

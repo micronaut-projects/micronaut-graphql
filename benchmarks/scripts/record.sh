@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Runs a part of the benchmark suite and records its results as JSON in
+#   benchmarks/results/<yyyy-mm-dd>-<label>-<what>.json
+# with the environment of the run next to it, in <...>.env.json. See benchmarks/README.md.
+#
+#   benchmarks/scripts/record.sh <what> <label> [options passed on]
+#
+# <what>:
+#   suite           every JMH benchmark, with the settings of their annotations
+#   http            HttpEndToEndBenchmark: the four HTTP cases, throughput and latency percentiles
+#   compare-5x      the HTTP cases that 5.x has (api=graphql-bean, accept=application/json), on 6.0
+#                   (<...>-compare-5x-6.0.json) and on 5.x with benchmarks/v5 (<...>-compare-5x-5.x.json)
+#   startup-jvm     the startup harness: time to first response and RSS of the application on the JVM
+#   startup-native  the same for a native image of the application, built with GraalVM native-image
+#
+# The options are JMH options for the JMH parts (such as -f 5 -prof gc, or -p query=list) and
+# harness options for the startup parts (such as --runs 30 --api code-first). Environment:
+#   RESULTS_DIR     where to write, instead of benchmarks/results
+#   JAVA_OPTS       JVM options of the application of startup-jvm, such as -Xmx512m
+#   SMOKE=1         proves that the part runs, with 1 fork and 1 short iteration (or 2 startup runs);
+#                   the numbers mean nothing, so write them to a RESULTS_DIR of their own
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+fi
+what=$1
+label=$2
+shift 2
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+results=${RESULTS_DIR:-$root/benchmarks/results}
+mkdir -p "$results"
+prefix="$results/$(date +%Y-%m-%d)-$label-$what"
+gradle=("$root/gradlew" -q -p "$root")
+jmh_smoke=()
+harness_smoke=()
+if [[ -n "${SMOKE:-}" ]]; then
+    jmh_smoke=(-f 1 -wi 1 -i 1 -w 1s -r 1s)
+    harness_smoke=(--runs 2 --discard 0 --load 10)
+fi
+
+environment() {
+    local out=$1
+    local java_version
+    java_version=$(java -version 2>&1 | head -1 | sed 's/"/\\"/g')
+    cat > "$out" <<JSON
+{
+  "label": "$label",
+  "what": "$what",
+  "date": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "commit": "$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)",
+  "os": "$(uname -srm)",
+  "processors": $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0),
+  "java": "$java_version",
+  "smoke": $([[ -n "${SMOKE:-}" ]] && echo true || echo false)
+}
+JSON
+}
+
+jmh_jar() {
+    "${gradle[@]}" :benchmarks:jmhJar >&2
+    ls "$root"/benchmarks/build/libs/benchmarks-*-jmh.jar | head -1
+}
+
+run_jmh() {
+    local out=$1
+    shift
+    java -jar "$(jmh_jar)" -foe true -rf json -rff "$out" ${jmh_smoke[@]+"${jmh_smoke[@]}"} "$@"
+    environment "${out%.json}.env.json"
+    echo "Wrote $out"
+}
+
+harness() {
+    local out=$1
+    shift
+    java -cp "$root/benchmarks/app/build/classes/java/harness" io.micronaut.graphql.benchmarks.app.StartupHarness \
+        --label "$label" --out "$out" ${harness_smoke[@]+"${harness_smoke[@]}"} "$@"
+    environment "${out%.json}.env.json"
+}
+
+case $what in
+    suite)
+        run_jmh "$prefix.json" "$@"
+        ;;
+    http)
+        run_jmh "$prefix.json" HttpEndToEnd "$@"
+        ;;
+    compare-5x)
+        run_jmh "$prefix-6.0.json" HttpEndToEnd -p api=graphql-bean -p accept=application/json "$@"
+        # one property, split on spaces by benchmarks/v5/build.gradle: no spaces in the paths
+        v5_args="HttpEndToEnd -p api=graphql-bean -p accept=application/json -foe true -rf json -rff $prefix-5.x.json"
+        v5_args="$v5_args ${jmh_smoke[*]:-} $*"
+        "$root/gradlew" -q -p "$root/benchmarks/v5" jmh -Pjmh.args="$v5_args"
+        environment "$prefix-5.x.env.json"
+        echo "Wrote $prefix-5.x.json"
+        ;;
+    startup-jvm)
+        "${gradle[@]}" :benchmarks-app:installDist :benchmarks-app:harnessClasses
+        # java itself, not the start script, so that the time is the JVM's and the RSS is its process's
+        # shellcheck disable=SC2086
+        harness "$prefix.json" "$@" -- java ${JAVA_OPTS:-} -cp "$root/benchmarks/app/build/install/benchmarks-app/lib/*" \
+            io.micronaut.graphql.benchmarks.app.Application
+        ;;
+    startup-native)
+        if ! command -v native-image > /dev/null && [[ ! -x "${GRAALVM_HOME:-${JAVA_HOME:-}}/bin/native-image" ]]; then
+            echo "native-image not found: use a GraalVM JDK, for example 'sdk use java <version>-graal'" >&2
+            exit 1
+        fi
+        "${gradle[@]}" :benchmarks-app:nativeCompile :benchmarks-app:harnessClasses
+        harness "$prefix.json" "$@" -- "$root/benchmarks/app/build/native/nativeCompile/benchmarks-app"
+        ;;
+    *)
+        echo "Unknown part: $what" >&2
+        exit 2
+        ;;
+esac

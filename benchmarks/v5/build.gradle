@@ -1,0 +1,58 @@
+plugins {
+    id 'java'
+}
+
+// The HTTP benchmark of benchmarks/, on Micronaut GraphQL 5.x: the same sources (src/portable/java,
+// which use no Micronaut GraphQL type) and the same SDL, compiled against the published 5.x
+// artifacts. See "Comparing with 5.x" in benchmarks/README.md.
+//
+//   ./gradlew -p benchmarks/v5 jmh                                    (the default arguments below)
+//   ./gradlew -p benchmarks/v5 jmh -Pjmh.args="HttpEndToEnd -p api=graphql-bean -f 1 -wi 1 -i 1"
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    def core = platform("io.micronaut:micronaut-core-bom:${micronautVersion}")
+    annotationProcessor(core)
+    annotationProcessor('io.micronaut:micronaut-inject-java')
+    annotationProcessor("org.openjdk.jmh:jmh-generator-annprocess:${jmhVersion}")
+
+    implementation(core)
+    implementation(platform("io.micronaut.serde:micronaut-serde-bom:${micronautSerdeVersion}"))
+    implementation("io.micronaut.graphql:micronaut-graphql:${micronautGraphqlVersion}")
+    implementation('io.micronaut:micronaut-http-server-netty')
+    implementation('io.micronaut:micronaut-http-client')
+    implementation('io.micronaut.serde:micronaut-serde-jackson')
+    implementation("org.openjdk.jmh:jmh-core:${jmhVersion}")
+    runtimeOnly('ch.qos.logback:logback-classic:1.5.18')
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs = ['../src/portable/java']
+        }
+        resources {
+            // the SDL of the GraphQL bean, and the logging configuration of the benchmarks
+            srcDirs = ['../schema-first/src/main/resources', '../src/jmh/resources']
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+}
+
+// The default runs the cases that 5.x has: the application's own GraphQL bean, with the Accept header
+// that both versions answer the same way. The 6.0 run of the comparison passes the same -p options.
+def defaultArgs = 'HttpEndToEnd -p api=graphql-bean -p accept=application/json'
+
+tasks.register('jmh', JavaExec) {
+    description = 'Runs the JMH benchmarks against Micronaut GraphQL 5.x'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'org.openjdk.jmh.Main'
+    def jmhArgs = providers.gradleProperty('jmh.args').orElse(defaultArgs)
+    argumentProviders.add({ jmhArgs.get().trim().split(/\s+/) as List } as CommandLineArgumentProvider)
+}
