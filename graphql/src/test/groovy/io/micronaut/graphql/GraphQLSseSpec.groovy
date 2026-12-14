@@ -187,7 +187,7 @@ class GraphQLSseSpec extends Specification {
         events(body).last() == [event: "complete", data: null]
     }
 
-    void "only a client that names text/event-stream and prefers it gets a stream: #accept"() {
+    void "only a client that names text/event-stream and prefers it gets a stream for a query: #accept"() {
         given:
         start([:])
 
@@ -201,10 +201,54 @@ class GraphQLSseSpec extends Specification {
         accept                                         | expected
         "*/*"                                          | GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON
         "application/json, text/event-stream;q=0.5"    | "application/json"
-        "text/event-stream, application/json"          | "text/event-stream"
+        "text/event-stream, application/json"          | "application/json"
+        "application/graphql-response+json, application/json, text/event-stream" | GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON
+        "text/event-stream;q=0.9, application/json;q=0.9" | "application/json"
+        "text/event-stream, application/json;q=0.9"    | "text/event-stream"
         "text/event-stream"                            | "text/event-stream"
         "text/event-stream;q=1, application/json;q=0.8, text/event-stream;q=0.2" | "text/event-stream"
         "text/event-stream;q=0.2, application/json;q=0.8, text/event-stream;q=1" | "text/event-stream"
+    }
+
+    void "a client that accepts text/event-stream as much as JSON gets a stream for a subscription: #description"() {
+        given:
+        start([:])
+
+        when:
+        HttpResponse<String> response = httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", body)
+                .accept("application/graphql-response+json, application/json, text/event-stream"), String)
+
+        then:
+        response.contentType.get().name == "text/event-stream"
+        events(response.body()).last() == [event: "complete", data: null]
+
+        where:
+        description             | body
+        "its only operation"    | [query: "subscription { ticks }"]
+        "the operation it names" | [query: "query Q { hello } subscription S { ticks }", operationName: "S"]
+    }
+
+    void "a client that accepts text/event-stream as much as JSON gets JSON for a query it names, or a request that is not valid"() {
+        given:
+        start([:])
+
+        when:
+        HttpResponse<String> response = httpClient.toBlocking().exchange(HttpRequest.POST("/graphql",
+                [query: "query Q { hello } subscription S { ticks }", operationName: "Q"])
+                .accept("application/json, text/event-stream"), String)
+
+        then:
+        response.contentType.get().name == "application/json"
+        response.body().contains('"hello":"world"')
+
+        when:
+        httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", [query: "subscription {"])
+                .accept("application/graphql-response+json, text/event-stream"), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status.code == 400
+        e.response.contentType.get().name == GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON
     }
 
     void "event streams can be turned off"() {

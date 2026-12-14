@@ -46,6 +46,20 @@ final class GraphQLMediaTypeNegotiator {
      * when the client accepts neither.
      */
     static @Nullable MediaType negotiate(HttpRequest<?> httpRequest) {
+        return negotiate(httpRequest, false);
+    }
+
+    /**
+     * Picks the response media type from the {@code Accept} header, as {@link #negotiate(HttpRequest)}
+     * does, except that with legacy status codes a client that sends no {@code Accept} header, or
+     * that accepts both media types equally without naming {@code application/graphql-response+json},
+     * such as with {@code *}{@code /*}, gets {@code application/json}, as before 6.0.
+     *
+     * @param httpRequest       the request
+     * @param legacyStatusCodes whether legacy status codes are configured
+     * @return the response media type, or {@code null} when the client accepts neither
+     */
+    static @Nullable MediaType negotiate(HttpRequest<?> httpRequest, boolean legacyStatusCodes) {
         Collection<MediaType> accept;
         try {
             accept = httpRequest.accept();
@@ -53,14 +67,30 @@ final class GraphQLMediaTypeNegotiator {
             throw new GraphQLRequestException(HttpStatus.BAD_REQUEST, "Invalid Accept header");
         }
         if (accept.isEmpty()) {
-            return APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE;
+            return legacyStatusCodes ? APPLICATION_JSON_TYPE : APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE;
         }
         BigDecimal graphQLResponse = quality(accept, APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE);
         BigDecimal json = quality(accept, APPLICATION_JSON_TYPE);
         if (graphQLResponse.signum() <= 0 && json.signum() <= 0) {
             return null;
         }
-        return json.compareTo(graphQLResponse) > 0 ? APPLICATION_JSON_TYPE : APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE;
+        int preference = json.compareTo(graphQLResponse);
+        if (preference > 0 || (preference == 0 && legacyStatusCodes && !names(accept, APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE))) {
+            return APPLICATION_JSON_TYPE;
+        }
+        return APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE;
+    }
+
+    /**
+     * @return whether the client names the media type itself, rather than accepting it with a wildcard
+     */
+    private static boolean names(Collection<MediaType> accept, MediaType type) {
+        for (MediaType range : accept) {
+            if (specificity(range, type) == 2) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

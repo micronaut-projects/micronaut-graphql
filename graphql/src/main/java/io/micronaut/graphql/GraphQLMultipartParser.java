@@ -17,6 +17,7 @@ package io.micronaut.graphql;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.exceptions.ContentLengthExceededException;
 import io.micronaut.http.multipart.CompletedFileUpload;
 import io.micronaut.http.multipart.CompletedPart;
 import io.micronaut.http.server.multipart.MultipartBody;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 import static io.micronaut.http.HttpStatus.BAD_REQUEST;
+import static io.micronaut.http.HttpStatus.REQUEST_ENTITY_TOO_LARGE;
 import static io.micronaut.http.HttpStatus.UNPROCESSABLE_ENTITY;
 import static io.micronaut.http.HttpStatus.UNSUPPORTED_MEDIA_TYPE;
 
@@ -63,10 +65,24 @@ final class GraphQLMultipartParser {
                         throw new GraphQLRequestException(BAD_REQUEST, "Duplicate multipart field: " + part.getName());
                     }
                 })
-                .onErrorMap(e -> e instanceof GraphQLRequestException
-                        ? e
-                        : new GraphQLRequestException(BAD_REQUEST, "Invalid multipart request body"))
+                .onErrorMap(GraphQLMultipartParser::requestException)
                 .toFuture();
+    }
+
+    private static Throwable requestException(Throwable e) {
+        if (e instanceof GraphQLRequestException) {
+            return e;
+        }
+        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ContentLengthExceededException) {
+                // a body, or a part, over the maximum size
+                return new GraphQLRequestException(REQUEST_ENTITY_TOO_LARGE, String.valueOf(cause.getMessage()));
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
+        }
+        return new GraphQLRequestException(BAD_REQUEST, "Invalid multipart request body");
     }
 
     static byte[] partToBytes(CompletedPart part) {

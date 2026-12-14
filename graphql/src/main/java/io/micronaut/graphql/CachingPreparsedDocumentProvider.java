@@ -16,8 +16,14 @@
 package io.micronaut.graphql;
 
 import graphql.ExecutionInput;
+import graphql.ExecutionResult;
 import graphql.GraphQLContext;
 import graphql.ParseAndValidate;
+import graphql.execution.instrumentation.Instrumentation;
+import graphql.execution.instrumentation.InstrumentationContext;
+import graphql.execution.instrumentation.InstrumentationState;
+import graphql.execution.instrumentation.SimplePerformantInstrumentation;
+import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperationParameters;
 import graphql.execution.preparsed.PreparsedDocumentEntry;
 import graphql.execution.preparsed.PreparsedDocumentProvider;
 import graphql.parser.ParserOptions;
@@ -26,15 +32,20 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.util.clhm.ConcurrentLinkedHashMap;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 /**
  * Caches parsed and validated documents, so that a document sent again is neither parsed nor
- * validated again. The cache is bounded, evicting the least recently used documents. A document
- * that fails to parse or validate is not cached, so that invalid documents cannot evict valid ones.
+ * validated again. The cache is bounded by the number of documents and by their total length in
+ * characters, evicting the least recently used documents. A document that fails to parse or
+ * validate is not cached, so that invalid documents cannot evict valid ones.
+ *
+ * <p>When the depth or complexity of documents is limited, which GraphQL Java checks only once it
+ * has taken the document from this cache, a document is cached only once a request executes it,
+ * which the {@link #admission() admission} instrumentation, chained after the limits, records: a
+ * document that the limits reject is not cached either.</p>
  *
  * <p>A document is parsed and validated under the settings of the request that sent it: its
  * {@link ParserOptions} and {@link QueryComplexityLimits}, which are part of the cache key, so a
@@ -48,18 +59,47 @@ import java.util.function.Function;
 @Internal
 final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvider {
 
-    private final Map<Key, PreparsedDocumentEntry> cache;
-    private final int maximumDocumentLength;
+    /**
+     * The {@link GraphQLContext} key of a document that is cached once a request executes it.
+     */
+    private static final String PENDING_KEY = CachingPreparsedDocumentProvider.class.getName() + ".pending";
 
-    CachingPreparsedDocumentProvider(int maximumSize) {
-        this(maximumSize, GraphQLExecutionConfiguration.DocumentCacheConfiguration.DEFAULT_MAXIMUM_DOCUMENT_LENGTH);
+    private final ConcurrentLinkedHashMap<Key, PreparsedDocumentEntry> cache;
+    private final int maximumDocumentLength;
+    private final boolean admitOnExecution;
+    private final Instrumentation admission = new Admission();
+
+    /**
+     * @param maximumSize           the maximum number of cached documents
+     * @param maximumWeight         the maximum total length, in characters, of the cached documents
+     * @param maximumDocumentLength the maximum length, in characters, of a document that is cached
+     * @param admitOnExecution      whether a document is cached only once a request executes it,
+     *                              see {@link #admission()}
+     */
+    CachingPreparsedDocumentProvider(int maximumSize, long maximumWeight, int maximumDocumentLength, boolean admitOnExecution) {
+        // each document weighs at least the share of one document of the maximum weight, rounded
+        // up, so that the number of documents does not exceed its maximum, nor their total length
+        // its own, but for the rounding
+        int minimumWeight = (int) Math.min(Integer.MAX_VALUE, (maximumWeight + maximumSize - 1) / maximumSize);
+        long capacity = minimumWeight == 1 ? maximumWeight : (long) minimumWeight * maximumSize;
+        this.cache = new ConcurrentLinkedHashMap.Builder<Key, PreparsedDocumentEntry>()
+                .maximumWeightedCapacity(capacity)
+                .weigher((Key key, PreparsedDocumentEntry entry) -> Math.max(key.document().length(), minimumWeight))
+                .build();
+        // a document heavier than the whole cache would evict every other one, and then itself
+        this.maximumDocumentLength = (int) Math.min(maximumDocumentLength, maximumWeight);
+        this.admitOnExecution = admitOnExecution;
     }
 
-    CachingPreparsedDocumentProvider(int maximumSize, int maximumDocumentLength) {
-        this.cache = new ConcurrentLinkedHashMap.Builder<Key, PreparsedDocumentEntry>()
-                .maximumWeightedCapacity(maximumSize)
-                .build();
-        this.maximumDocumentLength = maximumDocumentLength;
+    /**
+     * The instrumentation that caches the document of a request once the request executes it, for a
+     * cache that {@code admitOnExecution}. Chained after the instrumentations that limit the depth
+     * and complexity of documents, it is not reached for a document that they reject.
+     *
+     * @return the instrumentation
+     */
+    Instrumentation admission() {
+        return admission;
     }
 
     @Override
@@ -77,7 +117,11 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
         if (entry == null) {
             entry = parseAndValidateFunction.apply(executionInput);
             if (!entry.hasErrors()) {
-                cache.put(key, entry);
+                if (admitOnExecution) {
+                    context.put(PENDING_KEY, new Pending(key, entry));
+                } else {
+                    cache.put(key, entry);
+                }
             }
         }
         return CompletableFuture.completedFuture(entry);
@@ -88,6 +132,13 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      */
     int size() {
         return cache.size();
+    }
+
+    /**
+     * @return the total weight of the cached documents
+     */
+    long weightedSize() {
+        return cache.weightedSize();
     }
 
     private static boolean settingsEqual(@Nullable Object a, @Nullable Object b) {
@@ -147,6 +198,34 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
         @Override
         public int hashCode() {
             return (document.hashCode() * 31 + settingsHash(parserOptions)) * 17 + settingsHash(limits);
+        }
+    }
+
+    /**
+     * A document parsed and validated for a request, which is cached once the request executes it.
+     *
+     * @param key the key of the document
+     * @param entry the parsed and validated document
+     */
+    private record Pending(Key key, PreparsedDocumentEntry entry) {
+    }
+
+    /**
+     * Caches the pending document of a request that is executed.
+     */
+    private final class Admission extends SimplePerformantInstrumentation {
+
+        @Override
+        public @Nullable InstrumentationContext<ExecutionResult> beginExecuteOperation(
+                InstrumentationExecuteOperationParameters parameters,
+                @Nullable InstrumentationState state) {
+            GraphQLContext context = parameters.getExecutionContext().getGraphQLContext();
+            Pending pending = context.get(PENDING_KEY);
+            if (pending != null) {
+                context.delete(PENDING_KEY);
+                cache.put(pending.key(), pending.entry());
+            }
+            return super.beginExecuteOperation(parameters, state);
         }
     }
 }
