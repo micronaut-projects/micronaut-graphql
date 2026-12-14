@@ -18,7 +18,10 @@ package io.micronaut.graphql
 import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.ExceptionWhileDataFetching
 import graphql.GraphQLContext
+import graphql.execution.DataFetcherResult
+import org.reactivestreams.Publisher
 import graphql.incremental.IncrementalExecutionResult
 import graphql.incremental.IncrementalExecutionResultImpl
 import reactor.core.publisher.Flux
@@ -65,6 +68,7 @@ class IncrementalDeliveryFactory {
     static final String SDL = """
         type Query { hello: String book(id: ID!): Book books: [Book!]! }
         type Mutation { touch: Boolean }
+        type Subscription { ticks: Int }
         type Book { id: ID! title: String! slow: String failing: String author: Author opaque: Opaque delayed(ms: Int!): String }
         scalar Opaque
         type Author { name: String! }
@@ -94,6 +98,17 @@ class IncrementalDeliveryFactory {
                         .dataFetcher("books", { books } as DataFetcher))
                 .type(TypeRuntimeWiring.newTypeWiring("Mutation")
                         .dataFetcher("touch", { state.touches.incrementAndGet(); true } as DataFetcher))
+                .type(TypeRuntimeWiring.newTypeWiring("Subscription")
+                        // events, once the spec gives them, with an error that the exception resolvers map
+                        .dataFetcher("ticks", { env ->
+                            state.ticks.thenApply { Publisher<Integer> events ->
+                                DataFetcherResult.newResult()
+                                        .data(events)
+                                        .error(new ExceptionWhileDataFetching(env.executionStepInfo.path,
+                                                new IllegalStateException("ticking"), env.field.sourceLocation))
+                                        .build()
+                            }
+                        } as DataFetcher))
                 .type(TypeRuntimeWiring.newTypeWiring("Book")
                         .dataFetcher("slow", { env ->
                             state.slowCalls.incrementAndGet()
@@ -201,6 +216,26 @@ class IncrementalDeliveryFactory {
         }
     }
 
+    /**
+     * Cancels the result of the request in progress as it maps the errors of its execution, the
+     * moment the execution has finished.
+     */
+    @Singleton
+    @Requires(property = "spec.incremental-cancelling", value = "true")
+    static class CancellingResolver implements GraphQLExceptionResolver {
+        private final IncrementalState state
+
+        CancellingResolver(IncrementalState state) {
+            this.state = state
+        }
+
+        @Override
+        graphql.GraphQLError resolve(Throwable exception, graphql.GraphQLError error) {
+            state.stage?.cancel(false)
+            null
+        }
+    }
+
     @Singleton
     @Requires(property = "spec.incremental-metrics", value = "true")
     SimpleMeterRegistry meterRegistry() {
@@ -246,6 +281,15 @@ class IncrementalDeliveryFactory {
          * What the slow field waits for: nothing, unless a spec holds it.
          */
         volatile CountDownLatch release = new CountDownLatch(0)
+        /**
+         * The events of the subscription, once a spec gives them.
+         */
+        final CompletableFuture<Publisher<Integer>> ticks = new CompletableFuture<>()
+        /**
+         * The result of the request in progress, which a spec sets.
+         */
+        volatile CompletableFuture<ExecutionResult> stage
+        volatile boolean ticksCancelled
     }
 
     /**

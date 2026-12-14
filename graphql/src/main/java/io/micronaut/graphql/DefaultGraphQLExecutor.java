@@ -228,10 +228,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         source.whenComplete((executionResult, error) -> {
             if (error == null && executionResult instanceof IncrementalExecutionResult incremental
                     && incremental.getIncrementalItemPublisher() != null) {
-                complete(result, observing.untilLastPayload(incremental), null);
+                deliver(result, observing.untilLastPayload(incremental), null);
             } else {
                 observing.complete(GraphQLRequestOutcome.of(executionResult, error), executionResult, error);
-                complete(result, executionResult, error);
+                deliver(result, executionResult, error);
             }
         });
         result.whenComplete((r, e) -> {
@@ -305,11 +305,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                     return;
                 }
                 chained.set(stage);
+                // a result that completes once this one has is discarded
+                stage.whenComplete((executionResult, e) -> deliver(result, executionResult, e));
                 if (result.isDone()) {
                     // timed out or cancelled while the chain started
                     cancelQuietly(stage);
-                } else {
-                    stage.whenComplete((executionResult, e) -> complete(result, executionResult, e));
                 }
             });
         } catch (Throwable e) {
@@ -339,11 +339,13 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                 pending.discardUnlessDelivered(null);
                 if (error != null) {
                     delivered.completeExceptionally(error);
+                } else {
+                    discard(result);
                 }
                 return;
             }
             try {
-                delivered.complete(pending.deliver(result));
+                deliver(delivered, pending.deliver(result), null);
             } catch (RuntimeException | Error e) {
                 delivered.completeExceptionally(e);
             }
@@ -515,12 +517,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                 }
                 CompletableFuture<ExecutionResult> inner = execute(input, request, release, pending, threads);
                 executionFuture.set(inner);
+                // a result that completes once this one was cancelled, even at once, is discarded
+                inner.whenComplete((executionResult, e) -> deliver(result, executionResult, e));
                 if (result.isCancelled()) {
                     inner.cancel(false);
                     input.cancel();
-                    return;
                 }
-                inner.whenComplete((executionResult, e) -> complete(result, executionResult, e));
             }
         });
         // cancelling the result cancels the stage in progress: the customizer, or the execution
@@ -565,6 +567,31 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             }
         } catch (UnsupportedOperationException e) {
             // a stage that cannot be cancelled
+        }
+    }
+
+    /**
+     * Completes the result of a request, or, if it was completed already, for example cancelled
+     * the moment the execution finished, discards what no one will receive.
+     */
+    private static void deliver(CompletableFuture<ExecutionResult> future, @Nullable ExecutionResult value, @Nullable Throwable error) {
+        if (error != null) {
+            future.completeExceptionally(error);
+        } else if (!future.complete(value)) {
+            discard(value);
+        }
+    }
+
+    /**
+     * Discards a result that no one will receive: the events of a subscription, or the incremental
+     * payloads of an operation that defers fragments, are subscribed to and cancelled at once, which
+     * cancels the execution and releases its registry.
+     */
+    private static void discard(@Nullable ExecutionResult result) {
+        if (result instanceof IncrementalExecutionResult incremental && incremental.getIncrementalItemPublisher() != null) {
+            cancelUnsubscribed(incremental.getIncrementalItemPublisher());
+        } else if (result != null && result.isDataPresent() && result.getData() instanceof Publisher<?> events) {
+            cancelUnsubscribed(events);
         }
     }
 
@@ -727,7 +754,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                     inFlight.remove(executionInput);
                     release.run();
                 }
-                result.complete(mapped);
+                deliver(result, mapped, null);
             } catch (Throwable failure) {
                 inFlight.remove(executionInput);
                 release.run();
