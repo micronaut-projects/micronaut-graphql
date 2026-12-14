@@ -26,9 +26,11 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
+import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.graphql.binding.FormattedValues;
 import io.micronaut.graphql.binding.PropertyAccess;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
@@ -216,7 +218,8 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
     }
 
     /**
-     * @return the value of the property of a field, or a result with the error when the user may not read it
+     * @return the value of the property of a field, formatted as its {@code @Format} says, or a
+     * result with the error when the user may not read it
      */
     private @Nullable Object read(IntrospectedField field, Object source, Supplier<DataFetchingEnvironment> environmentSupplier) {
         PropertyAccess access = field.access();
@@ -226,7 +229,9 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
                 return denied;
             }
         }
-        return field.property().get(source);
+        Object value = field.property().get(source);
+        // a date, a time or a number in the format of its @Format
+        return field.formatted() ? FormattedValues.format(value, field.property().getAnnotationMetadata(), ConversionService.SHARED) : value;
     }
 
     /**
@@ -235,6 +240,8 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * interfaces, breadth first. A property is read through the introspection of the class, or,
      * if that has no such property, through the introspection of that class of the index. A field
      * bound to a property that its introspection leaves out of the object type reads nothing.
+     * Each property keeps the access rule of its access annotations, or of its type's, and is
+     * formatted as its {@code @Format} says, as a property read by its name is.
      */
     private BoundFields boundFields(Class<?> type) {
         Map<String, BeanProperty<Object, Object>> own = readable(BeanIntrospector.SHARED.findIntrospection(type));
@@ -256,7 +263,7 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
                 if (isIgnoredOutput(read)) {
                     ignored.add(field);
                 } else {
-                    fields.put(field, new IntrospectedField(read, access(read)));
+                    fields.put(field, new IntrospectedField(read, access(read), FormattedValues.isFormatted(read.getAnnotationMetadata())));
                 }
             });
         }
@@ -363,7 +370,8 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * the original Java names of renamed properties are recorded as blocked so they never fall back
      * to reflection. A property named for a field with {@code @GraphQLName} takes precedence over
      * one whose Java name is the field's. Each property keeps the access rule of its access
-     * annotations, or of the type's, if it has one.
+     * annotations, or of the type's, if it has one, and whether its value is formatted as its
+     * {@code @Format} says.
      */
     @SuppressWarnings("unchecked")
     private static IntrospectedFields fields(BeanIntrospection<?> introspection) {
@@ -399,7 +407,8 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
             }
             PropertyAccess access = PropertyAccess.of(property.getAnnotationMetadata(), introspection.getAnnotationMetadata());
             (explicit != null ? fields : plain).putIfAbsent(name,
-                    new IntrospectedField((BeanProperty<Object, Object>) property, access));
+                    new IntrospectedField((BeanProperty<Object, Object>) property, access,
+                            FormattedValues.isFormatted(property.getAnnotationMetadata())));
         }
         plain.forEach(fields::putIfAbsent);
         // a readable property keeps its name, though an ignored one is renamed to it
@@ -454,9 +463,10 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
     /**
      * A property that a field reads.
      *
-     * @param property the property
-     * @param access   its access rule, or {@code null} if it has none
+     * @param property  the property
+     * @param access    its access rule, or {@code null} if it has none
+     * @param formatted whether its value is formatted as its {@code @Format} says
      */
-    private record IntrospectedField(BeanProperty<Object, Object> property, @Nullable PropertyAccess access) {
+    private record IntrospectedField(BeanProperty<Object, Object> property, @Nullable PropertyAccess access, boolean formatted) {
     }
 }

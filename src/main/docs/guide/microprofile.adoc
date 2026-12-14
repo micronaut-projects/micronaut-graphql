@@ -1,19 +1,21 @@
-A `@GraphQLApi` annotated with https://microprofile.io/specifications/microprofile-graphql/[MicroProfile GraphQL] compiles directly to Micronaut GraphQL bindings. `micronaut-graphql-microprofile` translates MicroProfile GraphQL annotations at compile time, and `micronaut-graphql-processor` binds, validates, and generates schemas with zero runtime reflection.
+A `@GraphQLApi` annotated with https://microprofile.io/specifications/microprofile-graphql/[MicroProfile GraphQL] compiles directly to Micronaut GraphQL bindings. `micronaut-graphql-microprofile` translates MicroProfile GraphQL annotations at compile time, and `micronaut-graphql-processor` binds, validates, and generates schemas with zero runtime reflection. At runtime, the module maps MicroProfile GraphQL's configuration and exceptions (see <<microprofile-runtime, Runtime behavior>>).
 
-Add `micronaut-graphql-microprofile` alongside the annotation processor, and include the MicroProfile GraphQL API:
+Add `micronaut-graphql-microprofile` alongside the annotation processor and to the classpath, and include the MicroProfile GraphQL API:
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql",scope="annotationProcessor"]
 
 dependency:micronaut-graphql-microprofile[groupId="io.micronaut.graphql",scope="annotationProcessor"]
 
+dependency:micronaut-graphql-microprofile[groupId="io.micronaut.graphql",scope="implementation"]
+
 dependency:microprofile-graphql-api[groupId="org.eclipse.microprofile.graphql",scope="implementation"]
 
-Annotate domain and input classes with `@Serdeable` or `@Introspected` so the processor and runtime can read and instantiate them without reflection:
+Annotate domain and input classes with `@Serdeable` or `@Introspected` so the processor and runtime can read and instantiate them without reflection. A model class compiled by another module of the application is named, and its fields left out, as its annotations say, but compile that module with `micronaut-graphql-microprofile` on its annotation processor path too, so its bean introspection reads the same names:
 
 snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprofile", tags="clazz"]
 <1> The query `allHeroes`, named by the annotation value, `@Name`, or method name without `get`, `set` (mutations only), or `is` (`boolean` queries/fields only).
 <2> A `@Source` parameter turns a method into a `@Field` resolver; `List<Hero>` makes it `@Batched`. Pairing `@Source` with `@Query` or `@Mutation` exposes it as both a root field (accepting the source or list as an argument) and an object field.
-<3> Argument `@DefaultValue` supports string literals, numbers, booleans, enum constants, temporal/UUID values, and JSON arrays or objects for lists and input types. The argument's declared type picks the parsing, so a `String` default such as `"[draft]"` is the string itself.
+<3> Argument `@DefaultValue` supports string literals, numbers, booleans, enum constants, temporal/UUID values, and JSON arrays or objects for lists and input types. The argument's declared type picks the parsing, so a `String` default such as `"[draft]"` is the string itself. As in MicroProfile GraphQL, an argument with a default value is nullable, even a primitive or `@NonNull` one: a client may omit it or send `null` for the default.
 
 == Annotation mapping
 
@@ -22,6 +24,9 @@ snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprof
 
 |`@GraphQLApi`
 |`@GraphQLApi` singleton bean
+
+|CDI `@ApplicationScoped`, `@RequestScoped`, `@Dependent`
+|`@Singleton`, `@RequestScope`, `@Prototype`
 
 |`@Query`, `@Mutation`, and SmallRye `@Subscription`
 |`@Query`, `@Mutation`, `@Subscription`
@@ -38,8 +43,11 @@ snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprof
 |`@Name` on field, getter, or setter
 |Renamed property in object type, input type, or both
 
-|`@Description`, `@Id`
-|`@GraphQLDescription`, `@GraphQLId`
+|`@Description`
+|`@GraphQLDescription`
+
+|`@Id` on a `String`, an integer type (`byte`, `short`, `int`, `long`, `BigInteger`, or their wrappers) or a `UUID`, or an array, collection or `Optional` of them
+|`@GraphQLId`
 
 |`@Ignore` on field, getter, or setter
 |`@GraphQLIgnore`
@@ -51,14 +59,19 @@ snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprof
 |Non-null GraphQL type
 
 |`@DefaultValue` on argument
-|`@Argument(defaultValue = ...)`
+|`@Argument(defaultValue = ...)`, and a nullable argument
+
+|`@DateFormat`, `@NumberFormat` on a method, parameter, field, getter, setter or its parameter, or on their types or element types
+|A `String` described by the format, formatted and parsed by Micronaut's `@Format` in the locale of `@GraphQLFormatLocale`
 |===
 
-`@DateFormat`, `@NumberFormat`, a JSON `@DefaultValue` that is not valid JSON (including an unescaped control character in a string), and `@DefaultValue` placed outside resolver arguments (such as on input object fields) fail compilation so schema mismatches are caught early. Use Jakarta Inject (`jakarta.inject.*`) and Micronaut scopes instead of CDI annotations.
+A value with `@DateFormat` or `@NumberFormat` is a `String` in the schema, whose description is followed by the format's pattern and locale, as in MicroProfile GraphQL: `@DateFormat(value = "dd MMM yyyy", locale = "en-GB")` on a `LocalDate` gives `"16 Aug 2016"`, and parses an argument or input field from that format. `@DateFormat` formats a `LocalDate`, `LocalTime`, `LocalDateTime`, `OffsetDateTime`, `OffsetTime`, `ZonedDateTime` or `Date` with a pattern; `@NumberFormat` formats a number with a `java.text.DecimalFormat` pattern, or with its locale's number format when it has no pattern. The format of a list applies to each element.
+
+`@Id` on another type, `@DateFormat` or `@NumberFormat` on a type they do not format, a JSON `@DefaultValue` that is not valid JSON (including an unescaped control character in a string), and `@DefaultValue` placed outside resolver arguments (such as on input object fields) fail compilation, since ignoring them would change the schema. Other CDI parts of MicroProfile, such as `javax` `@Inject`, are not mapped: use Jakarta Inject (`jakarta.inject.*`). The MicroProfile GraphQL API has no `@Subscription`: SmallRye GraphQL's is mapped, for a method that returns a `Publisher`.
 
 == Feature support matrix
 
-`micronaut-graphql-microprofile` translates standard MicroProfile GraphQL annotations at compile time. The table below summarizes what is supported and key differences from a full CDI/MicroProfile runtime:
+The table below summarizes what is supported and how it differs from a full CDI/MicroProfile runtime:
 
 [cols="1,1,2"]
 |===
@@ -80,11 +93,23 @@ snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprof
 |Supported
 |Strings, numbers, booleans, enums, temporal/UUID scalars, and JSON arrays/objects
 
-|Interfaces, enums, schema printer (`/graphql/schema.graphql` alias)
+|`@DateFormat`, `@NumberFormat`
+|Supported
+|Mapped to Micronaut's `@Format`; the value is a `String` in the schema
+
+|CDI `@ApplicationScoped`, `@RequestScoped`, `@Dependent`
+|Supported
+|Mapped to Micronaut scopes; other CDI features, such as `javax` `@Inject`, are not
+
+|Interfaces, enums, schema printer (`/graphql/schema.graphql`)
 |Supported
 |Requires `@Introspected` or `@Serdeable` on domain/input types and `sealed` interfaces
 
-|`@DefaultValue` on input object fields, `@DateFormat`, `@NumberFormat`
+|`GraphQLException` partial results, error messages, `META-INF/microprofile-config.properties`
+|Supported
+|See <<microprofile-runtime, Runtime behavior>>
+
+|`@DefaultValue` on input object fields
 |Not supported (fails build)
 |Rejected at compile time so schemas never silently diverge from runtime behavior
 
@@ -92,7 +117,17 @@ snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprof
 |Micronaut GraphQL scalars
 |Mapped to `Long` and `LocalDateTime` scalars (rather than `BigInteger` and `DateTime`)
 
-|Separate getter/setter nullability, MicroProfile `GraphQLException` partial results, CDI scopes
+|Separate getter/setter nullability
 |Limited / differs
-|Use Micronaut bean scopes, `jakarta.inject.*`, and `DataFetcherResult` / `graphql.execution.errors.*`
+|A getter and a setter cannot give a property a different nullability in the object type and the input type
 |===
+
+[[microprofile-runtime]]
+== Runtime behavior
+
+At runtime, the module configures Micronaut GraphQL to behave as MicroProfile GraphQL does:
+
+* A response to a client that accepts `application/json` has status `200` even when the request fails (`graphql.http.legacy-status-codes`), and the schema is served at `/graphql/schema.graphql` as well as `/graphql/schema` (`graphql.schema.printer.enabled`). The application's configuration can turn either off.
+* A checked exception's message is the message of its error; an unchecked exception's is hidden behind the default message, unless configured otherwise. `mp.graphql.defaultErrorMessage` sets the default message, `mp.graphql.exceptionsWhiteList` (or `mp.graphql.showErrorMessage`) the exceptions whose messages are shown, and `mp.graphql.exceptionsBlackList` (or `mp.graphql.hideErrorMessage`) those whose messages are hidden, as comma-separated names of the exceptions or their superclasses. They are added to the <<errors, error configuration>> of Micronaut GraphQL, whose `graphql.execution.errors.*` properties take precedence.
+* The partial results of a `GraphQLException` are the value of the field that threw it, with the exception's error.
+* The properties of `META-INF/microprofile-config.properties` configure the application, behind its own configuration files.

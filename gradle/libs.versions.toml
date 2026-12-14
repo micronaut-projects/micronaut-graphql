@@ -54,6 +54,7 @@ graal-svm = { module = "org.graalvm.nativeimage:svm", version.ref = "graal-svm" 
 opentelemetry-api = { module = "io.opentelemetry:opentelemetry-api" }
 opentelemetry-sdk = { module = "io.opentelemetry:opentelemetry-sdk" }
 opentelemetry-sdk-testing = { module = "io.opentelemetry:opentelemetry-sdk-testing" }
+jakarta-cdi-api = { module = "jakarta.enterprise:jakarta.enterprise.cdi-api", version.ref = "jakarta-cdi" }
 
 # MicroProfile GraphQL TCK, run by test-suite-microprofile-tck
 microprofile-graphql-tck = { module = 'org.eclipse.microprofile.graphql:microprofile-graphql-tck', version.ref = 'managed-microprofile-graphql' }
@@ -62,7 +63,6 @@ arquillian-testng-container = { module = "org.jboss.arquillian.testng:arquillian
 arquillian-container-spi = { module = "org.jboss.arquillian.container:arquillian-container-spi" }
 arquillian-container-test-spi = { module = "org.jboss.arquillian.container:arquillian-container-test-spi" }
 testng = { module = "org.testng:testng", version.ref = "testng" }
-jakarta-cdi-api = { module = "jakarta.enterprise:jakarta.enterprise.cdi-api", version.ref = "jakarta-cdi" }
 jakarta-json-bind-api = { module = "jakarta.json.bind:jakarta.json.bind-api", version.ref = "jakarta-json-bind" }
 yasson = { module = "org.eclipse:yasson", version.ref = "yasson" }
 parsson = { module = "org.eclipse.parsson:parsson", version.ref = "parsson" }
