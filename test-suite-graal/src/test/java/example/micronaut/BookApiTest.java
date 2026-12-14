@@ -54,10 +54,16 @@ class BookApiTest {
         assertEquals(Map.of("firstName", "Joanne", "lastName", "Rowling"), book.get("author"));
 
         Map<String, Object> page = (Map<String, Object>) data.get("bookPage");
-        List<Map<String, Object>> edges = (List<Map<String, Object>>) page.get("edges");
-        assertEquals(2, edges.size());
+        assertEquals(List.of(
+            Map.of("node", Map.of("name", "Harry Potter and the Philosopher's Stone"), "cursor", "0"),
+            Map.of("node", Map.of("name", "Moby Dick"), "cursor", "1")), page.get("edges"));
         Map<String, Object> pageInfo = (Map<String, Object>) page.get("pageInfo");
         assertTrue((Boolean) pageInfo.get("hasNextPage"));
         assertEquals("1", pageInfo.get("endCursor"));
+
+        // the rest of the books, after the end cursor, without a number of books
+        Map<String, Object> rest = BookPageQueries.page(client, "bookPage(after: \"1\")");
+        assertEquals(List.of(Map.of("node", Map.of("name", "Interview with the vampire"), "cursor", "2")), rest.get("edges"));
+        assertEquals(Map.of("hasNextPage", false, "endCursor", "2"), rest.get("pageInfo"));
     }
 }

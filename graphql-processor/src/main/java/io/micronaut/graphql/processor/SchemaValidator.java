@@ -302,15 +302,6 @@ final class SchemaValidator {
         } else if (type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
             type = ClassElement.of(double.class);
             nullable = true;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
-            type = ClassElement.of(int.class);
-            nullable = true;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
-            type = ClassElement.of(long.class);
-            nullable = true;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
-            type = ClassElement.of(double.class);
-            nullable = true;
         }
         if (type.getName().equals("void") || type.getName().equals("java.lang.Void") || type.getName().equals("kotlin.Unit")) {
             context.fail("The resolver of " + coordinate + " returns no value", method);

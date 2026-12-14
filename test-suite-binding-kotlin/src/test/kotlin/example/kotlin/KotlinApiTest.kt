@@ -116,5 +116,23 @@ class KotlinApiTest {
 
         val errors = invalidResponse["errors"] as List<*>
         assertEquals(1, errors.size)
+        // reported by @Min, not by a failure to bind the input or to resolve the field
+        val extensions = (errors[0] as Map<*, *>)["extensions"] as Map<*, *>
+        assertEquals("BAD_REQUEST", extensions["classification"])
+        assertEquals(
+            listOf("filter.limit"),
+            (extensions["violations"] as List<*>).map { (it as Map<*, *>)["path"] }
+        )
+
+        // the default applies when the query is left out, and a null query is not a String
+        val nullQuery = org.junit.jupiter.api.assertThrows<io.micronaut.http.client.exceptions.HttpClientResponseException> {
+            client.toBlocking().retrieve(
+                HttpRequest.POST("/graphql", mapOf("query" to "{ search(filter: { query: null }) { id label } }")),
+                Argument.mapOf(String::class.java, Any::class.java)
+            )
+        }
+        assertEquals(422, nullQuery.status.code)
+        val nullErrors = nullQuery.response.getBody(Argument.mapOf(String::class.java, Any::class.java)).orElseThrow()["errors"] as List<*>
+        assertEquals("ValidationError", ((nullErrors[0] as Map<*, *>)["extensions"] as Map<*, *>)["classification"])
     }
 }
