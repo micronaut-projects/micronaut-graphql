@@ -241,6 +241,15 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         maybeCloseIdleConnection(connection);
     }
 
+    private void failOperation(SessionConnection connection, ActiveSubscription subscription, Throwable error) {
+        connection.operations.remove(subscription.id, subscription);
+        operations.remove(subscription.id, subscription);
+        if (subscription.done.compareAndSet(false, true)) {
+            subscription.sink.error(error);
+        }
+        maybeCloseIdleConnection(connection);
+    }
+
     private void maybeCloseIdleConnection(SessionConnection connection) {
         if (!connection.operations.isEmpty()) {
             return;
@@ -432,10 +441,18 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 msg.put("id", subscription.id);
                 msg.put("type", "subscribe");
                 msg.put("payload", subscription.request.toBody());
-                String json = write(msg);
+                String json;
+                try {
+                    json = jsonMapper.writeValueAsString(msg);
+                } catch (IOException | RuntimeException e) {
+                    // the variables of this subscription cannot be written: it fails alone, and the
+                    // connection goes on with the others
+                    failOperation(this, subscription, e);
+                    return;
+                }
                 // checked again once the message is written: a cancellation on this thread, while
                 // it was written, finds it not yet sent
-                if (json == null || subscription.done.get() || subscription.connection != this) {
+                if (subscription.done.get() || subscription.connection != this) {
                     return;
                 }
                 subscription.sentOn = this;

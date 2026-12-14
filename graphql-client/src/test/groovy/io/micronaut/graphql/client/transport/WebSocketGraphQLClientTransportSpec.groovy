@@ -264,6 +264,51 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
         transport.close()
     }
 
+    void "a subscription whose subscribe message cannot be written fails alone, and the others on the connection go on"() {
+        given:
+        def transport = transport()
+        def events = new CopyOnWriteArrayList()
+        def goodErrors = new CopyOnWriteArrayList<Throwable>()
+        def badErrors = new CopyOnWriteArrayList<Throwable>()
+        def lateErrors = new CopyOnWriteArrayList<Throwable>()
+        subscriptions << transport.executeSubscription(request("good"), [:]).subscribe({ events << it }, { goodErrors << it })
+        subscriptions << transport.executeSubscription(new GraphQLClientRequest("subscription { bad }", null,
+                [value: new Unserializable()], Map.of()), [:]).subscribe({ }, { badErrors << it })
+        FakeEndpoint endpoint = endpoints[0]
+
+        when: "the connection is acknowledged, which sends both"
+        endpoint.acknowledge()
+
+        then: "only the subscription that cannot be written fails"
+        badErrors.size() == 1
+        goodErrors.isEmpty()
+        endpoint.subscribed().collect { it.payload.query } == ["subscription { good }"]
+        endpoint.closedWith == null
+        transport.operations.size() == 1
+
+        when: "another subscription that cannot be written joins the acknowledged connection"
+        subscriptions << transport.executeSubscription(new GraphQLClientRequest("subscription { late }", null,
+                [value: new Unserializable()], Map.of()), [:]).subscribe({ }, { lateErrors << it })
+        endpoint.listener.onMessage('{"type":"next","id":"' + endpoint.subscribed().first().id + '","payload":{"data":{"good":1}}}')
+
+        then: "it fails alone too, and the first subscription still gets its events on the one connection"
+        lateErrors.size() == 1
+        goodErrors.isEmpty()
+        events.size() == 1
+        endpoints.size() == 1
+        endpoint.closedWith == null
+        transport.connections.size() == 1
+
+        cleanup:
+        transport.close()
+    }
+
+    /**
+     * A value that the JSON mapper cannot write: it has no serialization introspection.
+     */
+    static class Unserializable {
+    }
+
     static class FakeEndpoint extends GraphQLWsClientEndpoint {
 
         final JsonMapper jsonMapper
@@ -292,8 +337,11 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
             CompletableFuture.completedFuture(null)
         }
 
+        volatile CloseReason closedWith
+
         @Override
         void close(CloseReason reason) {
+            closedWith = reason
         }
 
         @Override
