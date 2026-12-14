@@ -24,8 +24,10 @@ import graphql.schema.PropertyDataFetcher;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
+import io.micronaut.core.convert.ConversionService;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.graphql.binding.FormattedValues;
 import io.micronaut.graphql.binding.PropertyAccess;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
@@ -117,16 +119,23 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         if (resolution == HIDDEN) {
             return null;
         }
-        if (resolution instanceof SecuredProperty secured) {
-            DataFetcherResult<Object> denied = secured.access().check(rolesResolver, environmentSupplier.get());
-            return denied != null ? denied : secured.get(source);
+        if (resolution instanceof RuledProperty ruled) {
+            if (ruled.access() != null) {
+                DataFetcherResult<Object> denied = ruled.access().check(rolesResolver, environmentSupplier.get());
+                if (denied != null) {
+                    return denied;
+                }
+            }
+            Object value = ruled.get(source);
+            // a date, a time or a number in the format of its @Format
+            return ruled.formatted() ? FormattedValues.format(value, ruled.property().getAnnotationMetadata(), ConversionService.SHARED) : value;
         }
         return ((BeanProperty<Object, Object>) resolution).get(source);
     }
 
     /**
-     * @return the property that the field reads, with its access rule if it has one,
-     * {@link #HIDDEN} when the field reads nothing, or {@link #UNRESOLVED} when the type is not
+     * @return the property that the field reads, as a {@link RuledProperty} if it has an access
+     * rule or its value is formatted, {@link #HIDDEN} when the field reads nothing, or {@link #UNRESOLVED} when the type is not
      * introspected or has no such property
      */
     private static Object resolve(Class<?> type, String propertyName) {
@@ -137,8 +146,9 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         Object property = resolve(introspection, propertyName);
         if (property instanceof BeanProperty<?, ?> beanProperty) {
             PropertyAccess access = PropertyAccess.of(beanProperty.getAnnotationMetadata(), introspection.getAnnotationMetadata());
-            if (access != null) {
-                return new SecuredProperty(beanProperty, access);
+            boolean formatted = FormattedValues.isFormatted(beanProperty.getAnnotationMetadata());
+            if (access != null || formatted) {
+                return new RuledProperty(beanProperty, access, formatted);
             }
         }
         return property;
@@ -195,12 +205,13 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
     }
 
     /**
-     * A property with an access rule.
+     * A property with an access rule, or whose value is formatted as its {@code @Format} says.
      *
-     * @param property the property
-     * @param access   its access rule
+     * @param property  the property
+     * @param access    its access rule, if it has one
+     * @param formatted whether its value is formatted
      */
-    private record SecuredProperty(BeanProperty<?, ?> property, PropertyAccess access) {
+    private record RuledProperty(BeanProperty<?, ?> property, @Nullable PropertyAccess access, boolean formatted) {
 
         @SuppressWarnings("unchecked")
         @Nullable Object get(Object source) {
