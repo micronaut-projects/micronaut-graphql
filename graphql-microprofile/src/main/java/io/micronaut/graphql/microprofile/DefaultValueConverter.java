@@ -25,6 +25,7 @@ import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -186,15 +187,36 @@ final class DefaultValueConverter {
 
     private static Map<String, ClassElement> inputFieldTypes(ClassElement type) {
         Map<String, ClassElement> fields = new LinkedHashMap<>();
+        Set<String> constructed = new HashSet<>();
         type.getPrimaryConstructor().ifPresent(ctor -> {
             for (ParameterElement param : ctor.getParameters()) {
-                fields.put(inputName(param, param.getName()), param.getGenericType());
+                constructed.add(param.getName());
+                fields.put(constructorInputName(type, param), param.getGenericType());
             }
         });
         for (PropertyElement property : type.getBeanProperties()) {
-            fields.putIfAbsent(inputName(property, property.getName()), property.getGenericType());
+            if (!constructed.contains(property.getName())) {
+                fields.putIfAbsent(inputName(property, property.getName()), property.getGenericType());
+            }
         }
         return fields;
+    }
+
+    /**
+     * A constructor parameter is named by its own {@code @GraphQLName}, or else as the property of the same
+     * name is named in the input type, as the annotation processor names it.
+     */
+    private static String constructorInputName(ClassElement type, ParameterElement parameter) {
+        if (parameter.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()
+            || parameter.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).isPresent()) {
+            return inputName(parameter, parameter.getName());
+        }
+        for (PropertyElement property : type.getBeanProperties()) {
+            if (property.getName().equals(parameter.getName())) {
+                return inputName(property, property.getName());
+            }
+        }
+        return parameter.getName();
     }
 
     private static String inputName(Element element, String defaultName) {

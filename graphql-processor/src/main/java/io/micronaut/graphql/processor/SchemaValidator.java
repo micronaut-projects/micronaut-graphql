@@ -495,7 +495,7 @@ final class SchemaValidator {
                     }
                     continue;
                 }
-                String name = JavaTypes.inputName(parameter, parameter.getName());
+                String name = JavaTypes.inputName(type, parameter);
                 constructedJavaNames.add(parameter.getName());
                 targets.put(name, parameter);
                 targetTypes.put(name, parameter.getGenericType());
