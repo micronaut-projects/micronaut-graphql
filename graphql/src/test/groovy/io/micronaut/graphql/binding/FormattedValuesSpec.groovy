@@ -25,6 +25,7 @@ import io.micronaut.core.convert.format.Format
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.GraphQLFormatLocale
 import io.micronaut.graphql.annotation.Query
 import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
@@ -69,6 +70,26 @@ class FormattedValuesSpec extends Specification {
             send    : "2020-01-31 7"]
     }
 
+    void "@GraphQLFormatLocale sets the locale of the format of a field, a property, an argument and an input field"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder('''
+            {
+                prices
+                event { total }
+                pay(amount: "1.234,5")
+                send(event: {day: "31/01/2020", price: "7 EUR", total: "9.876,54 EUR"})
+            }
+            ''').build()).toCompletableFuture().join()
+
+        then:
+        result.errors.empty
+        result.getData() == [
+            prices: ["1.234,50", "0,10"],
+            event : [total: "1.000,25 EUR"],
+            pay   : "1234.5",
+            send  : "2020-01-31 7 9876.54"]
+    }
+
     void "a value that does not match the format of its argument is an error"() {
         when:
         ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder('''
@@ -95,14 +116,18 @@ class FormattedValuesSpec extends Specification {
                     parse(day: String, amount: String): String
                     parseAll(days: [String]): [String]
                     send(event: EventInput): String
+                    prices: [String]
+                    pay(amount: String): String
                 }
                 type Event {
                     day: String
                     price: String
+                    total: String
                 }
                 input EventInput {
                     day: String
                     price: String
+                    total: String
                 }
                 '''))
         }
@@ -114,6 +139,9 @@ class FormattedValuesSpec extends Specification {
         LocalDate day
         @Format("0 EUR")
         BigDecimal price
+        @Format("#,##0.00 EUR")
+        @GraphQLFormatLocale("de-DE")
+        BigDecimal total
     }
 
     @GraphQLApi
@@ -140,7 +168,7 @@ class FormattedValuesSpec extends Specification {
 
         @Query
         Event event() {
-            return new Event(day: LocalDate.parse("2021-03-01"), price: new BigDecimal("2"))
+            return new Event(day: LocalDate.parse("2021-03-01"), price: new BigDecimal("2"), total: new BigDecimal("1000.25"))
         }
 
         @Query
@@ -155,7 +183,19 @@ class FormattedValuesSpec extends Specification {
 
         @Query
         String send(Event event) {
-            return event.day.toString() + " " + event.price.toPlainString()
+            return event.day.toString() + " " + event.price.toPlainString() + (event.total == null ? "" : " " + event.total.toPlainString())
+        }
+
+        @Query
+        @Format("#,##0.00")
+        @GraphQLFormatLocale("de-DE")
+        List<BigDecimal> prices() {
+            return [new BigDecimal("1234.5"), new BigDecimal("0.1")]
+        }
+
+        @Query
+        String pay(@Format("#,##0.0") @GraphQLFormatLocale("de-DE") BigDecimal amount) {
+            return amount.toPlainString()
         }
     }
 }

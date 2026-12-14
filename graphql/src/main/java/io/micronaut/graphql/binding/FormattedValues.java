@@ -21,6 +21,7 @@ import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.format.Format;
 import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.annotation.GraphQLFormatLocale;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Array;
@@ -43,20 +44,14 @@ import java.util.Optional;
  * the pattern, and a number with a {@link DecimalFormat} of the pattern. The elements of a list
  * are formatted one by one.
  *
- * <p>The locale is that of the {@code locale} member of {@code @Format}, which the module of
- * MicroProfile GraphQL gives it for the locale of {@code @DateFormat} and {@code @NumberFormat},
- * else the default locale. A number format with an empty pattern is the number format of the
- * locale.</p>
+ * <p>The locale is that of {@link GraphQLFormatLocale} on the same element, which the module of
+ * MicroProfile GraphQL sets for the locale of {@code @DateFormat} and {@code @NumberFormat}, else
+ * the default locale. A number format with an empty pattern is the number format of the locale.</p>
  *
  * @since 6.0.0
  */
 @Internal
 public final class FormattedValues {
-
-    /**
-     * The member of {@link Format} that the locale of the format is given in, as a language tag.
-     */
-    public static final String LOCALE_MEMBER = "locale";
 
     private FormattedValues() {
     }
@@ -74,7 +69,8 @@ public final class FormattedValues {
      * {@link Optional} of them.
      *
      * @param value              the value
-     * @param annotationMetadata the annotation metadata of the method or the property, with {@link Format}
+     * @param annotationMetadata the annotation metadata of the method or the property, with {@link Format},
+     *                           and {@link GraphQLFormatLocale} if the format has a locale
      * @param conversionService  the conversion service, which formats dates and times
      * @return the formatted value, a list of them, or {@code null}
      */
@@ -157,7 +153,7 @@ public final class FormattedValues {
     }
 
     private static Locale locale(AnnotationMetadata annotationMetadata) {
-        return annotationMetadata.stringValue(Format.class, LOCALE_MEMBER)
+        return annotationMetadata.stringValue(GraphQLFormatLocale.class)
             .filter(tag -> !tag.isEmpty())
             .map(Locale::forLanguageTag)
             .orElseGet(Locale::getDefault);

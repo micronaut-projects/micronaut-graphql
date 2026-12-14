@@ -84,7 +84,7 @@ The annotations map as follows:
 |`@Argument(defaultValue = ...)`, and a nullable argument
 
 |`@DateFormat` and `@NumberFormat`, on a method, a parameter, a field, a getter, a setter or its parameter, or on their types or the types of their elements
-|A `String`, described by the format, and formatted and parsed by Micronaut's `@Format`
+|A `String`, described by the format, and formatted and parsed by Micronaut's `@Format`, in the locale of `@GraphQLFormatLocale`
 |===
 
 A value with `@DateFormat` or `@NumberFormat` is a `String` in the schema, whose description is followed by the pattern and the locale of the format, as in MicroProfile GraphQL: `@DateFormat(value = "dd MMM yyyy", locale = "en-GB")` on a `LocalDate` gives `"16 Aug 2016"`, and parses an argument or an input field from that format. `@DateFormat` formats a `LocalDate`, a `LocalTime`, a `LocalDateTime`, an `OffsetDateTime`, an `OffsetTime`, a `ZonedDateTime` or a `Date`, with a pattern; `@NumberFormat` formats a number with a pattern of `java.text.DecimalFormat`, or with the number format of its locale when it has no pattern. The format of a list formats each of its elements.

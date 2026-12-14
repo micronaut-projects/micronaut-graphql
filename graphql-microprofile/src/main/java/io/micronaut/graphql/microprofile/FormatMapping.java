@@ -20,8 +20,8 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.format.Format;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.graphql.annotation.GraphQLDescription;
+import io.micronaut.graphql.annotation.GraphQLFormatLocale;
 import io.micronaut.graphql.annotation.GraphQLScalar;
-import io.micronaut.graphql.binding.FormattedValues;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.MethodElement;
@@ -42,8 +42,8 @@ import java.util.stream.Stream;
  * Maps {@code @DateFormat} and {@code @NumberFormat} of MicroProfile GraphQL, wherever they are:
  * on a method, a parameter, a field, a getter or a setter or its parameter, or on the type of one
  * of them or of the elements of its list. The value of the element is a {@code String} in the
- * schema, formatted and parsed by Micronaut's {@link Format}, with the pattern and the locale of
- * the annotation, and its description is followed by the pattern, as MicroProfile GraphQL
+ * schema, formatted and parsed by Micronaut's {@link Format} with the pattern of the annotation,
+ * and in its locale by {@link GraphQLFormatLocale}, and its description is followed by the pattern, as MicroProfile GraphQL
  * describes it.
  *
  * @since 6.0.0
@@ -184,12 +184,10 @@ final class FormatMapping {
             .map(value -> value + " (" + described + ")")
             .orElse(described);
         for (Element target : targets) {
-            target.annotate(Format.class, builder -> {
-                builder.value(pattern);
-                if (locale != null) {
-                    builder.member(FormattedValues.LOCALE_MEMBER, locale);
-                }
-            });
+            target.annotate(Format.class, builder -> builder.value(pattern));
+            if (locale != null) {
+                target.annotate(GraphQLFormatLocale.class, builder -> builder.value(locale));
+            }
             target.annotate(GraphQLScalar.class, builder -> builder.value("String"));
         }
         if (!description.isEmpty()) {
