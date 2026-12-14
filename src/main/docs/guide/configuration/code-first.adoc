@@ -130,6 +130,10 @@ The module provides the scalars in the last four rows. A `RuntimeWiringConfigure
 
 A value is nullable unless it is primitive or annotated non-null: with `@NonNull`, `@NotNull` or `@Nonnull` of any package, which includes the annotations Kotlin compiles its non-null types to. Annotate the type arguments of a list to make its elements non-null, as in `List<@NonNull Book>`.
 
+In a class or package annotated with JSpecify `@NullMarked`, values and list elements are non-null unless annotated `@Nullable`. There an unannotated `List<String>` gives `[String!]!`, and `List<@Nullable String>` gives `[String]!`.
+
+A class that implements `Iterable` is a list of its elements, unless the class is mapped to a scalar, with `@GraphQLScalar` on its declaration or with the scalars option: then it is one value of that scalar, which its coercer receives whole. A `@GraphQLScalar` on a use of a list, as in `@GraphQLScalar("Url") List<String>`, maps the elements.
+
 Each of these fails the build, reported on the element that reaches the type:
 
 * a `Map`, `Object` or type variable, which has no GraphQL type;
