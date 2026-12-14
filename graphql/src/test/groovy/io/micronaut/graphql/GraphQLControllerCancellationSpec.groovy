@@ -1,0 +1,291 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql
+
+import graphql.ExecutionResult
+import io.micronaut.http.HttpRequest
+import io.micronaut.http.HttpResponse
+import io.micronaut.http.HttpStatus
+import io.micronaut.http.ServerHttpRequest
+import io.micronaut.http.body.ByteBody
+import io.micronaut.http.body.CloseableAvailableByteBody
+import io.micronaut.http.body.CloseableByteBody
+import io.micronaut.http.MediaType
+import io.micronaut.core.io.buffer.ReadBufferFactory
+import io.micronaut.http.multipart.CompletedAttribute
+import io.micronaut.http.multipart.CompletedPart
+import io.micronaut.http.multipart.FormFieldMetadata
+import io.micronaut.http.server.multipart.MultipartBody
+import io.micronaut.json.JsonMapper
+import org.reactivestreams.Subscriber
+import reactor.core.publisher.Sinks
+import spock.lang.Specification
+
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.AbstractExecutorService
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+
+/**
+ * Cancelling the response of a POST request cancels the operation it runs, whatever has happened
+ * when it is cancelled.
+ */
+class GraphQLControllerCancellationSpec extends Specification {
+
+    List<CompletableFuture<ExecutionResult>> executions = []
+    GraphQLExecutor executor = { GraphQLRequest request ->
+        def execution = new CompletableFuture<ExecutionResult>()
+        executions << execution
+        execution
+    } as GraphQLExecutor
+    QueuedExecutor blocking = new QueuedExecutor()
+    GraphQLHttpConfiguration httpConfiguration = new GraphQLHttpConfiguration()
+    GraphQLController controller = new GraphQLController(executor, new JacksonGraphQLJsonSerializer(JsonMapper.createDefault()), httpConfiguration,
+            new GraphQLExecutionConfiguration(), blocking)
+
+    void "cancelling the response of a JSON request after its body is read cancels the execution"() {
+        when:
+        CompletionStage<?> response = controller.post(null, null, null, null, json('{"query":"{ slow }"}'))
+
+        then: "the body is read, and the operation is running"
+        executions.size() == 1
+        !executions[0].done
+
+        when:
+        response.toCompletableFuture().cancel(false)
+
+        then:
+        executions[0].cancelled
+    }
+
+    void "cancelling a batch cancels the running operation and leaves the next one unstarted"() {
+        given:
+        httpConfiguration.batching.enabled = true
+
+        when:
+        CompletionStage<?> response = controller.post(null, null, null, null,
+                json('[{"query":"{ first }"},{"query":"{ second }"}]'))
+
+        then:
+        executions.size() == 1
+
+        when:
+        response.toCompletableFuture().cancel(false)
+
+        then: "the operation itself is cancelled, not only the stage that converts its result"
+        executions[0].cancelled
+        executions.size() == 1
+    }
+
+    void "cancelling a multipart response before the parts are collected never starts the operation"() {
+        given:
+        def parts = Sinks.many().unicast().<CompletedPart> onBackpressureBuffer()
+
+        when:
+        CompletionStage<?> response = controller.postMultipart(multipartBody(parts), multipartRequest())
+        response.toCompletableFuture().cancel(false)
+        sendParts(parts)
+        blocking.runAll()
+
+        then:
+        executions.empty
+    }
+
+    void "cancelling a multipart response once the parts are collected, before the operation starts, never starts it"() {
+        given:
+        def parts = Sinks.many().unicast().<CompletedPart> onBackpressureBuffer()
+
+        when: "the parts are collected, and the operation waits for the blocking executor"
+        CompletionStage<?> response = controller.postMultipart(multipartBody(parts), multipartRequest())
+        sendParts(parts)
+
+        then:
+        blocking.tasks.size() == 1
+        executions.empty
+
+        when:
+        response.toCompletableFuture().cancel(false)
+        blocking.runAll()
+
+        then:
+        executions.empty
+    }
+
+    void "cancelling a multipart response once the operation runs cancels the execution"() {
+        given:
+        def parts = Sinks.many().unicast().<CompletedPart> onBackpressureBuffer()
+
+        when:
+        CompletionStage<?> response = controller.postMultipart(multipartBody(parts), multipartRequest())
+        sendParts(parts)
+        blocking.runAll()
+
+        then:
+        executions.size() == 1
+        !executions[0].done
+
+        when:
+        response.toCompletableFuture().cancel(false)
+
+        then:
+        executions[0].cancelled
+    }
+
+    void "a POST body that is buffered after the response is cancelled is released unread"() {
+        given:
+        CompletableFuture<CloseableAvailableByteBody> buffered = new CompletableFuture<>()
+        ByteBody byteBody = Stub(CloseableByteBody) {
+            buffer() >> buffered
+        }
+        CloseableAvailableByteBody body = Mock(CloseableAvailableByteBody)
+
+        when: "the response is cancelled while the body is still being buffered, and the body arrives after"
+        CompletionStage<?> response = controller.post(null, null, null, null,
+                serverRequest(json('{"query":"{ slow }"}'), byteBody))
+        response.toCompletableFuture().cancel(false)
+        buffered.complete(body)
+
+        then:
+        1 * body.close()
+        0 * body.toByteArray()
+        executions.empty
+    }
+
+    void "a POST body that is buffered is read and executed"() {
+        given:
+        CloseableAvailableByteBody body = Mock(CloseableAvailableByteBody)
+        ByteBody byteBody = Stub(CloseableByteBody) {
+            buffer() >> CompletableFuture.completedFuture(body)
+        }
+
+        when:
+        controller.post(null, null, null, null, serverRequest(json('{"query":"{ slow }"}'), byteBody))
+
+        then:
+        1 * body.toByteArray() >> '{"query":"{ slow }"}'.getBytes(StandardCharsets.UTF_8)
+        0 * body.close()
+        executions.size() == 1
+    }
+
+    void "a multipart request whose operation the blocking executor rejects is answered with an error"() {
+        given:
+        QueuedExecutor rejecting = new QueuedExecutor() {
+            @Override
+            void execute(Runnable command) {
+                throw new RejectedExecutionException("The blocking executor is full")
+            }
+        }
+        GraphQLController rejected = new GraphQLController(executor, new JacksonGraphQLJsonSerializer(JsonMapper.createDefault()),
+                httpConfiguration, new GraphQLExecutionConfiguration(), rejecting)
+        def parts = Sinks.many().unicast().<CompletedPart> onBackpressureBuffer()
+
+        when:
+        CompletionStage<HttpResponse<byte[]>> response = rejected.postMultipart(multipartBody(parts), multipartRequest())
+        sendParts(parts)
+
+        then: "the response completes with a server error, and the operation never starts"
+        response.toCompletableFuture().get(5, TimeUnit.SECONDS).status() == HttpStatus.INTERNAL_SERVER_ERROR
+        executions.empty
+    }
+
+    /**
+     * A server request with the given body, which the controller buffers, delegating the rest to a request.
+     */
+    private static ServerHttpRequest<?> serverRequest(HttpRequest<?> request, ByteBody byteBody) {
+        (ServerHttpRequest<?>) Proxy.newProxyInstance(GraphQLControllerCancellationSpec.classLoader, [ServerHttpRequest] as Class[],
+                { Object proxy, Method method, Object[] args ->
+                    if (method.declaringClass == ServerHttpRequest) {
+                        return method.name == "byteBody" ? byteBody : InvocationHandler.invokeDefault(proxy, method, args)
+                    }
+                    return method.invoke(request, args)
+                } as InvocationHandler)
+    }
+
+    private static HttpRequest<?> json(String body) {
+        HttpRequest.POST("/graphql", body.getBytes(StandardCharsets.UTF_8)).contentType(MediaType.APPLICATION_JSON_TYPE)
+    }
+
+    private HttpRequest<?> multipartRequest() {
+        httpConfiguration.multipart.enabled = true
+        HttpRequest.POST("/graphql", new byte[0])
+                .contentType(MediaType.MULTIPART_FORM_DATA_TYPE)
+                .header("GraphQL-Require-Preflight", "true")
+    }
+
+    private static MultipartBody multipartBody(Sinks.Many<CompletedPart> parts) {
+        { Subscriber<? super CompletedPart> subscriber -> parts.asFlux().subscribe(subscriber) } as MultipartBody
+    }
+
+    private static void sendParts(Sinks.Many<CompletedPart> parts) {
+        parts.tryEmitNext(part("operations", '{"query":"mutation { slow }"}'))
+        parts.tryEmitNext(part("map", '{}'))
+        parts.tryEmitComplete()
+    }
+
+    private static CompletedPart part(String name, String content) {
+        CompletedAttribute.create(new FormFieldMetadata(name, null, MediaType.APPLICATION_JSON_TYPE),
+                ReadBufferFactory.getJdkFactory().adapt(content.getBytes(StandardCharsets.UTF_8)))
+    }
+
+    /**
+     * Runs its tasks only when told to, so that a test can act between submitting and running.
+     */
+    static class QueuedExecutor extends AbstractExecutorService {
+
+        final List<Runnable> tasks = []
+
+        @Override
+        void execute(Runnable command) {
+            tasks << command
+        }
+
+        void runAll() {
+            List<Runnable> queued = new ArrayList<>(tasks)
+            tasks.clear()
+            queued*.run()
+        }
+
+        @Override
+        void shutdown() {
+        }
+
+        @Override
+        List<Runnable> shutdownNow() {
+            []
+        }
+
+        @Override
+        boolean isShutdown() {
+            false
+        }
+
+        @Override
+        boolean isTerminated() {
+            false
+        }
+
+        @Override
+        boolean awaitTermination(long timeout, TimeUnit unit) {
+            true
+        }
+    }
+
+}

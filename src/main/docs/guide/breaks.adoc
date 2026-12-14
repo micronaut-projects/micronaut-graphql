@@ -18,6 +18,9 @@ For step-by-step upgrade instructions, see <<migration, Upgrading from 5.x>>.
 - The `GraphQL` bean receives an instrumentation enforcing transport operation rules (such as rejecting mutations over `GET`). It runs before the instrumentation that the `GraphQL` bean was built with, and after the `Instrumentation` beans that Micronaut GraphQL adds to it, such as metrics and tracing.
 - The `GraphQLController` constructor now takes `GraphQLExecutor`, `GraphQLJsonSerializer`, and `GraphQLHttpConfiguration`; handler methods return `CompletionStage` (with `post` returning `CompletionStage<MutableHttpResponse<?>>` and `get` taking `documentId`), and `GraphQLWsHandler` takes `GraphQLExecutor`.
 - The removed `graphql-java-tools` and `spqr` BOM entries (`managed-graphql-java-tools`, `managed-graphql-spqr`) and `examples/todo-java-tools` / `examples/todo-spqr` sample apps are replaced by <<annotated-resolvers, Annotated Resolvers>> and <<code-first, Code-first Schemas>>.
+- graphql-ws: a second `connection_init` message closes the connection with `4429`, as the protocol specifies, instead of `4403`. A connection can run at most 100 operations at once by default, see `graphql.graphql-ws.max-operations`.
+- `graphql.graphiql.version` and `graphql.graphiql.explorer-plugin-version` must be an exact npm version or a tag: letters, digits, `.`, `+`, `-` and `_`, starting with a letter or digit. A range such as `^3.0.0` or `~3.0` is rejected, and the GraphiQL page fails to render with a `ConfigurationException` that names the property. Replace a range with the version it should resolve to, such as `3.0.6`, or with a tag such as `latest`.
+- A custom GraphiQL template with a `${...}` placeholder that no parameter resolves fails to render with an error that names the placeholder, instead of being served with the placeholder in it. Set the missing value with `graphql.graphiql.template-parameters`, or remove the placeholder from the template.
 
 [[breaks-5-2-0]]
 == Micronaut GraphQL 5.2.0
@@ -29,7 +32,6 @@ The HTTP endpoint no longer executes requests that a page on another origin can 
 - A `multipart/form-data` request must include a `GraphQL-Require-Preflight`, `Apollo-Require-Preflight` or `X-Apollo-Operation-Name` header, or it is rejected with `400 Bad Request`. Set `graphql.http.multipart.require-preflight-header` to `false` to restore the previous behavior.
 - A batched request with more than 10 operations is rejected with `400 Bad Request`. Set `graphql.http.batching.max-size` to change the limit.
 - graphql-ws: a result that has data and field errors is sent as a `next` message containing both, instead of an `error` message that dropped the data and ended the operation.
-- graphql-ws: a second `connection_init` message closes the connection with `4429`, as the protocol specifies, instead of `4403`. A connection can run at most 100 operations at once by default, see `graphql.graphql-ws.max-operations`.
 - graphql-ws: operation ids are scoped to their connection, so two connections can use the same id. A `complete` message from the client cancels the operation at once, and closing a connection cancels its operations.
 - The `GraphQLController` constructor without a `GraphQLHttpConfiguration` argument is deprecated.
 

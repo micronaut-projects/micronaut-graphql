@@ -141,6 +141,44 @@ class GraphQLIntrospectionSpec extends Specification {
         "ADMIN" | true
     }
 
+    void "a roles resolver that reads the context sees what the request put there, though a customizer gives the input a context of its own: #roles"() {
+        given:
+        start(["graphql.execution.introspection.roles": ["ADMIN"], "spec.context-roles": true, "spec.fresh-input": true])
+
+        when: "the request carries its user's roles in the context, as a graphql-ws connection carries its init payload"
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(SCHEMA_QUERY)
+                .httpRequest(HttpRequest.POST("/graphql", ""))
+                .build()
+                .configureExecutionInput(input -> input.graphQLContext([(ContextRolesResolver.KEY): roles])))
+                .toCompletableFuture().join()
+
+        then:
+        if (allowed) {
+            assert result.data == [__schema: [queryType: [name: "Query"]]]
+        } else {
+            assert result.errors[0].errorType.toString() == "IntrospectionDisabled"
+        }
+
+        where:
+        roles     | allowed
+        ["USER"]  | false
+        ["ADMIN"] | true
+    }
+
+    void "a schema printer built with introspection roles and no roles resolver is refused"() {
+        given:
+        GraphQLExecutionConfiguration configuration = new GraphQLExecutionConfiguration()
+        configuration.introspection.roles = ["ADMIN"]
+
+        when:
+        new GraphQLSchemaController({ throw new IllegalStateException("not printed") } as io.micronaut.context.BeanProvider<GraphQL>,
+                configuration, null)
+
+        then:
+        def e = thrown(ConfigurationException)
+        e.message.contains("graphql.execution.introspection.roles is set, but no bean finds the roles of a request's user")
+    }
+
     private void start(Map<String, Object> properties) {
         context = ApplicationContext.run(["spec.name": GraphQLIntrospectionSpec.simpleName] + properties)
     }
@@ -183,6 +221,22 @@ class GraphQLIntrospectionSpec extends Specification {
             CALLS.incrementAndGet()
             String roles = request.httpRequest?.headers?.get("X-Roles")
             return roles == null ? null : roles.split(",").toList()
+        }
+    }
+
+    /**
+     * Roles from the context of the execution, as a resolver that reads the graphql-ws
+     * connection's init payload finds them.
+     */
+    @Singleton
+    @Requires(property = "spec.context-roles")
+    static class ContextRolesResolver implements GraphQLRolesResolver {
+
+        static final String KEY = "spec.roles"
+
+        @Override
+        Collection<String> roles(GraphQLRequest request, GraphQLContext context) {
+            return context.get(KEY)
         }
     }
 

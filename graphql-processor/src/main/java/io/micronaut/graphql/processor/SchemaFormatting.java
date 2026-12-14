@@ -74,12 +74,31 @@ final class SchemaFormatting {
         return null;
     }
 
+    /**
+     * The directives of a field, an argument, an input field or an enum value: those that
+     * {@code @GraphQLDirective} names, and {@code @deprecated} for an element that is deprecated.
+     */
     static List<Directive> directives(Element element, VisitorContext context) {
         List<Directive> directives = new ArrayList<>();
         Directive deprecated = deprecatedDirective(element);
         if (deprecated != null) {
             directives.add(deprecated);
         }
+        directives.addAll(declaredDirectives(element, context));
+        return directives;
+    }
+
+    /**
+     * The directives of a type: those that {@code @GraphQLDirective} names. A deprecated Java
+     * type gives no {@code @deprecated}, which GraphQL allows only on fields, arguments, input
+     * fields and enum values.
+     */
+    static List<Directive> typeDirectives(Element type, VisitorContext context) {
+        return declaredDirectives(type, context);
+    }
+
+    private static List<Directive> declaredDirectives(Element element, VisitorContext context) {
+        List<Directive> directives = new ArrayList<>();
         for (AnnotationValue<GraphQLDirective> value : element.getAnnotationValuesByType(GraphQLDirective.class)) {
             String text = value.stringValue().orElse("").trim();
             if (text.isEmpty()) {

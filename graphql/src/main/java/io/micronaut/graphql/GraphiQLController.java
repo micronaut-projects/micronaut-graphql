@@ -38,6 +38,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 import static io.micronaut.http.MediaType.TEXT_HTML;
 
@@ -52,6 +53,11 @@ import static io.micronaut.http.MediaType.TEXT_HTML;
         + GraphQLConfiguration.GraphiQLConfiguration.DEFAULT_PATH + "}")
 @Requires(property = GraphQLConfiguration.GraphiQLConfiguration.ENABLED_CONFIG, value = StringUtils.TRUE, defaultValue = StringUtils.FALSE)
 public class GraphiQLController {
+
+    /**
+     * An exact npm version, or a dist-tag.
+     */
+    private static final Pattern NPM_VERSION = Pattern.compile("[0-9A-Za-z][0-9A-Za-z.+_-]*");
 
     private final GraphQLConfiguration graphQLConfiguration;
     private final GraphQLConfiguration.GraphiQLConfiguration graphiQLConfiguration;
@@ -112,20 +118,21 @@ public class GraphiQLController {
 
     private String resolvedTemplate() {
         Map<String, String> parameters = new HashMap<>();
-        parameters.put("graphiqlVersion", escapeJsString(graphiQLConfiguration.getVersion()));
-        parameters.put("graphiqlExplorerPluginVersion", escapeJsString(graphiQLConfiguration.getExplorerPluginVersion()));
+        // the versions go into URLs of unpkg.com, in HTML attributes and in a script, where no
+        // escaping keeps them from naming another package or file: only a version is accepted
+        parameters.put("graphiqlVersion", npmVersion("graphql.graphiql.version", graphiQLConfiguration.getVersion()));
+        parameters.put("graphiqlExplorerPluginVersion", npmVersion("graphql.graphiql.explorer-plugin-version",
+                graphiQLConfiguration.getExplorerPluginVersion()));
         parameters.put("graphqlPath", escapeJsString(graphQLConfiguration.getPath()));
         String graphQLWsPath = graphQLWsConfiguration.isEnabled() ? graphQLWsConfiguration.getPath() : "";
         parameters.put("graphqlWsPath", escapeJsString(graphQLWsPath));
         parameters.put("pageTitle", escapeHtml(graphiQLConfiguration.getPageTitle()));
         parameters.put("graphiqlPath", escapeJsString(graphiQLConfiguration.getPath()));
-        if (graphiQLConfiguration.getTemplateParameters() != null) {
-            graphiQLConfiguration.getTemplateParameters().forEach((name, value) ->
-                    // De-capitalize and de-hyphenate the parameter names.
-                    // Otherwise, `graphiql.template-parameters.magicWord` would be put as `magic-word` in the
-                    // parameters map as Micronaut normalises properties and stores them lowercase hyphen separated.
-                    parameters.put(NameUtils.decapitalize(NameUtils.dehyphenate(name)), value));
-        }
+        graphiQLConfiguration.getTemplateParameters().forEach((name, value) ->
+                // De-capitalize and de-hyphenate the parameter names.
+                // Otherwise, `graphiql.template-parameters.magicWord` would be put as `magic-word` in the
+                // parameters map as Micronaut normalises properties and stores them lowercase hyphen separated.
+                parameters.put(NameUtils.decapitalize(NameUtils.dehyphenate(name)), value));
         return replaceParameters(this.rawTemplate, parameters);
     }
 
@@ -133,7 +140,22 @@ public class GraphiQLController {
         var map = new HashMap<String, Object>(parameters);
         var propertyResolver = new MapPropertyResolver(map);
         var propertyPlaceholderResolver = new DefaultPropertyPlaceholderResolver(propertyResolver, conversionService);
-        return propertyPlaceholderResolver.resolvePlaceholders(str).orElse(str);
+        // a placeholder that no parameter resolves fails with its name, rather than serving the
+        // template with the placeholder in it
+        return propertyPlaceholderResolver.resolveRequiredPlaceholders(str);
+    }
+
+    /**
+     * @return the version, if it is an npm version or tag: letters, digits, dots, plus and minus
+     * signs, and underscores, starting with a letter or digit
+     * @throws ConfigurationException otherwise
+     */
+    private static String npmVersion(String property, String version) {
+        if (!NPM_VERSION.matcher(version).matches()) {
+            throw new ConfigurationException(property + " must be an npm version or tag, such as 3.0.6 or latest, but was: "
+                    + version);
+        }
+        return version;
     }
 
     private static String escapeHtml(String value) {

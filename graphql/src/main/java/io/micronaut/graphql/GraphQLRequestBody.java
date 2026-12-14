@@ -34,7 +34,7 @@ public class GraphQLRequestBody {
     @Nullable
     private String operationName;
     @Nullable
-    private Map<String, Object> variables;
+    private Map<String, @Nullable Object> variables;
 
     /**
      * Returns the query.
@@ -80,7 +80,7 @@ public class GraphQLRequestBody {
      * @return the variables
      */
     @Nullable
-    public Map<String, Object> getVariables() {
+    public Map<String, @Nullable Object> getVariables() {
         return variables;
     }
 
@@ -89,7 +89,7 @@ public class GraphQLRequestBody {
      *
      * @param variables the variables
      */
-    public void setVariables(@Nullable final Map<String, Object> variables) {
+    public void setVariables(@Nullable final Map<String, @Nullable Object> variables) {
         this.variables = variables;
     }
 }

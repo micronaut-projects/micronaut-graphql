@@ -38,7 +38,9 @@ public record ResponseError(String message,
                             Map<String, Object> extensions) {
 
     /**
-     * Creates an immutable {@link ResponseError} with defensive copies of its collections.
+     * Creates an immutable {@link ResponseError} with defensive copies of its collections. The
+     * maps and lists nested in the extensions are copied too, so that the error is immutable
+     * however deep its extensions are.
      */
     public ResponseError {
         path = path == null ? null : Collections.unmodifiableList(new ArrayList<>(path));
@@ -53,7 +55,27 @@ public record ResponseError(String message,
         }
         extensions = extensions == null || extensions.isEmpty()
             ? Map.of()
-            : Collections.unmodifiableMap(new LinkedHashMap<>(extensions));
+            : frozenMap(extensions);
+    }
+
+    private static Map<String, Object> frozenMap(Map<?, ?> map) {
+        Map<String, Object> copy = new LinkedHashMap<>(map.size());
+        map.forEach((key, value) -> copy.put(String.valueOf(key), frozen(value)));
+        return Collections.unmodifiableMap(copy);
+    }
+
+    private static @Nullable Object frozen(@Nullable Object value) {
+        if (value instanceof Map<?, ?> map) {
+            return frozenMap(map);
+        }
+        if (value instanceof List<?> list) {
+            List<@Nullable Object> copy = new ArrayList<>(list.size());
+            for (Object element : list) {
+                copy.add(frozen(element));
+            }
+            return Collections.unmodifiableList(copy);
+        }
+        return value;
     }
 
     /**

@@ -28,8 +28,10 @@ import java.util.Map;
  *
  * <p>An interceptor rejects the connection by failing the publisher it returns. The connection is
  * then closed with {@code 4403 Forbidden}, as the protocol specifies. Until every interceptor has
- * completed, the connection is not acknowledged, and a {@code subscribe} message closes it with
- * {@code 4401 Unauthorized}.</p>
+ * completed, the connection is not acknowledged and reads no further message: a {@code subscribe}
+ * message sent meanwhile waits, and runs once the connection is acknowledged, or not at all if it
+ * is rejected. A {@code subscribe} message sent before {@code connection_init} closes the
+ * connection with {@code 4401 Unauthorized}.</p>
  *
  * <p>An interceptor can keep what it learns, such as the authenticated user, in the
  * {@link WebSocketSession}. The session and the payload of the {@code connection_init} message are
