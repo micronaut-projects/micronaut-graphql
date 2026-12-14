@@ -19,7 +19,7 @@ import graphql.ExecutionResult
 import graphql.GraphQL
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.context.ApplicationContext
-import io.micronaut.graphql.processor.GraphQLApiVisitor
+import io.micronaut.annotation.processing.test.JavaParser
 
 import javax.tools.JavaFileObject
 import java.nio.file.Files
@@ -31,13 +31,25 @@ import java.nio.file.Path
  */
 abstract class CompilingSpec extends AbstractTypeElementSpec {
 
-    void setup() {
-        // no schema files, so the schema is generated
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
-    }
+    /**
+     * The schema that the processor generates for a module compiled by a test.
+     */
+    static final String GENERATED = "META-INF/micronaut/graphql/generated/test/schema.graphqls"
 
-    void cleanup() {
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    /**
+     * Compiles a module without schema files, so the schema is generated, named test.
+     */
+    @Override
+    protected JavaParser newJavaParser() {
+        return new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                Set<String> options = new LinkedHashSet<>(super.getCompilerOptions())
+                options << "-Amicronaut.graphql.schema.mode=code-first"
+                options << "-Amicronaut.graphql.module=test"
+                return options
+            }
+        }
     }
 
     /**
@@ -127,7 +139,7 @@ abstract class CompilingSpec extends AbstractTypeElementSpec {
     }
 
     protected static String schema(Path module) {
-        return Files.readString(module.resolve("META-INF/graphql/schema.graphqls"))
+        return Files.readString(module.resolve(GENERATED))
     }
 
     private static void write(Iterable<? extends JavaFileObject> files, Path output) {

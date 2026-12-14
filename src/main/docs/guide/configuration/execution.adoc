@@ -103,7 +103,7 @@ A method annotated with api:graphql.GraphQLError[], on any bean, handles excepti
 @Singleton
 public class BookErrors {
 
-    @io.micronaut.graphql.GraphQLError // <1>
+    @io.micronaut.graphql.annotation.GraphQLError // <1>
     GraphQLError notFound(BookNotFoundException exception, DataFetchingEnvironment environment) {
         return GraphQLError.newError()
                 .message("No book " + environment.getArgument("id"))
@@ -111,7 +111,7 @@ public class BookErrors {
                 .build();
     }
 
-    @io.micronaut.graphql.GraphQLError
+    @io.micronaut.graphql.annotation.GraphQLError
     List<GraphQLError> invalid(InvalidBookException exception) { // <2>
         return exception.getViolations().stream()
                 .map(violation -> GraphQLError.newError().message(violation).build())

@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.test
 
+import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.GraphqlErrorBuilder
 import graphql.execution.DataFetcherResult
@@ -30,16 +31,22 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.propagation.PropagatedContextElement
 import io.micronaut.core.type.Argument
+import io.micronaut.graphql.GraphQLInterceptor
 import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.graphql.GraphQLRequestObserver
+import io.micronaut.graphql.GraphQLRequestOutcome
+import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.RequestFilter
 import io.micronaut.http.annotation.ServerFilter
+import io.micronaut.http.context.ServerRequestContext
 import io.micronaut.http.client.HttpClient
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
+import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
 import org.reactivestreams.Subscriber
 import reactor.core.publisher.Flux
@@ -459,6 +466,24 @@ class GraphQLTesterSpec extends Specification {
         INTERRUPTED.get().await(5, TimeUnit.SECONDS)
     }
 
+    void "a request that times out cancels the execution it waited for"() {
+        given:
+        def outcomes = server.applicationContext.getBean(Outcomes)
+        outcomes.byDocument.remove("{ hanging }")
+
+        when: "a resolver whose result never completes"
+        inProcess.withTimeout(Duration.ofMillis(50)).document("{ hanging }").execute()
+
+        then:
+        AssertionError e = thrown()
+        e.message == "No response within PT0.05S"
+
+        and: "the execution is cancelled, not left running"
+        new PollingConditions(timeout: 5).eventually {
+            assert outcomes.byDocument["{ hanging }"] == GraphQLRequestOutcome.CANCELLED
+        }
+    }
+
     void "a response that does not come in time fails"() {
         when:
         inProcess.withTimeout(Duration.ofMillis(50)).document("{ slow }").execute()
@@ -701,6 +726,167 @@ class GraphQLTesterSpec extends Specification {
         requests.lastHeaders["X-Sub-Header"] == "gamma"
     }
 
+    void "headers are carried in process, on an HTTP request that interceptors and resolvers read"() {
+        when:
+        def response = inProcess.document("{ tenant header(name: \"X-Test-Header\") }")
+                .header("X-Tenant", "acme")
+                .header("X-Test-Header", "alpha")
+                .execute()
+
+        then:
+        response.path("tenant").entity(String).isEqualTo("acme")
+        response.path("header").entity(String).isEqualTo("alpha")
+
+        when: "a request without headers"
+        def plain = inProcess.document("{ tenant header(name: \"X-Test-Header\") }").execute()
+
+        then: "has no HTTP request, as one executed programmatically"
+        plain.path("tenant").entity(String).isEqualTo("none")
+        plain.path("header").valueIsNull()
+
+        when: "a subscription"
+        def events = inProcess.document("subscription { tenant }").header("X-Tenant", "acme").executeSubscription().take(1)
+
+        then:
+        events[0].path("tenant").entity(String).isEqualTo("acme")
+    }
+
+    void "a transport that cannot send headers fails the request rather than dropping them"() {
+        given:
+        def tester = GraphQLTester.create(new GraphQLTransport() {
+            @Override CompletionStage<Map<String, Object>> execute(GraphQLRequest request) { CompletableFuture.completedFuture([data: [books: []]]) }
+            @Override Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request) { Flux.just([data: [ticks: 1]]) }
+        }, jsonMapper)
+
+        when:
+        tester.document("{ books { title } }").header("X-Tenant", "acme").execute()
+
+        then:
+        IllegalStateException e = thrown()
+        e.cause instanceof UnsupportedOperationException
+        e.message.endsWith("cannot send headers, so the request is not sent without [X-Tenant]")
+
+        when:
+        tester.document("subscription { ticks }").header("X-Tenant", "acme").executeSubscription().take(1)
+
+        then:
+        UnsupportedOperationException streamed = thrown()
+        streamed.message.endsWith("cannot send headers, so the request is not sent without [X-Tenant]")
+
+        expect: "without headers, it is sent"
+        tester.document("{ books { title } }").execute().path("books").entityList(Book).hasSize(0)
+    }
+
+    void "a request runs as the user of the tester, the principal of its HTTP request"() {
+        given:
+        def alice = new java.security.Principal() {
+            @Override String getName() { "alice" }
+        }
+
+        when:
+        def response = inProcess.withUser(alice).document("{ user current }").execute()
+
+        then:
+        response.path("user").entity(String).isEqualTo("alice")
+        response.path("current").entity(String).isEqualTo("alice")
+
+        when: "the tester it was made from"
+        def anonymous = inProcess.document("{ user current }").execute()
+
+        then: "runs requests without a user"
+        anonymous.path("user").valueIsNull()
+        anonymous.path("current").valueIsNull()
+
+        when: "a subscription"
+        def events = inProcess.withUser(alice).withTimeout(Duration.ofSeconds(10)).document("subscription { user }").executeSubscription().take(1)
+
+        then:
+        events[0].path("user").entity(String).isEqualTo("alice")
+    }
+
+    void "a user cannot be given to a request over HTTP, which sends credentials instead"() {
+        given:
+        def alice = new java.security.Principal() {
+            @Override String getName() { "alice" }
+        }
+
+        when:
+        overHttp.withUser(alice).document("{ books { title } }").execute()
+
+        then:
+        IllegalStateException e = thrown()
+        e.cause instanceof UnsupportedOperationException
+        e.message.endsWith("cannot run a request as a user: send the credentials of the user, such as an Authorization header, with header(name, value)")
+
+        when:
+        overHttp.withUser(alice).document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        UnsupportedOperationException streamed = thrown()
+        streamed.message.endsWith("cannot run a request as a user: send the credentials of the user, such as an Authorization header, with header(name, value)")
+    }
+
+    void "a user with roles needs Micronaut Security, which makes the Authentication"() {
+        when:
+        inProcess.withUser("alice", "ADMIN")
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "withUser(name, roles) gives the user an Authentication of Micronaut Security, which is not on the classpath: pass a Principal to withUser(Principal) instead"
+    }
+
+    @Unroll
+    void "a subscription run with execute() fails, pointing at executeSubscription() #transport"() {
+        when:
+        tester.document("subscription { ticks }").execute()
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "The operation is a subscription: run it with executeSubscription(), which gives its responses"
+
+        when: "the operation name picks the subscription of a document"
+        tester.document("query Books { books { title } } subscription Ticks { ticks }").operationName("Ticks").executeAndVerify()
+
+        then:
+        e = thrown()
+        e.message == "The operation is a subscription: run it with executeSubscription(), which gives its responses"
+
+        expect: "the query of the same document runs"
+        tester.document("query Books { books { title } } subscription Ticks { ticks }").operationName("Books")
+                .execute().path("books").entityList(Book).hasSize(2)
+
+        where:
+        transport    | tester
+        "in process" | inProcess
+        "over HTTP"  | overHttp
+    }
+
+    @Unroll
+    void "an incremental response over HTTP fails the request with a clear message: #kind"() {
+        given: "an endpoint that answers as a server that supports @defer does"
+        def incremental = GraphQLTester.create(new HttpGraphQLTransport(client, "/incremental/" + kind, jsonMapper), jsonMapper)
+
+        when:
+        incremental.document("{ books { title ... @defer { pages } } }").execute()
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "The request failed: " + INCREMENTAL
+
+        when:
+        incremental.document("subscription { ticks }").executeSubscription().take(1)
+
+        then:
+        IllegalStateException streamed = thrown()
+        streamed.message == INCREMENTAL
+
+        where:
+        kind << ["multipart", "json"]
+    }
+
+    static final String INCREMENTAL = "The response is an incremental delivery response, of a document with @defer or @stream, " +
+            "which the tester does not read: run the document without them"
+
     static final AtomicReference<CountDownLatch> INTERRUPTED = new AtomicReference<>(new CountDownLatch(1))
     static final AtomicReference<CountDownLatch> FETCHING = new AtomicReference<>(new CountDownLatch(1))
 
@@ -739,6 +925,25 @@ class GraphQLTesterSpec extends Specification {
         }
     }
 
+    @Controller("/incremental")
+    @Requires(property = "spec.name", value = "GraphQLTesterSpec")
+    static class IncrementalEndpoint {
+        @Post(value = "/multipart", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> multipart() {
+            String part = "\r\n---\r\nContent-Type: application/json; charset=utf-8\r\n\r\n"
+            String body = part + '{"data":{"books":[{"title":"Excession"}]},"pending":[{"id":"0","path":["books",0]}],"hasNext":true}' +
+                    part + '{"incremental":[{"id":"0","data":{"pages":451}}],"completed":[{"id":"0"}],"hasNext":false}' +
+                    "\r\n-----\r\n"
+            return HttpResponse.ok(body).contentType(MediaType.of('multipart/mixed; boundary="-"; deferSpec=20220824'))
+        }
+
+        @Post(value = "/json", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> json() {
+            return HttpResponse.ok('{"data":{"books":[{"title":"Excession"}]},"pending":[{"id":"0","path":["books",0]}],"hasNext":true}')
+                    .contentType(MediaType.APPLICATION_JSON_TYPE)
+        }
+    }
+
     @Controller("/status")
     @Requires(property = "spec.name", value = "GraphQLTesterSpec")
     static class StatusEndpoint {
@@ -771,6 +976,28 @@ class GraphQLTesterSpec extends Specification {
         }
     }
 
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLTesterSpec")
+    static class TenantInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            String tenant = request.httpRequest?.headers?.get("X-Tenant") ?: "none"
+            request.configureExecutionInput { it.graphQLContext([tenant: tenant]) }
+            return chain.proceed(request)
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLTesterSpec")
+    static class Outcomes implements GraphQLRequestObserver {
+        final Map<String, GraphQLRequestOutcome> byDocument = new java.util.concurrent.ConcurrentHashMap<>()
+
+        @Override
+        GraphQLRequestObserver.Observation observe(GraphQLRequest request) {
+            return { outcome, result, error -> byDocument.put(request.document, outcome) } as GraphQLRequestObserver.Observation
+        }
+    }
+
     @Factory
     @Requires(property = "spec.name", value = "GraphQLTesterSpec")
     static class SchemaFactory {
@@ -778,9 +1005,9 @@ class GraphQLTesterSpec extends Specification {
         @Bean
         GraphQL graphQL() {
             def registry = new SchemaParser().parse('''
-                type Query { books(minPages: Int): [Book!]!, partial: String, slow: String, blocking: String, interruptible: String, contextual: String }
+                type Query { books(minPages: Int): [Book!]!, partial: String, slow: String, blocking: String, interruptible: String, contextual: String, hanging: String, tenant: String, header(name: String!): String, user: String, current: String }
                 type Book { title: String!, pages: Int! }
-                type Subscription { ticks: Int }
+                type Subscription { ticks: Int, tenant: String, user: String }
                 ''')
             def books = [[title: "Excession", pages: 451], [title: "The Dispossessed", pages: 387]]
             def wiring = RuntimeWiring.newRuntimeWiring()
@@ -807,6 +1034,19 @@ class GraphQLTesterSpec extends Specification {
                             .dataFetcher("contextual", { env ->
                                 PropagatedContext.getOrEmpty().find(Marker).map { it.value() }.orElse("none")
                             } as DataFetcher)
+                            .dataFetcher("tenant", { env -> env.graphQlContext.get("tenant") } as DataFetcher)
+                            .dataFetcher("header", { env ->
+                                HttpRequest<?> request = env.graphQlContext.get(HttpRequest)
+                                request?.headers?.get(env.getArgument("name") as String)
+                            } as DataFetcher)
+                            .dataFetcher("user", { env ->
+                                HttpRequest<?> request = env.graphQlContext.get(HttpRequest)
+                                request?.userPrincipal?.map { it.name }?.orElse(null)
+                            } as DataFetcher)
+                            .dataFetcher("current", { env ->
+                                ServerRequestContext.currentRequest().flatMap { it.userPrincipal }.map { it.name }.orElse(null)
+                            } as DataFetcher)
+                            .dataFetcher("hanging", { env -> new CompletableFuture<String>() } as DataFetcher)
                             .dataFetcher("blocking", { env ->
                                 Thread.sleep(500)
                                 "done"
@@ -816,7 +1056,12 @@ class GraphQLTesterSpec extends Specification {
                                         java.util.concurrent.CompletableFuture.delayedExecutor(2, java.util.concurrent.TimeUnit.SECONDS))
                             } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Subscription")
-                            .dataFetcher("ticks", { Flux.just(1, 2, 3) } as DataFetcher))
+                            .dataFetcher("ticks", { Flux.just(1, 2, 3) } as DataFetcher)
+                            .dataFetcher("tenant", { env -> Flux.just(env.graphQlContext.get("tenant")) } as DataFetcher)
+                            .dataFetcher("user", { env ->
+                                HttpRequest<?> request = env.graphQlContext.get(HttpRequest)
+                                Flux.just(request?.userPrincipal?.map { it.name }?.orElse("anonymous") ?: "anonymous")
+                            } as DataFetcher))
                     .build()
             GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         }
