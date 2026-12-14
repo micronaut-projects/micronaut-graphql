@@ -385,6 +385,27 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition.getExecutableMethods().size() == 2
     }
 
+    void "the user of the request is bound from the request, not from a field argument"() {
+        given:
+        schema("type Query { me: String } type Book { id: ID! title: String! genre: Genre! author: String! } enum Genre { FICTION HISTORY }")
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query
+            @Nullable String me(io.micronaut.security.authentication.Authentication authentication,
+                                java.util.Optional<io.micronaut.security.authentication.Authentication> optional,
+                                java.security.@Nullable Principal principal) { return null; }
+
+            @Field
+            @Batched
+            java.util.Map<Book, String> author(@Source java.util.List<Book> books,
+                                               io.micronaut.security.authentication.@Nullable Authentication authentication) { return null; }
+            ''')
+
+        then:
+        definition.getExecutableMethods()*.methodName.toSet() == ["me", "author"] as Set
+    }
+
     /**
      * Compiles with a dependency on the classpath whose Java enums bind the given values.
      */

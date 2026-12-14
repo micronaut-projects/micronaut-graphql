@@ -113,6 +113,12 @@ final class JavaTypes {
 
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
 
+    /**
+     * The user of the request, such as Micronaut Security's {@code Authentication}, which is bound
+     * from the HTTP request, not from field arguments.
+     */
+    private static final String PRINCIPAL = "java.security.Principal";
+
     private JavaTypes() {
     }
 
@@ -253,11 +259,23 @@ final class JavaTypes {
     }
 
     static boolean isEnvironment(ClassElement type) {
-        return ENVIRONMENT.contains(type.getName()) || type.isAssignable(HTTP_REQUEST);
+        return ENVIRONMENT.contains(type.getName()) || type.isAssignable(HTTP_REQUEST) || isPrincipal(type);
     }
 
     static boolean isBatchEnvironment(ClassElement type) {
-        return BATCH_ENVIRONMENT.contains(type.getName()) || type.isAssignable(HTTP_REQUEST);
+        return BATCH_ENVIRONMENT.contains(type.getName()) || type.isAssignable(HTTP_REQUEST) || isPrincipal(type);
+    }
+
+    /**
+     * @param type the type of a parameter
+     * @return whether it is the user of the request, such as an {@code Authentication}, or an
+     * {@code Optional} of one
+     */
+    private static boolean isPrincipal(ClassElement type) {
+        if (type.getName().equals(OPTIONAL)) {
+            return type.getFirstTypeArgument().filter(argument -> argument.isAssignable(PRINCIPAL)).isPresent();
+        }
+        return type.isAssignable(PRINCIPAL);
     }
 
     /**

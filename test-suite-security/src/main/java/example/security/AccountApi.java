@@ -20,11 +20,15 @@ import io.micronaut.graphql.annotation.GraphQLApi;
 import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.security.authentication.Authentication;
 import io.micronaut.security.annotation.Secured;
 import io.micronaut.security.rules.SecurityRule;
 import jakarta.annotation.security.DenyAll;
 import jakarta.annotation.security.PermitAll;
 import jakarta.annotation.security.RolesAllowed;
+
+import java.security.Principal;
+import java.util.Optional;
 
 /**
  * Every field needs an authenticated user, unless its method says otherwise.
@@ -108,6 +112,30 @@ public class AccountApi {
     @Secured(SecurityRule.IS_ANONYMOUS)
     public Profile profile() {
         return new Profile("alice", "alice@example.com");
+    }
+
+    @Query
+    @Secured(SecurityRule.IS_ANONYMOUS)
+    public @Nullable String whoami(Authentication authentication) {
+        return authentication.getName();
+    }
+
+    @Query
+    @Secured(SecurityRule.IS_ANONYMOUS)
+    public String maybe(@Nullable Authentication authentication) {
+        return authentication == null ? "anonymous" : authentication.getName();
+    }
+
+    @Query
+    @Secured(SecurityRule.IS_ANONYMOUS)
+    public String optional(Optional<Authentication> authentication) {
+        return authentication.map(Authentication::getName).orElse("anonymous");
+    }
+
+    @Query
+    @Secured(SecurityRule.IS_ANONYMOUS)
+    public String principal(@Nullable Principal principal) {
+        return principal == null ? "anonymous" : principal.getName();
     }
 
     @Mutation

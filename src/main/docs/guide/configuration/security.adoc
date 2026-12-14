@@ -70,6 +70,27 @@ Whether a revoked role is seen at the next event depends on where the roles reso
 
 The application fails to start if a resolver method has an access annotation and no `GraphQLRolesResolver` bean exists, unless its access decision does not depend on the user. `@PermitAll` and `@Secured("isAnonymous()")` allow every request, and `@DenyAll` and `@Secured("denyAll()")` refuse every request, so these work without a roles resolver.
 
+==== The user of a request
+
+A resolver method can take the `Authentication` of Micronaut Security, or another `java.security.Principal`, of the request's user. As for a controller, it is the user principal of the HTTP request, which for graphql-ws is the request that opened the connection, and it is not an argument of the field:
+
+[source,java]
+----
+@Query
+public Account account(Authentication authentication) { // <1>
+    return accountRepository.findByOwner(authentication.getName());
+}
+
+@Query
+public String greeting(@Nullable Authentication authentication) { // <2>
+    return authentication == null ? "Hello" : "Hello " + authentication.getName();
+}
+----
+<1> The field needs an authenticated request: without one, it is `null`, with an error with the classification `UNAUTHORIZED`.
+<2> `null` for a request that is not authenticated. An `Optional<Authentication>` is empty instead.
+
+The principal is the one Micronaut Security found for the HTTP request, not one a custom `GraphQLRolesResolver` finds, such as from the token of a `connection_init` message.
+
 ==== Securing properties
 
 A field that no resolver method resolves is read from a property of its object. Annotate the property's getter, or a record's accessor, or the type itself, with the same annotations: an annotation on a property takes precedence over one on its type, and an annotation on a type applies to the properties of the type that a resolver method does not resolve.
