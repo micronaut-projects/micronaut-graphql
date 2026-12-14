@@ -3,7 +3,7 @@ The GraphQL endpoint follows the https://graphql.github.io/graphql-over-http/dra
 [[http-media-types]]
 === Response media types
 
-The endpoint answers with `application/graphql-response+json`, or with `application/json` when the request's `Accept` header prefers it. A request without an `Accept` header, or one that accepts both equally, such as `Accept: \*/*`, gets `application/graphql-response+json`. A request that accepts neither is rejected with `406 Not Acceptable`. Responses declare `charset=utf-8`.
+The endpoint answers with `application/graphql-response+json`, or with `application/json` when the request's `Accept` header prefers it. A request without an `Accept` header, or one that accepts both equally, such as `Accept: \*/*`, gets `application/graphql-response+json`, unless <<http-legacy-status-codes, legacy status codes>> are configured. A request that accepts neither is rejected with `406 Not Acceptable`. Responses declare `charset=utf-8`.
 
 The `application/json` label is used only on a success; an error status keeps `application/graphql-response+json`, as the specification requires.
 
@@ -20,7 +20,7 @@ A response with data has status `200`, including one that also has field errors.
 | The body is not JSON, or not a JSON object or array
 | `400 Bad Request`
 
-| The document does not parse, or has more tokens than `graphql.execution.limits.max-tokens`
+| The document does not parse, is longer than `graphql.execution.limits.max-document-length`, or has more tokens than `graphql.execution.limits.max-tokens`
 | `400 Bad Request`
 
 | `query` is missing, or `query`, `operationName`, `variables` or `extensions` has the wrong type
@@ -46,9 +46,18 @@ A response with data has status `200`, including one that also has field errors.
 
 | The `Accept` header allows neither response media type
 | `406 Not Acceptable`
+
+| The body is larger than `micronaut.server.max-request-size`
+| `413 Content Too Large`
+
+| A method other than `GET` or `POST`
+| `405 Method Not Allowed`, with an `Allow` header
+
+| The response cannot be serialized, or another unexpected failure
+| `500 Internal Server Error`
 |===
 
-Every error response has a GraphQL-shaped body, `{"errors":[{"message":"..."}]}`.
+Every error response to a request to the GraphQL endpoint has a GraphQL-shaped body, `{"errors":[{"message":"..."}]}`, with the `application/graphql-response+json` media type. This includes the error responses that Micronaut builds itself, for example for a body over the maximum request size, a method the endpoint does not handle, or an `HttpStatusException` thrown by a filter, whatever the configured `ErrorResponseProcessor`. Their status and headers are kept. The message of an unexpected exception is not reported: a `500` response has the message of `graphql.execution.errors.default-message`. Error responses of other routes are not changed.
 
 The draft recommends status `294` for a response with both data and errors. Clients that predate it may treat an unknown status as a failure, so the endpoint answers `200` unless configured otherwise:
 
@@ -61,9 +70,20 @@ graphql:
     legacy-status-codes: false # <2>
 ----
 <1> The status of a response that has both data and errors. Must be a `2xx` status that allows a body, so not `204` or `205`. Default `200`.
-<2> Answers a request that prefers `application/json` with `200` whenever the request is executed, even when the document does not parse or validate, or its variables cannot be coerced, as before 6.0. A request the endpoint refuses before executing it keeps its status: malformed JSON still gets `400`, a missing `query` `422`, and an unsupported media type `415`. A `GET` request for a mutation still gets `405`. Default `false`.
+<2> Answers requests as before 6.0, for clients that read errors only from a `200` response. Default `false`. See <<http-legacy-status-codes, Legacy status codes>>.
 
 Since the `Accept` header picks the media type of a response, every response carries `Vary: Accept`, added to any `Vary` values already set, so that a cache does not serve one representation to a client that asked for the other.
+
+[[http-legacy-status-codes]]
+==== Legacy status codes
+
+With `graphql.http.legacy-status-codes: true`, the endpoint answers as versions before 6.0 did:
+
+* A request without an `Accept` header, or whose `Accept` header does not name `application/graphql-response+json` and accepts `application/json` at least as much, such as `Accept: \*/*` or `Accept: application/*`, is answered with `application/json`, as it was in 5.x. Most clients written for 5.x send such a header, or none. A request that names `application/graphql-response+json`, such as `Accept: application/graphql-response+json, \*/*`, still gets it, with the status codes above.
+* A request answered with `application/json` gets status `200`, with its errors in the body, when it fails once it is executed: its document does not parse, has too many tokens, fails validation or is too deep or complex, the operation cannot be determined, its variables cannot be coerced, a `POST` request is for a subscription, or the operation times out.
+* A `POST` request without a `query`, or with a `null` one, gets `200` and the error `The query parameter is required`, where 5.x executed it as an empty document. This applies to the `operations` of a multipart request too.
+
+A request that is not a well-formed GraphQL over HTTP request keeps its 4xx status: a body that is not JSON or not a JSON object `400`, a batch while batching is off `400`, a `query`, `operationName`, `variables` or `extensions` of the wrong type `422`, an unsupported `Content-Type` `415`, an `Accept` header that allows neither media type `406`, a `GET` request without a `query` `422`, and a `GET` request for a mutation `405`. So do a refusal by an interceptor with an `HttpStatusException`, a body over the maximum request size and an unexpected failure.
 
 [[http-requests-rules]]
 === Requests
@@ -108,7 +128,7 @@ graphql:
 [[http-sse]]
 === Server-sent events
 
-A `POST` request with an `application/json` body can ask for its results as a stream of server-sent events. To get one, its `Accept` header names `text/event-stream` and prefers it at least as much as the JSON media types. The response follows the distinct connections mode of the https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md[GraphQL over Server-Sent Events protocol]. This is how a subscription can be run over HTTP. A query or a mutation gives a single result.
+A `POST` request with an `application/json` body can ask for its results as a stream of server-sent events. To get one, its `Accept` header names `text/event-stream` and prefers it to the JSON media types. A request that accepts `text/event-stream` exactly as much as the better of the JSON media types, such as one with `Accept: application/graphql-response+json, application/json, text/event-stream`, gets a stream for a subscription only, which a JSON response cannot carry, and a JSON response for a query or a mutation. Which the operation is, is told from the `query` and `operationName` of the body: a body without a document, such as one for a persisted document, gets a JSON response, so a client that sends one for a subscription should prefer `text/event-stream`. The response follows the distinct connections mode of the https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md[GraphQL over Server-Sent Events protocol]. This is how a subscription can be run over HTTP. A query or a mutation gives a single result.
 
 [source]
 ----

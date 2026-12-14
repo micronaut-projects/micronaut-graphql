@@ -16,6 +16,7 @@
 package io.micronaut.graphql.ws;
 
 import graphql.ExecutionResult;
+import graphql.language.OperationDefinition;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
@@ -25,6 +26,7 @@ import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.codec.CodecException;
+import io.micronaut.http.exceptions.HttpStatusException;
 import io.micronaut.scheduling.ScheduledExecutorTaskScheduler;
 import io.micronaut.websocket.CloseReason;
 import io.micronaut.websocket.WebSocketSession;
@@ -42,6 +44,7 @@ import reactor.core.Disposable;
 import reactor.core.Disposables;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.util.context.ContextView;
 
 import java.nio.ByteBuffer;
@@ -51,9 +54,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledFuture;
@@ -65,9 +71,11 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * WebSocket request handler for the graphql-ws protocol. Supports the 'graphql-transport-ws' WebSocket sub-protocol.
  *
- * <p>The handler is a singleton shared by every connection, so all protocol state lives in the
- * {@link WebSocketSession}: operation ids are scoped to their connection, and closing a connection
- * cancels its operations.</p>
+ * <p>The handler is a singleton shared by every connection, so it keeps the protocol state of
+ * each connection, keyed by its {@link WebSocketSession}: operation ids are scoped to their
+ * connection, and closing a connection cancels its operations. The state is not kept in the
+ * attributes of the session, which are those of the HTTP session when Micronaut Session is used,
+ * and so are shared by every connection of a browser.</p>
  *
  * <p>Micronaut does not read the next frame of a connection until the publisher an
  * {@link OnMessage} method returns has completed. Operations are therefore subscribed to here and
@@ -80,14 +88,15 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @ServerWebSocket(
     value = "${" + GraphQLConfiguration.PREFIX + "." + GraphQLWsConfiguration.PATH_CONFIG + ":" + GraphQLWsConfiguration.DEFAULT_PATH + "}",
-    subprotocols = "graphql-transport-ws"
+    subprotocols = GraphQLWsHandler.SUBPROTOCOL
 )
 @Requires(property = GraphQLWsConfiguration.ENABLED_CONFIG, value = StringUtils.TRUE, defaultValue = StringUtils.FALSE)
 public class GraphQLWsHandler {
 
-    static final String HTTP_REQUEST_KEY = "httpRequest";
-
-    static final String STATE_KEY = "graphqlWsState";
+    /**
+     * The WebSocket subprotocol of the graphql-ws protocol.
+     */
+    static final String SUBPROTOCOL = "graphql-transport-ws";
 
     private static final Logger LOG = LoggerFactory.getLogger(GraphQLWsHandler.class);
 
@@ -102,6 +111,13 @@ public class GraphQLWsHandler {
     private final List<GraphQLWsConnectionInterceptor> interceptors;
 
     private final String defaultErrorMessage;
+
+    private final Set<OperationDefinition.Operation> allowedOperations;
+
+    /**
+     * The state of each open connection, keyed by the identity of its session.
+     */
+    private final ConcurrentMap<SessionKey, SessionState> sessions = new ConcurrentHashMap<>();
 
     /**
      * Constructor for the graphql-ws WebSocket handler.
@@ -157,11 +173,16 @@ public class GraphQLWsHandler {
         OrderUtil.sort(sorted);
         this.interceptors = List.copyOf(sorted);
         this.defaultErrorMessage = executionConfiguration.getErrors().getDefaultMessage();
+        this.allowedOperations = configuration.isMutationsEnabled()
+            ? EnumSet.allOf(OperationDefinition.Operation.class)
+            : EnumSet.of(OperationDefinition.Operation.QUERY, OperationDefinition.Operation.SUBSCRIPTION);
     }
 
     /**
      * Called when the connection is opened. We store the original request, since interceptors and
-     * data fetchers may need it.
+     * data fetchers may need it. A connection that did not negotiate the
+     * {@code graphql-transport-ws} subprotocol is closed with {@code 4406}, as the protocol
+     * specifies.
      *
      * @param session WebSocketSession
      * @param request HttpRequest
@@ -169,11 +190,19 @@ public class GraphQLWsHandler {
     @OnOpen
     @SuppressWarnings("rawtypes")
     public void onOpen(WebSocketSession session, HttpRequest request) {
-        session.put(HTTP_REQUEST_KEY, request);
-        SessionState state = new SessionState();
-        session.put(STATE_KEY, state);
+        if (!SUBPROTOCOL.equals(session.getSubprotocol().orElse(null))) {
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("Closing websocket connection with id {}, which did not negotiate the {} subprotocol", session.getId(), SUBPROTOCOL);
+            }
+            session.close(new CloseReason(4406, "Subprotocol not acceptable."));
+            return;
+        }
+        SessionState state = new SessionState(request);
+        sessions.put(new SessionKey(session), state);
+        // runs until the connection is acknowledged or rejected, so that it also ends a connection
+        // whose interceptors do not finish
         state.setInitTimeout(scheduler.schedule(configuration.getConnectionInitWaitTimeout(), () -> {
-            if (state.init.get() == SessionState.NOT_INITIALISED && session.isOpen()) {
+            if (state.claimInitClose() && session.isOpen()) {
                 session.close(new CloseReason(4408, "Connection initialisation timeout."));
             }
         }));
@@ -194,7 +223,7 @@ public class GraphQLWsHandler {
     public Publisher<Message> onMessage(
         Message message,
         WebSocketSession session) {
-        SessionState state = session.get(STATE_KEY, SessionState.class).orElse(null);
+        SessionState state = state(session);
         if (state == null) {
             return Mono.error(new IllegalStateException("The graphql-ws state of the WebSocket connection could not be retrieved."));
         }
@@ -205,7 +234,6 @@ public class GraphQLWsHandler {
             if (!state.init.compareAndSet(SessionState.NOT_INITIALISED, SessionState.INITIALISING)) {
                 return tooManyInitialisationRequests(session);
             }
-            state.clearInitTimeout();
             return initialise(init, session, state);
         } else if (message instanceof PingMessage ping) {
             if (LOG.isTraceEnabled()) {
@@ -241,35 +269,59 @@ public class GraphQLWsHandler {
     }
 
     /**
-     * Runs the connection interceptors, then acknowledges the connection, or closes it with
-     * {@code 4403} if one of them fails. The connection reads no further message until this
+     * Runs the connection interceptors, then acknowledges the connection, or closes it if one of
+     * them fails, as {@link #rejection(Throwable)} tells. The connection reads no further message until this
      * completes, so a {@code subscribe} message sent meanwhile waits for the acknowledgement.
+     * The connection initialisation timeout keeps running meanwhile, and closing the connection
+     * cancels the interceptors.
      */
     private Mono<Message> initialise(ConnectionInitMessage init, WebSocketSession session, SessionState state) {
         Map<String, Object> payload = init.getPayload() == null ? Map.of() : Collections.unmodifiableMap(init.getPayload());
         state.initPayload = payload;
         Mono<Map<String, Object>> ackPayload = Flux.fromIterable(interceptors)
             .concatMap(interceptor -> interceptor.onConnectionInit(payload, session))
+            .takeUntilOther(state.whenClosed())
             .collect(LinkedHashMap<String, Object>::new, Map::putAll)
             .map(map -> (Map<String, Object>) map)
             .onErrorResume(e -> {
                 if (LOG.isDebugEnabled()) {
                     LOG.debug("Rejected the graphql-ws connection with session id {}: {}", session.getId(), e.getMessage());
                 }
-                if (session.isOpen()) {
-                    session.close(new CloseReason(4403, "Forbidden."));
+                if (state.claimInitClose() && session.isOpen()) {
+                    session.close(rejection(e));
                 }
                 return Mono.empty();
             });
         return ackPayload.flatMap(entries -> {
-            if (state.closed || !session.isOpen()) {
+            // the initialisation timeout may have closed the connection meanwhile
+            if (!state.acknowledge() || !session.isOpen()) {
                 return Mono.empty();
             }
-            state.init.set(SessionState.ACKNOWLEDGED);
             startKeepAlive(session, state);
             armIdleTimer(session, state);
             return Mono.from(session.send(entries.isEmpty() ? new ConnectionAckMessage() : new ConnectionAckMessage(entries)));
         });
+    }
+
+    /**
+     * The close of a connection that an interceptor rejected. An {@link HttpStatusException}
+     * chooses the code: {@code 4000} plus a {@code 4xx} status, such as {@code 4401} for
+     * {@code 401 Unauthorized}, or {@code 4500} for any other status, with its message as the
+     * reason. Any other failure closes the connection with {@code 4403}.
+     */
+    private static CloseReason rejection(Throwable e) {
+        Throwable cause = e;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        if (cause instanceof HttpStatusException statusException) {
+            int status = statusException.getStatus().getCode();
+            int code = status >= 400 && status < 500 ? 4000 + status : 4500;
+            String message = statusException.getMessage();
+            String reason = message == null || message.isBlank() ? statusException.getStatus().getReason() + "." : message;
+            return new CloseReason(code, truncateCloseReason(reason));
+        }
+        return new CloseReason(4403, "Forbidden.");
     }
 
     private void startKeepAlive(WebSocketSession session, SessionState state) {
@@ -305,10 +357,9 @@ public class GraphQLWsHandler {
         }));
     }
 
-    @SuppressWarnings({"rawtypes"})
     private Mono<Message> subscribe(SubscribeMessage subscribeMessage, WebSocketSession session, SessionState state, ContextView context) {
         String id = subscribeMessage.getId();
-        HttpRequest request = session.get(HTTP_REQUEST_KEY, HttpRequest.class).orElse(null);
+        HttpRequest<?> request = state.httpRequest;
         if (request == null) {
             return Mono.error(new IllegalStateException("The HTTP request from the original WebSocket connection could not be retrieved."));
         }
@@ -331,9 +382,10 @@ public class GraphQLWsHandler {
             .operationName(payload.getOperationName())
             .variables(payload.getVariables())
             .extensions(payload.getExtensions())
-            .locale(((HttpRequest<?>) request).getLocale().orElse(null))
+            .locale(request.getLocale().orElse(null))
             .httpRequest(request)
             .transport(GraphQLRequest.Transport.WEBSOCKET)
+            .allowedOperations(allowedOperations)
             .build();
         Map<String, Object> initPayload = state.initPayload;
         graphQLRequest.configureExecutionInput(input -> input.graphQLContext(Map.of(
@@ -346,10 +398,7 @@ public class GraphQLWsHandler {
         Flux<Message> messages = Mono.fromCompletionStage(() -> executor.execute(graphQLRequest))
             .flatMapMany(GraphQLWsHandler::results)
             .map(executionResult -> toMessage(id, executionResult))
-            .onErrorResume(e -> {
-                LOG.error("Error executing graphql-ws operation {} for session id {}: {}", id, session.getId(), e.getMessage(), e);
-                return Mono.just(new ErrorMessage(id, List.of(Map.of("message", defaultErrorMessage))));
-            })
+            .onErrorResume(e -> Mono.just(failed(id, session, e)))
             // an error message ends the operation, without a complete message
             .takeUntil(ErrorMessage.class::isInstance)
             .doOnNext(m -> {
@@ -374,6 +423,28 @@ public class GraphQLWsHandler {
                 m -> { },
                 e -> LOG.debug("graphql-ws operation {} for session id {} failed: {}", id, session.getId(), e.getMessage())));
         return Mono.empty();
+    }
+
+    /**
+     * The {@code error} message of an operation that failed. A refusal, an
+     * {@link HttpStatusException} that an interceptor throws, for example for an unauthenticated
+     * request, tells the client its message, as it does over HTTP, and is not an error of the
+     * server. Any other failure is logged, and the client is told the default message.
+     */
+    private ErrorMessage failed(String id, WebSocketSession session, Throwable e) {
+        Throwable cause = e;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        if (cause instanceof HttpStatusException refusal) {
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("Refused graphql-ws operation {} for session id {}: {}", id, session.getId(), refusal.getMessage());
+            }
+            String message = refusal.getMessage();
+            return new ErrorMessage(id, List.of(Map.of("message", message != null ? message : defaultErrorMessage)));
+        }
+        LOG.error("Error executing graphql-ws operation {} for session id {}: {}", id, session.getId(), cause.getMessage(), cause);
+        return new ErrorMessage(id, List.of(Map.of("message", defaultErrorMessage)));
     }
 
     /**
@@ -460,7 +531,10 @@ public class GraphQLWsHandler {
      */
     @OnClose
     public void onClose(WebSocketSession session, CloseReason closeReason) {
-        session.get(STATE_KEY, SessionState.class).ifPresent(SessionState::dispose);
+        SessionState state = sessions.remove(new SessionKey(session));
+        if (state != null) {
+            state.dispose();
+        }
         if (LOG.isTraceEnabled()) {
             LOG.trace("Closed websocket connection with id {} with reason {}", session.getId(), closeReason);
         }
@@ -483,6 +557,33 @@ public class GraphQLWsHandler {
     }
 
     /**
+     * @param session the session of a connection
+     * @return the graphql-ws state of the connection, or {@code null} if it is not open
+     */
+    @Nullable SessionState state(WebSocketSession session) {
+        return sessions.get(new SessionKey(session));
+    }
+
+    /**
+     * The key of a connection: its session, compared by identity, since the id of a session is
+     * the {@code Sec-WebSocket-Key} the client chose, which two connections can share.
+     *
+     * @param session the session
+     */
+    private record SessionKey(WebSocketSession session) {
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof SessionKey other && other.session == session;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(session);
+        }
+    }
+
+    /**
      * The graphql-ws state of one connection.
      */
     static final class SessionState {
@@ -490,6 +591,7 @@ public class GraphQLWsHandler {
         static final int NOT_INITIALISED = 0;
         static final int INITIALISING = 1;
         static final int ACKNOWLEDGED = 2;
+        static final int INIT_CLOSING = 3;
 
         private final AtomicInteger init = new AtomicInteger(NOT_INITIALISED);
 
@@ -509,12 +611,62 @@ public class GraphQLWsHandler {
 
         private volatile Map<String, Object> initPayload = Map.of();
 
+        private final Sinks.Empty<Void> closedSignal = Sinks.empty();
+
+        private final @Nullable HttpRequest<?> httpRequest;
+
+        SessionState() {
+            this(null);
+        }
+
+        /**
+         * @param httpRequest the request that opened the connection
+         */
+        SessionState(@Nullable HttpRequest<?> httpRequest) {
+            this.httpRequest = httpRequest;
+        }
+
         private void setInitTimeout(ScheduledFuture<?> timer) {
             replace(initTimeout, timer);
         }
 
-        private void clearInitTimeout() {
+        /**
+         * Acknowledges the connection, which ends its initialisation timeout, unless the timeout
+         * or a rejection has claimed its close.
+         *
+         * @return whether the connection is acknowledged
+         */
+        private boolean acknowledge() {
+            if (closed || !init.compareAndSet(INITIALISING, ACKNOWLEDGED)) {
+                return false;
+            }
             replace(initTimeout, null);
+            return true;
+        }
+
+        /**
+         * Claims the close of a connection that is not acknowledged, for the initialisation
+         * timeout or a rejection, which ends the initialisation timeout.
+         *
+         * @return whether the connection was not acknowledged, and its close not yet claimed
+         */
+        private boolean claimInitClose() {
+            int current = init.get();
+            while (current == NOT_INITIALISED || current == INITIALISING) {
+                if (init.compareAndSet(current, INIT_CLOSING)) {
+                    replace(initTimeout, null);
+                    return true;
+                }
+                current = init.get();
+            }
+            return false;
+        }
+
+        /**
+         * @return a publisher that completes when the connection closes
+         */
+        private Mono<Void> whenClosed() {
+            return closedSignal.asMono();
         }
 
         private void setKeepAlive(ScheduledFuture<?> timer) {
@@ -635,6 +787,7 @@ public class GraphQLWsHandler {
 
         private synchronized void dispose() {
             closed = true;
+            closedSignal.tryEmitEmpty();
             replace(initTimeout, null);
             replace(keepAlive, null);
             replace(idleTimer, null);
