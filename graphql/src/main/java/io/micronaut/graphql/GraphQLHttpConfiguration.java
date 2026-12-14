@@ -98,7 +98,8 @@ public class GraphQLHttpConfiguration {
     }
 
     /**
-     * @return whether {@code application/json} responses always have status {@code 200}
+     * @return whether requests answered with {@code application/json} get status {@code 200} when
+     * they fail once executed, as before 6.0
      * @since 6.0.0
      */
     public boolean isLegacyStatusCodes() {
@@ -106,11 +107,16 @@ public class GraphQLHttpConfiguration {
     }
 
     /**
-     * Sets whether a response to a client that only accepts {@code application/json} has status
-     * {@code 200} even when the request failed, as before 6.0, for clients that read errors only
-     * from a {@code 200} response. Default {@code false}.
+     * Sets whether requests are answered as before 6.0, for clients that read errors only from a
+     * 200 response. A client that sends no Accept header, or that does not name
+     * application/graphql-response+json and accepts application/json at least as much, as with a
+     * wildcard such as application/*, gets application/json. A request answered with application/json gets
+     * status 200 with its errors when it fails once executed, for example when its document does
+     * not parse or validate, and when a POST has no query, which versions before 6.0 executed as
+     * an empty document. A request that is not well-formed HTTP keeps its 4xx status. Default false.
      *
-     * @param legacyStatusCodes whether {@code application/json} responses always have status {@code 200}
+     * @param legacyStatusCodes whether requests answered with {@code application/json} get status
+     * {@code 200} when they fail once executed
      * @since 6.0.0
      */
     public void setLegacyStatusCodes(boolean legacyStatusCodes) {

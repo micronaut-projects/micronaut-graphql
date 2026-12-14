@@ -26,6 +26,7 @@ import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.exceptions.HttpStatusException;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -72,7 +73,7 @@ final class GraphQLHttpStatusMapper {
             // the method is wrong for the operation, which legacy status codes do not hide
             return HttpStatus.METHOD_NOT_ALLOWED.getCode();
         }
-        if (httpConfiguration.isLegacyStatusCodes() && APPLICATION_JSON_TYPE.equals(responseType)) {
+        if (isLegacy(responseType)) {
             return HttpStatus.OK.getCode();
         }
         if (result.isDataPresent()) {
@@ -92,6 +93,13 @@ final class GraphQLHttpStatusMapper {
         }
         // validation, an operation that cannot be determined, variables that cannot be coerced, a limit
         return UNPROCESSABLE_ENTITY.getCode();
+    }
+
+    /**
+     * @return whether the response is one that legacy status codes answer with {@code 200}
+     */
+    private boolean isLegacy(@Nullable MediaType responseType) {
+        return httpConfiguration.isLegacyStatusCodes() && APPLICATION_JSON_TYPE.equals(responseType);
     }
 
     private static boolean hasError(ExecutionResult result, ErrorClassification classification) {
@@ -122,6 +130,22 @@ final class GraphQLHttpStatusMapper {
         return GraphQLMediaTypeNegotiator.varyByAccept(httpResponse)
                 .contentType(contentType)
                 .body(bytes);
+    }
+
+    /**
+     * The response to a request that is not a well-formed GraphQL request. With legacy status codes,
+     * one that versions before 6.0 executed, answering with {@code 200}, is still answered with
+     * {@code 200}.
+     *
+     * @param e            the error
+     * @param responseType the response media type
+     * @return the response
+     */
+    MutableHttpResponse<byte[]> requestError(GraphQLRequestException e, @Nullable MediaType responseType) {
+        if (e.isExecutedBefore6() && isLegacy(responseType)) {
+            return respond(HttpResponse.ok(), HttpStatus.OK.getCode(), responseType, errors(e.getMessage()));
+        }
+        return requestError(e.getStatus(), e.getMessage());
     }
 
     MutableHttpResponse<byte[]> requestError(HttpStatus status, String message) {
