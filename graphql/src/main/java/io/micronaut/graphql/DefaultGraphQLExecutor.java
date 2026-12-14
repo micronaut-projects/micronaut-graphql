@@ -38,6 +38,8 @@ import jakarta.inject.Singleton;
 import org.dataloader.DataLoaderRegistry;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -71,6 +73,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      */
     private static final Executor EXECUTION_STARTER = task -> Thread.ofVirtual().name("graphql-execution").start(task);
 
+    private static final Logger LOG = LoggerFactory.getLogger(DefaultGraphQLExecutor.class);
+
     private final BeanContext beanContext;
     private final List<GraphQLInterceptor> interceptors;
     private final GraphQLExecutionInputCustomizer executionInputCustomizer;
@@ -81,6 +85,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private final @Nullable ParserOptions parserOptions;
     private volatile @Nullable GraphQL graphQL;
     private volatile @Nullable Boolean refreshable;
+    private volatile @Nullable List<GraphQLRequestObserver> observers;
 
     /**
      * Default constructor.
@@ -150,6 +155,55 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
 
     @Override
     public CompletionStage<ExecutionResult> execute(GraphQLRequest request) {
+        List<GraphQLRequestObserver> requestObservers = observers();
+        return requestObservers.isEmpty() ? intercept(request) : observe(request, requestObservers);
+    }
+
+    /**
+     * Executes a request observed by the observers, which are told how it ended whenever its
+     * result completes: with a result, an error, a timeout, or because it was cancelled.
+     */
+    private CompletionStage<ExecutionResult> observe(GraphQLRequest request, List<GraphQLRequestObserver> requestObservers) {
+        List<GraphQLRequestObserver.Observation> observations = new ArrayList<>(requestObservers.size());
+        Map<Object, Object> context = new HashMap<>(4);
+        for (GraphQLRequestObserver observer : requestObservers) {
+            GraphQLRequestObserver.Observation observation = observer.observe(request);
+            observations.add(observation);
+            context.put(observation.getClass(), observation);
+        }
+        // a copy, so that the request of the caller is not changed
+        GraphQLRequest observed = request.mutate().build().configureExecutionInput(builder -> builder.graphQLContext(context));
+        CompletionStage<ExecutionResult> stage;
+        try {
+            stage = intercept(observed);
+        } catch (RuntimeException e) {
+            stage = CompletableFuture.failedFuture(e);
+        }
+        // the stage itself is returned, so that cancelling it completes the observations too
+        stage.whenComplete((result, error) -> {
+            GraphQLRequestOutcome outcome = GraphQLRequestOutcome.of(result, error);
+            for (GraphQLRequestObserver.Observation observation : observations) {
+                try {
+                    observation.complete(outcome, result, error);
+                } catch (RuntimeException e) {
+                    LOG.warn("Observer of a GraphQL request failed", e);
+                }
+            }
+        });
+        return stage;
+    }
+
+    private List<GraphQLRequestObserver> observers() {
+        List<GraphQLRequestObserver> resolved = observers;
+        if (resolved == null) {
+            Collection<GraphQLRequestObserver> beans = beanContext.getBeansOfType(GraphQLRequestObserver.class);
+            resolved = beans == null ? List.of() : sorted(new ArrayList<>(beans));
+            observers = resolved;
+        }
+        return resolved;
+    }
+
+    private CompletionStage<ExecutionResult> intercept(GraphQLRequest request) {
         if (interceptors.isEmpty()) {
             return proceed(0, request, request.getAllowedOperations(), null);
         }

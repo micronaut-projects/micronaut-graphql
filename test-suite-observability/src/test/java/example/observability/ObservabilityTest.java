@@ -44,10 +44,12 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -80,8 +82,35 @@ class ObservabilityTest {
 
         assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "SUCCESS").count());
         assertEquals(1, timer("graphql.request", "operation", "unknown", "outcome", "REQUEST_ERROR").count());
-        // a failed non-null root field leaves data, which is null
-        assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "PARTIAL").count());
+        // an exception whose message is hidden
+        assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "INTERNAL_ERROR").count());
+    }
+
+    @Test
+    void aCancelledRequestIsTimedAndEndsItsSpan() {
+        CompletableFuture<ExecutionResult> result = executor.execute(GraphQLRequest.builder("{ hanging }").build()).toCompletableFuture();
+
+        assertTrue(result.cancel(true));
+
+        assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "CANCELLED").count());
+        SpanData operation = SPANS.getFinishedSpanItems().stream()
+                .filter(span -> span.getName().equals("query")).findFirst().orElseThrow();
+        assertEquals("CANCELLED", operation.getAttributes().get(AttributeKey.stringKey("graphql.outcome")));
+        // the client went away: not an error of the server
+        assertEquals(StatusCode.UNSET, operation.getStatus().getStatusCode());
+    }
+
+    @Test
+    void aRequestThatAnInterceptorRefusesIsTimedAndEndsItsSpan() {
+        ExecutionResult result = executor.execute(GraphQLRequest.builder("{ books { title } }")
+                .extensions(Map.of(RefusingInterceptor.REFUSE, true)).build()).toCompletableFuture().join();
+
+        assertFalse(result.isDataPresent());
+        assertEquals(1, timer("graphql.request", "operation", "unknown", "outcome", "REJECTED").count());
+        SpanData operation = SPANS.getFinishedSpanItems().stream()
+                .filter(span -> "REJECTED".equals(span.getAttributes().get(AttributeKey.stringKey("graphql.outcome"))))
+                .findFirst().orElseThrow();
+        assertEquals(StatusCode.ERROR, operation.getStatus().getStatusCode());
     }
 
     @Test
@@ -95,7 +124,7 @@ class ObservabilityTest {
         assertEquals(1, result.getErrors().size(), result.getErrors()::toString);
         assertTrue(result.getErrors().get(0).getMessage().startsWith("maximum query depth exceeded"), result.getErrors()::toString);
         assertEquals(1, registry.find("graphql.request").timers().stream().mapToLong(Timer::count).sum());
-        assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "REQUEST_ERROR").count());
+        assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "REJECTED").count());
         List<SpanData> operations = SPANS.getFinishedSpanItems().stream()
                 .filter(span -> span.getAttributes().get(AttributeKey.stringKey("graphql.operation.type")) != null
                         || span.getName().equals("GraphQL Operation"))
@@ -203,7 +232,40 @@ class ObservabilityTest {
     }
 
     private void execute(String query) {
+        long requests = requests(registry);
+        long spans = operationSpans();
         executor.execute(GraphQLRequest.builder(query).build()).toCompletableFuture().join();
+        awaitRequests(registry, requests + 1, spans + 1);
+    }
+
+    /**
+     * @return the number of requests timed
+     */
+    static long requests(MeterRegistry registry) {
+        return registry.find("graphql.request").timers().stream().mapToLong(Timer::count).sum();
+    }
+
+    /**
+     * Waits until the observers of the requests, which run once their results complete, maybe
+     * after they were joined, have timed them and ended their spans.
+     */
+    static void awaitRequests(MeterRegistry registry, long requests, long spans) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (requests(registry) < requests || operationSpans() < spans) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("Expected " + requests + " requests and " + spans + " spans, timed "
+                        + requests(registry) + ", spans " + operationSpans());
+            }
+            Thread.onSpinWait();
+        }
+    }
+
+    /**
+     * @return the number of the spans of requests that ended
+     */
+    static long operationSpans() {
+        return SPANS.getFinishedSpanItems().stream()
+                .filter(span -> span.getAttributes().get(AttributeKey.stringKey("graphql.outcome")) != null).count();
     }
 
     private Timer timer(String name, String... tags) {
