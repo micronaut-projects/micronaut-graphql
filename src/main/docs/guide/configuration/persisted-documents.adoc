@@ -18,7 +18,9 @@ Clients such as Apollo Client implement https://github.com/apollographql/apollo-
 {"extensions": {"persistedQuery": {"version": 1, "sha256Hash": "ecf4edb46db40b5132295c0291d62fb65d6759a9eedfa4d5d612dd5ec54a6b38"}}}
 ----
 
-If the server does not have it, the response has the error `PersistedQueryNotFound`, and the client sends the document again with its hash. The server checks the hash and, if the document parses and validates against the schema, keeps it for the requests that follow, then executes it. The server keeps the `graphql.persisted-documents.automatic.max-size` most recently used documents, 1000 by default, in memory. Set `graphql.persisted-documents.automatic.enabled` to `false` to stop clients from registering documents.
+If the server does not have it, the response has the error `PersistedQueryNotFound`, and the client sends the document again with its hash. The server checks the hash and executes the document. Once the execution has answered with data, or without errors, the server registers the document if it parses and validates against the schema, so that the requests that follow can send only the hash. The server keeps the `graphql.persisted-documents.automatic.max-size` most recently used documents, 1000 by default, in memory. Set `graphql.persisted-documents.automatic.enabled` to `false` to stop clients from registering documents.
+
+A document sent for registration may have at most `graphql.persisted-documents.automatic.max-document-length` characters, 65,536 by default. A longer one is not executed, and the response has an error with the classification `BAD_REQUEST`. The limit applies only to documents that would be registered: a trusted document, a document already registered, or a document sent while registration is off executes whatever its length.
 
 Without `graphql.persisted-documents.enabled`, a request with only a hash gets the error `PersistedQueryNotSupported`, and the client sends the document.
 
@@ -47,7 +49,7 @@ An identifier that is a SHA-256 hash, with or without a `sha256:` prefix, must b
 
 With `trusted-only`, a request may only execute a document of the manifests. It names one, by its identifier or by its hash, or sends a document whose SHA-256 hash is the identifier of one. Any other document gets an error with the classification `PERSISTED_DOCUMENT_REQUIRED`, and clients cannot register documents. A `GET` request still executes only queries, whichever document it names.
 
-To find trusted documents elsewhere, such as in a database, provide a bean of type `io.micronaut.graphql.persisted.PersistedDocumentStore`. Every store is asked, in order, and the manifests are one of them. A store returns a `CompletionStage` of the document, and is called on the thread that handles the request, which can be an event loop thread: a store that blocks must look the document up on another thread.
+To find trusted documents elsewhere, such as in a database, provide a bean of type `io.micronaut.graphql.persisted.PersistedDocumentStore`. Every store is asked, in order, and the manifests are one of them. A store returns a `CompletionStage` of the document, and is called on the thread that handles the request, which can be an event loop thread: a store that blocks must look the document up on another thread. A store asked after another store's lookup completes runs on the thread that completed it, with the request's propagated context.
 
 [source,java]
 ----
@@ -69,4 +71,16 @@ class DatabaseDocumentStore implements PersistedDocumentStore {
 }
 ----
 
-Requests over graphql-ws send their documents: with `trusted-only`, they too may only execute trusted documents.
+Over graphql-ws, the payload of a `subscribe` message may name a persisted document instead of sending its `query`, by its `documentId` or by the `persistedQuery` extension:
+
+[source,json]
+----
+{"id": "1", "type": "subscribe", "payload": {"documentId": "sha256:ecf4edb46db40b5132295c0291d62fb65d6759a9eedfa4d5d612dd5ec54a6b38", "variables": {}}}
+----
+
+[source,json]
+----
+{"id": "2", "type": "subscribe", "payload": {"extensions": {"persistedQuery": {"version": 1, "sha256Hash": "ecf4edb46db40b5132295c0291d62fb65d6759a9eedfa4d5d612dd5ec54a6b38"}}}}
+----
+
+A payload with both a `query` and a `documentId` ends the operation with an `error` message. With `trusted-only`, operations over graphql-ws too may only execute trusted documents.

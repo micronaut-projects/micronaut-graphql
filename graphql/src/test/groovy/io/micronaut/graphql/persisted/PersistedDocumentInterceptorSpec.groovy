@@ -195,6 +195,72 @@ class PersistedDocumentInterceptorSpec extends Specification {
         seen?.value == "val"
     }
 
+    void "a schema that cannot be read after the response completes the stage with the response, and registers nothing"() {
+        given:
+        def broken = { -> throw new IllegalStateException("no schema") } as BeanProvider<GraphQL>
+        def interceptor = new PersistedDocumentInterceptor([], broken, new PersistedDocumentsConfiguration(), new GraphQLExecutionConfiguration())
+        def extensions = [persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]
+        def okChain = { GraphQLRequest req -> CompletableFuture.completedFuture(ExecutionResult.newExecutionResult().data([hello: "world"]).build()) } as GraphQLInterceptor.Chain
+
+        when:
+        ExecutionResult result = interceptor.intercept(GraphQLRequest.builder(HELLO).extensions(extensions).build(), okChain)
+                .toCompletableFuture().get(5, TimeUnit.SECONDS)
+        ExecutionResult hashOnly = interceptor.intercept(GraphQLRequest.builder("").extensions(extensions).build(), okChain)
+                .toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        result.data == [hello: "world"]
+        hashOnly.errors[0].message == "PersistedQueryNotFound"
+    }
+
+    void "the length limit applies only to a document that would be registered: #description"() {
+        given:
+        def configuration = new PersistedDocumentsConfiguration(trustedOnly: trustedOnly)
+        configuration.automatic.enabled = registration
+        configuration.automatic.maxDocumentLength = 4
+        def store = { String id -> CompletableFuture.completedFuture(id == DocumentIds.sha256(HELLO) ? HELLO : null) } as PersistedDocumentStore
+        def interceptor = new PersistedDocumentInterceptor([store], graphQL(), configuration, new GraphQLExecutionConfiguration())
+        def okChain = { GraphQLRequest req -> CompletableFuture.completedFuture(ExecutionResult.newExecutionResult().data([hello: "world"]).build()) } as GraphQLInterceptor.Chain
+        def request = GraphQLRequest.builder(HELLO)
+        if (withHash) {
+            request.extensions([persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]])
+        }
+
+        when:
+        ExecutionResult result = interceptor.intercept(request.build(), okChain).toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        result.errors.isEmpty()
+        result.data == [hello: "world"]
+
+        where:
+        description                                  | trustedOnly | registration | withHash
+        "a trusted document, with its hash"          | true        | true         | true
+        "a trusted document, without its hash"       | true        | true         | false
+        "registration turned off, with the hash"     | false       | false        | true
+    }
+
+    void "a store asked after another store's lookup completed on another thread runs in the request's context"() {
+        given:
+        TestContextElement seen = null
+        def interceptor = interceptor([
+                { String id -> CompletableFuture.supplyAsync { null } } as PersistedDocumentStore,
+                { String id ->
+                    seen = io.micronaut.core.propagation.PropagatedContext.getOrEmpty().find(TestContextElement).orElse(null)
+                    CompletableFuture.completedFuture(HELLO)
+                } as PersistedDocumentStore])
+        def okChain = { GraphQLRequest req -> CompletableFuture.completedFuture(ExecutionResult.newExecutionResult().data([hello: "world"]).build()) } as GraphQLInterceptor.Chain
+
+        when:
+        CompletableFuture<ExecutionResult> future = io.micronaut.core.propagation.PropagatedContext.empty().plus(new TestContextElement("request")).propagate({
+            interceptor.intercept(GraphQLRequest.builder("").documentId("hello").build(), okChain).toCompletableFuture()
+        } as java.util.function.Supplier<CompletableFuture<ExecutionResult>>)
+
+        then:
+        future.get(5, TimeUnit.SECONDS).data == [hello: "world"]
+        seen?.value == "request"
+    }
+
     void "the first store that has a document gives it"() {
         given:
         def interceptor = interceptor([

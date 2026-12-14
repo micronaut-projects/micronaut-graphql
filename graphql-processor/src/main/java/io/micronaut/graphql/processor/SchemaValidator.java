@@ -56,6 +56,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Checks resolver methods, and the Java types they return and take, against the schema.
@@ -88,6 +89,7 @@ final class SchemaValidator {
      * on this one read.
      */
     private final Set<String> enumValues = new LinkedHashSet<>();
+    private final Set<String> constructedInputs = new TreeSet<>();
     /**
      * For each schema enum, the Java constant each of its values is bound to, with what binds it.
      */
@@ -150,6 +152,15 @@ final class SchemaValidator {
      * @return the enum values and their Java constant names, as
      * {@code Enum.VALUE=CONSTANT} lines
      */
+    /**
+     * @return the classes of the input types that are built through a constructor with
+     * parameters, whose constructors a native image must register: the runtime looks up the
+     * synthetic constructor of a Kotlin class that applies default arguments
+     */
+    Set<String> constructedInputs() {
+        return constructedInputs;
+    }
+
     Set<String> enumValues() {
         return enumValues;
     }
@@ -452,7 +463,9 @@ final class SchemaValidator {
         }
         String name = ((TypeName) schemaType).getName();
         TypeDefinition<?> definition = registry.getTypeOrNull(name);
-        if (JavaTypes.isCollection(javaType)) {
+        if (JavaTypes.isCollection(javaType)
+                && (!(definition instanceof ScalarTypeDefinition) || BUILT_IN_SCALARS.contains(name))) {
+            // a collection class bound to a custom scalar is one value, which its coercer builds
             context.fail(what + " is not a list in the schema, but " + javaType.getName() + " is a collection", at);
             return;
         }
@@ -480,6 +493,9 @@ final class SchemaValidator {
         Set<String> constructedJavaNames = new HashSet<>();
         MethodElement constructor = type.getPrimaryConstructor().orElse(null);
         if (constructor != null) {
+            if (constructor.getParameters().length > 0) {
+                constructedInputs.add(type.getName());
+            }
             for (ParameterElement parameter : constructor.getParameters()) {
                 if (JavaTypes.isIgnored(type, parameter.getName())) {
                     // not an input field: the runtime passes null, or InputValue.omitted()

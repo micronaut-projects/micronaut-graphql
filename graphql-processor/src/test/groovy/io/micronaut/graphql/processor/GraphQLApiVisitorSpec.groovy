@@ -268,6 +268,34 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition.getExecutableMethods().first().stringValue(io.micronaut.graphql.annotation.Query).get() == "greeting"
     }
 
+    void "the constructors of input types built through constructor parameters are registered for native images"() {
+        given:
+        schema(SCHEMA)
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + """
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            """ + RESOLVERS.replace('@Query', '@io.micronaut.graphql.annotation.Query')
+                .replace('@Mutation', '@io.micronaut.graphql.annotation.Mutation')
+                .replace('@Field', '@io.micronaut.graphql.annotation.Field')
+                .replace('@Source', '@io.micronaut.graphql.annotation.Source') + """
+            }
+            """)
+        def config = files.find { it.toUri().toString().endsWith("META-INF/" + GraphQLApiVisitor.INPUTS_REFLECT_CONFIG) }
+
+        then:
+        config != null
+        config.getCharContent(true).toString() == '''[
+  {
+    "name": "test.BookInput",
+    "queryAllDeclaredConstructors": true,
+    "allDeclaredConstructors": true
+  }
+]
+'''
+    }
+
     void "a Java enum must bind each value to the constant a dependency binds it to"() {
         given:
         schema(SCHEMA)
