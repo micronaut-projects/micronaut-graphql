@@ -44,10 +44,15 @@ class DefaultGraphQLExecutorSpec extends Specification {
     static final AtomicInteger INSTANCES = new AtomicInteger()
     static final AtomicInteger CUSTOMIZED = new AtomicInteger()
     static final AtomicReference<ExecutionInput> LAST_INPUT = new AtomicReference<>()
+    // the request a customizer is given: one executed without it skips the customizer
+    static final HttpRequest<?> HTTP_REQUEST = HttpRequest.POST("/graphql", "")
     static volatile CountDownLatch PENDING_STARTED = new CountDownLatch(1)
     static volatile CountDownLatch BLOCKING_STARTED = new CountDownLatch(1)
     static volatile CountDownLatch BLOCKING_RELEASE = new CountDownLatch(1)
     static volatile CountDownLatch ASYNC_EMIT = new CountDownLatch(1)
+    static volatile CountDownLatch PROCEED = new CountDownLatch(1)
+    static volatile CountDownLatch PROCEEDED = new CountDownLatch(1)
+    static final AtomicReference<CompletionStage<ExecutionResult>> PROCEEDED_STAGE = new AtomicReference<>()
 
     @AutoCleanup
     ApplicationContext context
@@ -62,9 +67,24 @@ class DefaultGraphQLExecutorSpec extends Specification {
         BLOCKING_STARTED = new CountDownLatch(1)
         BLOCKING_RELEASE = new CountDownLatch(1)
         ASYNC_EMIT = new CountDownLatch(1)
+        PROCEED = new CountDownLatch(1)
+        PROCEEDED = new CountDownLatch(1)
+        PROCEEDED_STAGE.set(null)
     }
 
     void "a subclass of the default customizer is invoked"() {
+        given:
+        start("subclass")
+
+        when:
+        ExecutionResult result = execute(GraphQLRequest.builder("{ hello }").httpRequest(HTTP_REQUEST).build())
+
+        then:
+        result.data == [hello: "world"]
+        CUSTOMIZED.get() == 1
+    }
+
+    void "a request executed without an HTTP request skips the customizer, which is given one"() {
         given:
         start("subclass")
 
@@ -73,7 +93,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
         then:
         result.data == [hello: "world"]
-        CUSTOMIZED.get() == 1
+        CUSTOMIZED.get() == 0
     }
 
     void "a customizer that completes empty stops the request before execution"() {
@@ -81,7 +101,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
         start("empty")
 
         when:
-        ExecutionResult result = execute(GraphQLRequest.builder("{ hello }").build())
+        ExecutionResult result = execute(GraphQLRequest.builder("{ hello }").httpRequest(HTTP_REQUEST).build())
 
         then:
         !result.dataPresent
@@ -94,7 +114,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
         start("passthrough")
 
         when:
-        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
         assert PENDING_STARTED.await(30, TimeUnit.SECONDS)
         result.cancel(false)
 
@@ -102,12 +122,43 @@ class DefaultGraphQLExecutorSpec extends Specification {
         LAST_INPUT.get().cancelled
     }
 
+    void "cancelling the result cancels the execution when an interceptor returns a stage that depends on Chain.proceed"() {
+        given:
+        start("passthrough", ["spec.interceptor": "dependent"])
+
+        when:
+        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
+        boolean started = PENDING_STARTED.await(5, TimeUnit.SECONDS)
+        result.cancel(false)
+
+        then:
+        started
+        LAST_INPUT.get().cancelled
+    }
+
+    void "an interceptor that proceeds after the result was cancelled does not start the execution"() {
+        given:
+        start("passthrough", ["spec.interceptor": "deferred"])
+
+        when: "the result is cancelled before the interceptor proceeds"
+        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
+        result.cancel(false)
+        PROCEED.countDown()
+        boolean proceeded = PROCEEDED.await(5, TimeUnit.SECONDS)
+
+        then: "the stage that Chain.proceed returned is cancelled, and the operation did not start"
+        proceeded
+        PROCEEDED_STAGE.get().toCompletableFuture().isCompletedExceptionally()
+        LAST_INPUT.get() == null
+        PENDING_STARTED.count == 1
+    }
+
     void "cancelling the result while an asynchronous customizer's input runs a synchronous fetcher cancels the input"() {
         given:
         start("async")
 
         when:
-        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ blocking }").build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ blocking }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
         // the customizer emits only now, once the executor waits on it, so the fetcher runs on the
         // worker, whose thread can take a while to start in a busy build
         ASYNC_EMIT.countDown()
@@ -272,8 +323,8 @@ class DefaultGraphQLExecutorSpec extends Specification {
         thrown(IllegalArgumentException)
     }
 
-    private void start(String customizer) {
-        context = ApplicationContext.run(["spec.name": DefaultGraphQLExecutorSpec.simpleName, "spec.customizer": customizer])
+    private void start(String customizer, Map<String, Object> properties = [:]) {
+        context = ApplicationContext.run(["spec.name": DefaultGraphQLExecutorSpec.simpleName, "spec.customizer": customizer] + properties)
     }
 
     private GraphQLExecutor executor() {
@@ -305,6 +356,34 @@ class DefaultGraphQLExecutorSpec extends Specification {
                             .dataFetcher("bump", { MUTATIONS.incrementAndGet() } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "dependent")
+    static class DependentInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            // a stage that depends on the one Chain.proceed returned: cancelling it does not cancel that one
+            return chain.proceed(request).thenApply { it }
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "deferred")
+    static class DeferredInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            // proceeds later, on a thread of its own, whether or not the stage it returned was cancelled
+            CompletableFuture<ExecutionResult> result = new CompletableFuture<>()
+            Thread.start {
+                PROCEED.await(5, TimeUnit.SECONDS)
+                CompletionStage<ExecutionResult> stage = chain.proceed(request)
+                PROCEEDED_STAGE.set(stage)
+                PROCEEDED.countDown()
+                stage.whenComplete { r, e -> e == null ? result.complete(r) : result.completeExceptionally(e) }
+            }
+            return result
         }
     }
 

@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 // end::imports[]
 
 // tag::clazz[]
@@ -39,6 +40,7 @@ public class BookRepository {
             new Book("1", "Excession", Genre.SCIENCE_FICTION, LocalDate.of(1996, 1, 1), 120_000),
             new Book("2", "Wolf Hall", Genre.HISTORY, LocalDate.of(2009, 4, 30), 900_000),
             new Book("3", "Ancillary Justice", Genre.SCIENCE_FICTION, LocalDate.of(2013, 10, 1), 300_000)));
+    private final AtomicInteger lastId = new AtomicInteger(books.size());
 
     List<Book> findAll() {
         return books;
@@ -50,14 +52,16 @@ public class BookRepository {
 
     Page<Book> findAll(Pageable pageable) {
         List<Book> content = new ArrayList<>();
-        for (int i = (int) pageable.getOffset(); i < books.size() && content.size() < pageable.getSize(); i++) {
-            content.add(books.get(i));
+        long offset = pageable.getOffset();
+        // a cursor past the end gives an empty page
+        for (long i = offset; i < books.size() && content.size() < pageable.getSize(); i++) {
+            content.add(books.get((int) i));
         }
         return Page.of(content, pageable, (long) books.size());
     }
 
     Book save(String title, @Nullable Genre genre) {
-        Book book = new Book(String.valueOf(books.size() + 1), title, genre, null, 0);
+        Book book = new Book(String.valueOf(lastId.incrementAndGet()), title, genre, null, 0);
         books.add(book);
         return book;
     }
