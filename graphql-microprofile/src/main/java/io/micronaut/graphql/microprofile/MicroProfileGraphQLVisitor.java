@@ -109,7 +109,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         if (!method.getOwningType().hasAnnotation(GRAPHQL_API) || method.hasAnnotation(IGNORE)) {
             return;
         }
-        if (unsupported(method, context)) {
+        if (unsupported(method, context) || !IdTypes.check(method, context)) {
             return;
         }
         if (method.hasAnnotation(DEFAULT_VALUE)) {
@@ -117,7 +117,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
             return;
         }
         for (ParameterElement parameter : method.getParameters()) {
-            if (unsupported(parameter, context) || !defaultValue(parameter, context)) {
+            if (unsupported(parameter, context) || !IdTypes.check(parameter, context) || !defaultValue(parameter, context)) {
                 return;
             }
         }

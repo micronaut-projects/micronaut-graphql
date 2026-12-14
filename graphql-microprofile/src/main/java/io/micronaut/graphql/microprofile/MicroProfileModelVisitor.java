@@ -61,7 +61,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
     @Override
     public Set<String> getSupportedAnnotationNames() {
         // the classes of the model, which javac gives the processor for their annotations
-        return Set.of(TYPE, INPUT, NAME, IGNORE, DEFAULT_VALUE, PACKAGE + "DateFormat", PACKAGE + "NumberFormat");
+        return Set.of(TYPE, INPUT, NAME, IGNORE, DEFAULT_VALUE, IdTypes.ID, PACKAGE + "DateFormat", PACKAGE + "NumberFormat");
     }
 
     @Override
@@ -117,7 +117,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
      * Fails the build for an annotation of a model class that Micronaut GraphQL does not support.
      */
     private static void model(Element member, VisitorContext context) {
-        if (MicroProfileGraphQLVisitor.unsupported(member, context)) {
+        if (MicroProfileGraphQLVisitor.unsupported(member, context) || !IdTypes.check(member, context)) {
             return;
         }
         if (member.hasAnnotation(DEFAULT_VALUE)) {
