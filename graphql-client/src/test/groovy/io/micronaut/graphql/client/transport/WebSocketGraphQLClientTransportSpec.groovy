@@ -303,6 +303,61 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
         transport.close()
     }
 
+    void "a reconnection resolves the headers and the connection_init payload again"() {
+        given: "headers and a payload that change, as a refreshed token does"
+        def tokens = new java.util.concurrent.atomic.AtomicInteger()
+        def payloads = new java.util.concurrent.atomic.AtomicInteger()
+        def transport = new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10),
+                { Mono.fromCallable { [token: "init-" + payloads.incrementAndGet()] as Map<String, Object> } }, null, 1, Duration.ofMillis(10))
+        Supplier<Publisher<Map<String, String>>> headers = { Mono.fromCallable { [Authorization: "Bearer " + tokens.incrementAndGet()] } }
+        subscriptions << transport.executeSubscription(request("a"), headers).subscribe()
+        endpoints[0].acknowledge()
+        String id = endpoints[0].subscribed().first().id
+
+        when: "the connection drops"
+        endpoints[0].listener.onClose(CloseReason.GOING_AWAY)
+        new PollingConditions(timeout: 5).eventually { assert endpoints.size() == 2 }
+        endpoints[1].acknowledge()
+
+        then: "the new connection is opened with the current headers and payload"
+        upgradeHeaders*.get("Authorization") == ["Bearer 1", "Bearer 2"]
+        endpoints*.init().collect { it.payload.token } == ["init-1", "init-2"]
+
+        and: "it subscribes the subscription again"
+        endpoints[1].subscribed()*.id == [id]
+        transport.connections.size() == 1
+
+        cleanup:
+        transport.close()
+    }
+
+    void "subscriptions whose headers differ once they reconnect go on connections of their own"() {
+        given:
+        def generation = new java.util.concurrent.atomic.AtomicInteger()
+        def transport = new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10),
+                { Mono.empty() }, null, 1, Duration.ofMillis(10))
+        Supplier<Publisher<Map<String, String>>> refreshed = { Mono.just([Authorization: "Bearer " + generation.get()]) }
+        Supplier<Publisher<Map<String, String>>> fixed = { Mono.just([Authorization: "Bearer 0"]) }
+        subscriptions << transport.executeSubscription(request("refreshed"), refreshed).subscribe()
+        subscriptions << transport.executeSubscription(request("fixed"), fixed).subscribe()
+        endpoints[0].acknowledge()
+
+        when: "one token is refreshed, then the shared connection drops"
+        generation.set(1)
+        endpoints[0].listener.onClose(CloseReason.GOING_AWAY)
+        new PollingConditions(timeout: 5).eventually { assert endpoints.size() == 3 }
+        endpoints[1..2]*.acknowledge()
+
+        then: "each reconnects with its own headers"
+        upgradeHeaders*.get("Authorization").toSorted() == ["Bearer 0", "Bearer 0", "Bearer 1"]
+        endpoints[1..2].collectEntries { [(upgradeHeaders[endpoints.indexOf(it)].Authorization):
+                                                  it.subscribed().collect { it.payload.query }] } ==
+                ["Bearer 0": ["subscription { fixed }"], "Bearer 1": ["subscription { refreshed }"]]
+
+        cleanup:
+        transport.close()
+    }
+
     /**
      * A value that the JSON mapper cannot write: it has no serialization introspection.
      */

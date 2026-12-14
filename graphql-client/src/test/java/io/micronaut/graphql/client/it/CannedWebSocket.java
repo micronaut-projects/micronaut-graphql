@@ -15,6 +15,8 @@
  */
 package io.micronaut.graphql.client.it;
 
+import io.micronaut.http.HttpHeaders;
+import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MediaType;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
@@ -25,8 +27,10 @@ import io.micronaut.websocket.annotation.OnOpen;
 import io.micronaut.websocket.annotation.ServerWebSocket;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -41,6 +45,7 @@ public class CannedWebSocket {
     private final AtomicInteger dropsRemaining = new AtomicInteger();
     private final AtomicInteger pingsReceived = new AtomicInteger();
     private final Set<String> seenOperationIds = ConcurrentHashMap.newKeySet();
+    private final List<String> authorizations = new CopyOnWriteArrayList<>();
 
     public CannedWebSocket(JsonMapper jsonMapper) {
         this.jsonMapper = jsonMapper;
@@ -58,16 +63,25 @@ public class CannedWebSocket {
         return seenOperationIds;
     }
 
+    /**
+     * @return the Authorization header of each connection
+     */
+    public List<String> getAuthorizations() {
+        return authorizations;
+    }
+
     public void resetTracking(int dropsToSimulate) {
         connections.set(0);
         pingsReceived.set(0);
         seenOperationIds.clear();
+        authorizations.clear();
         dropsRemaining.set(dropsToSimulate);
     }
 
     @OnOpen
-    public void onOpen() {
+    public void onOpen(HttpRequest<?> request) {
         connections.incrementAndGet();
+        authorizations.add(String.valueOf(request.getHeaders().get(HttpHeaders.AUTHORIZATION)));
     }
 
     @OnMessage

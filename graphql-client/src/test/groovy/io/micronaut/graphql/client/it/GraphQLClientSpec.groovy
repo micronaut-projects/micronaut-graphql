@@ -570,6 +570,31 @@ class GraphQLClientSpec extends Specification {
         wsServer?.close()
     }
 
+    void "a WebSocket reconnection resolves the headers of the header providers again"() {
+        given: "a header provider whose token is refreshed each time it is asked"
+        EmbeddedServer wsServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.web-socket-reconnect-attempts": 1,
+            "graphql.client.web-socket-reconnect-delay": "50ms"
+        ])
+        def tokens = new java.util.concurrent.atomic.AtomicInteger()
+        wsServer.applicationContext.registerSingleton(io.micronaut.graphql.client.GraphQLClientHeaderProvider,
+            { String id -> Mono.fromCallable { [Authorization: "Bearer " + tokens.incrementAndGet()] } }
+                as io.micronaut.graphql.client.GraphQLClientHeaderProvider)
+        CannedWebSocket ws = wsServer.applicationContext.getBean(CannedWebSocket)
+        CannedClient.WebSocket wsClient = wsServer.applicationContext.getBean(CannedClient.WebSocket)
+        ws.resetTracking(1)
+
+        when: "the service drops the connection, and the client reconnects"
+        List<String> events = wsClient.values("reconnect").collectList().block(Duration.ofSeconds(10))
+
+        then: "the new connection has the refreshed token"
+        events == ["recovered"]
+        ws.authorizations == ["Bearer 1", "Bearer 2"]
+
+        cleanup:
+        wsServer?.close()
+    }
+
     void "WebSocket client sends keep-alive pings and reconnects after unexpected close"() {
         given:
         EmbeddedServer wsServer = ApplicationContext.run(EmbeddedServer, [

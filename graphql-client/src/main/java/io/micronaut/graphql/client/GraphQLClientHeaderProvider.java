@@ -21,7 +21,9 @@ import java.util.Map;
 
 /**
  * Supplies HTTP headers for a {@link io.micronaut.graphql.client.annotation.GraphQLClient},
- * applied to both HTTP requests and WebSocket handshake requests. Multiple beans can be
+ * applied to both HTTP requests and WebSocket handshake requests. It is called for each request
+ * and subscription, and again each time a subscription's WebSocket connection is reopened after
+ * it dropped, so that a reconnection sends current headers, such as a refreshed token. Multiple beans can be
  * registered and ordered with {@link io.micronaut.core.annotation.Order} or
  * {@link io.micronaut.core.order.Ordered}.
  *

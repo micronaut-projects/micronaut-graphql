@@ -91,7 +91,8 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      * @param path             the path of the WebSocket endpoint, such as {@code /graphql-ws}
      * @param jsonMapper       writes and reads the messages
      * @param ackTimeout       how long to wait for {@code connection_ack}
-     * @param connectionParams gives the payload of {@code connection_init} for each subscription
+     * @param connectionParams gives the payload of {@code connection_init} for each subscription,
+     *                         and again for each reconnection
      */
     public WebSocketGraphQLClientTransport(WebSocketClient client, String path, JsonMapper jsonMapper, Duration ackTimeout,
                                            Supplier<Publisher<Map<String, Object>>> connectionParams) {
@@ -104,7 +105,8 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      * @param path              the path of the WebSocket endpoint, such as {@code /graphql-ws}
      * @param jsonMapper        writes and reads the messages
      * @param ackTimeout        how long to wait for {@code connection_ack}
-     * @param connectionParams  gives the payload of {@code connection_init} for each subscription
+     * @param connectionParams  gives the payload of {@code connection_init} for each subscription,
+     *                          and again for each reconnection
      * @param keepAlive         client ping interval, or null / zero to disable
      * @param reconnectAttempts max reconnect attempts after unexpected disconnect
      * @param reconnectDelay    delay before attempting reconnect
@@ -132,24 +134,45 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      * message is given as a response with its errors, which ends that subscription
      */
     public Flux<JsonNode> executeSubscription(GraphQLClientRequest request, Map<String, String> headers) {
+        Map<String, String> connectionHeaders = Map.copyOf(headers);
+        return executeSubscription(request, () -> Mono.just(connectionHeaders));
+    }
+
+    /**
+     * Runs a subscription over a multiplexed WebSocket connection: one that was opened with the
+     * same headers and {@code connection_init} payload, or else a new one. The headers and the
+     * payload are resolved for the subscription, and again each time it is reconnected after its
+     * connection dropped, so that a reconnection opens the connection with the current ones,
+     * such as a refreshed token.
+     *
+     * @param request the request
+     * @param headers gives the headers of the HTTP request that opens the connection
+     * @return the payload of each {@code next} message, a GraphQL response; an {@code error}
+     * message is given as a response with its errors, which ends that subscription
+     */
+    public Flux<JsonNode> executeSubscription(GraphQLClientRequest request,
+                                              Supplier<? extends Publisher<Map<String, String>>> headers) {
         if (closed) {
             return Flux.error(new IllegalStateException("The GraphQL WebSocket transport has been closed"));
         }
-        Map<String, String> connectionHeaders = Collections.unmodifiableMap(new LinkedHashMap<>(headers));
-        // the payload is resolved for each subscription, in its context, and decides the
-        // connection it may share
-        return Mono.from(connectionParams.get())
-            .defaultIfEmpty(Map.of())
-            .flatMapMany(params -> {
-                ConnectionKey key = new ConnectionKey(connectionHeaders, Collections.unmodifiableMap(new LinkedHashMap<>(params)));
-                return Flux.<JsonNode>create(sink -> {
-                    String opId = String.valueOf(operationIds.getAndIncrement());
-                    ActiveSubscription subscription = new ActiveSubscription(opId, request, sink);
-                    operations.put(opId, subscription);
-                    sink.onDispose(() -> cancelOperation(opId));
-                    attach(subscription, key);
-                });
-            });
+        return Flux.deferContextual(context -> {
+            // the headers and the payload are resolved in the context of the subscription, a
+            // reconnection's included, and decide the connection it may share
+            Supplier<Mono<ConnectionKey>> keys = () -> Mono.from(headers.get())
+                .defaultIfEmpty(Map.of())
+                .flatMap(resolvedHeaders -> Mono.from(connectionParams.get())
+                    .defaultIfEmpty(Map.of())
+                    .map(params -> new ConnectionKey(Collections.unmodifiableMap(new LinkedHashMap<>(resolvedHeaders)),
+                        Collections.unmodifiableMap(new LinkedHashMap<>(params)))))
+                .contextWrite(context);
+            return keys.get().flatMapMany(key -> Flux.<JsonNode>create(sink -> {
+                String opId = String.valueOf(operationIds.getAndIncrement());
+                ActiveSubscription subscription = new ActiveSubscription(opId, request, sink, keys, key);
+                operations.put(opId, subscription);
+                sink.onDispose(() -> cancelOperation(opId));
+                attach(subscription, key);
+            }));
+        });
     }
 
     @Override
@@ -296,17 +319,8 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 failedConnection.operations.clear();
                 connections.put(reconnecting.key, reconnecting);
                 long delayMs = reconnectDelay.toMillis() * attempt;
-                reconnecting.reconnectTask = Schedulers.parallel().schedule(() -> {
-                    synchronized (connectionLock) {
-                        if (closed || reconnecting.operations.isEmpty() || connections.get(reconnecting.key) != reconnecting) {
-                            if (connections.get(reconnecting.key) == reconnecting) {
-                                connections.remove(reconnecting.key);
-                            }
-                            return;
-                        }
-                    }
-                    reconnecting.connect();
-                }, delayMs, TimeUnit.MILLISECONDS);
+                reconnecting.reconnectTask = Schedulers.parallel().schedule(() -> reconnect(reconnecting), delayMs,
+                    TimeUnit.MILLISECONDS);
                 return;
             } else {
                 toFail = new ArrayList<>(failedConnection.operations.values());
@@ -327,6 +341,72 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
     }
 
     /**
+     * Reconnects the subscriptions of a connection that dropped, which wait on a connection that
+     * is not opened, {@code waiting}: each resolves its headers and {@code connection_init}
+     * payload again, which may have changed since, such as a token that was refreshed, and opens
+     * the connection they decide, or shares one already opened with them.
+     */
+    private void reconnect(SessionConnection waiting) {
+        synchronized (connectionLock) {
+            if (closed || waiting.operations.isEmpty() || connections.get(waiting.key) != waiting) {
+                if (connections.get(waiting.key) == waiting) {
+                    connections.remove(waiting.key);
+                }
+                return;
+            }
+        }
+        // shutting down the waiting connection, once it has no subscriptions, disposes this
+        waiting.connectDisposable = Flux.fromIterable(new ArrayList<>(waiting.operations.values()))
+            .concatMap(subscription -> subscription.keys.get()
+                .doOnNext(key -> subscription.key = key)
+                .onErrorResume(error -> {
+                    // its headers or payload could not be resolved: it fails alone
+                    failOperation(waiting, subscription, error);
+                    return Mono.empty();
+                }))
+            .then()
+            .subscribe(null, error -> { }, () -> regroup(waiting));
+    }
+
+    /**
+     * Moves the subscriptions of a waiting connection to the connections of their headers and
+     * payloads, which are opened, or are already open and subscribe them.
+     */
+    private void regroup(SessionConnection waiting) {
+        List<SessionConnection> toConnect = new ArrayList<>();
+        Map<SessionConnection, List<ActiveSubscription>> toSubscribe = new LinkedHashMap<>();
+        synchronized (connectionLock) {
+            if (closed || connections.get(waiting.key) != waiting) {
+                return;
+            }
+            connections.remove(waiting.key);
+            waiting.connectionClosed.set(true);
+            for (ActiveSubscription subscription : waiting.operations.values()) {
+                if (subscription.done.get()) {
+                    continue;
+                }
+                // a subscription that joined the waiting connection meanwhile has the key it resolved then
+                ConnectionKey key = subscription.key;
+                SessionConnection target = connections.get(key);
+                if (target == null || target.isClosed()) {
+                    target = new SessionConnection(key, waiting.reconnects);
+                    connections.put(key, target);
+                    toConnect.add(target);
+                } else if (!toConnect.contains(target)) {
+                    toSubscribe.computeIfAbsent(target, ignored -> new ArrayList<>()).add(subscription);
+                }
+                subscription.connection = target;
+                target.operations.put(subscription.id, subscription);
+            }
+            waiting.operations.clear();
+        }
+        for (SessionConnection connection : toConnect) {
+            connection.connect();
+        }
+        toSubscribe.forEach((connection, subscriptions) -> subscriptions.forEach(connection::subscribe));
+    }
+
+    /**
      * What opens a connection: the headers of its HTTP request and its {@code connection_init}
      * payload.
      *
@@ -342,6 +422,10 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         final GraphQLClientRequest request;
         final FluxSink<JsonNode> sink;
         final AtomicBoolean done = new AtomicBoolean();
+        // resolves the headers and the payload of its connection again, in its context
+        final Supplier<Mono<ConnectionKey>> keys;
+        // the headers and the payload it resolved last
+        volatile ConnectionKey key;
         volatile @Nullable SessionConnection connection;
         // writes the subscribe and complete messages of the subscription one at a time, so that a
         // cancellation cannot complete it before the subscribe message that is being written
@@ -352,10 +436,13 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         // the subscriptions that have ended
         @Nullable SessionConnection sentOn;
 
-        ActiveSubscription(String id, GraphQLClientRequest request, FluxSink<JsonNode> sink) {
+        ActiveSubscription(String id, GraphQLClientRequest request, FluxSink<JsonNode> sink,
+                           Supplier<Mono<ConnectionKey>> keys, ConnectionKey key) {
             this.id = id;
             this.request = request;
             this.sink = sink;
+            this.keys = keys;
+            this.key = key;
         }
     }
 

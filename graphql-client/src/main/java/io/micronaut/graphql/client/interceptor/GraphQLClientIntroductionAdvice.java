@@ -66,6 +66,7 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Implements the methods of {@link GraphQLClient} interfaces: each sends the operation that the
@@ -183,11 +184,17 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     }
 
     private Flux<JsonNode> executeOperation(Operation operation, GraphQLClientRequest request, Map<String, String> callHeaders) {
-        return resolveAllHeaders(operation.transports().endpoint().id(), callHeaders)
+        String clientId = operation.transports().endpoint().id();
+        if (operation.subscription() && operation.transports().givesEventsAsSent()) {
+            // the headers are resolved each time the WebSocket connection is opened, a reconnection
+            // after it dropped included, so that it does not reopen with stale credentials
+            return Flux.from(operation.transports().subscribeOverWebSocket(request, () -> resolveAllHeaders(clientId, callHeaders)));
+        }
+        return resolveAllHeaders(clientId, callHeaders)
             .flatMapMany(resolvedHeaders -> {
                 Consumer<MutableHttpRequest<?>> customizer = httpReq -> resolvedHeaders.forEach(httpReq::header);
                 if (operation.subscription()) {
-                    return operation.transports().subscribe(request, resolvedHeaders, customizer);
+                    return operation.transports().subscribeOverHttp(request, customizer);
                 }
                 boolean useGet = "query".equals(operation.type())
                     && (operation.useGet() || configuration.isUseGetForQueries());
@@ -598,11 +605,11 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             return http.executeIncremental(request, customize, useGet);
         }
 
-        Publisher<JsonNode> subscribe(GraphQLClientRequest request, Map<String, String> headers,
-                                      Consumer<MutableHttpRequest<?>> customize) {
-            if (endpoint.subscriptionTransport() == GraphQLClient.SubscriptionTransport.SSE) {
-                return http.executeSubscription(request, customize);
-            }
+        Publisher<JsonNode> subscribeOverHttp(GraphQLClientRequest request, Consumer<MutableHttpRequest<?>> customize) {
+            return http.executeSubscription(request, customize);
+        }
+
+        Publisher<JsonNode> subscribeOverWebSocket(GraphQLClientRequest request, Supplier<Mono<Map<String, String>>> headers) {
             Object transport = webSocket;
             if (transport == null) {
                 if (!ClassUtils.isPresent(WEBSOCKET_CLIENT, getClass().getClassLoader())) {
