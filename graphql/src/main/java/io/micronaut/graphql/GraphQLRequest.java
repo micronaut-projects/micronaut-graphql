@@ -21,6 +21,8 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MutableHttpResponse;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -41,6 +43,15 @@ import java.util.function.Consumer;
 public final class GraphQLRequest {
 
     private static final Set<OperationDefinition.Operation> ALL_OPERATIONS = Set.of(OperationDefinition.Operation.values());
+    private static final VarHandle CONFIGURERS;
+
+    static {
+        try {
+            CONFIGURERS = MethodHandles.lookup().findVarHandle(GraphQLRequest.class, "executionInputConfigurers", List.class);
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
 
     private final String document;
     private final @Nullable String documentId;
@@ -52,7 +63,8 @@ public final class GraphQLRequest {
     private final @Nullable HttpRequest<?> httpRequest;
     private final @Nullable MutableHttpResponse<?> httpResponse;
     private final Transport transport;
-    private @Nullable List<Consumer<ExecutionInput.Builder>> executionInputConfigurers;
+    // created on first use, once: every view and every registration share the list installed first
+    private volatile @Nullable List<Consumer<ExecutionInput.Builder>> executionInputConfigurers;
 
     private GraphQLRequest(Builder builder) {
         this.document = Objects.requireNonNull(builder.document, "document");
@@ -165,10 +177,7 @@ public final class GraphQLRequest {
      * @return this request
      */
     public GraphQLRequest configureExecutionInput(Consumer<ExecutionInput.Builder> configurer) {
-        if (executionInputConfigurers == null) {
-            executionInputConfigurers = new ArrayList<>(2);
-        }
-        executionInputConfigurers.add(Objects.requireNonNull(configurer, "configurer"));
+        configurers().add(Objects.requireNonNull(configurer, "configurer"));
         return this;
     }
 
@@ -177,11 +186,24 @@ public final class GraphQLRequest {
      * view, which shows the steps added later too
      */
     public List<Consumer<ExecutionInput.Builder>> getExecutionInputConfigurers() {
-        if (executionInputConfigurers == null) {
-            // the view must show the steps added after it was obtained
-            executionInputConfigurers = new ArrayList<>(2);
+        // the view must show the steps added after it was obtained
+        return Collections.unmodifiableList(configurers());
+    }
+
+    /**
+     * @return the list of the steps, which the first caller installs, so that callers that race to
+     * install it all get the same list
+     */
+    @SuppressWarnings("unchecked")
+    private List<Consumer<ExecutionInput.Builder>> configurers() {
+        List<Consumer<ExecutionInput.Builder>> configurers = executionInputConfigurers;
+        if (configurers != null) {
+            return configurers;
         }
-        return Collections.unmodifiableList(executionInputConfigurers);
+        List<Consumer<ExecutionInput.Builder>> created = new ArrayList<>(2);
+        List<Consumer<ExecutionInput.Builder>> installed =
+                (List<Consumer<ExecutionInput.Builder>>) CONFIGURERS.compareAndExchange(this, null, created);
+        return installed == null ? created : installed;
     }
 
     /**
@@ -215,9 +237,10 @@ public final class GraphQLRequest {
                 .httpRequest(httpRequest)
                 .httpResponse(httpResponse)
                 .transport(transport);
-        if (executionInputConfigurers != null && !executionInputConfigurers.isEmpty()) {
+        List<Consumer<ExecutionInput.Builder>> configurers = executionInputConfigurers;
+        if (configurers != null && !configurers.isEmpty()) {
             // copied again by each request that the builder builds
-            builder.executionInputConfigurers = List.copyOf(executionInputConfigurers);
+            builder.executionInputConfigurers = List.copyOf(configurers);
         }
         return builder;
     }

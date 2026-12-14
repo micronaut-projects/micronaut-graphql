@@ -18,6 +18,8 @@ package io.micronaut.graphql
 import graphql.ExecutionInput
 import spock.lang.Specification
 
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CyclicBarrier
 import java.util.function.Consumer
 
 class GraphQLRequestSpec extends Specification {
@@ -70,6 +72,34 @@ class GraphQLRequestSpec extends Specification {
 
         then:
         thrown(UnsupportedOperationException)
+    }
+
+    void "two readers of a fresh request get views of one list, which both show a configurer added after"() {
+        given:
+        Consumer<ExecutionInput.Builder> configurer = { it.operationName("added") }
+        int rounds = 2000
+        int missed = 0
+
+        when: "in each round, two threads read the view of a new request at once, then one configurer is added"
+        rounds.times {
+            GraphQLRequest request = GraphQLRequest.builder("{ hello }").build()
+            CyclicBarrier start = new CyclicBarrier(2)
+            List<List<Consumer<ExecutionInput.Builder>>> views = new CopyOnWriteArrayList<>()
+            List<Thread> readers = (1..2).collect {
+                Thread.start {
+                    start.await()
+                    views << request.executionInputConfigurers
+                }
+            }
+            readers*.join()
+            request.configureExecutionInput(configurer)
+            if (!views.every { it == [configurer] }) {
+                missed++
+            }
+        }
+
+        then:
+        missed == 0
     }
 
     void "the configurers are applied to the execution input in the order they were added"() {
