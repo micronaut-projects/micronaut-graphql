@@ -121,10 +121,10 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
 
         then:
         sdl.contains('''type Query {
-  """Lists the books"""
-  books(first: Int, genre: Genre): [Book!]!
   book(id: ID!): Book
   bookPage(first: Int!, after: String): BookConnection!
+  """Lists the books"""
+  books(first: Int, genre: Genre): [Book!]!
   search(text: String!): [SearchResult]
 }''')
         sdl.contains('''type Mutation {
@@ -583,7 +583,7 @@ enum Genre {
                 Box<Book> book() { return null; }
 
                 @Query
-                Box<Author> author() { return null; }
+                Box<Author> writer() { return null; }
             }
             ''')
 
@@ -617,7 +617,7 @@ enum Genre {
                 Box<List<List<List<List<Book>>>>> book() { return null; }
 
                 @Query
-                Box<List<List<List<List<Author>>>>> author() { return null; }
+                Box<List<List<List<List<Author>>>>> writer() { return null; }
             }
             ''')
 
@@ -981,6 +981,187 @@ enum Genre {
 
     }
 
+    void "a module with no dependency declares the directives it applies"() {
+        when: "the example of @GraphQLDirective, in a module of its own"
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLDirective("@key(fields: \\"id\\")")
+            @Introspected
+            record Product(@GraphQLId String id, String name) {}
+
+            @GraphQLApi
+            @GraphQLDirectiveDefinition("directive @key(fields: String!) repeatable on OBJECT | INTERFACE")
+            @GraphQLDirectiveDefinition("directive @audited on FIELD_DEFINITION")
+            class Api {
+                @Query
+                @GraphQLDirective("@audited")
+                Product product() { return null; }
+            }
+            ''')
+
+        then: "the definitions come first, in the order of their names, and the schema is valid"
+        sdl.contains('''directive @audited on FIELD_DEFINITION
+
+directive @key(fields: String!) repeatable on OBJECT | INTERFACE
+''')
+        sdl.indexOf("directive @audited") < sdl.indexOf("type Query")
+        sdl.contains('type Product @key(fields: "id") {')
+        sdl.contains('  product: Product @audited\n')
+        buildSchema(sdl).getObjectType("Product").getAppliedDirective("key") != null
+    }
+
+    void "a directive that is applied but not declared fails the build"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLDirective("@key(fields: \\"id\\")")
+            @Introspected
+            record Product(@GraphQLId String id) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Product product() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("key")
+    }
+
+    void "a directive definition is checked"() {
+        when:
+        withDependency('''
+            directive @key(fields: String!) on OBJECT
+            ''', []) {
+            generate("""
+                package test;
+
+                import io.micronaut.graphql.annotation.*;
+
+                @GraphQLApi
+                @GraphQLDirectiveDefinition(${literal(definition)})
+                class Api {
+                    @Query
+                    String version() { return ""; }
+                }
+                """)
+        }
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        definition                                       | message
+        "type Book { title: String }"                    | "is not a directive definition"
+        "directive @a on OBJECT directive @b on OBJECT"  | "is not a directive definition"
+        "directive @a on"                                | "is not a directive definition"
+        "directive @key(fields: String!) on OBJECT"      | "The directive @key is already defined by a dependency"
+    }
+
+    void "root fields are listed in the order of their names, whatever the order the classes are visited in"() {
+        when:
+        String sdl = generate(source)
+
+        then:
+        sdl.contains('''type Query {
+  alpha: String
+  beta: String
+  book: Book
+  delta: String
+  gamma: String
+}''')
+        sdl.contains('''type Book {
+  title: String
+  isbn: String
+  pages: Int!
+}''')
+
+        where:
+        source << [ZULU_API + ALPHA_API, ALPHA_API + ZULU_API].collect { "package test;\nimport io.micronaut.graphql.annotation.*;\n" + BOOK + it }
+    }
+
+    static final String BOOK = '''
+        @io.micronaut.core.annotation.Introspected
+        record Book(String title) {}
+        '''
+
+    static final String ZULU_API = '''
+        @GraphQLApi
+        class ZuluApi {
+            @Query String gamma() { return ""; }
+            @Query String beta() { return ""; }
+            @Field int pages(@Source Book book) { return 1; }
+        }
+        '''
+
+    static final String ALPHA_API = '''
+        @GraphQLApi
+        class AlphaApi {
+            @Query String delta() { return ""; }
+            @Query String alpha() { return ""; }
+            @Query Book book() { return null; }
+            @Field String isbn(@Source Book book) { return ""; }
+        }
+        '''
+
+    void "a sealed interface whose implementations are records has the fields of its accessors"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.annotation.NonNull;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+
+            @Introspected
+            sealed interface Media permits Book, Podcast {
+                @NonNull String title();
+                int length();
+            }
+
+            @Introspected
+            record Book(@NonNull String title, int length, String isbn) implements Media {}
+
+            @Introspected
+            record Podcast(@NonNull String title, int length, @GraphQLName("host") String presenter) implements Media {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                List<Media> media() { return List.of(); }
+            }
+            ''')
+
+        then: "the interface has the accessors' fields, which the records implement with their components"
+        sdl.contains('''interface Media {
+  title: String!
+  length: Int!
+}''')
+        sdl.contains('''type Book implements Media {
+  title: String!
+  length: Int!
+  isbn: String
+}''')
+        sdl.contains('''type Podcast implements Media {
+  title: String!
+  length: Int!
+  host: String
+}''')
+        buildSchema(sdl) != null
+    }
+
     /**
      * Compiles with a dependency on the classpath that has the given SDL and resolver bindings,
      * as a library built with the processor has: the class that describes its module.
@@ -1011,6 +1192,10 @@ enum Genre {
         } finally {
             classpath.remove(library)
         }
+    }
+
+    private static graphql.schema.GraphQLSchema buildSchema(String sdl) {
+        return new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(sdl), RuntimeWiring.MOCKED_WIRING)
     }
 
     private static String literal(String text) {

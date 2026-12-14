@@ -71,6 +71,22 @@ class CodeFirstTest {
         assertTrue(served.contains("scalar Date"), served);
     }
 
+    @Inject
+    graphql.GraphQL graphQL;
+
+    @Test
+    void aDirectiveTheModuleDefinesIsAppliedInTheRuntimeSchema() throws IOException {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
+            assertNotNull(in);
+            String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(sdl.contains("directive @key(fields: String!) repeatable on OBJECT | INTERFACE"), sdl);
+        }
+        graphql.schema.GraphQLAppliedDirective key = graphQL.getGraphQLSchema().getObjectType("Book").getAppliedDirective("key");
+
+        assertNotNull(key);
+        assertEquals("id", key.getArgument("fields").getValue());
+    }
+
     @Test
     void anIterableMappedToAScalarIsOneValue() throws IOException {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {

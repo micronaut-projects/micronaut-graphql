@@ -37,10 +37,10 @@ The processor writes the schema to `META-INF/micronaut/graphql/generated/<module
 [source,graphql]
 ----
 type Query {
-  """Lists the books, of one genre if given"""
-  books(genre: Genre): [Book!]!
   book(id: ID!): Book
   bookPage(first: Int, after: String): BookConnection!
+  """Lists the books, of one genre if given"""
+  books(genre: Genre): [Book!]!
 }
 
 type Mutation {
@@ -64,7 +64,7 @@ input BookInput {
 ...
 ----
 
-The file is a build output that you can diff in review, publish to a schema registry, or check for breaking changes in CI. The generated schema is checked by the same <<annotated-resolvers, build-time validation>> as a written one.
+The file is a build output that you can diff in review, publish to a schema registry, or check for breaking changes in CI. Its content depends only on the sources, not on the order the compiler visits them in: the directive definitions come first, then the root types, then the other types in the order of their names. The fields of a root type are in the order of their names, and the fields of another type are its properties, in the order of their declaration, then the fields of its `@Field` methods, in the order of their names. The generated schema is checked by the same <<annotated-resolvers, build-time validation>> as a written one.
 
 ==== Mapping Java types
 
@@ -85,7 +85,7 @@ The file is a build output that you can diff in review, publish to a schema regi
 |A union of its permitted subtypes.
 
 |A sealed interface or class with properties
-|An interface of its properties, which each permitted subtype implements.
+|An interface of its properties, which each permitted subtype implements. The properties of a sealed interface whose permitted subtypes are all records include the accessors it declares in the style of a record, such as `String title()`, that each record implements with a component.
 
 |`Connection<T>`
 |The `TConnection`, `TEdge` and `PageInfo` types of the https://relay.dev/graphql/connections.htm[GraphQL Cursor Connections specification].
@@ -150,6 +150,42 @@ Each of these fails the build, reported on the element that reaches the type:
 * `@GraphQLIgnore` leaves a property out of the schema. On a record component of an input type, it also leaves the constructor parameter unset, which fails the build unless the parameter is nullable, or an `InputValue`, which gets `InputValue.omitted()`. The same holds in schema-first modules, where an input field of the SDL cannot bind to an ignored property either.
 * `@GraphQLDescription` gives a type, field, argument or enum value its description.
 * `@Deprecated` marks a field or enum value with the `@deprecated` directive.
+
+==== Directives
+
+`@GraphQLDirective` applies a directive to a type, field, argument, input field or enum value, and `@GraphQLDirectiveDefinition` on a `@GraphQLApi` class defines the directive, with the SDL of its definition:
+
+[source,java]
+----
+@GraphQLApi
+@GraphQLDirectiveDefinition("directive @key(fields: String!) repeatable on OBJECT | INTERFACE")
+public class ProductApi {
+
+    @Query
+    public Optional<Product> product(@GraphQLId @NonNull String id) { ... }
+}
+
+@Introspected
+@GraphQLDirective("@key(fields: \"id\")")
+public record Product(@GraphQLId @NonNull String id, @NonNull String name) { }
+----
+
+.The generated schema
+[source,graphql]
+----
+directive @key(fields: String!) repeatable on OBJECT | INTERFACE
+
+type Query {
+  product(id: ID!): Product
+}
+
+type Product @key(fields: "id") {
+  id: ID!
+  name: String!
+}
+----
+
+A schema needs the definition of every directive it applies, so a directive that neither the module nor a module it compiles against defines fails the build. A module that compiles against a library whose schema defines a directive applies it without defining it again, and the build fails if it defines it again. A schema-first module defines its directives in its SDL files, and fails the build if a `@GraphQLApi` class has a `@GraphQLDirectiveDefinition`.
 
 ==== Pagination
 

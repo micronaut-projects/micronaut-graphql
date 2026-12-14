@@ -21,6 +21,8 @@ import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.ContextValue;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
+import io.micronaut.graphql.annotation.GraphQLDirectiveDefinition;
+import io.micronaut.graphql.annotation.GraphQLDirectiveDefinitions;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
@@ -155,7 +157,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         String generated = null;
         try {
             List<ClassElement> classes = new ArrayList<>(apis.size());
-            for (String name : apis) {
+            // in the order of their names, which does not depend on the order the compiler visits them in
+            for (String name : new TreeSet<>(apis)) {
                 ClassElement api = context.getClassElement(name).orElse(null);
                 if (api == null) {
                     // not resolvable in this round
@@ -178,7 +181,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             if (schema.mode() == SchemaFiles.Mode.CODE_FIRST) {
                 // the schema is derived from the resolver methods and the types they reach
                 Map<String, String> scalars = configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, classes.get(0));
-                generated = new SchemaGenerator(context, bindings, schema, scalars, classes.get(0)).generate();
+                generated = new SchemaGenerator(context, bindings, schema, scalars, classes, classes.get(0)).generate();
                 if (generated == null) {
                     // a type could not be mapped, which was reported
                     written = true;
@@ -204,6 +207,14 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             throw e;
         }
         written = true;
+        if (schema.mode() != SchemaFiles.Mode.CODE_FIRST) {
+            for (Element api : originating) {
+                if (api.hasAnnotation(GraphQLDirectiveDefinition.class) || api.hasAnnotation(GraphQLDirectiveDefinitions.class)) {
+                    context.fail("@GraphQLDirectiveDefinition defines a directive of the schema that the processor generates for"
+                            + " a code-first module, but this module has SDL files. Define the directive in an SDL file", api);
+                }
+            }
+        }
         if (validator != null) {
             validator.report();
             writeReflectConfig(context, id, validator.constructedInputs(), originating);

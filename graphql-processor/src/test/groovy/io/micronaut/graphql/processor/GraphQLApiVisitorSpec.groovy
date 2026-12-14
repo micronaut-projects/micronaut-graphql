@@ -381,6 +381,24 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         lines.contains("file graphql/schema.graphqls " + ModuleWriter.sha256(SCHEMA))
     }
 
+    void "a schema-first module cannot define a directive with @GraphQLDirectiveDefinition"() {
+        given:
+        schema(SCHEMA)
+
+        when:
+        newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            @io.micronaut.graphql.annotation.GraphQLDirectiveDefinition("directive @audited on FIELD_DEFINITION")
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@GraphQLDirectiveDefinition defines a directive of the schema that the processor generates for a code-first module, but this module has SDL files")
+    }
+
     void "a code-first module reads no schema directory, and describes the schema it generates"() {
         given: "no project directory, and no schema directory"
         options.clear()

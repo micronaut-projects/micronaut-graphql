@@ -213,6 +213,48 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, a code-first module generates its schema from every resolver, also when only a file that is no resolver changes"() {
+        given: "no SDL files, in a module that says it is code first, as its schema directory is set"
+        sample(tool)
+        Files.delete(projectDir.resolve("src/main/resources/graphql/schema.graphqls"))
+        Path buildFile = projectDir.resolve("build.gradle")
+        Files.writeString(buildFile, Files.readString(buildFile) + (tool == "ksp"
+                ? "\nksp { arg('micronaut.graphql.schema.mode', 'code-first') }\n"
+                : "\nkapt { arguments { arg('micronaut.graphql.schema.mode', 'code-first') } }\n"))
+        build("compileKotlin")
+        String first = generatedSchema()
+
+        when:
+        unrelated("hi")
+        def result = build("compileKotlin", "--info")
+        report(result)
+
+        then: "the schema has the root fields of both classes, before and after"
+        result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
+        // Kotlin compiles no nullability annotation onto a type argument, so the elements are nullable
+        first.contains("type Query {\n  books: [Book]!\n  count: Int!\n}")
+        first.contains("type Book {\n  title: String!\n}")
+        generatedSchema() == first
+        moduleClass().contains("@query.count")
+        moduleClass().contains("@query.books")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
+    /**
+     * @return the schema that the processor generated for the module
+     */
+    String generatedSchema() {
+        // the processor's output, and its copies in the compiler's output
+        Set<String> schemas = Files.walk(projectDir.resolve("build"))
+                .filter { it.toString().contains("META-INF/micronaut/graphql/generated/") && it.fileName.toString() == "schema.graphqls" }
+                .filter { !it.toString().contains("kspCaches") }
+                .collect { Files.readString(it) } as Set
+        assert schemas.size() == 1: schemas
+        return schemas.first()
+    }
+
     String dirtySet() {
         return Files.readString(projectDir.resolve("build/kspCaches/main/logs/kspDirtySet.log"))
     }
