@@ -300,7 +300,14 @@ final class GraphQLApiFactory {
                                                           ResourceResolver resourceResolver,
                                                           GraphQLSchemaConfiguration configuration,
                                                           boolean hasConfigurers) {
-        List<String> locations = configuration.getLocations().isEmpty() ? indexedLocations(classLoader) : configuration.getLocations();
+        List<String> locations = configuration.getLocations();
+        if (locations.isEmpty()) {
+            List<GraphQLModules> modules = GraphQLModules.load(classLoader);
+            if (configuration.isCheckFiles()) {
+                SchemaFilesCheck.check(classLoader, modules);
+            }
+            locations = indexedLocations(modules);
+        }
         if (locations.isEmpty() && resourceResolver.getResource(CLASSPATH + DEFAULT_SCHEMA).isPresent()) {
             locations = List.of(CLASSPATH + DEFAULT_SCHEMA);
         }
@@ -327,8 +334,12 @@ final class GraphQLApiFactory {
      * file that several modules were compiled with once
      */
     static List<String> indexedLocations(ClassLoader classLoader) {
+        return indexedLocations(GraphQLModules.load(classLoader));
+    }
+
+    private static List<String> indexedLocations(List<GraphQLModules> modules) {
         Map<GraphQLModules.SchemaFile, String> locations = new LinkedHashMap<>();
-        for (GraphQLModules module : GraphQLModules.load(classLoader)) {
+        for (GraphQLModules module : modules) {
             for (GraphQLModules.SchemaFile file : module.files()) {
                 locations.putIfAbsent(file, CLASSPATH + module.copy(file));
             }

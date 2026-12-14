@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding
 
 import graphql.schema.idl.TypeDefinitionRegistry
+import io.micronaut.context.exceptions.ConfigurationException
 import io.micronaut.core.io.ResourceResolver
 import io.micronaut.core.io.scan.ClassPathResourceLoader
 import io.micronaut.graphql.annotation.GraphQLModule
@@ -56,6 +57,72 @@ class GraphQLModulesSpec extends Specification {
 
         expect:
         GraphQLApiFactory.indexedLocations(loader) == ["classpath:" + GraphQLModule.RESOURCES + "main/files/graphql/schema.graphqls"]
+    }
+
+    void "an application whose SDL file #description since it compiled fails to start, and names the file"() {
+        given: "the classes, and the resources that the build copied after an SDL file changed"
+        Path classes = dir.resolve("classes")
+        Path resources = dir.resolve("resources")
+        module(classes, "app", ["graphql/schema.graphqls": "type Query { books: [String] }", "graphql/authors.graphqls": "extend type Query { authors: [String] }"])
+        Files.createDirectories(resources.resolve("graphql"))
+        current.each { path, content -> Files.writeString(resources.resolve(path), content) }
+        ClassLoader loader = new URLClassLoader([classes, resources].collect { it.toUri().toURL() } as URL[], (ClassLoader) null)
+
+        when:
+        GraphQLApiFactory.typeDefinitions(loader, new ResourceResolver([ClassPathResourceLoader.defaultLoader(loader)]), new GraphQLSchemaConfiguration(), false)
+
+        then:
+        def e = thrown(ConfigurationException)
+        e.message.contains(problem)
+        e.message.contains("Recompile the module")
+        e.message.contains("graphql.schema.check-files")
+
+        where:
+        description  | current                                                                                                                       | problem
+        "changed"    | ["graphql/schema.graphqls": "type Query { books: [Int] }", "graphql/authors.graphqls": "extend type Query { authors: [String] }"] | "graphql/schema.graphqls, at file:"
+        "was added"  | ["graphql/schema.graphqls": "type Query { books: [String] }", "graphql/authors.graphqls": "extend type Query { authors: [String] }", "graphql/extra.graphqls": "type Extra { a: Int }"] | "graphql/extra.graphqls, at file:"
+        "was deleted" | ["graphql/schema.graphqls": "type Query { books: [String] }"]                                                                 | "graphql/authors.graphqls was deleted since the module app was compiled"
+    }
+
+    void "an application whose SDL files are those it compiled with starts, as does one that does not check them"() {
+        given:
+        Path classes = dir.resolve("classes")
+        Path resources = dir.resolve("resources")
+        module(classes, "app", ["graphql/schema.graphqls": "type Query { books: [String] }"])
+        Files.createDirectories(resources.resolve("graphql"))
+        Files.writeString(resources.resolve("graphql/schema.graphqls"), content)
+        ClassLoader loader = new URLClassLoader([classes, resources].collect { it.toUri().toURL() } as URL[], (ClassLoader) null)
+        def configuration = new GraphQLSchemaConfiguration()
+        configuration.checkFiles = check
+
+        when:
+        TypeDefinitionRegistry registry = GraphQLApiFactory.typeDefinitions(loader,
+                new ResourceResolver([ClassPathResourceLoader.defaultLoader(loader)]), configuration, false)
+
+        then: "the application loads the copy that it compiled with"
+        registry.getTypeOrNull("Query").fieldDefinitions*.type*.type*.name == ["String"]
+
+        where:
+        content                              | check
+        "type Query { books: [String] }"     | true
+        "type Query { books: [Int] }"        | false
+    }
+
+    void "an SDL file that a library shadows, in an application packaged as a single jar, is not stale"() {
+        given: "a library and an application each with graphql/schema.graphqls, of which the jar keeps the application's"
+        Path jar = dir.resolve("app")
+        module(jar, "library", ["graphql/schema.graphqls": "type Query { books: [String] }"])
+        module(jar, "app", ["graphql/schema.graphqls": "extend type Query { authors: [String] }"])
+        Files.createDirectories(jar.resolve("graphql"))
+        Files.writeString(jar.resolve("graphql/schema.graphqls"), "extend type Query { authors: [String] }")
+        ClassLoader loader = new URLClassLoader([jar.toUri().toURL()] as URL[], (ClassLoader) null)
+
+        when:
+        TypeDefinitionRegistry registry = GraphQLApiFactory.typeDefinitions(loader,
+                new ResourceResolver([ClassPathResourceLoader.defaultLoader(loader)]), new GraphQLSchemaConfiguration(), false)
+
+        then:
+        registry.objectTypeExtensions()["Query"]*.fieldDefinitions.flatten()*.name == ["authors"]
     }
 
     /**

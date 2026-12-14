@@ -108,15 +108,44 @@ tasks.named("compileGroovy") {
 }
 ----
 
-As the SDL files are not sources, declare them as an input of the compilation, so that a change to them recompiles the classes:
+==== Recompiling when an SDL file changes
+
+The SDL files are not sources, and an annotation processor has no way to tell the build tool that it reads other files: declare them as an input of the compilation, so that a change to them recompiles the classes. With Gradle, pass the schema directory to the processor with an argument provider, which makes the directory an input of the compilation:
+
+.build.gradle
+[source,groovy]
+----
+abstract class GraphQLSchemaDir implements CommandLineArgumentProvider {
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getDir()
+
+    @Override
+    Iterable<String> asArguments() {
+        ["-Amicronaut.graphql.schema.dir=${dir.get().asFile.absolutePath}".toString()]
+    }
+}
+
+tasks.named("compileJava") {
+    options.compilerArgumentProviders.add(objects.newInstance(GraphQLSchemaDir).tap {
+        dir = layout.projectDirectory.dir("src/main/resources/graphql")
+    })
+}
+----
+
+Or only declare the directory as an input, and let the processor find it from the project directory:
 
 .build.gradle
 [source,groovy]
 ----
 tasks.named("compileJava") {
-    inputs.dir("src/main/resources/graphql")
+    inputs.dir("src/main/resources/graphql").withPropertyName("graphqlSchema").optional()
 }
 ----
+
+Declare it for `compileKotlin` with kapt, for `kspKotlin` with KSP, and for `compileGroovy` with Groovy as well. A change to an SDL file then recompiles the whole module, as Gradle recompiles a module whose inputs other than its sources change.
+
+The runtime loads the copies of the SDL files that the processor wrote, so an application whose classes were not recompiled would run with the schema it was compiled with. To catch that, the application fails to start when an SDL file on the classpath changed, was added or was deleted since its module compiled, and names the file. Recompile the module, or set `graphql.schema.check-files` to `false` to skip the check.
 
 ==== Modules
 
