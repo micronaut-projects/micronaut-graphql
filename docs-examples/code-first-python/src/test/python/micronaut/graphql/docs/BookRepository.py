@@ -1,3 +1,4 @@
+# tag::imports[]
 from datetime import date
 
 from jakarta.inject import Singleton
@@ -5,8 +6,10 @@ from micronaut.data.model import Page, Pageable
 
 from .Book import Book
 from .Genre import Genre
+# end::imports[]
 
 
+# tag::clazz[]
 @Singleton
 class BookRepository:
     """The books of the examples, in memory, as a Micronaut Data repository would give them."""
@@ -33,3 +36,4 @@ class BookRepository:
         book = Book(str(len(self._books) + 1), title, genre, None, 0)
         self._books.append(book)
         return book
+# end::clazz[]

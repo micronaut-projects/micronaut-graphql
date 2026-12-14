@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.docs;
 
+// tag::imports[]
 import io.micronaut.data.model.Page;
 import io.micronaut.data.model.Pageable;
 import jakarta.inject.Singleton;
@@ -25,7 +26,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+// end::imports[]
 
+// tag::clazz[]
 /**
  * The books of the examples, in memory, as a Micronaut Data repository would give them.
  */
@@ -59,3 +62,4 @@ public class BookRepository {
         return book;
     }
 }
+// end::clazz[]

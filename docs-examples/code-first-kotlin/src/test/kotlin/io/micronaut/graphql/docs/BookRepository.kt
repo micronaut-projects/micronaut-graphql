@@ -15,12 +15,15 @@
  */
 package io.micronaut.graphql.docs
 
+// tag::imports[]
 import io.micronaut.data.model.Page
 import io.micronaut.data.model.Pageable
 import jakarta.inject.Singleton
 import java.time.LocalDate
 import java.util.concurrent.CopyOnWriteArrayList
+// end::imports[]
 
+// tag::clazz[]
 /**
  * The books of the examples, in memory, as a Micronaut Data repository would give them.
  */
@@ -47,3 +50,4 @@ class BookRepository {
         return book
     }
 }
+// end::clazz[]

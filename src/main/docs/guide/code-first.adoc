@@ -106,11 +106,15 @@ Because the schema is emitted as a build artifact, you can review diffs in pull 
 |Custom GraphQL scalar
 |===
 
-Built-in scalars in the last rows are wired automatically; register a `graphql.schema.idl.RuntimeWiringConfigurer` scalar with the same name to override one, or to wire custom scalars.
+Built-in scalars in the last rows are wired automatically. To wire a custom scalar, or to override a built-in one, register a bean of type api:graphql.binding.RuntimeWiringConfigurer[]. Its `configure` method registers the scalar on the `RuntimeWiring.Builder`, under the scalar's name. A configurer runs after the annotated methods are wired, so the scalar it registers replaces a built-in one of the same name:
+
+snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples/guide", tags="imports,clazz"]
 
 For security, `BigInteger` and `BigDecimal` enforce at most 1000 digits and exponents within `[-1000, 1000]`. Temporal scalars accept and emit only values matching their own ISO-8601 format.
 
 Values are nullable unless primitive or annotated non-null (`@NonNull`, `@NotNull`, or `@Nonnull` from any package, including Kotlin compiler nullability annotations). Place type-use non-null annotations inside type arguments to mark list elements non-null, e.g. `List<@NonNull Book>`.
+
+In a class or package annotated with JSpecify `@NullMarked`, the default is reversed: unannotated reference types and list elements are non-null, and `@Nullable` makes one nullable. There an unannotated `String title()` gives `title: String!`, `List<Book>` gives `[Book!]!`, `@Nullable String` gives `String`, and `List<@Nullable Book>` gives `[Book]!`. `@NullUnmarked` on a class or method restores the default for it.
 
 Language notes:
 
