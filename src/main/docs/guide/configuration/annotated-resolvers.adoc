@@ -64,7 +64,7 @@ public record BookInput(String title, String authorId) { }
 <1> A `@GraphQLApi` class is a singleton bean.
 <2> `@Query`, `@Mutation` and `@Subscription` bind a method to a field of the root type of that operation: the type the `schema` definition names, or else the type named `Query`, `Mutation` or `Subscription`, and any type an `extend schema` definition names. The field name is the method name, or the annotation's value. `@GraphQLQuery` is an alias of `@Query`, for classes that also use Micronaut Data's `@Query`.
 <3> Parameters bind to the field's arguments by name. An input object is built from the argument through bean introspection.
-<4> `@Field` binds a method to a field of an object type. The `@Source` parameter receives the object, and its type selects the GraphQL type: the class's simple name, or its `@GraphQLName`.
+<4> `@Field` binds a method to a field of an object type. The `@Source` parameter receives the object, and its type selects the GraphQL type: the class's simple name, or its `@GraphQLName`. `@Field(type = "...")` names the type instead. It must be an object type: the processor rejects an interface, so resolve a field that an interface declares with a method for each object type that implements it.
 <5> A field that no method resolves is read from the property of the same name. Annotate the types you return with `@Introspected`, so that the properties are read without reflection.
 
 When the application has `@GraphQLApi` beans and declares no `GraphQL` bean of its own, the module builds the `GraphQL` bean from the SDL files and the annotated methods. A `GraphQL` bean that you declare takes precedence, as described in <<graphql-bean, Configuring the GraphQL Bean>>.
