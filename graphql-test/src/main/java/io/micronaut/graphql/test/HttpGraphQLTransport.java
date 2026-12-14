@@ -53,6 +53,10 @@ import java.util.concurrent.CompletionStage;
  * GraphQLTester tester = GraphQLTester.create(new HttpGraphQLTransport(client, "/graphql", jsonMapper), jsonMapper);
  * }</pre>
  *
+ * <p>An incremental delivery response, which a server that supports {@code @defer} or
+ * {@code @stream} may send as a {@code multipart/mixed} response or as results that say whether
+ * more follow ({@code hasNext}), fails the request: the tester reads one result.</p>
+ *
  * <p>A response with an error status whose body is a GraphQL response, such as that of a document
  * that does not validate, is given as that response, with its errors. Any other response with an
  * error status, such as a {@code 404} of a path that is not the GraphQL endpoint, fails the
@@ -94,10 +98,16 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
             .accept(GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE, MediaType.APPLICATION_JSON_TYPE);
         headers.forEach(httpRequest::header);
         return Mono.from(client.exchange(httpRequest, RESPONSE, RESPONSE))
-            .flatMap(response -> response.getBody(RESPONSE)
-                .filter(HttpGraphQLTransport::isResult)
-                .map(Mono::just)
-                .orElseGet(() -> Mono.error(notGraphQL(response, null))))
+            .flatMap(response -> {
+                if (isMultipart(response)) {
+                    return Mono.error(incremental());
+                }
+                Map<String, Object> body = response.getBody(RESPONSE).orElse(null);
+                if (body != null && isIncremental(body)) {
+                    return Mono.error(incremental());
+                }
+                return body != null && isResult(body) ? Mono.just(body) : Mono.error(notGraphQL(response, null));
+            })
             .onErrorResume(HttpClientResponseException.class, e -> e.getResponse().getBody(RESPONSE)
                 .filter(HttpGraphQLTransport::isGraphQLResponse)
                 .map(Mono::just)
@@ -149,13 +159,19 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
                 .<Map<String, Object>>handle((event, sink) -> {
                     // each event is a GraphQL result, as the body of a successful response is
                     Map<String, Object> result = read(event.data());
-                    if (isResult(result)) {
+                    if (isIncremental(result)) {
+                        sink.error(incremental());
+                    } else if (isResult(result)) {
                         sink.next(result);
                     } else {
                         sink.error(notGraphQL(response, null));
                     }
                 })
                 .doFinally(signal -> bodyResponse.close());
+        }
+        if (isMultipart(response)) {
+            bodyResponse.close();
+            return Flux.error(incremental());
         }
         // a request that the server did not execute, answered with a JSON response: its errors are
         // the only result, as long as it is a GraphQL response
@@ -167,13 +183,38 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
             })
             .<Map<String, Object>>handle((bytes, sink) -> {
                 Map<String, Object> result = bytes.length == 0 ? null : readOrNull(bytes);
-                if (result != null && isGraphQLResponse(result)) {
+                if (result != null && isIncremental(result)) {
+                    sink.error(incremental());
+                } else if (result != null && isGraphQLResponse(result)) {
                     sink.next(result);
                 } else {
                     sink.error(notGraphQL(response, null));
                 }
             })
             .doFinally(signal -> bodyResponse.close());
+    }
+
+    /**
+     * @return whether the response is a {@code multipart/mixed} response, as a server sends the
+     * incremental results of a document with {@code @defer} or {@code @stream}
+     */
+    private static boolean isMultipart(HttpResponse<?> response) {
+        return response.getContentType()
+            .map(type -> "multipart".equalsIgnoreCase(type.getType()) && "mixed".equalsIgnoreCase(type.getSubtype()))
+            .orElse(false);
+    }
+
+    /**
+     * @return whether a result is one of the incremental results of a document with
+     * {@code @defer} or {@code @stream}, which say whether more follow
+     */
+    private static boolean isIncremental(Map<String, Object> result) {
+        return result.containsKey("hasNext");
+    }
+
+    private static IllegalStateException incremental() {
+        return new IllegalStateException("The response is an incremental delivery response, of a document with @defer or @stream, "
+            + "which the tester does not read: run the document without them");
     }
 
     private static IllegalStateException notGraphQL(HttpResponse<?> response, @Nullable Throwable cause) {

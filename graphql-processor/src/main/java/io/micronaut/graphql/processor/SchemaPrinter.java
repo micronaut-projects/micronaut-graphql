@@ -1,0 +1,119 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor;
+
+import graphql.language.AstPrinter;
+import graphql.language.AstTransformer;
+import graphql.language.Document;
+import graphql.language.FieldDefinition;
+import graphql.language.InputValueDefinition;
+import graphql.language.Node;
+import graphql.language.NodeVisitorStub;
+import graphql.language.TypeName;
+import graphql.util.TraversalControl;
+import graphql.util.TraverserContext;
+import graphql.util.TreeTransformerUtil;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Prints a generated schema with GraphQL Java's printer, except for the fields whose arguments
+ * GraphQL Java prints on one line, but for a description that starts a line of its own, or on
+ * lines without indentation below a described field: such a field has an argument on each line,
+ * indented, as GraphQL.js prints it.
+ *
+ * <pre>
+ * "Lists the books"
+ * books(
+ *   "Only the books of the genre"
+ *   genre: Genre
+ * ): [Book!]!
+ * </pre>
+ *
+ * @since 6.0.0
+ */
+final class SchemaPrinter {
+
+    private static final String INDENT = "  ";
+
+    private SchemaPrinter() {
+    }
+
+    /**
+     * @param document the schema
+     * @return the SDL of the schema
+     */
+    static String print(Document document) {
+        String prefix = "__field";
+        String plain = AstPrinter.printAst(document);
+        while (plain.contains(prefix)) {
+            prefix += "_";
+        }
+        // the fields to print here are replaced by placeholders, which their SDL then replaces
+        String placeholderPrefix = prefix;
+        Map<String, String> fields = new HashMap<>();
+        Node<?> replaced = new AstTransformer().transform(document, new NodeVisitorStub() {
+            @Override
+            public TraversalControl visitFieldDefinition(FieldDefinition node, TraverserContext<Node> context) {
+                if (!multiline(node)) {
+                    return TraversalControl.CONTINUE;
+                }
+                String placeholder = placeholderPrefix + fields.size();
+                fields.put(placeholder + ": Int", field(node));
+                return TreeTransformerUtil.changeNode(context,
+                        FieldDefinition.newFieldDefinition().name(placeholder).type(new TypeName("Int")).build());
+            }
+        });
+        if (fields.isEmpty()) {
+            return plain;
+        }
+        StringBuilder sdl = new StringBuilder();
+        for (String line : AstPrinter.printAst(replaced).split("\n", -1)) {
+            String indent = line.substring(0, line.length() - line.stripLeading().length());
+            String field = fields.get(line.strip());
+            if (field == null) {
+                sdl.append(line).append('\n');
+            } else {
+                field.lines().forEach(fieldLine -> sdl.append(indent).append(fieldLine).append('\n'));
+            }
+        }
+        return sdl.substring(0, sdl.length() - 1);
+    }
+
+    private static boolean multiline(FieldDefinition field) {
+        List<InputValueDefinition> arguments = field.getInputValueDefinitions();
+        return !arguments.isEmpty()
+                && (field.getDescription() != null || arguments.stream().anyMatch(argument -> argument.getDescription() != null));
+    }
+
+    /**
+     * @return the SDL of a field, with an argument on each line
+     */
+    private static String field(FieldDefinition field) {
+        FieldDefinition withoutArguments = field.transform(builder -> builder.inputValueDefinitions(List.of()));
+        String described = AstPrinter.printAst(withoutArguments);
+        String undescribed = AstPrinter.printAst(withoutArguments.transform(builder -> builder.description(null)));
+        StringBuilder sdl = new StringBuilder(described.substring(0, described.length() - undescribed.length()))
+                .append(field.getName())
+                .append("(\n");
+        for (InputValueDefinition argument : field.getInputValueDefinitions()) {
+            AstPrinter.printAst(argument).lines().forEach(line -> sdl.append(INDENT).append(line).append('\n'));
+        }
+        return sdl.append(')').append(undescribed.substring(field.getName().length())).toString();
+    }
+}
