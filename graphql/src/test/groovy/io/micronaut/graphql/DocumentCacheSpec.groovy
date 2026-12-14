@@ -83,6 +83,23 @@ class DocumentCacheSpec extends Specification {
         ["graphql.execution.limits.max-complexity": "3"] | "complexity"
     }
 
+    void "without limits a document is cached as soon as it is validated"() {
+        given:
+        context = ApplicationContext.run(["spec.name": DocumentCacheSpec.simpleName,
+                                          "graphql.execution.limits.max-depth": "0",
+                                          "graphql.execution.limits.max-complexity": "0"])
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+        CachingPreparsedDocumentProvider cache = context.getBean(GraphQL).preparsedDocumentProvider as CachingPreparsedDocumentProvider
+
+        when:
+        ExecutionResult result = executor.execute(GraphQLRequest.builder("{ nested { nested { nested { hello } } } }").build())
+                .toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        result.errors.isEmpty()
+        cache.size() == 1
+    }
+
     private static void cache(CachingPreparsedDocumentProvider cache, String document) {
         Function<ExecutionInput, PreparsedDocumentEntry> parse = { ExecutionInput input -> new PreparsedDocumentEntry(Parser.parse(input.query)) }
         cache.getDocumentAsync(ExecutionInput.newExecutionInput().query(document).build(), parse).join()

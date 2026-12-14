@@ -20,7 +20,7 @@ A response with data has status `200`, including one that also has field errors.
 | The body is not JSON, or not a JSON object or array
 | `400 Bad Request`
 
-| The document does not parse, or has more tokens than `graphql.execution.limits.max-tokens`
+| The document does not parse, is longer than `graphql.execution.limits.max-document-length`, or has more tokens than `graphql.execution.limits.max-tokens`
 | `400 Bad Request`
 
 | `query` is missing, or `query`, `operationName`, `variables` or `extensions` has the wrong type

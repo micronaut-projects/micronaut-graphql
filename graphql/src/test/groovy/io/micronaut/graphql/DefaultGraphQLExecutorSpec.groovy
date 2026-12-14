@@ -369,21 +369,6 @@ class DefaultGraphQLExecutorSpec extends Specification {
         thrown(IllegalArgumentException)
 
         when:
-        exec.limits.setMaxDepth(0)
-        then:
-        thrown(IllegalArgumentException)
-
-        when:
-        exec.limits.setMaxComplexity(0)
-        then:
-        thrown(IllegalArgumentException)
-
-        when:
-        exec.limits.setMaxTokens(0)
-        then:
-        thrown(IllegalArgumentException)
-
-        when:
         exec.documentCache.setMaximumDocumentLength(0)
         then:
         thrown(IllegalArgumentException)
@@ -397,6 +382,28 @@ class DefaultGraphQLExecutorSpec extends Specification {
         http.batching.setMaxSize(0)
         then:
         thrown(IllegalArgumentException)
+    }
+
+    void "a limit set to zero or less is disabled"() {
+        given:
+        GraphQLExecutionConfiguration.LimitsConfiguration limits = new GraphQLExecutionConfiguration().limits
+
+        when:
+        limits.maxDepth = value
+        limits.maxComplexity = value
+        limits.maxTokens = value
+        limits.maxDocumentLength = value
+        limits.maxErrors = value
+
+        then:
+        limits.maxDepth == null
+        limits.maxComplexity == null
+        limits.maxTokens == null
+        limits.maxDocumentLength == null
+        limits.maxErrors == null
+
+        where:
+        value << [0, -1, null]
     }
 
     private void start(String customizer, Map<String, Object> properties = [:]) {

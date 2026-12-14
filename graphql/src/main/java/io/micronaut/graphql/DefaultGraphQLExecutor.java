@@ -97,9 +97,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         this.executionInputCustomizer = executionInputCustomizer;
         this.dataLoaderSupport = new OperationDataLoaderSupport(dataLoaderRegistry);
         this.configuration = configuration;
-        this.errorMapper = new GraphQLErrorMapper(sorted(exceptionResolvers), configuration.getErrors());
+        this.errorMapper = new GraphQLErrorMapper(sorted(exceptionResolvers), configuration.getErrors(),
+                configuration.getLimits().getMaxErrors());
         Integer maxTokens = configuration.getLimits().getMaxTokens();
-        this.parserOptions = maxTokens == null ? null : ParserOptions.getDefaultOperationParserOptions().transform(b -> b.maxTokens(maxTokens));
+        int tokens = maxTokens == null ? Integer.MAX_VALUE : maxTokens;
+        ParserOptions defaults = ParserOptions.getDefaultOperationParserOptions();
+        this.parserOptions = tokens == defaults.getMaxTokens() ? null : defaults.transform(b -> b.maxTokens(tokens));
     }
 
     /**
@@ -378,9 +381,15 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             threads.onStop(executionInput::cancel);
         }
         CompletableFuture<ExecutionResult> execution;
+        Integer maxDocumentLength = configuration.getLimits().getMaxDocumentLength();
         if (executionInput.isCancelled()) {
             // the deadline passed, or the result was cancelled, while an interceptor or a customizer ran
             result.cancel(false);
+            return result;
+        } else if (maxDocumentLength != null && executionInput.getQuery().length() > maxDocumentLength) {
+            // checked before the document is parsed
+            result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.BAD_REQUEST,
+                    "The document is longer than the maximum of " + maxDocumentLength + " characters"));
             return result;
         } else if (threads != null && !threads.isCurrent()) {
             // a request that has a deadline, which an asynchronous interceptor or customizer passed

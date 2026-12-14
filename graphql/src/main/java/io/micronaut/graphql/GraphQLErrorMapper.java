@@ -29,6 +29,7 @@ import reactor.core.publisher.Flux;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletionException;
 
 /**
@@ -44,11 +45,14 @@ final class GraphQLErrorMapper {
 
     private final List<GraphQLExceptionResolver> exceptionResolvers;
     private final GraphQLExecutionConfiguration.ErrorsConfiguration errorsConfiguration;
+    private final @Nullable Integer maxErrors;
 
     GraphQLErrorMapper(List<GraphQLExceptionResolver> exceptionResolvers,
-                       GraphQLExecutionConfiguration.ErrorsConfiguration errorsConfiguration) {
+                       GraphQLExecutionConfiguration.ErrorsConfiguration errorsConfiguration,
+                       @Nullable Integer maxErrors) {
         this.exceptionResolvers = exceptionResolvers;
         this.errorsConfiguration = errorsConfiguration;
+        this.maxErrors = maxErrors;
     }
 
     static ExecutionResult notExecuted(GraphQLErrorType errorType, String message) {
@@ -67,7 +71,7 @@ final class GraphQLErrorMapper {
 
     ExecutionResult failed(Throwable e) {
         if (e instanceof AbortExecutionException abort && abort.getUnderlyingErrors() != null && !abort.getUnderlyingErrors().isEmpty()) {
-            return ExecutionResult.newExecutionResult().errors(abort.getUnderlyingErrors()).build();
+            return ExecutionResult.newExecutionResult().errors(limit(abort.getUnderlyingErrors(), 0)).build();
         }
         if (e instanceof GraphQLError graphQLError) {
             return ExecutionResult.newExecutionResult().addError(graphQLError).build();
@@ -85,9 +89,12 @@ final class GraphQLErrorMapper {
         ExecutionResult mapped = executionResult;
         List<GraphQLError> errors = executionResult.getErrors();
         if (!errors.isEmpty()) {
-            List<GraphQLError> mappedErrors = null;
-            for (int i = 0; i < errors.size(); i++) {
-                GraphQLError error = errors.get(i);
+            // the errors beyond the limit are dropped before they are resolved or logged
+            int dropped = maxErrors != null && errors.size() > maxErrors ? errors.size() - maxErrors : 0;
+            List<GraphQLError> kept = dropped > 0 ? errors.subList(0, maxErrors) : errors;
+            List<GraphQLError> mappedErrors = dropped > 0 ? new ArrayList<>(kept.size() + 1) : null;
+            for (int i = 0; i < kept.size(); i++) {
+                GraphQLError error = kept.get(i);
                 if (error instanceof ExceptionWhileDataFetching fetchError) {
                     if (mappedErrors == null) {
                         mappedErrors = new ArrayList<>(errors.subList(0, i));
@@ -98,7 +105,7 @@ final class GraphQLErrorMapper {
                 }
             }
             if (mappedErrors != null) {
-                List<GraphQLError> finalErrors = mappedErrors;
+                List<GraphQLError> finalErrors = limit(mappedErrors, dropped);
                 mapped = executionResult.transform(builder -> builder.errors(finalErrors));
             }
         }
@@ -109,6 +116,30 @@ final class GraphQLErrorMapper {
             return mapped.transform(builder -> builder.data(mappedEvents));
         }
         return mapped;
+    }
+
+    /**
+     * Keeps the errors up to the limit, and replaces the rest, and those already dropped, with one
+     * error that says how many were dropped.
+     */
+    private List<GraphQLError> limit(List<GraphQLError> errors, int alreadyDropped) {
+        int dropped = alreadyDropped;
+        List<GraphQLError> kept = errors;
+        if (maxErrors != null && errors.size() > maxErrors) {
+            dropped += errors.size() - maxErrors;
+            kept = errors.subList(0, maxErrors);
+        }
+        if (dropped == 0) {
+            return errors;
+        }
+        List<GraphQLError> limited = new ArrayList<>(kept.size() + 1);
+        limited.addAll(kept);
+        limited.add(GraphqlErrorBuilder.newError()
+                .message(dropped + " more errors were dropped: a result reports at most " + maxErrors)
+                .errorType(GraphQLErrorType.TOO_MANY_ERRORS)
+                .extensions(Map.of("droppedErrors", dropped))
+                .build());
+        return limited;
     }
 
     private static ExecutionResult unexpectedEvent(Object event) {
