@@ -359,8 +359,7 @@ final class SchemaGenerator {
         boolean nonNull;
         if (method.isSuspend()) {
             type = suspendResult(method);
-            nonNull = !JavaTypes.isNullable(method, type) && !JavaTypes.isNullableType(type)
-                    && (JavaTypes.isNonNullType(type) || nullMarked);
+            nonNull = !JavaTypes.isNullableSuspendResult(method, type) && (JavaTypes.isNonNullType(type) || nullMarked);
         } else {
             nonNull = !JavaTypes.isNullable(method, type)
                     && (type.isPrimitive() && !type.isArray() || JavaTypes.isNonNull(method, type));
@@ -464,6 +463,10 @@ final class SchemaGenerator {
     }
 
     private @Nullable Type<?> outputType(ClassElement type, boolean id, @Nullable String scalarOverride, Element at, String what) {
+        String wholeScalar = collectionScalarName(type);
+        if (wholeScalar != null) {
+            return named(customScalar(wholeScalar, type, at, what));
+        }
         if (JavaTypes.isCollection(type) || JavaTypes.isMulti(type)) {
             ClassElement element = JavaTypes.elementType(type);
             boolean elementId = id || element.getTypeAnnotationMetadata().hasAnnotation(GraphQLId.class);
@@ -713,6 +716,10 @@ final class SchemaGenerator {
             connectionType.fields.add(field("edges", new NonNullType(new ListType(new NonNullType(new TypeName(edge))))));
             connectionType.fields.add(field("pageInfo", new NonNullType(new TypeName("PageInfo"))));
             for (ResolverBinding binding : fieldBindings.getOrDefault(connection, Map.of()).values()) {
+                if (binding.fieldName().equals("edges") || binding.fieldName().equals("pageInfo")) {
+                    // the resolver replaces the generated field, which stays declared once
+                    continue;
+                }
                 FieldDefinition field = bindingField(connection, binding);
                 if (field != null) {
                     connectionType.fields.add(field);
@@ -764,6 +771,10 @@ final class SchemaGenerator {
     }
 
     private @Nullable Type<?> inputType(ClassElement type, boolean id, @Nullable String scalarOverride, Element at, String what) {
+        String wholeScalar = collectionScalarName(type);
+        if (wholeScalar != null) {
+            return named(customScalar(wholeScalar, type, at, what));
+        }
         if (JavaTypes.isCollection(type)) {
             ClassElement element = JavaTypes.elementType(type);
             boolean elementId = id || element.getTypeAnnotationMetadata().hasAnnotation(GraphQLId.class);
@@ -867,6 +878,31 @@ final class SchemaGenerator {
             return type.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
         }
         return configuredScalars.get(type.getName());
+    }
+
+    /**
+     * The scalar that a collection class maps to as a whole, through the annotation on its
+     * declaration or the configured scalars, rather than through its elements: a class such as
+     * {@code Coordinates implements Iterable<Double>} mapped to {@code Point} is one value. A
+     * {@code @GraphQLScalar} on a use of a collection, as in {@code @GraphQLScalar("Url") List<String>},
+     * still maps its elements.
+     *
+     * @param type a type
+     * @return the scalar, or {@code null} when the type is not a collection mapped to one
+     */
+    private @Nullable String collectionScalarName(ClassElement type) {
+        if (type.isArray() || !(JavaTypes.isCollection(type) || JavaTypes.isMulti(type))) {
+            return null;
+        }
+        String configured = configuredScalars.get(type.getName());
+        if (configured != null) {
+            return configured;
+        }
+        ClassElement declaration = context.getClassElement(type.getName()).orElse(null);
+        if (declaration == null || !declaration.hasDeclaredAnnotation(GraphQLScalar.class)) {
+            return null;
+        }
+        return declaration.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(declaration.getSimpleName());
     }
 
     private static boolean isId(Element at, ClassElement type) {

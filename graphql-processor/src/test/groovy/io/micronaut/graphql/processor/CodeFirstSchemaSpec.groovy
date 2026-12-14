@@ -550,6 +550,47 @@ enum Genre {
         sdl.contains('union Result = Hit | Team | Club')
     }
 
+    void "the synthetic nullability kapt gives the Java signature of a suspend function is not its result's: #description"() {
+        when: "the stubs kapt writes for suspend functions, which return a nullable Object"
+        String sdl = generate("""
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import kotlin.coroutines.Continuation;
+
+            ${nullMarked ? '@org.jspecify.annotations.NullMarked' : ''}
+            @GraphQLApi
+            final class Greetings {
+                // suspend fun greeting(name: String): String
+                @Query
+                @org.jetbrains.annotations.Nullable
+                public Object greeting(@org.jetbrains.annotations.NotNull String name,
+                                       @org.jetbrains.annotations.NotNull Continuation<? super String> \$completion) { return null; }
+
+                // suspend fun maybe(): String?, whose nullability kapt does not keep
+                @Query
+                @org.jetbrains.annotations.Nullable
+                public Object maybe(@org.jetbrains.annotations.NotNull Continuation<? super String> \$completion) { return null; }
+
+                // @NullUnmarked suspend fun marked(): String?
+                @Query
+                @org.jspecify.annotations.NullUnmarked
+                @org.jetbrains.annotations.Nullable
+                public Object marked(@org.jetbrains.annotations.NotNull Continuation<? super String> \$completion) { return null; }
+            }
+            """)
+
+        then:
+        sdl.contains("  greeting(name: String!): ${result}\n")
+        sdl.contains("  maybe: ${result}\n")
+        sdl.contains('  marked: String\n')
+
+        where:
+        description                                     | nullMarked | result
+        "under @NullMarked, a result is non-null"       | true       | 'String!'
+        "without @NullMarked, a result is nullable"     | false      | 'String'
+    }
+
     void "a non-null stage of a nullable value gives a nullable field"() {
         when:
         String sdl = generate('''
@@ -1048,6 +1089,82 @@ enum Genre {
         then: "one input field, named as the setter names it, and the output field keeps its name"
         sdl.contains('input BadgeInput {\n  codeIn: String\n}')
         sdl.contains('type Badge {\n  code: String\n}')
+    }
+
+    void "an iterable class mapped to a scalar is one value of it, as an output and an input"() {
+        given:
+        System.setProperty(GraphQLApiVisitor.SCALARS_OPTION, "test.Path=Route")
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.Iterator;
+            import java.util.List;
+
+            @GraphQLScalar("Point")
+            record Coordinates(double latitude, double longitude) implements Iterable<Double> {
+                public Iterator<Double> iterator() { return List.of(latitude, longitude).iterator(); }
+            }
+
+            record Path(List<Coordinates> stops) implements Iterable<Coordinates> {
+                public Iterator<Coordinates> iterator() { return stops.iterator(); }
+            }
+
+            @Introspected
+            record Place(String name, Coordinates location, Path route) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Place near(Coordinates at, Path along) { return null; }
+
+                @Query
+                @GraphQLScalar("Url")
+                List<String> links() { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('  near(at: Point, along: Route): Place\n')
+        sdl.contains('  location: Point\n')
+        sdl.contains('  route: Route\n')
+        sdl.contains('  links: [Url]\n')
+        sdl.contains('scalar Point\n')
+        sdl.contains('scalar Route\n')
+        !sdl.contains('[Point]')
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCALARS_OPTION)
+    }
+
+    void "a resolver for a generated connection field replaces it rather than declaring it again"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import io.micronaut.graphql.pagination.PageInfo;
+            import org.jspecify.annotations.NonNull;
+
+            @Introspected record Book(String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Field(type = "BookConnection", value = "pageInfo")
+                @NonNull PageInfo pageInfo(@Source Connection<Book> connection) { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type BookConnection {\n  edges: [BookEdge!]!\n  pageInfo: PageInfo!\n}')
     }
 
     void "supports @GraphQLScalar, scalar options, @GraphQLDeprecated reasons, and @GraphQLDirective"() {

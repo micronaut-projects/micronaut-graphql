@@ -128,6 +128,35 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         dataFetcher.get(fieldDefinition("displayTitle"), new SecureBook("secret-value", "Renamed"), { null }) == "Renamed"
     }
 
+    void "a field resolves to the property renamed to it, though another property has the field's Java name"() {
+        given:
+        def dataFetcher = dataFetcher()
+        def book = new RetitledBook("Dune", "Dune (Ace edition)")
+
+        expect:
+        dataFetcher.get(fieldDefinition("title"), book, { null }) == "Dune (Ace edition)"
+        dataFetcher.get(fieldDefinition("originalTitle"), book, { null }) == "Dune"
+        dataFetcher.get(fieldDefinition("label"), book, { null }) == null
+    }
+
+    void "an ignored or write-only property renamed to a field does not hide the readable property of the field's name"() {
+        given:
+        def dataFetcher = dataFetcher()
+        def book = new ShadowedBook("Dune", "DUNE-1965")
+
+        expect:
+        dataFetcher.get(fieldDefinition("title"), book, { null }) == "Dune"
+        dataFetcher.get(fieldDefinition("legacyTitle"), book, { null }) == null
+    }
+
+    void "a field that only an ignored property is renamed to does not fall back to reflection"() {
+        given:
+        def dataFetcher = dataFetcher()
+
+        expect: "the public field of the same name is not read"
+        dataFetcher.get(fieldDefinition("code"), new CodedBook("internal"), { null }) == null
+    }
+
     void "self-renamed introspected property still resolves"() {
         given:
         def dataFetcher = dataFetcher()
@@ -242,6 +271,68 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         @GraphQLName("displayTitle")
         String getTitle() {
             return title
+        }
+    }
+
+    @Introspected
+    static class RetitledBook {
+        private final String title
+        private final String label
+
+        RetitledBook(String title, String label) {
+            this.title = title
+            this.label = label
+        }
+
+        @GraphQLName("originalTitle")
+        String getTitle() {
+            return title
+        }
+
+        @GraphQLName("title")
+        String getLabel() {
+            return label
+        }
+    }
+
+    @Introspected
+    static class ShadowedBook {
+        private final String title
+        private final String legacyTitle
+
+        ShadowedBook(String title, String legacyTitle) {
+            this.title = title
+            this.legacyTitle = legacyTitle
+        }
+
+        String getTitle() {
+            return title
+        }
+
+        @GraphQLIgnore
+        @GraphQLName("title")
+        String getLegacyTitle() {
+            return legacyTitle
+        }
+
+        @GraphQLName("title")
+        void setDraftTitle(String draftTitle) {
+        }
+    }
+
+    @Introspected
+    static class CodedBook {
+        public String code = "leaked"
+        private final String internalCode
+
+        CodedBook(String internalCode) {
+            this.internalCode = internalCode
+        }
+
+        @GraphQLIgnore
+        @GraphQLName("code")
+        String getInternalCode() {
+            return internalCode
         }
     }
 

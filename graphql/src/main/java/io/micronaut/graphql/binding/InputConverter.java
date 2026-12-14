@@ -21,6 +21,7 @@ import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.GenericPlaceholder;
 import io.micronaut.graphql.GraphQLErrorType;
@@ -28,6 +29,7 @@ import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.annotation.Annotation;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.time.Instant;
@@ -55,6 +57,9 @@ import java.util.Set;
 final class InputConverter {
 
     static final int MAX_DEPTH = 64;
+
+    private static final String KOTLIN_METADATA = "kotlin.Metadata";
+    private static final boolean KOTLIN = ClassUtils.isPresent(KOTLIN_METADATA, InputConverter.class.getClassLoader());
 
     private static final ClassValue<InputPlan<?>> PLANS = new ClassValue<>() {
         @Override
@@ -132,6 +137,12 @@ final class InputConverter {
             return instantiate(map, target, depth + 1);
         }
         if (value instanceof Collection<?> collection && isCollection(type)) {
+            if (type.isInstance(value) && !isBuiltCollection(type)) {
+                // a custom scalar's coercer gave a collection class of its own, such as a Point that
+                // is a list of coordinates: it is one value, kept as it is. A GraphQL list arrives as
+                // a plain list, never an instance of such a class
+                return value;
+            }
             return convertCollection(collection, target, depth + 1);
         }
         Class<?> wrapper = target.getWrapperType();
@@ -152,6 +163,17 @@ final class InputConverter {
 
     private static boolean isCollection(Class<?> type) {
         return type.isArray() || Iterable.class.isAssignableFrom(type);
+    }
+
+    /**
+     * @return whether the type is one that a GraphQL list is converted to, whose elements are
+     * converted one by one: an array, or a collection type that a list or set built here is
+     */
+    private static boolean isBuiltCollection(Class<?> type) {
+        return type.isArray()
+                || type.isAssignableFrom(ArrayList.class)
+                || type.isAssignableFrom(LinkedHashSet.class)
+                || type.isAssignableFrom(HashSet.class);
     }
 
     private Object convertCollection(Collection<?> values, Argument<?> target, int depth) {
@@ -418,8 +440,24 @@ final class InputConverter {
                             inputName(property.getAnnotationMetadata(), property.getName())));
                 }
             }
-            Constructor<T> kotlinDefaultCtor = rawArgs.length > 0 ? findKotlinDefaultConstructor(type, rawArgs) : null;
+            // only a Kotlin class has a synthetic constructor that applies default arguments; the
+            // processor registers the constructors of each input type for native images
+            Constructor<T> kotlinDefaultCtor = rawArgs.length > 0 && isKotlinClass(type)
+                    ? findKotlinDefaultConstructor(type, rawArgs)
+                    : null;
             return new InputPlan<>(introspection, ctorPlans, List.copyOf(props), kotlinDefaultCtor);
+        }
+
+        private static boolean isKotlinClass(Class<?> type) {
+            if (!KOTLIN) {
+                return false;
+            }
+            for (Annotation annotation : type.getDeclaredAnnotations()) {
+                if (KOTLIN_METADATA.equals(annotation.annotationType().getName())) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         @SuppressWarnings("unchecked")

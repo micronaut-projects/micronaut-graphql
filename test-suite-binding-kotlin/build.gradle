@@ -1,7 +1,7 @@
 plugins {
     id("io.micronaut.build.internal.kotlin-kapt")
     id("io.micronaut.build.internal.graphql-base")
-    id("io.micronaut.minimal.application")
+    id("io.micronaut.application")
 }
 
 micronaut {
