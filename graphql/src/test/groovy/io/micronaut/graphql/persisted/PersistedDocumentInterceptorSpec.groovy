@@ -121,13 +121,15 @@ class PersistedDocumentInterceptorSpec extends Specification {
 
     void "a document over the token limit of the execution is not registered"() {
         given:
-        def execution = new GraphQLExecutionConfiguration()
-        execution.limits.maxTokens = 2
-        def interceptor = interceptor([] as List<PersistedDocumentStore>, execution)
+        def limits = new GraphQLExecutionConfiguration()
+        limits.limits.maxTokens = 2
+        def interceptor = interceptor([] as List<PersistedDocumentStore>, limits)
         def extensions = [persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]
 
-        when:
-        interceptor.intercept(GraphQLRequest.builder(HELLO).extensions(extensions).build(), chain)
+        when: "the execution succeeds, and the registration has run"
+        CompletionStage<ExecutionResult> registration = interceptor.intercept(GraphQLRequest.builder(HELLO).extensions(extensions).build(), chain)
+        execution.complete(ExecutionResult.newExecutionResult().data([hello: "world"]).build())
+        registration.toCompletableFuture().get(5, TimeUnit.SECONDS)
         ExecutionResult lookup = interceptor.intercept(GraphQLRequest.builder("").extensions(extensions).build(), chain).toCompletableFuture().join()
 
         then:
@@ -240,11 +242,55 @@ class PersistedDocumentInterceptorSpec extends Specification {
         "registration turned off, with the hash"     | false       | false        | true
     }
 
+    void "with registration on, an oversized trusted document runs whether it is sent by its hash alone or with its hash: #description"() {
+        given:
+        def configuration = new PersistedDocumentsConfiguration()
+        configuration.automatic.maxDocumentLength = 4
+        def store = { String id -> CompletableFuture.completedFuture(id == DocumentIds.sha256(HELLO) ? HELLO : null) } as PersistedDocumentStore
+        def interceptor = new PersistedDocumentInterceptor([store], graphQL(), configuration, new GraphQLExecutionConfiguration())
+        List<String> documents = []
+        def okChain = { GraphQLRequest req ->
+            documents << req.document
+            CompletableFuture.completedFuture(ExecutionResult.newExecutionResult().data([hello: "world"]).build())
+        } as GraphQLInterceptor.Chain
+        def request = GraphQLRequest.builder(document).extensions([persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]).build()
+
+        when:
+        ExecutionResult result = interceptor.intercept(request, okChain).toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        result.errors.isEmpty()
+        result.data == [hello: "world"]
+        documents == [HELLO]
+
+        where:
+        description           | document
+        "by its hash alone"   | ""
+        "with its hash"       | HELLO
+    }
+
+    void "an oversized document that is not trusted is rejected when it would be registered"() {
+        given:
+        def configuration = new PersistedDocumentsConfiguration()
+        configuration.automatic.maxDocumentLength = 4
+        def store = { String id -> CompletableFuture.completedFuture(null) } as PersistedDocumentStore
+        def interceptor = new PersistedDocumentInterceptor([store], graphQL(), configuration, new GraphQLExecutionConfiguration())
+        def request = GraphQLRequest.builder(HELLO).extensions([persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]).build()
+
+        when:
+        ExecutionResult result = interceptor.intercept(request, chain).toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        result.errors[0].message == "The persistedQuery document exceeds the maximum length of 4"
+        proceeded.isEmpty()
+    }
+
     void "a store asked after another store's lookup completed on another thread runs in the request's context"() {
         given:
         TestContextElement seen = null
+        CompletableFuture<String> firstLookup = new CompletableFuture<>()
         def interceptor = interceptor([
-                { String id -> CompletableFuture.supplyAsync { null } } as PersistedDocumentStore,
+                { String id -> firstLookup } as PersistedDocumentStore,
                 { String id ->
                     seen = io.micronaut.core.propagation.PropagatedContext.getOrEmpty().find(TestContextElement).orElse(null)
                     CompletableFuture.completedFuture(HELLO)
@@ -255,8 +301,10 @@ class PersistedDocumentInterceptorSpec extends Specification {
         CompletableFuture<ExecutionResult> future = io.micronaut.core.propagation.PropagatedContext.empty().plus(new TestContextElement("request")).propagate({
             interceptor.intercept(GraphQLRequest.builder("").documentId("hello").build(), okChain).toCompletableFuture()
         } as java.util.function.Supplier<CompletableFuture<ExecutionResult>>)
+        Thread other = Thread.start { firstLookup.complete(null) }
+        other.join()
 
-        then:
+        then: "the first lookup completed on another thread after intercept returned"
         future.get(5, TimeUnit.SECONDS).data == [hello: "world"]
         seen?.value == "request"
     }

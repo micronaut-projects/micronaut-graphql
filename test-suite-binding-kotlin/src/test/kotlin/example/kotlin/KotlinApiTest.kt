@@ -22,6 +22,7 @@ import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.annotation.Client
+import io.micronaut.json.JsonMapper
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import jakarta.inject.Inject
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -118,8 +119,13 @@ class KotlinApiTest {
         val config = javaClass.classLoader.getResource("META-INF/native-image/io.micronaut.graphql/inputs/reflect-config.json")
             ?.readText()
 
+        val entries = JsonMapper.createDefault().readValue(config ?: "[]",
+            Argument.listOf(Argument.mapOf(String::class.java, Any::class.java)))
+        val entry = entries?.find { it["name"] == "example.kotlin.ShelfFilter" }
+
         // the runtime looks up the synthetic constructor that applies the default arguments
-        assertEquals(true, config?.contains("\"name\": \"example.kotlin.ShelfFilter\""), config)
+        assertEquals(true, entry?.get("allDeclaredConstructors"), config)
+        assertEquals(true, entry?.get("queryAllDeclaredConstructors"), config)
     }
 
     @Test

@@ -55,6 +55,8 @@ import java.util.concurrent.atomic.AtomicReference
 class ExecutionTimeoutSpec extends Specification {
 
     static final AtomicReference<ExecutionInput> LAST_INPUT = new AtomicReference<>()
+    // the request a customizer is given: one executed without it skips the customizer
+    static final HttpRequest<?> HTTP_REQUEST = HttpRequest.POST("/graphql", "")
     static final List<ClosingRegistry> REGISTRIES = new CopyOnWriteArrayList<>()
     static final AtomicReference<CompletableFuture<String>> CONTROLLED = new AtomicReference<>()
     static final AtomicReference<CompletableFuture<ExecutionInput>> CUSTOMIZING = new AtomicReference<>()
@@ -156,7 +158,10 @@ class ExecutionTimeoutSpec extends Specification {
         !stage.done
         entry.holdsResult()
 
-        when: "the operation completes on this thread"
+        when: "the operation, started on a thread of its own, waits for the fetch, which completes on this thread"
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert fetched.numberOfDependents > 0
+        }
         fetched.complete("done")
 
         then:
@@ -195,7 +200,7 @@ class ExecutionTimeoutSpec extends Specification {
         start("30s", [("spec.customizer"): "capture", ("spec.registry"): "prototype"])
         DefaultGraphQLExecutor executor = executor()
         // a fetcher whose stage never completes keeps the operation in flight
-        CompletableFuture<ExecutionResult> pending = executor.execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> pending = executor.execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
         TimeoutSweeper sweeper = executor.timeoutSweeper()
 
         expect:
@@ -225,7 +230,7 @@ class ExecutionTimeoutSpec extends Specification {
         given:
         start("30s", [("spec.customizer"): "pending", ("spec.registry"): "prototype"])
         DefaultGraphQLExecutor executor = executor()
-        CompletableFuture<ExecutionResult> stage = executor.execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> stage = executor.execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
 
         expect: "the customizer has the input, and has not resumed"
         new PollingConditions(timeout: 5, delay: 0.01).eventually {
@@ -267,7 +272,7 @@ class ExecutionTimeoutSpec extends Specification {
                 "spec.customizer": "capture",
                 "spec.registry"  : "prototype"
         ])
-        CompletableFuture<ExecutionResult> pending = executor().execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> pending = executor().execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
 
         expect:
         new PollingConditions(timeout: 5, delay: 0.01).eventually {
@@ -458,7 +463,7 @@ class ExecutionTimeoutSpec extends Specification {
     }
 
     private ExecutionResult execute(String document) {
-        return executor().execute(GraphQLRequest.builder(document).build()).toCompletableFuture().get(5, TimeUnit.SECONDS)
+        return executor().execute(GraphQLRequest.builder(document).httpRequest(HTTP_REQUEST).build()).toCompletableFuture().get(5, TimeUnit.SECONDS)
     }
 
     static class ClosingRegistry extends DataLoaderRegistry {
