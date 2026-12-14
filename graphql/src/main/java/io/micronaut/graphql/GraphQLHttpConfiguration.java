@@ -81,7 +81,7 @@ public class GraphQLHttpConfiguration {
     /**
      * Sets the status of a response that has both data and errors. The GraphQL over HTTP draft
      * recommends {@code 294}, but clients that predate it may treat an unknown status as an error.
-     * Default {@value #DEFAULT_PARTIAL_SUCCESS_STATUS}.
+     * Default 200.
      *
      * @param partialSuccessStatus a 2xx status that allows a body, so not {@code 204} or {@code 205}
      * @since 6.0.0
@@ -188,7 +188,7 @@ public class GraphQLHttpConfiguration {
         }
 
         /**
-         * Sets whether batched requests are accepted. Default {@value #DEFAULT_ENABLED}.
+         * Sets whether batched requests are accepted. Default false.
          *
          * @param enabled whether batched requests are accepted
          */
@@ -206,7 +206,7 @@ public class GraphQLHttpConfiguration {
         }
 
         /**
-         * Sets the maximum number of operations in a batch. Default {@value #DEFAULT_MAX_SIZE}.
+         * Sets the maximum number of operations in a batch. Default 10.
          *
          * @param maxSize the maximum number of operations
          */
@@ -265,7 +265,7 @@ public class GraphQLHttpConfiguration {
         }
 
         /**
-         * Sets whether multipart requests are accepted. Default {@value #DEFAULT_ENABLED}.
+         * Sets whether multipart requests are accepted. Default false.
          *
          * @param enabled whether multipart requests are accepted
          */
@@ -288,7 +288,7 @@ public class GraphQLHttpConfiguration {
          * cross-origin without a CORS preflight, so without this check a page on another origin
          * can submit a mutation with the user's cookies. A browser sends a custom header only
          * after a preflight that the server's CORS configuration allowed.
-         * Default {@value #DEFAULT_REQUIRE_PREFLIGHT_HEADER}.
+         * Default true.
          *
          * @param requirePreflightHeader whether a preflight header is required
          */
