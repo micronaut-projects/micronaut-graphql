@@ -143,6 +143,10 @@ final class InputConverter {
                     .build();
         }
         Class<?> type = target.getType();
+        if (type == InputValue.class) {
+            // an element of a list, which is never omitted: an explicit null, or a value
+            return InputValue.of(convert(value, typeArgument(target), depth));
+        }
         if (type == Optional.class) {
             return Optional.ofNullable(convert(value, typeArgument(target), depth));
         }

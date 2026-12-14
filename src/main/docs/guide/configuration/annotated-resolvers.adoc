@@ -124,6 +124,8 @@ public record BookPatch(InputValue<String> title, InputValue<Integer> pages) { }
 Integer pages = patch.pages().orElse(book.pages()); // an omitted value keeps the current one
 ----
 
+An `InputValue<List<T>>` tells an omitted list from `null` and from a list. In a `List<InputValue<T>>`, each element is a value or an explicit `null`, as the elements of a list cannot be omitted.
+
 An argument value that cannot be converted to the type of its parameter, such as `"nope"` for a `UUID`, is the client's error. The method is not called, and the field has an error classified `BAD_REQUEST` that names the argument, or the input field or list element within it, and the type expected. The `argument` and `expectedType` extensions hold them. The error is logged at `DEBUG` only:
 
 [source,json]
