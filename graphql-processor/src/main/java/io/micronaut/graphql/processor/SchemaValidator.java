@@ -56,6 +56,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Checks resolver methods, and the Java types they return and take, against the schema.
@@ -88,6 +89,7 @@ final class SchemaValidator {
      * on this one read.
      */
     private final Set<String> enumValues = new LinkedHashSet<>();
+    private final Set<String> constructedInputs = new TreeSet<>();
     /**
      * For each schema enum, the Java constant each of its values is bound to, with what binds it.
      */
@@ -150,6 +152,15 @@ final class SchemaValidator {
      * @return the enum values and their Java constant names, as
      * {@code Enum.VALUE=CONSTANT} lines
      */
+    /**
+     * @return the classes of the input types that are built through a constructor with
+     * parameters, whose constructors a native image must register: the runtime looks up the
+     * synthetic constructor of a Kotlin class that applies default arguments
+     */
+    Set<String> constructedInputs() {
+        return constructedInputs;
+    }
+
     Set<String> enumValues() {
         return enumValues;
     }
@@ -480,6 +491,9 @@ final class SchemaValidator {
         Set<String> constructedJavaNames = new HashSet<>();
         MethodElement constructor = type.getPrimaryConstructor().orElse(null);
         if (constructor != null) {
+            if (constructor.getParameters().length > 0) {
+                constructedInputs.add(type.getName());
+            }
             for (ParameterElement parameter : constructor.getParameters()) {
                 if (JavaTypes.isIgnored(type, parameter.getName())) {
                     // not an input field: the runtime passes null, or InputValue.omitted()
