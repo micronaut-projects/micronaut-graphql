@@ -68,10 +68,8 @@ public class DataBindingBenchmark {
     public void setup() {
         context = Apps.start(style, Map.of());
         executor = context.getBean(GraphQLExecutor.class);
-        ExecutionResult propsResult = fetchProperties();
-        if (!(propsResult.getData() instanceof Map<?, ?> data) || !(data.get("books") instanceof List<?> books) || books.size() != 100) {
-            throw new IllegalStateException("Unexpected books result: " + propsResult.getData());
-        }
+        // the values, not only the number of books: both styles must read each property itself
+        Apps.check("fetchProperties", fetchProperties(), Queries.propertiesData());
         Apps.check("inputConversion", convertInput(), Map.of("countBooks", 100));
     }
 

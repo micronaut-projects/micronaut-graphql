@@ -101,6 +101,18 @@ final class Queries {
         return Map.of("authors", authors);
     }
 
+    /**
+     * @return the data of {@code { books(first: 100) { id title pages } }}: the properties of each
+     * book, so that a fetcher that reads one property for another fails the check
+     */
+    static Map<String, Object> propertiesData() {
+        List<Object> books = new ArrayList<>();
+        for (int b = 0; b < 100; b++) {
+            books.add(Map.of("id", "b" + b, "title", "Book " + b, "pages", 100 + b));
+        }
+        return Map.of("books", books);
+    }
+
     static Map<String, Object> resolversData() {
         return Map.of("books", books(100));
     }

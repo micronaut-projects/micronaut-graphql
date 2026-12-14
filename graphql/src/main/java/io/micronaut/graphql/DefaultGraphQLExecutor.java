@@ -331,9 +331,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             context.put(HttpRequest.class, request.getHttpRequest());
         }
         builder.graphQLContext(context);
-        for (var configurer : request.getExecutionInputConfigurers()) {
-            configurer.accept(builder);
-        }
+        request.applyExecutionInputConfigurers(builder);
         return builder.build();
     }
 

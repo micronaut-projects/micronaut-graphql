@@ -46,6 +46,46 @@ class GraphQLRequestSpec extends Specification {
         third.executionInputConfigurers == [original]
     }
 
+    void "the configurers are a view, which shows those added after it was obtained, even the first"() {
+        given:
+        Consumer<ExecutionInput.Builder> first = { it.operationName("first") }
+        Consumer<ExecutionInput.Builder> second = { it.operationName("second") }
+        GraphQLRequest request = GraphQLRequest.builder("{ hello }").build()
+
+        when: "the view is obtained before any configurer is added"
+        List<Consumer<ExecutionInput.Builder>> view = request.executionInputConfigurers
+        request.configureExecutionInput(first)
+
+        then:
+        view == [first]
+
+        when:
+        request.configureExecutionInput(second)
+
+        then:
+        view == [first, second]
+
+        when:
+        view.add(first)
+
+        then:
+        thrown(UnsupportedOperationException)
+    }
+
+    void "the configurers are applied to the execution input in the order they were added"() {
+        given:
+        GraphQLRequest request = GraphQLRequest.builder("{ hello }").build()
+                .configureExecutionInput({ it.operationName("first") })
+                .configureExecutionInput({ it.operationName("second") })
+        ExecutionInput.Builder builder = ExecutionInput.newExecutionInput("{ hello }")
+
+        when:
+        request.applyExecutionInputConfigurers(builder)
+
+        then:
+        builder.build().operationName == "second"
+    }
+
     void "a configurer added to a request is not added to the request it was derived from"() {
         given:
         Consumer<ExecutionInput.Builder> original = { it.operationName("original") }

@@ -173,10 +173,30 @@ public final class GraphQLRequest {
     }
 
     /**
-     * @return the steps that configure the {@link ExecutionInput}, in the order they were added
+     * @return the steps that configure the {@link ExecutionInput}, in the order they were added: a
+     * view, which shows the steps added later too
      */
     public List<Consumer<ExecutionInput.Builder>> getExecutionInputConfigurers() {
-        return executionInputConfigurers == null ? List.of() : Collections.unmodifiableList(executionInputConfigurers);
+        if (executionInputConfigurers == null) {
+            // the view must show the steps added after it was obtained
+            executionInputConfigurers = new ArrayList<>(2);
+        }
+        return Collections.unmodifiableList(executionInputConfigurers);
+    }
+
+    /**
+     * Applies the steps that configure the {@link ExecutionInput}, without the view of
+     * {@link #getExecutionInputConfigurers()}, so that a request without any allocates nothing.
+     *
+     * @param builder the builder of the execution input
+     */
+    void applyExecutionInputConfigurers(ExecutionInput.Builder builder) {
+        List<Consumer<ExecutionInput.Builder>> configurers = executionInputConfigurers;
+        if (configurers != null) {
+            for (Consumer<ExecutionInput.Builder> configurer : configurers) {
+                configurer.accept(builder);
+            }
+        }
     }
 
     /**
