@@ -151,8 +151,10 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         }
         if (document.length() > maxDocumentLength) {
             // a limit on what is registered: a trusted document, or one already registered, is not a candidate
-            return error(GraphQLErrorType.BAD_REQUEST,
-                    "The persistedQuery document exceeds the maximum length of " + maxDocumentLength, null);
+            return then(trusted(hash), found -> document.equals(found)
+                    ? chain.proceed(request)
+                    : error(GraphQLErrorType.BAD_REQUEST,
+                            "The persistedQuery document exceeds the maximum length of " + maxDocumentLength, null));
         }
         CompletionStage<ExecutionResult> stage = chain.proceed(request);
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
