@@ -28,8 +28,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /**
- * The runtime support for MicroProfile GraphQL: its configuration, and its rule for the messages of
- * exceptions.
+ * The runtime support for MicroProfile GraphQL: its configuration, its rule for the messages of
+ * exceptions, and the partial results of a GraphQLException.
  */
 class MicroProfileRuntimeSpec extends CompilingSpec {
 
@@ -172,6 +172,29 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
 
         then:
         message(context, "unchecked") == "From the application"
+
+        cleanup:
+        context.close()
+    }
+
+    void "the partial results of a GraphQLException are the value of its field, with its error"() {
+        given:
+        ApplicationContext context = start([:], api)
+
+        when:
+        ExecutionResult result = execute(context, "{ partial }")
+
+        then:
+        result.data == [partial: ["Iron Man", null, "Hulk"]]
+        result.errors*.message == ["Failed to find one or more heroes"]
+        result.errors[0].path == ["partial"]
+
+        when: "the result of the resolver completes with the exception"
+        result = execute(context, "{ partialLater }")
+
+        then:
+        result.data == [partialLater: [null, "Thor"]]
+        result.errors*.message == ["Later"]
 
         cleanup:
         context.close()

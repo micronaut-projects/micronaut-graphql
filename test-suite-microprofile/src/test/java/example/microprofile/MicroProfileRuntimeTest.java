@@ -49,6 +49,14 @@ class MicroProfileRuntimeTest {
     }
 
     @Test
+    void thePartialResultsOfAGraphQLExceptionAreReturnedWithItsError() {
+        GraphQLTester.Response response = tester.document("{ heroNames }").execute();
+
+        response.errors().expect(error -> "Failed to find one or more heroes".equals(error.message()));
+        response.path("heroNames").entityList(String.class).containsExactly("Iron Man", null, "Hulk");
+    }
+
+    @Test
     void theSchemaIsServedWhereMicroProfileGraphQLServesIt() {
         String schema = client.toBlocking().retrieve("/graphql/schema.graphql");
 

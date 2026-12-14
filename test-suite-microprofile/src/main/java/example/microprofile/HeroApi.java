@@ -18,6 +18,7 @@ package example.microprofile;
 import org.eclipse.microprofile.graphql.DefaultValue;
 import org.eclipse.microprofile.graphql.Description;
 import org.eclipse.microprofile.graphql.GraphQLApi;
+import org.eclipse.microprofile.graphql.GraphQLException;
 import org.eclipse.microprofile.graphql.Mutation;
 import org.eclipse.microprofile.graphql.Name;
 import org.eclipse.microprofile.graphql.NonNull;
@@ -135,6 +136,11 @@ public class HeroApi {
     @Query
     public Hero sidekick(@Name("name") String name) {
         throw new IllegalStateException("The sidekick database is down");
+    }
+
+    @Query
+    public List<String> heroNames() throws GraphQLException {
+        throw new GraphQLException("Failed to find one or more heroes", java.util.Arrays.asList("Iron Man", null, "Hulk"));
     }
 
     public String getMotto(@Source(name = "catchphrase") Hero hero) {
