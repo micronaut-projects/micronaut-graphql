@@ -25,6 +25,10 @@ import org.reactivestreams.Publisher;
  * An interface for customizing the {@link ExecutionInput}.
  * A custom implementation can be provided to transform the execution input to e.g. set a context or root object.
  *
+ * <p>It customizes the input of a request that has an HTTP request: one that came over HTTP or
+ * over a WebSocket. A request that is executed without one, e.g. programmatically with the
+ * {@link GraphQLExecutor}, is executed without it.</p>
+ *
  * @author Marcel Overdijk
  * @since 1.0
  * @see graphql.ExecutionInput#transform(java.util.function.Consumer)
