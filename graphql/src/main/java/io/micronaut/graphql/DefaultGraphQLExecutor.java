@@ -189,18 +189,19 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(e);
         }
-        if (executionInputCustomizer.getClass() == DefaultGraphQLExecutionInputCustomizer.class) {
-            // the built-in customizer returns the input unchanged
+        HttpRequest<?> httpRequest = request.getHttpRequest();
+        if (executionInputCustomizer.getClass() == DefaultGraphQLExecutionInputCustomizer.class || httpRequest == null) {
+            // the built-in customizer returns the input unchanged, and a customizer is given the
+            // HTTP request, which a request executed without one, e.g. programmatically, lacks
             return execute(executionInput, request);
         }
         @SuppressWarnings("unchecked")
         MutableHttpResponse<String> httpResponse = (MutableHttpResponse<String>) request.getHttpResponse();
-        HttpRequest<?> httpRequest = request.getHttpRequest();
         CompletableFuture<ExecutionInput> customized;
         try {
             customized = Mono.from(executionInputCustomizer.customize(executionInput, httpRequest, httpResponse))
                     // a customizer may read the originating request from the Reactor context
-                    .contextWrite(context -> httpRequest == null ? context : context.put(ServerRequestContext.KEY, httpRequest))
+                    .contextWrite(context -> context.put(ServerRequestContext.KEY, httpRequest))
                     .toFuture();
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(e);

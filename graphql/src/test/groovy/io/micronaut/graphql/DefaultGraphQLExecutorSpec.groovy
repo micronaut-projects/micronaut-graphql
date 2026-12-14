@@ -44,6 +44,8 @@ class DefaultGraphQLExecutorSpec extends Specification {
     static final AtomicInteger INSTANCES = new AtomicInteger()
     static final AtomicInteger CUSTOMIZED = new AtomicInteger()
     static final AtomicReference<ExecutionInput> LAST_INPUT = new AtomicReference<>()
+    // the request a customizer is given: one executed without it skips the customizer
+    static final HttpRequest<?> HTTP_REQUEST = HttpRequest.POST("/graphql", "")
     static volatile CountDownLatch PENDING_STARTED = new CountDownLatch(1)
     static volatile CountDownLatch BLOCKING_STARTED = new CountDownLatch(1)
     static volatile CountDownLatch BLOCKING_RELEASE = new CountDownLatch(1)
@@ -75,11 +77,23 @@ class DefaultGraphQLExecutorSpec extends Specification {
         start("subclass")
 
         when:
-        ExecutionResult result = execute(GraphQLRequest.builder("{ hello }").build())
+        ExecutionResult result = execute(GraphQLRequest.builder("{ hello }").httpRequest(HTTP_REQUEST).build())
 
         then:
         result.data == [hello: "world"]
         CUSTOMIZED.get() == 1
+    }
+
+    void "a request executed without an HTTP request skips the customizer, which is given one"() {
+        given:
+        start("subclass")
+
+        when:
+        ExecutionResult result = execute(GraphQLRequest.builder("{ hello }").build())
+
+        then:
+        result.data == [hello: "world"]
+        CUSTOMIZED.get() == 0
     }
 
     void "a customizer that completes empty stops the request before execution"() {
@@ -87,7 +101,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
         start("empty")
 
         when:
-        ExecutionResult result = execute(GraphQLRequest.builder("{ hello }").build())
+        ExecutionResult result = execute(GraphQLRequest.builder("{ hello }").httpRequest(HTTP_REQUEST).build())
 
         then:
         !result.dataPresent
@@ -100,7 +114,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
         start("passthrough")
 
         when:
-        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
         PENDING_STARTED.await(5, TimeUnit.SECONDS)
         result.cancel(false)
 
@@ -113,7 +127,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
         start("passthrough", ["spec.interceptor": "dependent"])
 
         when:
-        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
         boolean started = PENDING_STARTED.await(5, TimeUnit.SECONDS)
         result.cancel(false)
 
@@ -127,7 +141,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
         start("passthrough", ["spec.interceptor": "deferred"])
 
         when: "the result is cancelled before the interceptor proceeds"
-        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
         result.cancel(false)
         PROCEED.countDown()
         boolean proceeded = PROCEEDED.await(5, TimeUnit.SECONDS)
@@ -144,7 +158,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
         start("async")
 
         when:
-        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ blocking }").build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ blocking }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
         // the customizer emits only now, once the executor waits on it, so the fetcher runs on the worker
         ASYNC_EMIT.countDown()
         boolean started = BLOCKING_STARTED.await(5, TimeUnit.SECONDS)
