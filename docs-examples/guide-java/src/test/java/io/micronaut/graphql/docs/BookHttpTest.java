@@ -15,6 +15,10 @@
  */
 package io.micronaut.graphql.docs;
 
+import io.micronaut.context.annotation.Property;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 // tag::imports[]
 import io.micronaut.graphql.test.GraphQLTester;
 import io.micronaut.graphql.test.HttpGraphQLTransport;
@@ -28,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 // end::imports[]
 
+@Property(name = "spec.name", value = "BookHttpTest")
 // tag::clazz[]
 @MicronautTest
 class BookHttpTest {
@@ -56,6 +61,15 @@ class BookHttpTest {
             .executeAndVerify();
     }
     // end::headers[]
+
+    @Inject
+    HeaderRecorder recorder;
+
+    @Test
+    void theHeadersReachTheServer() {
+        booksWithHeaders();
+        assertEquals(Map.of("X-Request-Id", "123", "Accept-Language", "en"), recorder.headers());
+    }
 // tag::clazz[]
 }
 // end::clazz[]

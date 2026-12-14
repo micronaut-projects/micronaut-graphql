@@ -41,7 +41,8 @@ public class GraphQLFactory {
 
             RuntimeWiring runtimeWiring = RuntimeWiring.newRuntimeWiring()
                 .type(newTypeWiring("Query")
-                    .dataFetcher("bookById", graphQLDataFetchers.getBookByIdDataFetcher()))
+                    .dataFetcher("bookById", graphQLDataFetchers.getBookByIdDataFetcher())
+                    .dataFetcher("bookPage", graphQLDataFetchers.getBookPageDataFetcher()))
                 .type(newTypeWiring("Book")
                     .dataFetcher("author", graphQLDataFetchers.getAuthorDataFetcher()))
                 .build();
