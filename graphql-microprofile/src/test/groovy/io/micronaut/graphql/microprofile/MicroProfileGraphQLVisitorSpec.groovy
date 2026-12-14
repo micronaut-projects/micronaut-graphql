@@ -169,8 +169,10 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
         where:
         description                  | resolvers                                                                          | message
-        "@DateFormat"                | '@Query public String date(@DateFormat("yyyy") java.time.LocalDate date) { return ""; }' | "@DateFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
-        "@NumberFormat"              | '@Query @NumberFormat("#.0") public double number() { return 0; }'                   | "@NumberFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
+        "@DateFormat on a string"    | '@Query public String date(@DateFormat("yyyy") String date) { return ""; }'          | "@DateFormat of MicroProfile GraphQL formats a LocalDate, a LocalTime, a LocalDateTime, an OffsetDateTime, an OffsetTime, a ZonedDateTime or a Date, or an array, a collection or an Optional of them, not java.lang.String"
+        "@NumberFormat on a string"  | '@Query @NumberFormat("#.0") public String number() { return ""; }'                  | "@NumberFormat of MicroProfile GraphQL formats a number (byte, short, int, long, float, double, BigInteger or BigDecimal, or their wrappers), or an array, a collection or an Optional of them, not java.lang.String"
+        "both formats"               | '@Query @NumberFormat("#.0") @DateFormat("yyyy") public java.time.LocalDate both() { return null; }' | "@DateFormat and @NumberFormat of MicroProfile GraphQL cannot both format a value"
+        "@DateFormat without a pattern" | '@Query @DateFormat(locale = "en-GB") public java.time.LocalDate day() { return null; }' | "@DateFormat of MicroProfile GraphQL needs the pattern of the date or the time"
         "malformed JSON default"     | '@Query public String books(@DefaultValue("{bad") Book book) { return ""; }'        | "@DefaultValue of MicroProfile GraphQL has invalid JSON"
         "a raw tab in a JSON string" | '@Query public String books(@DefaultValue("{\\"title\\": \\"a\tb\\"}") Book book) { return ""; }' | "unescaped control character U+0009"
         "a default value on a method" | '@Query @DefaultValue("1") public String one() { return ""; }'                     | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only"
@@ -269,7 +271,7 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
     }
 
     @spock.lang.Unroll
-    void "#annotation on a field of a model class fails the build"() {
+    void "#annotation on a string field of a model class fails the build"() {
         when:
         buildBeanDefinition('test.Api', '''
             package test;
@@ -298,8 +300,8 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         where:
         annotation                | message
         '@DefaultValue("x")'      | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only, not on the fields of an input type"
-        '@DateFormat("yyyy")'     | "@DateFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
-        '@NumberFormat("#.0")'    | "@NumberFormat of MicroProfile GraphQL is not supported by Micronaut GraphQL"
+        '@DateFormat("yyyy")'     | "@DateFormat of MicroProfile GraphQL formats a LocalDate"
+        '@NumberFormat("#.0")'    | "@NumberFormat of MicroProfile GraphQL formats a number"
     }
 
     private static io.micronaut.inject.ExecutableMethod<?, ?> method(BeanDefinition<?> definition, String name) {
