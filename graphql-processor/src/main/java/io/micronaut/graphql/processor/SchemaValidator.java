@@ -286,7 +286,13 @@ final class SchemaValidator {
                         + (arguments.isEmpty() ? "" : ". Its arguments are " + String.join(", ", arguments.keySet())), parameter);
                 continue;
             }
-            checkInput(definition.getType(), parameter.getGenericType(),
+            Type<?> schemaType = definition.getType();
+            if (definition.getDefaultValue() != null && !(schemaType instanceof NonNullType)
+                    && parameter.getType().isPrimitive() && !parameter.getType().isArray()) {
+                // the runtime binds the default value for an explicit null, as for a non-null argument
+                schemaType = NonNullType.newNonNullType(schemaType).build();
+            }
+            checkInput(schemaType, parameter.getGenericType(),
                     parameter, "The argument " + coordinate + "(" + argument.name() + ")");
         }
         checkResult(binding, field, coordinate);

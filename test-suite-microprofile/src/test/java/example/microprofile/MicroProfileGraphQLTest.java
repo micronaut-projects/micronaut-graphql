@@ -181,7 +181,7 @@ class MicroProfileGraphQLTest {
         assertEquals(2, ((IntValue) argument(query, "greet", "times").getDefaultValue()).getValue().intValue());
         assertEquals("Superpower", AstPrinter.printAst(argument(query, "heroesWithPower", "power").getType()));
         assertEquals("String", AstPrinter.printAst(argument(query, "greet", "greeting").getType()));
-        assertEquals("Int!", AstPrinter.printAst(argument(query, "greet", "times").getType()));
+        assertEquals("Int", AstPrinter.printAst(argument(query, "greet", "times").getType()));
     }
 
     private static InputValueDefinition argument(ObjectTypeDefinition type, String field, String name) {
