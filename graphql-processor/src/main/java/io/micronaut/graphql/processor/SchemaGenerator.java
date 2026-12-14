@@ -795,7 +795,7 @@ final class SchemaGenerator {
                     // the schema validator reports one the input cannot be built without
                     continue;
                 }
-                String fieldName = JavaTypes.inputName(parameter, parameter.getName());
+                String fieldName = JavaTypes.inputName(type, parameter);
                 String ref = inputRef(parameter.getGenericType(), parameter, "The input field " + name + "." + fieldName);
                 if (ref != null) {
                     fields.put(fieldName, SchemaFormatting.inlineDescription(parameter, type, parameter.getName())

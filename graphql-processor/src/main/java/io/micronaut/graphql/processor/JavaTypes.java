@@ -430,4 +430,28 @@ final class JavaTypes {
         return element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty())
                 .orElseGet(() -> graphQLName(element, name));
     }
+
+    /**
+     * @param type      a class used as an input type
+     * @param parameter a parameter of its primary constructor
+     * @return the parameter's name as a field of the input type: by its own {@code @GraphQLName}, or else
+     * as the property of the same name is named in the input type, so that a property has one input name
+     * whether it is set through the constructor or through its setter
+     */
+    static String inputName(ClassElement type, ParameterElement parameter) {
+        if (hasName(parameter)) {
+            return inputName(parameter, parameter.getName());
+        }
+        for (PropertyElement property : type.getBeanProperties()) {
+            if (property.getName().equals(parameter.getName())) {
+                return inputName(property, property.getName());
+            }
+        }
+        return parameter.getName();
+    }
+
+    private static boolean hasName(Element element) {
+        return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()
+                || element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).isPresent();
+    }
 }

@@ -956,6 +956,35 @@ enum Genre {
         !sdl.contains('\n  name:')
     }
 
+    void "a constructor parameter has the input name of its property, when only the setter names it"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            class Badge {
+                private String code;
+                Badge(String code) { this.code = code; }
+                public String getCode() { return code; }
+                @GraphQLName(input = "codeIn")
+                public void setCode(String code) { this.code = code; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Badge save(Badge badge) { return badge; }
+            }
+            ''')
+
+        then: "one input field, named as the setter names it, and the output field keeps its name"
+        sdl.contains('input BadgeInput {\n  codeIn: String\n}')
+        sdl.contains('type Badge {\n  code: String\n}')
+    }
+
     void "supports @GraphQLScalar, scalar options, @GraphQLDeprecated reasons, and @GraphQLDirective"() {
         given:
         System.setProperty(GraphQLApiVisitor.SCALARS_OPTION, "java.time.Duration=Duration")

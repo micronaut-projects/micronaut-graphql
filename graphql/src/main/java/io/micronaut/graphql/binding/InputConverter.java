@@ -345,6 +345,23 @@ final class InputConverter {
     }
 
     /**
+     * @return the name of a constructor argument as a field of the input type: by its own
+     * {@code @GraphQLName}, or else as the property of the same name is named in the input type, as the
+     * annotation processor names it
+     */
+    private static String constructorInputName(BeanIntrospection<?> introspection, Argument<?> argument) {
+        AnnotationMetadata metadata = argument.getAnnotationMetadata();
+        boolean named = metadata.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()
+                || metadata.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).isPresent();
+        if (named) {
+            return inputName(metadata, argument.getName());
+        }
+        return introspection.getProperty(argument.getName())
+                .map(property -> inputName(property.getAnnotationMetadata(), property.getName()))
+                .orElse(argument.getName());
+    }
+
+    /**
      * @return whether {@code @GraphQLIgnore} leaves the property out of the input type
      */
     private static boolean isIgnored(AnnotationMetadata annotationMetadata) {
@@ -392,7 +409,7 @@ final class InputConverter {
                 boolean ignored = introspection.getProperty(arg.getName())
                         .map(property -> isIgnored(property.getAnnotationMetadata()))
                         .orElse(false);
-                ctorPlans[i] = new ConstructorArgPlan(arg, inputName(arg.getAnnotationMetadata(), arg.getName()), ignored);
+                ctorPlans[i] = new ConstructorArgPlan(arg, constructorInputName(introspection, arg), ignored);
             }
             List<PropertyPlan<T>> props = new ArrayList<>();
             for (BeanProperty<T, Object> property : introspection.getBeanProperties()) {

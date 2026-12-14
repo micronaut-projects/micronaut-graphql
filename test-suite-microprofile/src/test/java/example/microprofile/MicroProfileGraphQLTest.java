@@ -125,6 +125,14 @@ class MicroProfileGraphQLTest {
     }
 
     @Test
+    void aConstructorParameterTakesTheInputNameOfItsSetter() {
+        tester.document("mutation { saveBadge(badge: { codeIn: \"X1\" }) { code } }").execute()
+            .path("saveBadge.code").entity(String.class).isEqualTo("X1");
+        tester.document("{ __type(name: \"BadgeInput\") { inputFields { name } } }").execute()
+            .path("__type.inputFields").entityList(Map.class).containsExactly(Map.of("name", "codeIn"));
+    }
+
+    @Test
     void mutationsTakeNamedInputTypes() {
         tester.document("mutation { createHero(hero: { name: \"Storm\", power: FLIGHT }) { name power } }").execute()
             .path("createHero").entity(Map.class).isEqualTo(Map.of("name", "Storm", "power", "FLIGHT"));
