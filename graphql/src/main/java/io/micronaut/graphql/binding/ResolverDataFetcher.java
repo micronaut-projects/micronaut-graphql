@@ -19,6 +19,7 @@ import graphql.GraphQLContext;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.DataFetchingFieldSelectionSet;
+import graphql.schema.GraphQLArgument;
 import graphql.schema.GraphQLList;
 import graphql.schema.GraphQLTypeUtil;
 import io.micronaut.core.annotation.AnnotationMetadata;
@@ -106,7 +107,11 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         String name = annotationMetadata.stringValue(io.micronaut.graphql.annotation.Argument.class)
                 .filter(s -> !s.isEmpty())
                 .orElseGet(() -> InputConverter.graphQLName(annotationMetadata, argument.getName()));
-        return environment -> converter.convert(environment.containsArgument(name), environment.getArgument(name), argument);
+        return environment -> {
+            GraphQLArgument definition = environment.getFieldDefinition().getArgument(name);
+            return converter.convert(environment.containsArgument(name), environment.getArgument(name), argument,
+                    definition == null ? null : definition.getType());
+        };
     }
 
     private static @Nullable ParameterBinder environmentBinder(AnnotationMetadata annotationMetadata, Class<?> type, String name) {

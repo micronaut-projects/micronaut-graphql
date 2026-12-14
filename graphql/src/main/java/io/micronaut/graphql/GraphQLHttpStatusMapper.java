@@ -132,10 +132,7 @@ final class GraphQLHttpStatusMapper {
     }
 
     MutableHttpResponse<byte[]> failed(MutableHttpResponse<byte[]> httpResponse, Throwable e) {
-        Throwable cause = e;
-        while (cause instanceof CompletionException && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
+        Throwable cause = unwrap(e);
         if (cause instanceof GraphQLRequestException requestException) {
             return requestError(httpResponse, requestException.getStatus(), requestException.getMessage());
         }
@@ -145,6 +142,33 @@ final class GraphQLHttpStatusMapper {
         }
         LOG.error("Error executing GraphQL request: {}", cause.getMessage(), cause);
         return requestError(httpResponse, HttpStatus.INTERNAL_SERVER_ERROR, executionConfiguration.getErrors().getDefaultMessage());
+    }
+
+    /**
+     * The result of an operation of a batch that failed, e.g. that an interceptor refused, in its
+     * place in the response, which the other operations of the batch keep theirs in. The message is
+     * that of {@link #failed}.
+     *
+     * @param e the failure
+     * @return the result
+     */
+    Map<String, Object> failedItem(Throwable e) {
+        Throwable cause = unwrap(e);
+        String defaultMessage = executionConfiguration.getErrors().getDefaultMessage();
+        if (cause instanceof GraphQLRequestException || cause instanceof HttpStatusException) {
+            String message = cause.getMessage();
+            return errors(message != null ? message : defaultMessage);
+        }
+        LOG.error("Error executing GraphQL request: {}", cause.getMessage(), cause);
+        return errors(defaultMessage);
+    }
+
+    private static Throwable unwrap(Throwable e) {
+        Throwable cause = e;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        return cause;
     }
 
     static Map<String, Object> errors(String message) {
