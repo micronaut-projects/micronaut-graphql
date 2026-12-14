@@ -16,7 +16,7 @@
 package example.graphql;
 
 import graphql.ExecutionInput;
-import io.micronaut.configuration.graphql.GraphQLExecutionInputCustomizer;
+import io.micronaut.graphql.GraphQLExecutionInputCustomizer;
 import io.micronaut.context.annotation.Primary;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.async.publisher.Publishers;
