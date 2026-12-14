@@ -26,9 +26,9 @@ dependencies {
 }
 
 tasks.named("compileTestJava") {
-    inputs.dir("src/test/resources/graphql-client")
-    options.compilerArgs += [
-            "-parameters",
-            "-Amicronaut.graphql.client.dir=${file("src/test/resources/graphql-client")}".toString()
-    ]
+    // the processor finds the schema of the clients in src/main/resources/graphql-client, the
+    // default: a processor option would be a system property while the compilation runs, which
+    // another compilation in the same daemon could see
+    inputs.dir("src/main/resources/graphql-client")
+    options.compilerArgs += "-parameters"
 }
