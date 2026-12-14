@@ -15,6 +15,8 @@
  */
 package io.micronaut.graphql.docs
 
+import io.micronaut.context.annotation.Property
+
 // tag::imports[]
 import io.micronaut.graphql.test.GraphQLTester
 import io.micronaut.graphql.test.HttpGraphQLTransport
@@ -26,6 +28,7 @@ import jakarta.inject.Inject
 import spock.lang.Specification
 // end::imports[]
 
+@Property(name = "spec.name", value = "BookHttpTest")
 // tag::clazz[]
 @MicronautTest
 class BookHttpTest extends Specification {
@@ -58,6 +61,21 @@ class BookHttpTest extends Specification {
             .executeAndVerify()
     }
     // end::headers[]
+
+    @Inject
+    HeaderRecorder recorder
+
+    void "the transport headers reach the server"() {
+        when:
+        GraphQLTester.create(new HttpGraphQLTransport(client, "/graphql", jsonMapper), jsonMapper)
+            .document("{ books { title } }")
+            .header("X-Request-Id", "123")
+            .headers([("Accept-Language"): "en"])
+            .executeAndVerify()
+
+        then:
+        recorder.headers() == ["X-Request-Id": "123", "Accept-Language": "en"]
+    }
 // tag::clazz[]
 }
 // end::clazz[]

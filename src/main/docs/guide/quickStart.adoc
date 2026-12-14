@@ -11,6 +11,10 @@ dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 
 dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql",scope="annotationProcessor"]
 
+The example below pages its books with Micronaut Data's `Pageable`, which needs the Micronaut Data model:
+
+dependency:micronaut-data-model[groupId="io.micronaut.data"]
+
 Enable Graph__i__QL in `application.yml` so you can explore and run queries from a browser during development:
 
 .src/main/resources/application.yml
@@ -25,6 +29,18 @@ graphql:
 Define a domain type annotated with `@Serdeable` (or `@Introspected`) so Micronaut GraphQL can map it to a GraphQL type and serialize it without reflection:
 
 snippet::io.micronaut.graphql.docs.Book[project-base="docs-examples/code-first", tags="imports,clazz"]
+
+with the enum of its genres, which becomes a GraphQL enum:
+
+snippet::io.micronaut.graphql.docs.Genre[project-base="docs-examples/code-first", tags="clazz"]
+
+and the input of the mutation that adds a book, which becomes a GraphQL input type:
+
+snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/code-first", tags="imports,clazz"]
+
+The books come from a repository. A Micronaut Data repository would do; this one keeps them in memory:
+
+snippet::io.micronaut.graphql.docs.BookRepository[project-base="docs-examples/code-first", tags="imports,clazz"]
 
 Then write a `@GraphQLApi` controller with `@Query`, `@Mutation`, and `@Field` methods. With no `.graphqls` files on the schema path, the annotation processor derives the schema automatically from your types and resolver signatures and writes it to `META-INF/graphql/schema.graphqls` at build time:
 
@@ -55,10 +71,10 @@ Returns:
       {
         "id": "1",
         "title": "Excession",
-        "summary": "Excession (250000 sold)"
+        "summary": "Excession (120000 sold)"
       },
       {
-        "id": "2",
+        "id": "3",
         "title": "Ancillary Justice",
         "summary": "Ancillary Justice (300000 sold)"
       }

@@ -64,7 +64,9 @@ final class SchemaFormatting {
         if (description != null) {
             return description;
         }
-        for (PropertyElement property : JavaTypes.beanProperties(type)) {
+        // the parameter was looked at already: the plain properties suffice, without merging the
+        // annotations of the constructor's parameters into each of them again
+        for (PropertyElement property : type.getBeanProperties()) {
             if (property.getName().equals(name)) {
                 return description(property);
             }
