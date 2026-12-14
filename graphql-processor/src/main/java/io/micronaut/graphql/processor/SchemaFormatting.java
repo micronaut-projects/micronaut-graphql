@@ -16,10 +16,12 @@
 package io.micronaut.graphql.processor;
 
 import graphql.language.Argument;
+import graphql.language.Definition;
 import graphql.language.Description;
 import graphql.language.Directive;
+import graphql.language.ScalarTypeDefinition;
 import graphql.language.StringValue;
-import graphql.schema.idl.SchemaParser;
+import graphql.parser.Parser;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.graphql.annotation.GraphQLDeprecated;
 import io.micronaut.graphql.annotation.GraphQLDescription;
@@ -105,12 +107,19 @@ final class SchemaFormatting {
                 continue;
             }
             String normalized = text.startsWith("@") ? text : "@" + text;
+            List<Definition> definitions;
             try {
-                directives.addAll(new SchemaParser().parse("scalar _ " + normalized)
-                    .scalars().get("_").getDirectives());
+                definitions = Parser.parse("scalar _ " + normalized).getDefinitions();
             } catch (RuntimeException e) {
                 context.fail("Invalid @GraphQLDirective '" + text + "': " + e.getMessage(), element);
+                continue;
             }
+            if (definitions.size() != 1 || !(definitions.get(0) instanceof ScalarTypeDefinition scalar)) {
+                // text after the directives, such as "tag scalar Extra", parses as further definitions
+                context.fail("Invalid @GraphQLDirective '" + text + "': it may contain only directives", element);
+                continue;
+            }
+            directives.addAll(scalar.getDirectives());
         }
         return directives;
     }

@@ -1,5 +1,9 @@
 package io.micronaut.graphql
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.GraphQLError
@@ -18,22 +22,34 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
+import io.micronaut.http.HttpRequestWrapper
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.MediaType
 import io.micronaut.http.MutableHttpRequest
+import io.micronaut.http.annotation.RequestFilter
+import io.micronaut.http.annotation.ServerFilter
+import org.jspecify.annotations.Nullable
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.exceptions.HttpStatusException
 import io.micronaut.http.uri.UriBuilder
 import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Singleton
+import org.slf4j.LoggerFactory
 import spock.lang.AutoCleanup
 import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
 
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Checks the endpoint against the GraphQL over HTTP specification draft, with a real schema.
@@ -42,6 +58,10 @@ class GraphQLOverHttpSpec extends Specification {
 
     static final String GRAPHQL_RESPONSE = GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON
     static final AtomicInteger EXECUTIONS = new AtomicInteger()
+    static final AtomicReference<CountDownLatch> BLOCKED_RELEASE = new AtomicReference<>(new CountDownLatch(0))
+    static final AtomicBoolean BLOCKED_RETURNED = new AtomicBoolean()
+    static final AtomicReference<CountDownLatch> HANG_STARTED = new AtomicReference<>(new CountDownLatch(0))
+    static final AtomicReference<CountDownLatch> WATCHED_CANCELLED = new AtomicReference<>(new CountDownLatch(0))
 
     @AutoCleanup
     EmbeddedServer embeddedServer
@@ -348,6 +368,36 @@ class GraphQLOverHttpSpec extends Specification {
         answer.body.errors[0].path == ["resolved"]
     }
 
+    void "a POST body that a filter replaced is the request that runs: #description"() {
+        when: "a filter replaces the document of the request with another one"
+        MutableHttpRequest<?> request = HttpRequest.POST("/graphql", [query: "{ hello }"])
+                .contentType(MediaType.APPLICATION_JSON_TYPE)
+                .header("X-Replace-Body", kind)
+        Answer answer = send(request)
+
+        then:
+        answer.status == 200
+        answer.body == [data: [echo: 7]]
+
+        where:
+        description     | kind
+        "a String"      | "string"
+        "bytes"         | "bytes"
+        "a Map"         | "map"
+    }
+
+    void "a POST that a filter continues with a wrapper of the request runs the body received"() {
+        when: "a filter wraps the request, as one that overrides a header does, and sets no body"
+        MutableHttpRequest<?> request = HttpRequest.POST("/graphql", [query: "{ echo(n: 3) }"])
+                .contentType(MediaType.APPLICATION_JSON_TYPE)
+                .header("X-Replace-Body", "wrapped")
+        Answer answer = send(request)
+
+        then:
+        answer.status == 200
+        answer.body == [data: [echo: 3]]
+    }
+
     void "an operation that runs longer than the timeout is cancelled"() {
         given:
         start(["graphql.execution.timeout": "200ms"])
@@ -370,6 +420,70 @@ class GraphQLOverHttpSpec extends Specification {
         then:
         answer.status == 503
         answer.body.errors[0].extensions.classification == "TIMEOUT"
+    }
+
+    void "the timeout answers while a synchronous data fetcher is still running"() {
+        given:
+        start(["graphql.execution.timeout": "200ms"])
+        BLOCKED_RELEASE.set(new CountDownLatch(1))
+        BLOCKED_RETURNED.set(false)
+
+        when:
+        Answer answer = post([query: "{ blockedSync }"])
+
+        then: "the answer did not wait for the fetcher"
+        answer.status == 503
+        answer.body.errors[0].extensions.classification == "TIMEOUT"
+        !BLOCKED_RETURNED.get()
+
+        cleanup:
+        BLOCKED_RELEASE.get().countDown()
+    }
+
+    void "a client that disconnects before the answer cancels the operation: #description"() {
+        given:
+        start(["graphql.http.batching.enabled": true])
+        HANG_STARTED.set(new CountDownLatch(1))
+        WATCHED_CANCELLED.set(new CountDownLatch(1))
+        String operation = '{"query":"{ hang }","extensions":{"watch":true}}'
+        byte[] bytes = (batch ? "[" + operation + "]" : operation).getBytes(StandardCharsets.UTF_8)
+        Logger routes = (Logger) LoggerFactory.getLogger("io.micronaut.http.server.RouteExecutor")
+        Level level = routes.level
+        routes.level = Level.DEBUG
+        ListAppender<ILoggingEvent> logged = new ListAppender<>()
+        logged.start()
+        routes.addAppender(logged)
+
+        when: "the client sends a request, and closes the connection while the operation runs"
+        Socket socket = new Socket("localhost", embeddedServer.port)
+        socket.outputStream.write(("POST /graphql HTTP/1.1\r\nHost: localhost\r\n"
+                + "Content-Type: application/json\r\nAccept: ${accept}\r\n"
+                + "Content-Length: ${bytes.length}\r\n\r\n").getBytes(StandardCharsets.US_ASCII))
+        socket.outputStream.write(bytes)
+        socket.outputStream.flush()
+        boolean started = HANG_STARTED.get().await(10, TimeUnit.SECONDS)
+        socket.close()
+
+        then: "the operation is cancelled"
+        started
+        WATCHED_CANCELLED.get().await(10, TimeUnit.SECONDS)
+
+        and: "the route ends as one whose client went away, which is not an error of the application"
+        new PollingConditions(timeout: 10).eventually {
+            // a copy: the event loop appends to the list
+            assert new ArrayList<>(logged.list).any { it.formattedMessage.contains("client connectivity") }
+        }
+        !new ArrayList<>(logged.list).any { it.level == Level.ERROR }
+
+        cleanup:
+        routes.detachAppender(logged)
+        routes.level = level
+
+        where:
+        description | accept              | batch
+        "JSON"      | "application/json"  | false
+        "a batch"   | "application/json"  | true
+        "SSE"       | "text/event-stream" | false
     }
 
     void "a document deeper than the limit is not executed"() {
@@ -505,6 +619,26 @@ class GraphQLOverHttpSpec extends Specification {
         answer.body[3] == [data: [bump: 1]]
     }
 
+    void "an operation of a batch that an interceptor refuses gets an error in its place, and the others still run"() {
+        given:
+        start(["graphql.http.batching.enabled": true])
+
+        when:
+        Answer answer = send(HttpRequest.POST("/graphql", '[{"query":"mutation { bump }"}, '
+                + '{"query":"{ hello }","extensions":{"deny":"refused"}}, '
+                + '{"query":"{ hello }","extensions":{"deny":"failed"}}, '
+                + '{"query":"mutation { bump }"}]')
+                .contentType(MediaType.APPLICATION_JSON_TYPE))
+
+        then: "the results keep their places, and the refusal and the failure do not stop the batch"
+        answer.status == 200
+        answer.body.size() == 4
+        answer.body[0] == [data: [bump: 1]]
+        answer.body[1] == [errors: [[message: "Refused"]]]
+        answer.body[2] == [errors: [[message: "Internal server error"]]]
+        answer.body[3] == [data: [bump: 2]]
+    }
+
     void "BAD_REQUEST error type maps to HTTP 400"() {
         when:
         Answer answer = send(HttpRequest.POST("/graphql", [query: "{ hello }"]).header("X-Bad-Request", "true"))
@@ -631,6 +765,8 @@ class GraphQLOverHttpSpec extends Specification {
                     resolved: String
                     slow: String
                     slowSync: String
+                    blockedSync: String
+                    hang: String
                     tenant: String
                     locale: String
                     threadName: String
@@ -653,6 +789,12 @@ class GraphQLOverHttpSpec extends Specification {
                             .dataFetcher("resolved", { throw new ResolvableException() } as DataFetcher)
                             .dataFetcher("slow", { env -> CompletableFuture.supplyAsync { sleep(2000); "late" } } as DataFetcher)
                             .dataFetcher("slowSync", { env -> sleep(1000); "late" } as DataFetcher)
+                            .dataFetcher("hang", { env -> HANG_STARTED.get().countDown(); new CompletableFuture<String>() } as DataFetcher)
+                            .dataFetcher("blockedSync", { env ->
+                                BLOCKED_RELEASE.get().await(10, TimeUnit.SECONDS)
+                                BLOCKED_RETURNED.set(true)
+                                "late"
+                            } as DataFetcher)
                             .dataFetcher("tenant", { env -> env.graphQlContext.get("tenant") } as DataFetcher)
                             .dataFetcher("locale", { env -> env.locale.toLanguageTag() } as DataFetcher)
                             .dataFetcher("threadName", { env -> Thread.currentThread().name } as DataFetcher)
@@ -663,6 +805,44 @@ class GraphQLOverHttpSpec extends Specification {
                             .dataFetcher("ticks", { reactor.core.publisher.Flux.just(1) } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+        }
+    }
+
+    @ServerFilter("/graphql")
+    @Requires(property = "spec.name", value = "GraphQLOverHttpSpec")
+    static class ReplacingFilter {
+        @RequestFilter
+        @Nullable HttpRequest<?> replace(HttpRequest<?> request) {
+            String kind = request.headers.get("X-Replace-Body")
+            if (kind == null) {
+                return null
+            }
+            if (kind == "wrapped") {
+                // a wrapper of a wrapper, neither with a body of its own
+                return new HttpRequestWrapper(new HttpRequestWrapper(request))
+            }
+            String body = '{"query":"{ echo(n: 7) }"}'
+            Object replacement = kind == "bytes" ? body.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                    : kind == "map" ? [query: "{ echo(n: 7) }"]
+                    : body
+            return request.mutate().body(replacement)
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLOverHttpSpec")
+    static class CancellationWatcher implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            CompletionStage<ExecutionResult> stage = chain.proceed(request)
+            if (request.extensions.get("watch")) {
+                stage.whenComplete { r, e ->
+                    if (e instanceof CancellationException) {
+                        WATCHED_CANCELLED.get().countDown()
+                    }
+                }
+            }
+            return stage
         }
     }
 
@@ -689,6 +869,13 @@ class GraphQLOverHttpSpec extends Specification {
 
         @Override
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            Object deny = request.extensions.get("deny")
+            if (deny == "refused") {
+                throw new HttpStatusException(HttpStatus.FORBIDDEN, "Refused")
+            }
+            if (deny == "failed") {
+                return CompletableFuture.failedFuture(new IllegalStateException("secret detail"))
+            }
             if (request.httpRequest?.headers?.get("X-Deny")) {
                 request.httpResponse.header(HttpHeaders.WWW_AUTHENTICATE, "Bearer")
                 throw new HttpStatusException(HttpStatus.UNAUTHORIZED, "Denied")

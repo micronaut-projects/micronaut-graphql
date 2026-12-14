@@ -1,4 +1,5 @@
 # tag::imports[]
+import threading
 from datetime import date
 
 from jakarta.inject import Singleton
@@ -20,6 +21,8 @@ class BookRepository:
             Book("2", "Wolf Hall", Genre.HISTORY, date(2009, 4, 30), 900_000),
             Book("3", "Ancillary Justice", Genre.SCIENCE_FICTION, date(2013, 10, 1), 300_000),
         ]
+        # allocates an ID and adds the book in one step, so concurrent saves get distinct IDs
+        self._lock = threading.Lock()
 
     def find_all(self) -> list[Book]:
         return list(self._books)
@@ -33,7 +36,8 @@ class BookRepository:
         return Page.of(content, pageable, len(self._books))
 
     def save(self, title: str, genre: Genre | None) -> Book:
-        book = Book(str(len(self._books) + 1), title, genre, None, 0)
-        self._books.append(book)
+        with self._lock:
+            book = Book(str(len(self._books) + 1), title, genre, None, 0)
+            self._books.append(book)
         return book
 # end::clazz[]
