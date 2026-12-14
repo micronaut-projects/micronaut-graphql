@@ -87,7 +87,7 @@ final class GraphQLHttpStatusMapper {
             if (classification == GraphQLErrorType.OPERATION_NOT_ALLOWED) {
                 return UNPROCESSABLE_ENTITY.getCode();
             }
-            if (classification == GraphQLErrorType.TIMEOUT) {
+            if (classification == GraphQLErrorType.TIMEOUT || classification == GraphQLErrorType.UNAVAILABLE) {
                 return HttpStatus.SERVICE_UNAVAILABLE.getCode();
             }
         }

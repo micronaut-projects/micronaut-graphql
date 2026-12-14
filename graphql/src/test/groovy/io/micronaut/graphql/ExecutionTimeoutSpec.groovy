@@ -56,6 +56,7 @@ class ExecutionTimeoutSpec extends Specification {
 
     static final AtomicReference<ExecutionInput> LAST_INPUT = new AtomicReference<>()
     static final List<ExecutionInput> INPUTS = new CopyOnWriteArrayList<>()
+    static final List<GraphQLRequestOutcome> OUTCOMES = new CopyOnWriteArrayList<>()
     // the request a customizer is given: one executed without it skips the customizer
     static final HttpRequest<?> HTTP_REQUEST = HttpRequest.POST("/graphql", "")
     static final List<ClosingRegistry> REGISTRIES = new CopyOnWriteArrayList<>()
@@ -72,6 +73,7 @@ class ExecutionTimeoutSpec extends Specification {
     def setup() {
         LAST_INPUT.set(null)
         INPUTS.clear()
+        OUTCOMES.clear()
         CONTROLLED.set(null)
         CUSTOMIZING.set(null)
         RESOLVING.set(new CountDownLatch(1))
@@ -205,11 +207,13 @@ class ExecutionTimeoutSpec extends Specification {
         CompletableFuture<ExecutionResult> pending = executor.execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
         TimeoutSweeper sweeper = executor.timeoutSweeper()
 
-        expect:
+        expect: "the request, which runs on a thread of its own, has its registry"
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert REGISTRIES.size() == 1
+        }
         sweeper.running
         sweeper.hasThread()
         !pending.done
-        REGISTRIES.size() == 1
         !REGISTRIES[0].closed
 
         when:
@@ -224,8 +228,48 @@ class ExecutionTimeoutSpec extends Specification {
         }
         !sweeper.running
         executor.timeoutSweeper() == null
-        pending.get().errors[0].errorType == GraphQLErrorType.TIMEOUT
+        pending.get().errors[0].errorType == GraphQLErrorType.UNAVAILABLE
         pending.get().errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+    }
+
+    void "closing the executor does not report the operations it ends as timeouts to request observers"() {
+        given:
+        start("30s", [("spec.observer"): "recording"])
+        DefaultGraphQLExecutor executor = executor()
+        CompletableFuture<ExecutionResult> pending = executor.execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+
+        when:
+        executor.close()
+
+        then: "the operation is ended with an error of its own, which observers record as cancelled"
+        pending.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.UNAVAILABLE
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert OUTCOMES == [GraphQLRequestOutcome.CANCELLED]
+        }
+
+        when: "an operation that reaches the closed executor"
+        ExecutionResult late = executor.execute(GraphQLRequest.builder("{ hello }").build()).toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        late.errors[0].errorType == GraphQLErrorType.UNAVAILABLE
+        late.errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert OUTCOMES == [GraphQLRequestOutcome.CANCELLED, GraphQLRequestOutcome.CANCELLED]
+        }
+    }
+
+    void "an operation that times out is reported as a timeout to request observers"() {
+        given:
+        start("100ms", [("spec.observer"): "recording"])
+
+        when:
+        ExecutionResult result = execute("{ pending }")
+
+        then:
+        result.errors[0].errorType == GraphQLErrorType.TIMEOUT
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert OUTCOMES == [GraphQLRequestOutcome.TIMEOUT]
+        }
     }
 
     void "an operation whose input customizer resumes after the context closed is ended, not started, and releases its registry"() {
@@ -247,7 +291,7 @@ class ExecutionTimeoutSpec extends Specification {
 
         then:
         ExecutionResult result = stage.get(5, TimeUnit.SECONDS)
-        result.errors[0].errorType == GraphQLErrorType.TIMEOUT
+        result.errors[0].errorType == GraphQLErrorType.UNAVAILABLE
         result.errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
         LAST_INPUT.get().cancelled
         new PollingConditions(timeout: 5, delay: 0.01).eventually {
@@ -310,7 +354,7 @@ class ExecutionTimeoutSpec extends Specification {
 
         then:
         ExecutionResult result = pending.get(5, TimeUnit.SECONDS)
-        result.errors[0].errorType == GraphQLErrorType.TIMEOUT
+        result.errors[0].errorType == GraphQLErrorType.UNAVAILABLE
         result.errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
         LAST_INPUT.get().cancelled
         new PollingConditions(timeout: 5, delay: 0.01).eventually {
@@ -333,7 +377,7 @@ class ExecutionTimeoutSpec extends Specification {
         then: "the caller's result is settled with the shutdown error while the resolver still waits"
         ExecutionResult result = stage.get(5, TimeUnit.SECONDS)
         RESOLVED.get().count == 1
-        result.errors[0].errorType == GraphQLErrorType.TIMEOUT
+        result.errors[0].errorType == GraphQLErrorType.UNAVAILABLE
         result.errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
 
         cleanup:
@@ -542,6 +586,15 @@ class ExecutionTimeoutSpec extends Specification {
             RESOLVING.get().countDown()
             RESOLVED.get().await(30, TimeUnit.SECONDS)
             return error
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.observer", value = "recording")
+    static class RecordingObserver implements GraphQLRequestObserver {
+        @Override
+        GraphQLRequestObserver.Observation observe(GraphQLRequest request) {
+            return { GraphQLRequestOutcome outcome, ExecutionResult result, Throwable error -> OUTCOMES.add(outcome) } as GraphQLRequestObserver.Observation
         }
     }
 

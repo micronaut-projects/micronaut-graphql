@@ -90,5 +90,12 @@ public enum GraphQLErrorType implements ErrorClassification {
      *
      * @since 6.0.0
      */
-    TOO_MANY_ERRORS
+    TOO_MANY_ERRORS,
+
+    /**
+     * The operation was stopped, without completing, because the application is shutting down.
+     *
+     * @since 6.0.0
+     */
+    UNAVAILABLE
 }

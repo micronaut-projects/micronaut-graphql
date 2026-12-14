@@ -39,6 +39,7 @@ class GraphQLRequestOutcomeSpec extends Specification {
         "a depth limit"                   | notExecuted(error(ErrorType.ExecutionAborted))         | null                                                  | GraphQLRequestOutcome.REJECTED
         "a refusal"                       | notExecuted(error(GraphQLErrorType.FORBIDDEN))         | null                                                  | GraphQLRequestOutcome.REJECTED
         "a timeout"                       | notExecuted(error(GraphQLErrorType.TIMEOUT))           | null                                                  | GraphQLRequestOutcome.TIMEOUT
+        "a shutdown"                      | notExecuted(error(GraphQLErrorType.UNAVAILABLE))       | null                                                  | GraphQLRequestOutcome.CANCELLED
         "a cancellation"                  | null                                                   | new CancellationException()                           | GraphQLRequestOutcome.CANCELLED
         "a wrapped cancellation"          | null                                                   | new CompletionException(new CancellationException())  | GraphQLRequestOutcome.CANCELLED
         "an exception"                    | null                                                   | new IllegalStateException()                           | GraphQLRequestOutcome.INTERNAL_ERROR

@@ -164,8 +164,10 @@ class TimeoutSweeperSpec extends Specification {
             assert inFlight.input.cancelled
         }
         !sweeper.running
-        inFlight.result.get().errors[0].errorType == GraphQLErrorType.TIMEOUT
+        inFlight.result.get().errors[0].errorType == GraphQLErrorType.UNAVAILABLE
         inFlight.result.get().errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+        !inFlight.entry.timedOut
+        inFlight.entry.ended
         !inFlight.entry.holdsResult()
 
         when:
@@ -174,6 +176,7 @@ class TimeoutSweeperSpec extends Specification {
 
         then:
         late.result.get(5, TimeUnit.SECONDS).errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+        late.result.get().errors[0].errorType == GraphQLErrorType.UNAVAILABLE
         new PollingConditions(timeout: 5, delay: 0.01).eventually {
             assert late.input.cancelled
         }
@@ -411,12 +414,13 @@ class TimeoutSweeperSpec extends Specification {
         operation.register(counting, Duration.ofSeconds(30))
 
         when:
-        counting.settle(operation.entry, "first")
-        counting.settle(operation.entry, "second")
+        counting.settle(operation.entry, TimeoutSweeper.Entry.SHUT_DOWN, "first")
+        counting.settle(operation.entry, TimeoutSweeper.Entry.TIMED_OUT, "second")
 
         then:
         dispatched.get() == 1
         operation.result.get().errors[0].message == "first"
+        operation.result.get().errors[0].errorType == GraphQLErrorType.UNAVAILABLE
         operation.input.cancelled
 
         cleanup:
@@ -486,7 +490,7 @@ class TimeoutSweeperSpec extends Specification {
         when:
         assert operation.entry.complete()
         operation.entry.done()
-        counting.settle(operation.entry, "late")
+        counting.settle(operation.entry, TimeoutSweeper.Entry.TIMED_OUT, "late")
 
         then:
         dispatched.get() == 0

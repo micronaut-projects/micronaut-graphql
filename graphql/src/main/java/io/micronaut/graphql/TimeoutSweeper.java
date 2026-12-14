@@ -64,6 +64,7 @@ import java.util.concurrent.locks.LockSupport;
  * <p>The sweeper stops when the list has been empty for a while, so that an idle application
  * has no ticking thread, and its thread ends soon after; the first operation after that starts it
  * again. {@link #close()} stops it for good, and ends the operations still in flight with an error
+ * classified {@link GraphQLErrorType#UNAVAILABLE}, not as timeouts,
  * and cancels them.</p>
  *
  * @author Graeme Rocher
@@ -252,7 +253,7 @@ final class TimeoutSweeper implements AutoCloseable {
         Entry.NEXT.setRelease(previous, entry);
         if (closed) {
             // the sweeper ended the operations in flight when it closed, perhaps before this one
-            settle(entry, SHUTDOWN_MESSAGE);
+            settle(entry, Entry.SHUT_DOWN, SHUTDOWN_MESSAGE);
             return entry;
         }
         if (!running.get() && running.compareAndSet(false, true)) {
@@ -304,7 +305,8 @@ final class TimeoutSweeper implements AutoCloseable {
 
     /**
      * Stops the sweeper for good. The operations still in flight are completed with an error
-     * classified {@link GraphQLErrorType#TIMEOUT} and cancelled, as are those registered after.
+     * classified {@link GraphQLErrorType#UNAVAILABLE}, rather than as timeouts, and cancelled, as
+     * are those registered after.
      */
     @Override
     public void close() {
@@ -568,13 +570,13 @@ final class TimeoutSweeper implements AutoCloseable {
      * @return what completes it with an error and cancels it, or {@code null} if it is finished
      */
     private @Nullable Runnable shutDown(Entry entry) {
-        if (!entry.claim(Entry.TIMED_OUT)) {
+        if (!entry.claim(Entry.SHUT_DOWN)) {
             return null;
         }
         CompletableFuture<ExecutionResult> future = entry.result;
         ExecutionInput input = entry.input;
         entry.done();
-        return future == null ? null : () -> timeOut(future, input, SHUTDOWN_MESSAGE);
+        return future == null ? null : () -> end(future, input, GraphQLErrorType.UNAVAILABLE, SHUTDOWN_MESSAGE);
     }
 
     /**
@@ -592,16 +594,19 @@ final class TimeoutSweeper implements AutoCloseable {
         if (now - entry.deadline < 0) {
             return false;
         }
-        settle(entry, "The operation did not complete within " + entry.timeout);
+        settle(entry, Entry.TIMED_OUT, "The operation did not complete within " + entry.timeout);
         return true;
     }
 
     /**
      * Lets go of an operation, and has the completer complete it with an error and cancel it,
      * unless it is finished.
+     *
+     * @param outcome {@link Entry#TIMED_OUT}, or {@link Entry#SHUT_DOWN} for an operation that
+     *                closing ends, whose error is classified {@link GraphQLErrorType#UNAVAILABLE}
      */
-    private void settle(Entry entry, String message) {
-        if (!entry.claim(Entry.TIMED_OUT)) {
+    private void settle(Entry entry, int outcome, String message) {
+        if (!entry.claim(outcome)) {
             // the operation completed, or the sweeper is already ending it
             return;
         }
@@ -614,7 +619,8 @@ final class TimeoutSweeper implements AutoCloseable {
         if (future == null) {
             return;
         }
-        Runnable timeOut = () -> timeOut(future, input, message);
+        GraphQLErrorType type = outcome == Entry.SHUT_DOWN ? GraphQLErrorType.UNAVAILABLE : GraphQLErrorType.TIMEOUT;
+        Runnable timeOut = () -> end(future, input, type, message);
         try {
             completer.execute(timeOut);
         } catch (RejectedExecutionException e) {
@@ -622,9 +628,10 @@ final class TimeoutSweeper implements AutoCloseable {
         }
     }
 
-    private static void timeOut(CompletableFuture<ExecutionResult> future, @Nullable ExecutionInput input, String message) {
+    private static void end(CompletableFuture<ExecutionResult> future, @Nullable ExecutionInput input, GraphQLErrorType type,
+                            String message) {
         try {
-            future.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT, message));
+            future.complete(GraphQLErrorMapper.notExecuted(type, message));
         } catch (RuntimeException e) {
             LOG.error("An operation could not be timed out", e);
         }
@@ -646,6 +653,7 @@ final class TimeoutSweeper implements AutoCloseable {
         static final int PENDING = 0;
         static final int COMPLETED = 1;
         static final int TIMED_OUT = 2;
+        static final int SHUT_DOWN = 3;
 
         private static final VarHandle NEXT;
         private static final VarHandle STATE;
@@ -699,10 +707,19 @@ final class TimeoutSweeper implements AutoCloseable {
         }
 
         /**
-         * @return whether the sweeper has claimed the operation to end it with an error
+         * @return whether the sweeper has claimed the operation to time it out
          */
         boolean isTimedOut() {
             return state == TIMED_OUT;
+        }
+
+        /**
+         * @return whether the sweeper has claimed the operation to end it with an error, because it
+         * timed out or because the sweeper closed
+         */
+        boolean isEnded() {
+            int current = state;
+            return current == TIMED_OUT || current == SHUT_DOWN;
         }
 
         private boolean claim(int outcome) {

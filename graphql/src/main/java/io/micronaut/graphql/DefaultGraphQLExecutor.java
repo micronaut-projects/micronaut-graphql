@@ -284,7 +284,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             }
             // the sweeper no longer holds the result
             deadline.done();
-            if (cancelled || deadline.isTimedOut()) {
+            if (cancelled || deadline.isEnded()) {
                 threads.stop();
                 CompletionStage<ExecutionResult> stage = chained.get();
                 if (stage != null) {
@@ -309,7 +309,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                     return;
                 }
                 chained.set(stage);
-                if (result.isDone() || deadline.isTimedOut()) {
+                if (result.isDone() || deadline.isEnded()) {
                     // timed out or cancelled while the chain started
                     cancelQuietly(stage);
                 } else {
@@ -694,7 +694,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
 
     private static void endWithShutdownError(CompletableFuture<ExecutionResult> result) {
         try {
-            result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT, TimeoutSweeper.SHUTDOWN_MESSAGE));
+            result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.UNAVAILABLE, TimeoutSweeper.SHUTDOWN_MESSAGE));
         } catch (RuntimeException e) {
             LOG.error("An operation could not be ended as the executor closed", e);
         }
@@ -720,7 +720,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
 
     /**
      * Stops the sweeper that times out requests, with the application context. The requests that
-     * have a timeout and are still running are completed with an error and cancelled, which
+     * have a timeout and are still running are completed with an error classified
+     * {@link GraphQLErrorType#UNAVAILABLE}, not as timeouts, and cancelled, which
      * releases their data loader registries, even if a data fetcher never completes its stage. A
      * request without a timeout is not tracked, so that it pays nothing for the sweeper, and is
      * left to complete.
@@ -872,7 +873,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
          */
         boolean isEnded() {
             TimeoutSweeper.Entry entry = deadline;
-            return stopped || entry != null && entry.isTimedOut();
+            return stopped || entry != null && entry.isEnded();
         }
 
         /**
