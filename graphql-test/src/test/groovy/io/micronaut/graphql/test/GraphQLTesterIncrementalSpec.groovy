@@ -88,6 +88,66 @@ class GraphQLTesterIncrementalSpec extends Specification {
         transport << ["in process", "over HTTP"]
     }
 
+    @Unroll
+    void "a request with headers runs as an incremental request of a transport of its own: #description"() {
+        given:
+        JsonMapper jsonMapper = server.applicationContext.getBean(JsonMapper)
+        List<Map<String, String>> sent = new CopyOnWriteArrayList<>()
+        GraphQLTransport transport = new GraphQLTransport() {
+            @Override
+            CompletableFuture<Map<String, Object>> execute(io.micronaut.graphql.GraphQLRequest request) {
+                CompletableFuture.completedFuture([data: [via: "execute"]] as Map<String, Object>)
+            }
+
+            @Override
+            org.reactivestreams.Publisher<Map<String, Object>> executeSubscription(io.micronaut.graphql.GraphQLRequest request) {
+                reactor.core.publisher.Flux.just([data: [via: "subscription"]] as Map<String, Object>)
+            }
+
+            @Override
+            org.reactivestreams.Publisher<Map<String, Object>> executeIncremental(io.micronaut.graphql.GraphQLRequest request) {
+                reactor.core.publisher.Flux.just([data: [via: "incremental"], hasNext: false] as Map<String, Object>)
+            }
+        }
+        GraphQLTester tester = GraphQLTester.create(transport, jsonMapper)
+
+        when:
+        def document = tester.document('{ hello ... @defer { slow } }')
+        headers.each { name, value -> document = document.header(name, value) }
+        List<GraphQLTester.Response> responses = document.executeIncremental().take(1)
+
+        then:
+        responses*.toMap() == [[data: [via: "incremental"], hasNext: false]]
+
+        cleanup:
+        state.release.countDown()
+
+        where:
+        description       | headers
+        "without headers" | [:]
+        "with a header"   | ["X-Request-Id": "123"]
+    }
+
+    void "a request with headers over HTTP sends them with its incremental request"() {
+        given:
+        JsonMapper jsonMapper = server.applicationContext.getBean(JsonMapper)
+        GraphQLTester tester = GraphQLTester.create(new HttpGraphQLTransport(client, "/graphql", jsonMapper), jsonMapper)
+        state.release.countDown()
+
+        when:
+        List<GraphQLTester.Response> responses = tester.document('{ hello ... @defer { slow } }')
+                .header("X-Request-Id", "123")
+                .executeIncremental()
+                .take(2)
+
+        then:
+        responses*.toMap() == [
+                [data: [hello: "world"], hasNext: true],
+                [incremental: [[path: [], data: [slow: "late"]]], hasNext: false],
+        ]
+        state.requestIds == ["123"]
+    }
+
     static class ClosingRegistry extends DataLoaderRegistry {
         volatile boolean closed
 
@@ -102,6 +162,26 @@ class GraphQLTesterIncrementalSpec extends Specification {
         final List<ClosingRegistry> registries = new CopyOnWriteArrayList<>()
         final List<ExecutionInput> inputs = new CopyOnWriteArrayList<>()
         final CountDownLatch release = new CountDownLatch(1)
+        final List<String> requestIds = new CopyOnWriteArrayList<>()
+    }
+
+    /**
+     * Records the X-Request-Id header of each HTTP request.
+     */
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLTesterIncrementalSpec")
+    static class RequestIdRecorder implements io.micronaut.graphql.GraphQLInterceptor {
+        private final State state
+
+        RequestIdRecorder(State state) {
+            this.state = state
+        }
+
+        @Override
+        java.util.concurrent.CompletionStage<graphql.ExecutionResult> intercept(io.micronaut.graphql.GraphQLRequest request, Chain chain) {
+            request.httpRequest?.headers?.get("X-Request-Id")?.with { state.requestIds.add(it) }
+            chain.proceed(request)
+        }
     }
 
     @Singleton

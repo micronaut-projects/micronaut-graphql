@@ -38,6 +38,7 @@ import graphql.schema.GraphQLNamedType;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.propagation.ThreadPropagatedContextElement;
+import io.micronaut.graphql.IncrementalResults;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
@@ -146,7 +147,13 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
         if (state instanceof State requestState) {
             if (executionResult instanceof IncrementalExecutionResult incremental
                     && incremental.getIncrementalItemPublisher() != null) {
+                // a deferred fragment that fails gives a payload with errors, and the payloads end normally
                 Publisher<DelayedIncrementalPartialResult> tracked = Flux.from(incremental.getIncrementalItemPublisher())
+                        .doOnNext(payload -> {
+                            if (IncrementalResults.hasErrors(payload)) {
+                                requestState.deferredErrors = true;
+                            }
+                        })
                         .doOnError(err -> finish(requestState, executionResult, err))
                         .doFinally(signal -> finish(requestState, executionResult, null));
                 return CompletableFuture.completedFuture(IncrementalExecutionResultImpl.fromIncrementalExecutionResult(incremental)
@@ -227,7 +234,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
             if (error != null) {
                 span.recordException(error);
                 span.setStatus(StatusCode.ERROR);
-            } else if (result != null && !result.getErrors().isEmpty()) {
+            } else if (requestState.deferredErrors || result != null && !result.getErrors().isEmpty()) {
                 // Without a description: the messages of errors can hold data of the request.
                 span.setStatus(StatusCode.ERROR);
             }
@@ -261,6 +268,8 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
         private final AtomicBoolean completed = new AtomicBoolean();
         private volatile @Nullable Span span;
         private volatile @Nullable Context context;
+        // whether a payload of a deferred fragment or streamed item has errors
+        private volatile boolean deferredErrors;
         // By the identity of the parameters of each fetch.
         private final Map<InstrumentationFieldFetchParameters, Span> fields = Collections.synchronizedMap(new IdentityHashMap<>());
     }

@@ -83,6 +83,8 @@ public interface GraphQLTransport {
 
     /**
      * Runs an operation that may defer fragments with {@code @defer} with additional transport headers.
+     * By default, it runs as {@link #executeIncremental(GraphQLRequest)} does, without the headers,
+     * as the other methods with headers do: a transport that sends headers overrides it.
      *
      * @param request the request
      * @param headers the request headers to send
@@ -90,6 +92,6 @@ public interface GraphQLTransport {
      * @since 6.0.0
      */
     default Publisher<Map<String, Object>> executeIncremental(GraphQLRequest request, Map<String, String> headers) {
-        return headers.isEmpty() ? executeIncremental(request) : executeSubscription(request, headers);
+        return executeIncremental(request);
     }
 }

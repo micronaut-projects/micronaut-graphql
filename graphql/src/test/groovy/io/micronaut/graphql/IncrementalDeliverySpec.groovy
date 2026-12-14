@@ -42,6 +42,7 @@ import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.data.SpanData
 import org.reactivestreams.Subscription
 import reactor.core.publisher.BaseSubscriber
+import java.time.Duration
 import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
 import spock.lang.Specification
@@ -585,6 +586,66 @@ class IncrementalDeliverySpec extends Specification {
         received[1].incremental[0].errors[0].message == "The operation did not complete within PT0.1S"
         state.inputs.size() == 1
         state.inputs[0].isCancelled()
+
+        cleanup:
+        state?.release?.countDown()
+    }
+
+    void "a deferred fragment that fails marks the operation span as an error, though the initial result is clean"() {
+        given:
+        start(true, ["spec.incremental-tracing": "true"])
+        InMemorySpanExporter spans = embeddedServer.applicationContext.getBean(InMemorySpanExporter)
+
+        when:
+        List<Map> received = parts(new String(post([query: '{ book(id: "1") { title ... @defer { failing } } }'], DEFER_ACCEPT).body(),
+                StandardCharsets.UTF_8))
+
+        then:
+        received[0] == [data: [book: [title: "Title 1"]], hasNext: true]
+        received[1].incremental[0].errors.size() == 1
+        eventually { spans.finishedSpanItems.any { it.name == "query" } }
+        spans.finishedSpanItems.find { it.name == "query" }.status.statusCode == io.opentelemetry.api.trace.StatusCode.ERROR
+    }
+
+    void "the timeout is one deadline for the operation, though each payload arrives within it of the one before"() {
+        given:
+        start(true, ["graphql.execution.timeout": "400ms"])
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+        // the fragments arrive after about 250ms and 500ms: each within 400ms of the one before,
+        // but the second after the deadline of the operation
+        String document = '{ book(id: "1") { title ... @defer(label: "a") { a: delayed(ms: 250) } ... @defer(label: "b") { b: delayed(ms: 500) } } }'
+
+        when:
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(document).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        List<Map> payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(5))*.toSpecification()
+
+        then: 'the first fragment arrives, and the operation then times out'
+        payloads.size() == 2
+        payloads[0].incremental[0].data == [a: "after 250"]
+        payloads[0].hasNext == true
+        payloads[1].hasNext == false
+        payloads[1].incremental[0].errors[0].message == "The operation did not complete within PT0.4S"
+        state.inputs[0].isCancelled()
+        state.registries[0].closed
+    }
+
+    void "incremental payloads that an interceptor drops are discarded: the execution is cancelled and its registry released"() {
+        given:
+        start(true, ["spec.incremental-replacing": "true"])
+        state.release = new CountDownLatch(1)
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+
+        when:
+        ExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join()
+
+        then:
+        !(result instanceof IncrementalExecutionResult)
+        result.data == [replaced: true]
+        state.inputs[0].isCancelled()
+        state.registries[0].closed
+        executor.inFlight.isEmpty()
 
         cleanup:
         state?.release?.countDown()

@@ -134,6 +134,18 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
         });
     }
 
+    @Override
+    public Publisher<Map<String, Object>> executeIncremental(GraphQLRequest request) {
+        return executeIncremental(request, Map.of());
+    }
+
+    @Override
+    public Publisher<Map<String, Object>> executeIncremental(GraphQLRequest request, Map<String, String> headers) {
+        // the initial result and the incremental payloads are streamed as server-sent events, as
+        // the events of a subscription are
+        return executeSubscription(request, headers);
+    }
+
     private Publisher<Map<String, Object>> results(HttpResponse<?> response) {
         if (!(response instanceof ByteBodyHttpResponse<?> bodyResponse)) {
             return Flux.error(new IllegalStateException("The response has no body to read: " + response));

@@ -61,6 +61,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -165,7 +166,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
 
     @Override
     public CompletionStage<ExecutionResult> execute(GraphQLRequest request) {
-        return proceed(0, request, request.getAllowedOperations());
+        PendingPayloads pending = new PendingPayloads();
+        CompletionStage<ExecutionResult> stage = proceed(0, request, request.getAllowedOperations(), pending);
+        // the incremental payloads that the result does not deliver, which an interceptor dropped,
+        // are discarded: their execution is cancelled and their registry released
+        stage.whenComplete((result, error) -> pending.discardUnlessDelivered(error == null ? result : null));
+        return stage;
     }
 
     /**
@@ -174,7 +180,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
      * a request of its own, built without {@link GraphQLRequest#mutate()}, keeps the restriction
      * of the request it received, such as the query-only restriction of a GET request.
      */
-    private CompletionStage<ExecutionResult> proceed(int index, GraphQLRequest request, Set<OperationDefinition.Operation> allowed) {
+    private CompletionStage<ExecutionResult> proceed(int index, GraphQLRequest request, Set<OperationDefinition.Operation> allowed,
+                                                     PendingPayloads pending) {
         GraphQLRequest restricted;
         try {
             restricted = restrict(request, allowed);
@@ -186,11 +193,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                     "This request cannot execute any operation"));
         }
         if (index == interceptors.size()) {
-            return executeRequest(restricted);
+            return executeRequest(restricted, pending);
         }
         Set<OperationDefinition.Operation> restrictedOperations = restricted.getAllowedOperations();
         try {
-            return interceptors.get(index).intercept(restricted, next -> proceed(index + 1, next, restrictedOperations));
+            return interceptors.get(index).intercept(restricted, next -> proceed(index + 1, next, restrictedOperations, pending));
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(e);
         }
@@ -232,7 +239,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         return null;
     }
 
-    private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request) {
+    private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request, PendingPayloads pending) {
         if (request.getDocument().isEmpty()) {
             ExecutionResult unsupported = persistedDocumentNotSupported(request);
             if (unsupported != null) {
@@ -247,7 +254,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         }
         DataLoaderRegistry beanRegistry = operationRegistry.registry();
         Runnable release = operationRegistry.release();
-        CompletionStage<ExecutionResult> stage = executeRequest(request, beanRegistry, release);
+        CompletionStage<ExecutionResult> stage = executeRequest(request, beanRegistry, release, pending);
         // a subscription releases the registry when its events end, and an operation that defers
         // fragments when its incremental payloads end
         stage.whenComplete((result, error) -> {
@@ -263,7 +270,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     }
 
     private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request, @Nullable DataLoaderRegistry beanRegistry,
-                                                            Runnable release) {
+                                                            Runnable release, PendingPayloads pending) {
         ExecutionInput executionInput;
         try {
             executionInput = executionInput(request, beanRegistry);
@@ -272,7 +279,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         }
         if (executionInputCustomizer.getClass() == DefaultGraphQLExecutionInputCustomizer.class) {
             // the built-in customizer returns the input unchanged
-            return execute(executionInput, request, release);
+            return execute(executionInput, request, release, pending);
         }
         @SuppressWarnings("unchecked")
         MutableHttpResponse<String> httpResponse = (MutableHttpResponse<String>) request.getHttpResponse();
@@ -303,7 +310,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                     input.cancel();
                     return;
                 }
-                CompletableFuture<ExecutionResult> inner = execute(input, request, release);
+                CompletableFuture<ExecutionResult> inner = execute(input, request, release, pending);
                 executionFuture.set(inner);
                 if (result.isCancelled()) {
                     inner.cancel(false);
@@ -400,7 +407,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         return roles != null && roles.stream().anyMatch(introspection.getRoles()::contains);
     }
 
-    private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request, Runnable release) {
+    private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request, Runnable release,
+                                                       PendingPayloads pending) {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         inFlight.add(executionInput);
         if (closed) {
@@ -452,10 +460,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                         && incremental.getIncrementalItemPublisher() != null) {
                     Flux<DelayedIncrementalPartialResult> payloads = Flux.from(incremental.getIncrementalItemPublisher());
                     if (timeout != null) {
-                        Duration remaining = timeout.minusNanos(System.nanoTime() - startNanos);
-                        payloads = remaining.isZero() || remaining.isNegative()
-                                ? Flux.error(new TimeoutException())
-                                : payloads.timeout(remaining);
+                        // one deadline for the whole operation, from the start of its execution: each
+                        // payload waits only for what is left of it
+                        long deadlineNanos = startNanos + timeout.toNanos();
+                        payloads = payloads.timeout(Mono.delay(untilDeadline(deadlineNanos)),
+                                payload -> Mono.delay(untilDeadline(deadlineNanos)));
                         payloads = payloads.onErrorResume(TimeoutException.class, t -> {
                             executionInput.cancel();
                             return Mono.just(DelayedIncrementalPartialResultImpl.newIncrementalExecutionResult()
@@ -469,16 +478,26 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                                     .build());
                         });
                     }
+                    AtomicBoolean ended = new AtomicBoolean();
+                    Runnable end = () -> {
+                        if (ended.compareAndSet(false, true)) {
+                            inFlight.remove(executionInput);
+                            release.run();
+                        }
+                    };
                     payloads = payloads
                             .map(errorMapper::mapErrors)
                             .doOnCancel(executionInput::cancel)
-                            .doFinally(signal -> {
-                                inFlight.remove(executionInput);
-                                release.run();
-                            });
+                            .doFinally(signal -> end.run());
                     mapped = IncrementalExecutionResultImpl.fromIncrementalExecutionResult(incremental)
                             .incrementalItemPublisher(payloads)
                             .build();
+                    // payloads that no one subscribes to, because an interceptor replaced the result,
+                    // are discarded once the request completes
+                    pending.add(payloads, () -> {
+                        executionInput.cancel();
+                        end.run();
+                    });
                 } else if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
                     Flux<?> cancellable = Flux.from(events)
                             .doOnCancel(executionInput::cancel)
@@ -499,6 +518,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             }
         });
         return result;
+    }
+
+    private static Duration untilDeadline(long deadlineNanos) {
+        return Duration.ofNanos(Math.max(0, deadlineNanos - System.nanoTime()));
     }
 
     private GraphQL graphQL() {
@@ -528,5 +551,37 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         List<T> sorted = new ArrayList<>(beans);
         OrderUtil.sort(sorted);
         return List.copyOf(sorted);
+    }
+
+    /**
+     * The incremental payloads of the executions of a request, until the request completes: those
+     * its result does not deliver are discarded then.
+     */
+    private static final class PendingPayloads {
+
+        private final Map<Publisher<?>, Runnable> discards = new ConcurrentHashMap<>();
+
+        void add(Publisher<?> payloads, Runnable discard) {
+            discards.put(payloads, discard);
+        }
+
+        /**
+         * @param result the result of the request, or {@code null} when it failed
+         */
+        void discardUnlessDelivered(@Nullable ExecutionResult result) {
+            if (result instanceof IncrementalExecutionResult incremental) {
+                Publisher<?> delivered = incremental.getIncrementalItemPublisher();
+                if (delivered == null || !discards.containsKey(delivered)) {
+                    // an interceptor may have wrapped the payloads it got, which are then delivered
+                    // through its own publisher: nothing is known to be dropped
+                    return;
+                }
+                discards.remove(delivered);
+            }
+            for (Runnable discard : discards.values()) {
+                discard.run();
+            }
+            discards.clear();
+        }
     }
 }

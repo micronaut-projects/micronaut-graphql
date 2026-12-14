@@ -128,4 +128,34 @@ class GraphQLMetricsInstrumentationSpec extends Specification {
         timer.count() == 1L
         timer.totalTime(TimeUnit.MILLISECONDS) == 50.0d
     }
+
+    void "a deferred fragment that fails makes the outcome of a clean initial result PARTIAL"() {
+        given:
+        def state = instrumentation.createState(null)
+        def execContext = instrumentation.beginExecution(null, state)
+        Sinks.Many<DelayedIncrementalPartialResult> sink = Sinks.many().unicast().onBackpressureBuffer()
+        ExecutionResult initial = IncrementalExecutionResultImpl.newIncrementalExecutionResult()
+                .data([book: [title: "Title 1"]])
+                .incrementalItemPublisher(sink.asFlux())
+                .build()
+        def tracked = (IncrementalExecutionResultImpl) instrumentation.instrumentExecutionResult(initial, null, state).join()
+        execContext.onCompleted(initial, null)
+
+        when:
+        def emitted = reactor.core.publisher.Flux.from(tracked.incrementalItemPublisher).collectList().toFuture()
+        sink.tryEmitNext(DelayedIncrementalPartialResultImpl.newIncrementalExecutionResult()
+                .incrementalItems([graphql.incremental.DeferPayload.newDeferredItem()
+                        .path(["book"])
+                        .data([failing: null])
+                        .errors([GraphqlErrorBuilder.newError().message("failed").build()])
+                        .build()])
+                .hasNext(false)
+                .build())
+        sink.tryEmitComplete()
+
+        then:
+        emitted.join().size() == 1
+        registry.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, GraphQLMetrics.PARTIAL).timer()?.count() == 1L
+        registry.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, GraphQLMetrics.SUCCESS).timer() == null
+    }
 }

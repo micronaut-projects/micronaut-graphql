@@ -34,6 +34,7 @@ import graphql.schema.GraphQLNamedType;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.graphql.IncrementalResults;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
@@ -96,7 +97,13 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
         if (state instanceof State requestState) {
             if (executionResult instanceof IncrementalExecutionResult incremental
                     && incremental.getIncrementalItemPublisher() != null) {
+                // a deferred fragment that fails gives a payload with errors, and the payloads end normally
                 Publisher<DelayedIncrementalPartialResult> tracked = Flux.from(incremental.getIncrementalItemPublisher())
+                        .doOnNext(payload -> {
+                            if (IncrementalResults.hasErrors(payload)) {
+                                requestState.deferredErrors = true;
+                            }
+                        })
                         .doOnError(err -> recordOperation(requestState, executionResult, err))
                         .doFinally(signal -> recordOperation(requestState, executionResult, null));
                 return CompletableFuture.completedFuture(IncrementalExecutionResultImpl.fromIncrementalExecutionResult(incremental)
@@ -136,7 +143,7 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
         Timer.builder(GraphQLMetrics.REQUEST)
                 .description("The time GraphQL operations take, from parsing to the result")
                 .tag(GraphQLMetrics.OPERATION_TAG, requestState.operation)
-                .tag(GraphQLMetrics.OUTCOME_TAG, outcome(result, error))
+                .tag(GraphQLMetrics.OUTCOME_TAG, outcome(result, error, requestState.deferredErrors))
                 .register(registry)
                 .record(registry.config().clock().monotonicTime() - requestState.start, TimeUnit.NANOSECONDS);
     }
@@ -149,9 +156,13 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
         return type + "." + environment.getFieldDefinition().getName();
     }
 
-    private static String outcome(@Nullable ExecutionResult result, @Nullable Throwable error) {
+    private static String outcome(@Nullable ExecutionResult result, @Nullable Throwable error, boolean deferredErrors) {
         if (error != null || result == null) {
             return GraphQLMetrics.INTERNAL_ERROR;
+        }
+        if (deferredErrors) {
+            // the initial result was delivered, with its data
+            return GraphQLMetrics.PARTIAL;
         }
         if (result.getErrors().isEmpty()) {
             return GraphQLMetrics.SUCCESS;
@@ -164,6 +175,8 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
         private final AtomicBoolean recorded = new AtomicBoolean();
         // the type is known once the document parses and the operation is chosen
         private volatile String operation = "unknown";
+        // whether a payload of a deferred fragment or streamed item has errors
+        private volatile boolean deferredErrors;
 
         State(long start) {
             this.start = start;

@@ -61,7 +61,7 @@ class IncrementalDeliveryFactory {
     static final String SDL = """
         type Query { hello: String book(id: ID!): Book books: [Book!]! }
         type Mutation { touch: Boolean }
-        type Book { id: ID! title: String! slow: String failing: String author: Author opaque: Opaque }
+        type Book { id: ID! title: String! slow: String failing: String author: Author opaque: Opaque delayed(ms: Int!): String }
         scalar Opaque
         type Author { name: String! }
     """
@@ -100,6 +100,13 @@ class IncrementalDeliveryFactory {
                             }
                         } as DataFetcher)
                         .dataFetcher("failing", { throw new IllegalStateException("secret") } as DataFetcher)
+                        .dataFetcher("delayed", { env ->
+                            int ms = env.getArgument("ms")
+                            CompletableFuture.supplyAsync {
+                                Thread.sleep(ms)
+                                "after " + ms
+                            }
+                        } as DataFetcher)
                         .dataFetcher("opaque", { "opaque" } as DataFetcher)
                         .dataFetcher("author", { env -> env.getDataLoader("authors").load(env.source.authorId) } as DataFetcher))
                 .build()
@@ -130,6 +137,18 @@ class IncrementalDeliveryFactory {
         @Override
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
             chain.proceed(request).thenApply { result -> result.transform { builder -> builder.addExtension("intercepted", true) } }
+        }
+    }
+
+    /**
+     * Replaces each result it intercepts with one of its own, dropping any incremental payloads.
+     */
+    @Singleton
+    @Requires(property = "spec.incremental-replacing", value = "true")
+    static class ReplacingInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
+            chain.proceed(request).thenApply { result -> ExecutionResult.newExecutionResult().data([replaced: true]).build() }
         }
     }
 

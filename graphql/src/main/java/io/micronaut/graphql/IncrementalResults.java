@@ -17,6 +17,7 @@ package io.micronaut.graphql;
 
 import graphql.incremental.DelayedIncrementalPartialResult;
 import graphql.incremental.IncrementalExecutionResult;
+import graphql.incremental.IncrementalPayload;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
@@ -25,6 +26,7 @@ import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
@@ -44,6 +46,23 @@ import java.util.function.Function;
 public final class IncrementalResults {
 
     private IncrementalResults() {
+    }
+
+    /**
+     * @param payload an incremental payload
+     * @return whether one of its deferred fragments or streamed items has errors
+     */
+    public static boolean hasErrors(DelayedIncrementalPartialResult payload) {
+        List<IncrementalPayload> items = payload.getIncremental();
+        if (items == null) {
+            return false;
+        }
+        for (IncrementalPayload item : items) {
+            if (item.getErrors() != null && !item.getErrors().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
