@@ -20,6 +20,8 @@ dependency:micronaut-serde-processor[groupId="io.micronaut.serde", scope="annota
 
 Subscriptions over `graphql-transport-ws` also require `io.micronaut:micronaut-websocket` on the classpath.
 
+The client does not need the GraphQL server module, `micronaut-graphql`: it reads `application/graphql-response+json` and `application/json` responses itself, so an application that only calls a GraphQL service needs no more than the dependencies above.
+
 Declare a client interface with operations:
 
 snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="clazz"]

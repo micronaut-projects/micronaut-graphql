@@ -65,6 +65,7 @@ import java.util.function.Consumer;
 public final class HttpGraphQLClientTransport {
 
     private static final Argument<JsonNode> RESPONSE = Argument.of(JsonNode.class);
+    private static final Argument<byte[]> BYTES = Argument.of(byte[].class);
     private static final ByteBodyFactory BODIES = ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE);
     private static final MediaType GRAPHQL_RESPONSE = MediaType.of(GraphQLResponses.APPLICATION_GRAPHQL_RESPONSE_JSON);
     private static final MediaType MULTIPART_MIXED = MediaType.of("multipart/mixed");
@@ -133,16 +134,19 @@ public final class HttpGraphQLClientTransport {
                 : HttpRequest.POST(path, request.toBody()).contentType(MediaType.APPLICATION_JSON_TYPE);
             httpRequest.accept(GRAPHQL_RESPONSE, MediaType.APPLICATION_JSON_TYPE);
             customize.accept(httpRequest);
-            return Mono.from(client.exchange(httpRequest, RESPONSE, RESPONSE))
+            // the body is read as bytes, which any HTTP client reads whatever the media type, and
+            // parsed here: no reader of application/graphql-response+json is needed
+            return Mono.from(client.exchange(httpRequest, BYTES, BYTES))
                 .<JsonNode>handle((response, sink) -> {
-                    JsonNode body = response.getBody().orElse(null);
+                    JsonNode body = response.getBody().map(this::readOrNull).orElse(null);
                     if (GraphQLResponses.isResponse(body)) {
                         sink.next(body);
                     } else {
                         sink.error(GraphQLResponses.notGraphQL(response, null));
                     }
                 })
-                .onErrorResume(HttpClientResponseException.class, e -> e.getResponse().getBody(RESPONSE)
+                .onErrorResume(HttpClientResponseException.class, e -> e.getResponse().getBody(BYTES)
+                    .map(this::readOrNull)
                     .filter(GraphQLResponses::isErrorResponse)
                     .map(Mono::just)
                     .orElseGet(() -> Mono.error(GraphQLResponses.notGraphQL(e.getResponse(), e))));
@@ -343,6 +347,9 @@ public final class HttpGraphQLClientTransport {
     }
 
     private @Nullable JsonNode readOrNull(byte[] json) {
+        if (json.length == 0) {
+            return null;
+        }
         try {
             return jsonMapper.readValue(json, RESPONSE);
         } catch (IOException | RuntimeException e) {
