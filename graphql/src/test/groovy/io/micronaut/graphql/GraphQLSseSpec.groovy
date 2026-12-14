@@ -137,6 +137,19 @@ class GraphQLSseSpec extends Specification {
         events[1].event == "complete"
     }
 
+    void "a source that fails ends the stream with the configured error message"() {
+        given:
+        start(["graphql.execution.errors.default-message": "Stream broke (configured)"])
+
+        when:
+        List<Map> events = events(stream([query: "subscription { failing }"]).body())
+
+        then:
+        events[0].event == "next"
+        events[0].data == [errors: [[message: "Stream broke (configured)"]]]
+        events[1].event == "complete"
+    }
+
     void "a request that cannot be executed is answered with a status, not a stream"() {
         when:
         start([:])
@@ -190,6 +203,8 @@ class GraphQLSseSpec extends Specification {
         "application/json, text/event-stream;q=0.5"    | "application/json"
         "text/event-stream, application/json"          | "text/event-stream"
         "text/event-stream"                            | "text/event-stream"
+        "text/event-stream;q=1, application/json;q=0.8, text/event-stream;q=0.2" | "text/event-stream"
+        "text/event-stream;q=0.2, application/json;q=0.8, text/event-stream;q=1" | "text/event-stream"
     }
 
     void "event streams can be turned off"() {

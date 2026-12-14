@@ -426,6 +426,27 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition.getExecutableMethods().first().stringValue(io.micronaut.graphql.annotation.Query).get() == "greeting"
     }
 
+    void "a Java input type built through constructor parameters adds no reflection entry, as bean introspection builds it"() {
+        given:
+        schema(SCHEMA)
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + """
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            """ + RESOLVERS.replace('@Query', '@io.micronaut.graphql.annotation.Query')
+                .replace('@Mutation', '@io.micronaut.graphql.annotation.Mutation')
+                .replace('@Field', '@io.micronaut.graphql.annotation.Field')
+                .replace('@Source', '@io.micronaut.graphql.annotation.Source') + """
+            }
+            """)
+        def config = files.find { it.toUri().toString().endsWith("META-INF/" + GraphQLApiVisitor.INPUTS_REFLECT_CONFIG) }
+
+        then: "only the constructors of a Kotlin input class are looked up by reflection"
+        !files.isEmpty()
+        config == null
+    }
+
     void "a Java enum must bind each value to the constant a dependency binds it to"() {
         given:
         schema(SCHEMA)

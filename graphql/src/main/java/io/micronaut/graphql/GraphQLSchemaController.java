@@ -21,6 +21,7 @@ import graphql.schema.GraphQLSchema;
 import graphql.schema.idl.SchemaPrinter;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.graphql.binding.GraphQLSchemaConfiguration;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
@@ -71,6 +72,12 @@ public class GraphQLSchemaController {
     public GraphQLSchemaController(BeanProvider<GraphQL> graphQL,
                                    GraphQLExecutionConfiguration executionConfiguration,
                                    @Nullable GraphQLRolesResolver rolesResolver) {
+        GraphQLExecutionConfiguration.IntrospectionConfiguration introspection = executionConfiguration.getIntrospection();
+        if (introspection.isEnabled() && !introspection.getRoles().isEmpty() && rolesResolver == null) {
+            // the schema would be printed for anyone, unlike what the configuration says
+            throw new ConfigurationException("graphql.execution.introspection.roles is set, but no bean finds the roles of a"
+                    + " request's user. Add Micronaut Security, or a bean of type " + GraphQLRolesResolver.class.getName());
+        }
         this.graphQL = graphQL;
         this.executionConfiguration = executionConfiguration;
         this.rolesResolver = rolesResolver;
@@ -86,7 +93,11 @@ public class GraphQLSchemaController {
         if (!introspection.isEnabled()) {
             return HttpResponse.status(HttpStatus.FORBIDDEN);
         }
-        if (!introspection.getRoles().isEmpty() && rolesResolver != null) {
+        if (!introspection.getRoles().isEmpty()) {
+            if (rolesResolver == null) {
+                // no user can be shown to have one of the roles
+                return HttpResponse.status(HttpStatus.FORBIDDEN);
+            }
             GraphQLRequest request = GraphQLRequest.builder("{}")
                     .httpRequest(httpRequest)
                     .transport(GraphQLRequest.Transport.HTTP)
