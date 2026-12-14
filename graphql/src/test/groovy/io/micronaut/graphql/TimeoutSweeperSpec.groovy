@@ -220,9 +220,15 @@ class TimeoutSweeperSpec extends Specification {
         given: "once the first walk has read the tail, the short operation that shortened the tick completes, and another short operation registers, which needs no shorter tick than the sweeper has"
         Operation first = new Operation()
         Operation late = new Operation()
-        AtomicLong registeredAt = new AtomicLong()
         AtomicLong tickWhenRegistering = new AtomicLong()
+        AtomicLong firstRescheduledTick = new AtomicLong()
         CountDownLatch registered = new CountDownLatch(1)
+        CountDownLatch rescheduled = new CountDownLatch(1)
+        sweeper.afterReschedule = { long tick ->
+            sweeper.afterReschedule = null
+            firstRescheduledTick.set(tick)
+            rescheduled.countDown()
+        }
         sweeper.afterSnapshot = {
             sweeper.afterSnapshot = null
             while (first.entry == null) {
@@ -231,7 +237,6 @@ class TimeoutSweeperSpec extends Specification {
             }
             first.complete(ExecutionResult.newExecutionResult().data("first").build())
             tickWhenRegistering.set(sweeper.tickNanos())
-            registeredAt.set(System.nanoTime())
             late.register(sweeper, Duration.ofMillis(5))
             registered.countDown()
         }
@@ -239,13 +244,14 @@ class TimeoutSweeperSpec extends Specification {
 
         when:
         assert registered.await(5, TimeUnit.SECONDS)
-        ExecutionResult timedOut = late.result.get(5, TimeUnit.SECONDS)
-        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - registeredAt.get())
+        assert rescheduled.await(5, TimeUnit.SECONDS)
 
-        then: "it times out within a few short ticks, not after the longest tick"
+        then: "the walk that did not see it keeps the short tick, rather than relax it to the longest"
         tickWhenRegistering.get() == TimeUnit.MILLISECONDS.toNanos(TimeoutSweeper.MIN_TICK_MILLIS)
-        timedOut.errors[0].errorType == GraphQLErrorType.TIMEOUT
-        elapsed < TimeoutSweeper.MAX_TICK_MILLIS - 10
+        firstRescheduledTick.get() == TimeUnit.MILLISECONDS.toNanos(TimeoutSweeper.MIN_TICK_MILLIS)
+
+        and: "it times out"
+        late.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
     }
 
     void "closing while a sweep is still running ends the operations in flight once the sweep ends"() {

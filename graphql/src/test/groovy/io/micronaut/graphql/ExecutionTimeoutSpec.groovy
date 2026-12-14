@@ -288,6 +288,53 @@ class ExecutionTimeoutSpec extends Specification {
         }
     }
 
+    void "closing the executor ends an operation whose exception resolver still blocks, without a timeout"() {
+        given:
+        context = ApplicationContext.run([
+                "spec.name"    : ExecutionTimeoutSpec.simpleName,
+                "spec.resolver": "blocking"
+        ])
+        CompletableFuture<String> fetched = new CompletableFuture<>()
+        CONTROLLED.set(fetched)
+        CompletableFuture<ExecutionResult> stage = executor().execute(GraphQLRequest.builder("{ controlled }").build()).toCompletableFuture()
+
+        when: "the fetch fails, its resolver blocks, and the executor closes meanwhile"
+        Thread.start { fetched.completeExceptionally(new IllegalStateException("The fetch failed")) }
+        assert RESOLVING.get().await(5, TimeUnit.SECONDS)
+        executor().close()
+
+        then: "the caller's result is settled with the shutdown error while the resolver still waits"
+        ExecutionResult result = stage.get(5, TimeUnit.SECONDS)
+        RESOLVED.get().count == 1
+        result.errors[0].errorType == GraphQLErrorType.TIMEOUT
+        result.errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+
+        cleanup:
+        RESOLVED.get().countDown()
+    }
+
+    void "closing the executor ends operations whose callbacks wait for each other's result, without a timeout"() {
+        given:
+        context = ApplicationContext.run(["spec.name": ExecutionTimeoutSpec.simpleName])
+        CompletableFuture<ExecutionResult> first = executor().execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        CompletableFuture<ExecutionResult> second = executor().execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        // each callback waits for the other operation's result, which the executor ends too
+        first.whenComplete { r, e -> second.get(10, TimeUnit.SECONDS) }
+        second.whenComplete { r, e -> first.get(10, TimeUnit.SECONDS) }
+
+        when:
+        long started = System.nanoTime()
+        Thread closing = Thread.start { executor().close() }
+        closing.join(5000)
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+
+        then: "closing returns at once, and both results are ended"
+        !closing.alive
+        elapsed < 3000
+        first.get(1, TimeUnit.SECONDS).errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+        second.get(1, TimeUnit.SECONDS).errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+    }
+
     void "operations that reach the executor while it closes, without a timeout, are all ended and release their registries"() {
         given:
         context = ApplicationContext.run([

@@ -30,6 +30,7 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.function.LongConsumer;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -99,7 +100,7 @@ final class TimeoutSweeper implements AutoCloseable {
      * does for its async tasks when the common pool has a single worker, which a blocking
      * completion callback would otherwise hold for every later timeout.
      */
-    private static final Executor THREAD_PER_TASK = task -> {
+    static final Executor THREAD_PER_TASK = task -> {
         Thread thread = new Thread(task, "graphql-timeout-completer-" + COMPLETERS.incrementAndGet());
         thread.setDaemon(true);
         thread.start();
@@ -109,6 +110,11 @@ final class TimeoutSweeper implements AutoCloseable {
      * Runs once the walk has read the tail it goes as far as, for tests.
      */
     volatile @Nullable Runnable afterSnapshot;
+
+    /**
+     * Gets the tick that each reschedule picks, in nanoseconds, for tests.
+     */
+    volatile @Nullable LongConsumer afterReschedule;
 
     private final long linger;
     private final long closeWait;
@@ -368,6 +374,7 @@ final class TimeoutSweeper implements AutoCloseable {
     }
 
     private void reschedule(long started, long needed, @Nullable Entry walked) {
+        long chosen;
         synchronized (lock) {
             if (closed) {
                 return;
@@ -391,6 +398,11 @@ final class TimeoutSweeper implements AutoCloseable {
             }
             // the tick counts from the start of the sweep, so the time spent walking is not added
             scheduleLocked(Math.max(0, tick - (System.nanoTime() - started)));
+            chosen = tick;
+        }
+        LongConsumer hook = afterReschedule;
+        if (hook != null) {
+            hook.accept(chosen);
         }
     }
 

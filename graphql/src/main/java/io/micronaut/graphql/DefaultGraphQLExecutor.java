@@ -57,6 +57,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicReference;
@@ -72,6 +74,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(DefaultGraphQLExecutor.class);
+    private static final long CLOSE_POLL_NANOS = TimeUnit.MICROSECONDS.toNanos(100);
 
     private final BeanContext beanContext;
     private final List<GraphQLInterceptor> interceptors;
@@ -455,8 +458,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         } catch (Throwable e) {
             execution = CompletableFuture.failedFuture(e);
         }
+        // the operation stays in flight until its result completes, which is after the errors are
+        // mapped and the registry released, so that closing the executor still finds it and ends
+        // it if an exception resolver or a destruction hook of the registry blocks
         execution.whenComplete((executionResult, e) -> {
-            inFlight.remove(executionInput);
             // the sweeper may own the timeout before its completer completes the result: the
             // errors are then not mapped, which would run the exception resolvers for nothing
             if (result.isDone() || deadline != null && deadline.isTimedOut()) {
@@ -531,11 +536,19 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
      * classified {@link GraphQLErrorType#TIMEOUT}, unless it is complete, and cancels it.
      */
     private static void shutDown(CompletableFuture<ExecutionResult> result, ExecutionInput executionInput) {
+        endWithShutdownError(result);
+        cancel(executionInput);
+    }
+
+    private static void endWithShutdownError(CompletableFuture<ExecutionResult> result) {
         try {
             result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT, TimeoutSweeper.SHUTDOWN_MESSAGE));
         } catch (RuntimeException e) {
             LOG.error("An operation could not be ended as the executor closed", e);
         }
+    }
+
+    private static void cancel(ExecutionInput executionInput) {
         try {
             executionInput.cancel();
         } catch (RuntimeException e) {
@@ -580,7 +593,26 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             sweeper.close();
         }
         // an operation that adds itself after this reads the map sees that the executor is closed
-        inFlight.forEach((input, result) -> shutDown(result, input));
+        List<Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>>> operations = new ArrayList<>(inFlight.entrySet());
+        // each result is completed on a thread of its own: completing it runs the callbacks of its
+        // caller, which may wait for another operation's result, and so must not hold up the rest
+        for (Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>> operation : operations) {
+            CompletableFuture<ExecutionResult> result = operation.getValue();
+            if (!result.isDone()) {
+                TimeoutSweeper.THREAD_PER_TASK.execute(() -> endWithShutdownError(result));
+            }
+        }
+        // a result is done as soon as it is completed, before its callbacks run
+        long deadline = System.nanoTime() + TimeoutSweeper.DEFAULT_CLOSE_WAIT.toNanos();
+        for (Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>> operation : operations) {
+            while (!operation.getValue().isDone() && System.nanoTime() < deadline) {
+                LockSupport.parkNanos(CLOSE_POLL_NANOS);
+            }
+        }
+        // cancelled once the results are complete, so that the cancellation is not what ends them
+        for (Map.Entry<ExecutionInput, CompletableFuture<ExecutionResult>> operation : operations) {
+            cancel(operation.getKey());
+        }
     }
 
     private GraphQL graphQL() {
