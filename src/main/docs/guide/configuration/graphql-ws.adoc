@@ -18,6 +18,9 @@ graphql:
     keep-alive: 15s # <4>
     max-operations: 100 # <5>
     idle-timeout: 5m # <6>
+    allowed-origins: # <7>
+      - https://app.example.com
+    mutations-enabled: true # <8>
 ----
 <1> Enables/disables the graphql-ws implementation of GraphQL over web sockets. Default `false`.
 <2> Configures the graphql-ws endpoint path. Default `/graphql-ws`. The path can be that of the HTTP endpoint, `/graphql`, since a WebSocket upgrade request is routed apart from other requests.
@@ -25,6 +28,17 @@ graphql:
 <4> The interval at which the server sends a `ping` message on an acknowledged connection, so that proxies keep it open. Default none.
 <5> The maximum number of operations a connection may run at once. A `subscribe` message beyond it is answered with an `error` message for its id, and the connection stays open. Zero or less sets no limit. Default `100`.
 <6> How long an acknowledged connection may run no operation before it is closed with code `1000`. Pings do not count as activity. Default none.
+<7> The origins, besides that of the server, from which a browser may open a connection, or `*` for every origin. Default none. See <<graphql-ws-origins, Origins and mutations>>.
+<8> Whether mutations may be executed over graphql-ws. Default `true`. See <<graphql-ws-origins, Origins and mutations>>.
+
+[[graphql-ws-origins]]
+=== Origins and mutations
+
+A browser sends the cookies of a site with a WebSocket upgrade request whatever page opens the connection, and the same-origin policy does not stop a page from reading the messages of a WebSocket. If the application authenticates graphql-ws connections with a cookie, a page of another site could otherwise open a connection as the user and run operations, mutations included (cross-site WebSocket hijacking). An upgrade request whose `Origin` header names another origin is therefore refused with `403 Forbidden`, unless the origin is listed in `graphql.graphql-ws.allowed-origins`.
+
+The origin of the server is the one whose host and port are those of the request's `Host` header, where a `Host` header without a port names the default port of the origin's scheme. Behind a proxy that rewrites the `Host` header, list the public origin of the application. A request without an `Origin` header is not refused: browsers always send one, so such a request comes from a client that a page does not control, and does not carry the cookies of a user unless it was given them. `*` allows every origin, for an application that does not authenticate connections with cookies, for example one that sends a token in the `connection_init` payload, which a page of another site cannot read.
+
+Mutations are executed over graphql-ws by default (`graphql.graphql-ws.mutations-enabled: true`). The protocol carries every type of operation, and common clients send all of their operations over the socket, so disabling mutations by default would break them; the origin check above is what stops another site from using a connection. Set `mutations-enabled` to `false` when clients send mutations over HTTP and use graphql-ws for subscriptions only, as a further safeguard, in particular if `allowed-origins` is `*`. A mutation sent then is answered with an `error` message and is not executed.
 
 [[graphql-ws-init]]
 === Initialising a connection

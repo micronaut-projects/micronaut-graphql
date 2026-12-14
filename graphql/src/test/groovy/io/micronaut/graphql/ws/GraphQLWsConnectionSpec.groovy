@@ -187,6 +187,42 @@ class GraphQLWsConnectionSpec extends Specification {
         handlerLog.detachAppender(logged)
     }
 
+    void "a mutation is refused when mutations are disabled, and queries still run"() {
+        given:
+        GraphQLWsClient client = start(["graphql.graphql-ws.mutations-enabled": false])
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when:
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload('mutation { change(newValue: "B") { current } }')))
+        Message refused = client.nextResponse()
+        client.send(new SubscribeMessage("2", new SubscribeMessage.SubscribePayload("{ foo }")))
+        Message next = client.nextResponse()
+
+        then:
+        refused instanceof ErrorMessage
+        refused.id == "1"
+        ((ErrorMessage) refused).payload[0].message == "This request cannot execute a mutation operation"
+        next instanceof NextMessage
+        ((NextMessage) next).payload == [data: [foo: "bar"]]
+        !client.closed
+    }
+
+    void "a mutation runs by default"() {
+        given:
+        GraphQLWsClient client = start([:])
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when:
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload('mutation { change(newValue: "B") { current } }')))
+        Message next = client.nextResponse()
+
+        then:
+        next instanceof NextMessage
+        ((NextMessage) next).payload == [data: [change: [current: "B"]]]
+    }
+
     void "the server pings an acknowledged connection to keep it alive"() {
         given:
         GraphQLWsClient client = start(["graphql.graphql-ws.keep-alive": "100ms"])

@@ -16,6 +16,7 @@
 package io.micronaut.graphql.ws;
 
 import graphql.ExecutionResult;
+import graphql.language.OperationDefinition;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
@@ -53,9 +54,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -103,6 +106,8 @@ public class GraphQLWsHandler {
     private final List<GraphQLWsConnectionInterceptor> interceptors;
 
     private final String defaultErrorMessage;
+
+    private final Set<OperationDefinition.Operation> allowedOperations;
 
     /**
      * The state of each open connection, keyed by the identity of its session.
@@ -163,6 +168,9 @@ public class GraphQLWsHandler {
         OrderUtil.sort(sorted);
         this.interceptors = List.copyOf(sorted);
         this.defaultErrorMessage = executionConfiguration.getErrors().getDefaultMessage();
+        this.allowedOperations = configuration.isMutationsEnabled()
+            ? EnumSet.allOf(OperationDefinition.Operation.class)
+            : EnumSet.of(OperationDefinition.Operation.QUERY, OperationDefinition.Operation.SUBSCRIPTION);
     }
 
     /**
@@ -363,6 +371,7 @@ public class GraphQLWsHandler {
             .locale(request.getLocale().orElse(null))
             .httpRequest(request)
             .transport(GraphQLRequest.Transport.WEBSOCKET)
+            .allowedOperations(allowedOperations)
             .build();
         Map<String, Object> initPayload = state.initPayload;
         graphQLRequest.configureExecutionInput(input -> input.graphQLContext(Map.of(
