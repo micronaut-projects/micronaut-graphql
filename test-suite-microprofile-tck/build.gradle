@@ -201,8 +201,9 @@ class TckSourcePatches {
             // removals: what Micronaut GraphQL rejects at build time, rather than ignore it
             [name: "default values of fields", expected: 3, files: MODEL,
              pattern: /@DefaultValue\([^)]*\)\s*/, replacement: ''],
-            // a JSON object default is supported, but this one gives its dates in the JSON-B formats
-            // of Item, which are not: the DateTime scalar rejects them, and the schema with them
+            // a JSON object default is supported, but this one has no description, which ItemInput
+            // requires once the patch above removes the default value of its @NonNull description:
+            // the schema with it is invalid
             [name: "default value as a JSON object", expected: 1,
              pattern: /@DefaultValue\(Item\.CAPE\)\s*/, replacement: ''],
             // a property of a type that Micronaut GraphQL does not support, left out of the schema

@@ -46,6 +46,12 @@ import java.util.stream.Stream;
  * and in its locale by {@link GraphQLFormatLocale}, and its description is followed by the pattern, as MicroProfile GraphQL
  * describes it.
  *
+ * <p>As MicroProfile GraphQL does, it maps {@code @JsonbDateFormat} and {@code @JsonbNumberFormat}
+ * of JSON-B the same way, on a method, a parameter, a field, a getter or a setter or its
+ * parameter, unless a format of MicroProfile GraphQL formats the same value, which takes
+ * precedence. A {@code @JsonbDateFormat} without a pattern, or in milliseconds, leaves the value
+ * as it is.</p>
+ *
  * @since 6.0.0
  */
 @Internal
@@ -59,11 +65,23 @@ final class FormatMapping {
      * The name of {@code @NumberFormat}.
      */
     static final String NUMBER_FORMAT = MicroProfileAnnotationMapper.PACKAGE + "NumberFormat";
+    /**
+     * The name that {@code @JsonbDateFormat} is kept under.
+     */
+    static final String JSONB_DATE_FORMAT = JsonbFormatMapper.DateFormat.KEPT;
+    /**
+     * The name that {@code @JsonbNumberFormat} is kept under.
+     */
+    static final String JSONB_NUMBER_FORMAT = JsonbFormatMapper.NumberFormat.KEPT;
 
     /**
      * The value of a member of the annotations that is not given.
      */
     private static final String DEFAULT = "##default";
+    /**
+     * The pattern of {@code @JsonbDateFormat} for a date in milliseconds since the epoch.
+     */
+    private static final String TIME_IN_MILLIS = "##time-in-millis";
 
     /**
      * The dates and times that Micronaut formats and parses with a pattern.
@@ -153,20 +171,35 @@ final class FormatMapping {
                 typeUses(typed.getGenericType(), formats);
             }
         }
+        boolean jsonb = formats.isEmpty();
+        if (jsonb) {
+            // a format of MicroProfile GraphQL takes precedence over one of JSON-B
+            for (Element source : sources) {
+                if (!(source instanceof ClassElement)) {
+                    for (String name : List.of(JSONB_DATE_FORMAT, JSONB_NUMBER_FORMAT)) {
+                        source.findDeclaredAnnotation(name).ifPresent(formats::add);
+                    }
+                }
+            }
+            formats.removeIf(format -> format.getAnnotationName().equals(JSONB_DATE_FORMAT)
+                && format.stringValue().filter(pattern -> !DEFAULT.equals(pattern) && !TIME_IN_MILLIS.equals(pattern)).isEmpty());
+        }
         if (formats.isEmpty()) {
             return true;
         }
         Element failAt = sources.get(0);
+        String of = jsonb ? " of JSON-B" : " of MicroProfile GraphQL";
         if (formats.stream().map(AnnotationValue::getAnnotationName).distinct().count() > 1) {
-            context.fail("@DateFormat and @NumberFormat of MicroProfile GraphQL cannot both format a value", failAt);
+            context.fail(jsonb ? "@JsonbDateFormat and @JsonbNumberFormat of JSON-B cannot both format a value"
+                : "@DateFormat and @NumberFormat of MicroProfile GraphQL cannot both format a value", failAt);
             return false;
         }
         AnnotationValue<Annotation> format = formats.get(0);
-        boolean date = format.getAnnotationName().equals(DATE_FORMAT);
+        boolean date = format.getAnnotationName().equals(DATE_FORMAT) || format.getAnnotationName().equals(JSONB_DATE_FORMAT);
         String simpleName = "@" + NameUtils.getSimpleName(format.getAnnotationName());
         ClassElement leaf = IdTypes.leaf(value(type));
         if (!(date ? DATE_TYPES : NUMBER_TYPES).contains(leaf.getName())) {
-            context.fail(simpleName + " of MicroProfile GraphQL formats " + (date
+            context.fail(simpleName + of + " formats " + (date
                 ? "a LocalDate, a LocalTime, a LocalDateTime, an OffsetDateTime, an OffsetTime, a ZonedDateTime or a Date"
                 : "a number (byte, short, int, long, float, double, BigInteger or BigDecimal, or their wrappers)")
                 + ", or an array, a collection or an Optional of them, not " + leaf.getName(), failAt);

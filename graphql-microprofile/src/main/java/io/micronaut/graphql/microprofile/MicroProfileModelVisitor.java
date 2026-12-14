@@ -44,8 +44,9 @@ import java.util.Set;
  *     if the annotation is on its getter, out of the input type if it is on its setter, and out of
  *     both if it is on its field;</li>
  *     <li>makes a property with {@code @DateFormat} or {@code @NumberFormat}, on its field, its
- *     accessors or their types, a {@code String}, formatted and parsed with the pattern and the
- *     locale of the annotation;</li>
+ *     accessors or their types, or else with {@code @JsonbDateFormat} or {@code @JsonbNumberFormat}
+ *     on its field or its accessors, a {@code String}, formatted and parsed with the pattern and
+ *     the locale of the annotation;</li>
  *     <li>fails the build for an annotation where MicroProfile GraphQL does not allow it, rather than
  *     ignoring what it changes.</li>
  * </ul>
@@ -70,7 +71,8 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
     public Set<String> getSupportedAnnotationNames() {
         // the classes of the model, which javac gives the processor for their annotations
         return Set.of(TYPE, INPUT, NAME, IGNORE, DEFAULT_VALUE, IdTypes.ID, PACKAGE + "DateFormat", PACKAGE + "NumberFormat",
-            JSONB_PROPERTY, JSONB_TRANSIENT, KEPT_JSONB_TRANSIENT);
+            JSONB_PROPERTY, JSONB_TRANSIENT, KEPT_JSONB_TRANSIENT, "jakarta.json.bind.annotation.JsonbDateFormat",
+            "jakarta.json.bind.annotation.JsonbNumberFormat", FormatMapping.JSONB_DATE_FORMAT, FormatMapping.JSONB_NUMBER_FORMAT);
     }
 
     @Override

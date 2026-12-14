@@ -11,3 +11,5 @@ io.micronaut.graphql.microprofile.InterfaceMapper
 io.micronaut.graphql.microprofile.EnumMapper
 io.micronaut.graphql.microprofile.JsonbPropertyMapper
 io.micronaut.graphql.microprofile.JsonbTransientMapper
+io.micronaut.graphql.microprofile.JsonbFormatMapper$DateFormat
+io.micronaut.graphql.microprofile.JsonbFormatMapper$NumberFormat
