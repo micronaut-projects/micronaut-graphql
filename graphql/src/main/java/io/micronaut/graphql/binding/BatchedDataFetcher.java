@@ -18,6 +18,7 @@ package io.micronaut.graphql.binding;
 import graphql.GraphQLContext;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.annotation.Batched;
@@ -97,24 +98,27 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         DataLoaderOptions options = DataLoaderOptions.newOptions(baseOptions)
                 .setBatchLoaderContextProvider(() -> graphQLContext)
                 .build();
+        // a batch is dispatched on whichever thread completes the last object of a level
+        PropagatedContext propagatedContext = graphQLContext.get(PropagatedContext.class);
         if (mapped) {
             MappedBatchLoaderWithContext<Object, Object> loader = (keys, environment) ->
                     (CompletionStage<Map<Object, Object>>) (CompletionStage<?>) load(
-                            sourceIsSet ? keys : new ArrayList<>(keys), environment, request);
+                            sourceIsSet ? keys : new ArrayList<>(keys), environment, request, propagatedContext);
             return DataLoaderFactory.newMappedDataLoader(name, loader, options);
         }
         BatchLoaderWithContext<Object, Object> loader = (keys, environment) ->
-                (CompletionStage<List<Object>>) (CompletionStage<?>) load(keys, environment, request);
+                (CompletionStage<List<Object>>) (CompletionStage<?>) load(keys, environment, request, propagatedContext);
         return DataLoaderFactory.newDataLoader(name, loader, options);
     }
 
-    private CompletionStage<?> load(Object keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request) {
+    private CompletionStage<?> load(Object keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request,
+                                    @Nullable PropagatedContext propagatedContext) {
         int size = keys instanceof List<?> list ? list.size() : ((Set<?>) keys).size();
         Object[] arguments = new Object[binders.length];
         for (int i = 0; i < binders.length; i++) {
             arguments[i] = binders[i].bind(keys, environment, request);
         }
-        Object result = method.invoke(arguments, ResolverMethod.ResultAdapter.batch(method.singleValued()));
+        Object result = method.invoke(arguments, ResolverMethod.ResultAdapter.batch(method.singleValued()), propagatedContext);
         if (result instanceof CompletionStage<?> stage) {
             return mapped
                     ? stage.thenApply(v -> v == null ? Map.of() : v)

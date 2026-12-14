@@ -22,6 +22,7 @@ import graphql.schema.DataFetchingFieldSelectionSet;
 import graphql.schema.GraphQLList;
 import graphql.schema.GraphQLTypeUtil;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.annotation.ContextValue;
@@ -79,7 +80,7 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                 : ResolverMethod.ResultAdapter.field(
                         GraphQLTypeUtil.unwrapNonNull(environment.getFieldType()) instanceof GraphQLList,
                         singleValued);
-        return method.invoke(arguments, adapter);
+        return method.invoke(arguments, adapter, environment.getGraphQlContext().get(PropagatedContext.class));
     }
 
     private static ParameterBinder binder(Argument<?> argument, InputConverter converter) {

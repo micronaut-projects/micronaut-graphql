@@ -153,7 +153,7 @@ With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Mic
 }
 ----
 
-A method that returns its value directly blocks the thread that calls it, so it runs on the `blocking` executor rather than on the event loop. A method that returns a `CompletionStage` or a reactive type, or that is annotated with `@NonBlocking`, runs on the calling thread, and a method annotated with `@ExecuteOn` runs on the executor it names. A `@Subscription` method runs on the calling thread unless it is annotated with `@ExecuteOn`.
+A method that returns its value directly blocks the thread that calls it, so it runs on the `blocking` executor rather than on the event loop. A method that returns a `CompletionStage` or a reactive type, or that is annotated with `@NonBlocking`, runs on the calling thread, and a method annotated with `@ExecuteOn` runs on the executor it names. A `@Subscription` method runs on the calling thread unless it is annotated with `@ExecuteOn`. Whichever thread a method runs on, such as the one that completed the value of the parent field, it runs within the Micronaut propagated context the operation started in, so that `ServerRequestContext.currentRequest()` and the security context give the request that sent the operation.
 
 [configuration]
 ----
