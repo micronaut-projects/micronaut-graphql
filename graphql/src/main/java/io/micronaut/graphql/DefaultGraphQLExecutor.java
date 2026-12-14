@@ -23,6 +23,7 @@ import graphql.parser.ParserOptions;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.core.order.OrderUtil;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.context.ServerRequestContext;
@@ -44,6 +45,7 @@ import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -56,6 +58,11 @@ import java.util.concurrent.atomic.AtomicReference;
 @Singleton
 @SuppressWarnings("deprecation")
 public class DefaultGraphQLExecutor implements GraphQLExecutor {
+
+    /**
+     * Starts an operation that has a deadline, on a virtual thread of its own.
+     */
+    private static final Executor EXECUTION_STARTER = task -> Thread.ofVirtual().name("graphql-execution").start(task);
 
     private final BeanContext beanContext;
     private final List<GraphQLInterceptor> interceptors;
@@ -282,11 +289,27 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             }
         });
         CompletableFuture<ExecutionResult> execution;
-        try {
-            enforceLimits(executionInput, request);
-            execution = graphQL().executeAsync(executionInput);
-        } catch (Throwable e) {
-            execution = CompletableFuture.failedFuture(e);
+        if (timeout != null) {
+            // GraphQL Java runs synchronous data fetchers on the thread that starts the execution:
+            // it starts on a thread of its own, so that the result, which the deadline completes,
+            // is returned before they finish
+            CompletableFuture<ExecutionResult> started = new CompletableFuture<>();
+            Runnable start = PropagatedContext.wrapCurrent(() -> {
+                if (result.isDone()) {
+                    // timed out or cancelled before it started
+                    started.cancel(false);
+                    return;
+                }
+                startExecution(executionInput, request).whenComplete((executionResult, e) -> complete(started, executionResult, e));
+            });
+            try {
+                EXECUTION_STARTER.execute(start);
+            } catch (Throwable e) {
+                started.completeExceptionally(e);
+            }
+            execution = started;
+        } else {
+            execution = startExecution(executionInput, request);
         }
         execution.whenComplete((executionResult, e) -> {
             if (result.isDone()) {
@@ -306,6 +329,15 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             }
         });
         return result;
+    }
+
+    private CompletableFuture<ExecutionResult> startExecution(ExecutionInput executionInput, GraphQLRequest request) {
+        try {
+            enforceLimits(executionInput, request);
+            return graphQL().executeAsync(executionInput);
+        } catch (Throwable e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     private GraphQL graphQL() {

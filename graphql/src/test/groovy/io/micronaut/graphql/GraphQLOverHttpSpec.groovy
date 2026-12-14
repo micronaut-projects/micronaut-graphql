@@ -36,7 +36,11 @@ import spock.lang.Specification
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Checks the endpoint against the GraphQL over HTTP specification draft, with a real schema.
@@ -45,6 +49,8 @@ class GraphQLOverHttpSpec extends Specification {
 
     static final String GRAPHQL_RESPONSE = GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON
     static final AtomicInteger EXECUTIONS = new AtomicInteger()
+    static final AtomicReference<CountDownLatch> BLOCKED_RELEASE = new AtomicReference<>(new CountDownLatch(0))
+    static final AtomicBoolean BLOCKED_RETURNED = new AtomicBoolean()
 
     @AutoCleanup
     EmbeddedServer embeddedServer
@@ -393,6 +399,24 @@ class GraphQLOverHttpSpec extends Specification {
         answer.body.errors[0].extensions.classification == "TIMEOUT"
     }
 
+    void "the timeout answers while a synchronous data fetcher is still running"() {
+        given:
+        start(["graphql.execution.timeout": "200ms"])
+        BLOCKED_RELEASE.set(new CountDownLatch(1))
+        BLOCKED_RETURNED.set(false)
+
+        when:
+        Answer answer = post([query: "{ blockedSync }"])
+
+        then: "the answer did not wait for the fetcher"
+        answer.status == 503
+        answer.body.errors[0].extensions.classification == "TIMEOUT"
+        !BLOCKED_RETURNED.get()
+
+        cleanup:
+        BLOCKED_RELEASE.get().countDown()
+    }
+
     void "a document deeper than the limit is not executed"() {
         given:
         start(["graphql.execution.limits.max-depth": 2])
@@ -652,6 +676,7 @@ class GraphQLOverHttpSpec extends Specification {
                     resolved: String
                     slow: String
                     slowSync: String
+                    blockedSync: String
                     tenant: String
                     locale: String
                     threadName: String
@@ -674,6 +699,11 @@ class GraphQLOverHttpSpec extends Specification {
                             .dataFetcher("resolved", { throw new ResolvableException() } as DataFetcher)
                             .dataFetcher("slow", { env -> CompletableFuture.supplyAsync { sleep(2000); "late" } } as DataFetcher)
                             .dataFetcher("slowSync", { env -> sleep(1000); "late" } as DataFetcher)
+                            .dataFetcher("blockedSync", { env ->
+                                BLOCKED_RELEASE.get().await(10, TimeUnit.SECONDS)
+                                BLOCKED_RETURNED.set(true)
+                                "late"
+                            } as DataFetcher)
                             .dataFetcher("tenant", { env -> env.graphQlContext.get("tenant") } as DataFetcher)
                             .dataFetcher("locale", { env -> env.locale.toLanguageTag() } as DataFetcher)
                             .dataFetcher("threadName", { env -> Thread.currentThread().name } as DataFetcher)
