@@ -275,6 +275,24 @@ class PersistedDocumentsSpec extends Specification {
         post([extensions: apq(echo)]).body.errors[0].message == "PersistedQueryNotFound"
     }
 
+    void "trusted-only turns persisted documents on, without enabled"() {
+        given:
+        start(["graphql.persisted-documents.manifests": [manifest([(sha256(HELLO)): HELLO])], "graphql.persisted-documents.trusted-only": true], false)
+
+        expect:
+        post([query: HELLO]).body.data == [hello: "world"]
+        post([query: "{ echo(n: 1) }"]).body.errors[0].extensions.classification == "PERSISTED_DOCUMENT_REQUIRED"
+    }
+
+    void "the application does not start when trusted-only is true and persisted documents are turned off"() {
+        when:
+        start(["graphql.persisted-documents.enabled": false, "graphql.persisted-documents.trusted-only": true])
+
+        then:
+        def e = thrown(Exception)
+        messages(e).contains("graphql.persisted-documents.trusted-only is true, which requires persisted documents, but graphql.persisted-documents.enabled is false")
+    }
+
     void "without persisted documents, a request that names one is told they are not supported"() {
         given:
         start(["graphql.persisted-documents.enabled": false])
@@ -375,9 +393,13 @@ class PersistedDocumentsSpec extends Specification {
         return messages.toString()
     }
 
-    private void start(Map<String, Object> properties) {
-        embeddedServer = ApplicationContext.run(EmbeddedServer, ["spec.name"                          : PersistedDocumentsSpec.simpleName,
-                                                                 "graphql.persisted-documents.enabled": true] + properties)
+    private void start(Map<String, Object> properties, boolean enabled = true) {
+        Map<String, Object> configuration = ["spec.name": PersistedDocumentsSpec.simpleName] as Map<String, Object>
+        if (enabled) {
+            configuration["graphql.persisted-documents.enabled"] = true
+        }
+        configuration.putAll(properties)
+        embeddedServer = ApplicationContext.run(EmbeddedServer, configuration)
         httpClient = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.URL)
     }
 

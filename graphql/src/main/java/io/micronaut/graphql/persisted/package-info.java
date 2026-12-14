@@ -15,14 +15,16 @@
  */
 /**
  * Persisted documents: automatic persisted queries, and documents that the application trusts,
- * from a manifest, which a request names by an identifier instead of sending the document.
+ * from a manifest, which a request names by an identifier instead of sending the document. They
+ * are turned on by {@code graphql.persisted-documents.enabled}, or by
+ * {@code graphql.persisted-documents.trusted-only}, which implies it.
  *
  * @since 6.0.0
  */
 @Configuration
 @NullMarked
 @Requires(property = GraphQLConfiguration.ENABLED_CONFIG, notEquals = StringUtils.FALSE)
-@Requires(property = PersistedDocumentsConfiguration.ENABLED_CONFIG, value = StringUtils.TRUE)
+@Requires(condition = PersistedDocumentsCondition.class)
 package io.micronaut.graphql.persisted;
 
 import io.micronaut.context.annotation.Configuration;

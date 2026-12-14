@@ -82,6 +82,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                                  BeanProvider<GraphQL> graphQL,
                                  PersistedDocumentsConfiguration configuration,
                                  GraphQLExecutionConfiguration executionConfiguration) {
+        configuration.requireEnabledIfTrustedOnly();
         Integer maxTokens = executionConfiguration.getLimits().getMaxTokens();
         this.parserOptions = maxTokens == null
                 ? ParserOptions.getDefaultOperationParserOptions()
