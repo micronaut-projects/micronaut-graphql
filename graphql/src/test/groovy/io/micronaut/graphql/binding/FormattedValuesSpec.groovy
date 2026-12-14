@@ -22,6 +22,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.convert.format.Format
+import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.annotation.GraphQLApi
@@ -90,15 +91,23 @@ class FormattedValuesSpec extends Specification {
             send  : "2020-01-31 7 9876.54"]
     }
 
-    void "a value that does not match the format of its argument is an error"() {
+    void "a value that does not match the format of its argument is the client's error, with the message of the parse error: #query"() {
         when:
-        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder('''
-            { parse(day: "2023-12-24", amount: "1") }
-            ''').build()).toCompletableFuture().join()
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(query).build()).toCompletableFuture().join()
 
-        then:
+        then: "not an internal error, whose message would be hidden"
         result.errors.size() == 1
-        result.getData() == [parse: null]
+        result.errors[0].errorType == GraphQLErrorType.BAD_REQUEST
+        result.errors[0].message == message
+        result.errors[0].path == [field]
+        result.getData() == [(field): null]
+
+        where:
+        query                                                         | field      | message
+        '{ parse(day: "2023-12-24", amount: "1") }'                   | "parse"    | "Text '2023-12-24' could not be parsed at index 2"
+        '{ parse(day: "24/12/2023", amount: "1x") }'                  | "parse"    | "'1x' does not match the number format '#0'"
+        '{ parseAll(days: ["01/02/2003", "tomorrow"]) }'              | "parseAll" | "Text 'tomorrow' could not be parsed at index 0"
+        '{ send(event: {day: "31/01/2020", price: "seven EUR"}) }'    | "send"     | "'seven EUR' does not match the number format '0 EUR'"
     }
 
     @Singleton

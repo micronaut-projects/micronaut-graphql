@@ -15,12 +15,14 @@
  */
 package io.micronaut.graphql.binding;
 
+import graphql.GraphqlErrorException;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.format.Format;
 import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.annotation.GraphQLFormatLocale;
 import org.jspecify.annotations.Nullable;
 
@@ -108,14 +110,42 @@ public final class FormattedValues {
     }
 
     /**
-     * Parses the formatted value of an argument or an input field.
+     * Parses the formatted value of an argument or an input field. A value that does not match
+     * the format is the client's error: it fails with a {@link GraphQLErrorType#BAD_REQUEST} error
+     * whose message is that of the parse error, rather than an internal error.
      *
      * @param value             the formatted value
      * @param target            the type to parse it to, with the annotation metadata of {@link Format}
      * @param conversionService the conversion service, which parses dates and times
      * @return the parsed value
+     * @throws GraphqlErrorException if the value does not match the format
      */
     static Object parse(CharSequence value, Argument<?> target, ConversionService conversionService) {
+        try {
+            return parseFormatted(value, target, conversionService);
+        } catch (RuntimeException e) {
+            throw GraphqlErrorException.newErrorException()
+                .message(message(e))
+                .errorClassification(GraphQLErrorType.BAD_REQUEST)
+                .build();
+        }
+    }
+
+    /**
+     * @return the message of the innermost cause of a parse error that has one, such as that of
+     * the {@link java.time.format.DateTimeParseException} of a conversion error
+     */
+    private static String message(Throwable error) {
+        String message = error.getMessage();
+        for (Throwable cause = error.getCause(); cause != null; cause = cause.getCause()) {
+            if (cause.getMessage() != null) {
+                message = cause.getMessage();
+            }
+        }
+        return message == null ? "Invalid value" : message;
+    }
+
+    private static Object parseFormatted(CharSequence value, Argument<?> target, ConversionService conversionService) {
         AnnotationMetadata annotationMetadata = target.getAnnotationMetadata();
         Locale locale = locale(annotationMetadata);
         Class<?> type = target.getWrapperType();
