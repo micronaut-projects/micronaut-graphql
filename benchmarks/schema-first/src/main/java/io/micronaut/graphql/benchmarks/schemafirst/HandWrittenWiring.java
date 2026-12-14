@@ -17,6 +17,9 @@ package io.micronaut.graphql.benchmarks.schemafirst;
 
 import graphql.GraphQL;
 import graphql.schema.DataFetcher;
+import graphql.schema.DataFetchingEnvironment;
+import graphql.schema.GraphQLFieldDefinition;
+import graphql.schema.LightDataFetcher;
 import graphql.schema.idl.RuntimeWiring;
 import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
@@ -40,6 +43,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * The API of {@link LibraryApi}, wired by hand: the same SDL, with a {@link DataFetcher} for each
@@ -92,6 +97,12 @@ public class HandWrittenWiring {
                             throw new IllegalStateException("Failing on purpose");
                         }))
                 .type("Book", type -> type
+                        // accessors written by hand, rather than the default property fetcher that the
+                        // bean listener installs for both styles, so that the baseline reads the
+                        // properties its own way
+                        .dataFetcher("id", accessor(Book::id))
+                        .dataFetcher("title", accessor(Book::title))
+                        .dataFetcher("pages", accessor(Book::pages))
                         .dataFetcher("summary", env -> Library.summary(env.getSource(), env.getArgument("maxLength")))
                         .dataFetcher("author", env -> env.<Book, Author>getDataLoader(AUTHOR_LOADER).load(env.getSource())))
                 .type("Author", type -> type
@@ -102,6 +113,28 @@ public class HandWrittenWiring {
                         }))
                 .build();
         return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build();
+    }
+
+    /**
+     * A light data fetcher, as the default property fetcher is, so that GraphQL Java runs both the
+     * same way: without a {@code DataFetchingEnvironment} or the instrumentation of a field fetch.
+     *
+     * @param read reads the property of a book
+     * @param <T>  the type of the property
+     * @return the data fetcher
+     */
+    static <T> LightDataFetcher<T> accessor(Function<Book, T> read) {
+        return new LightDataFetcher<>() {
+            @Override
+            public T get(GraphQLFieldDefinition fieldDefinition, Object sourceObject, Supplier<DataFetchingEnvironment> environment) {
+                return read.apply((Book) sourceObject);
+            }
+
+            @Override
+            public T get(DataFetchingEnvironment environment) {
+                return read.apply(environment.getSource());
+            }
+        };
     }
 
     /**

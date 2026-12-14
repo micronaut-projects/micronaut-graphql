@@ -65,7 +65,10 @@ public final class GraphQLRequest {
         this.httpRequest = builder.httpRequest;
         this.httpResponse = builder.httpResponse;
         this.transport = builder.transport;
-        this.executionInputConfigurers = builder.executionInputConfigurers;
+        // each request gets its own copy: the requests built from one builder do not share the
+        // configurers that are added to one of them
+        this.executionInputConfigurers = builder.executionInputConfigurers == null ? null
+                : new ArrayList<>(builder.executionInputConfigurers);
     }
 
     /**
@@ -193,7 +196,8 @@ public final class GraphQLRequest {
                 .httpResponse(httpResponse)
                 .transport(transport);
         if (executionInputConfigurers != null && !executionInputConfigurers.isEmpty()) {
-            builder.executionInputConfigurers = new ArrayList<>(executionInputConfigurers);
+            // copied again by each request that the builder builds
+            builder.executionInputConfigurers = List.copyOf(executionInputConfigurers);
         }
         return builder;
     }

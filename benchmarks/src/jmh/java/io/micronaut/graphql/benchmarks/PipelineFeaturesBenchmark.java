@@ -17,12 +17,14 @@ package io.micronaut.graphql.benchmarks;
 
 import graphql.ExecutionResult;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.graphql.micrometer.GraphQLMetrics;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import jakarta.inject.Singleton;
 import org.openjdk.jmh.annotations.Benchmark;
@@ -95,6 +97,14 @@ public class PipelineFeaturesBenchmark {
                     .build()).toCompletableFuture().join()), EXPECTED);
         }
         Apps.check(feature, execute(), "secured".equals(feature) ? EXPECTED_SECURED : EXPECTED);
+        if ("metrics".equals(feature)) {
+            // the same answer comes without metrics: the score is only that of metrics if they are recorded
+            Timer requests = context.getBean(MeterRegistry.class).find(GraphQLMetrics.REQUEST).timer();
+            if (requests == null || requests.count() != 1) {
+                throw new IllegalStateException("The query of the setup was not recorded by the " + GraphQLMetrics.REQUEST
+                        + " timer: " + (requests == null ? "there is no timer" : requests.count() + " recorded"));
+            }
+        }
     }
 
     @TearDown
