@@ -31,7 +31,9 @@ import graphql.schema.SingletonPropertyDataFetcher;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
 import jakarta.inject.Singleton;
+import org.jspecify.annotations.Nullable;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -52,6 +54,18 @@ import java.util.List;
  */
 @Singleton
 final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<GraphQL> {
+
+    /**
+     * The name of the instrumentation method that may change the document or the variables.
+     */
+    static final String INSTRUMENT_DOCUMENT_AND_VARIABLES = "instrumentDocumentAndVariables";
+
+    /**
+     * The parameter types of the instrumentation method that may change the document or the variables.
+     */
+    static final Class<?>[] INSTRUMENT_DOCUMENT_AND_VARIABLES_PARAMETERS = {
+        DocumentAndVariables.class, InstrumentationExecutionParameters.class, InstrumentationState.class
+    };
 
     private final GraphQLExecutionConfiguration configuration;
 
@@ -134,13 +148,11 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
      * @return whether it may change the document or the variables of a request
      */
     static boolean instrumentsDocumentAndVariables(Instrumentation instrumentation) {
-        Class<?> declaring;
-        try {
-            declaring = instrumentation.getClass().getMethod("instrumentDocumentAndVariables",
-                    DocumentAndVariables.class, InstrumentationExecutionParameters.class, InstrumentationState.class).getDeclaringClass();
-        } catch (NoSuchMethodException e) {
+        Method method = instrumentDocumentAndVariablesMethod(instrumentation.getClass());
+        if (method == null) {
             return true;
         }
+        Class<?> declaring = method.getDeclaringClass();
         if (declaring == ChainedInstrumentation.class) {
             for (Instrumentation chained : ((ChainedInstrumentation) instrumentation).getInstrumentations()) {
                 if (instrumentsDocumentAndVariables(chained)) {
@@ -150,6 +162,21 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
             return false;
         }
         return declaring != Instrumentation.class && declaring != SimplePerformantInstrumentation.class;
+    }
+
+    /**
+     * Looks up the {@code instrumentDocumentAndVariables} method of an instrumentation class, which
+     * the {@link InstrumentationMetadataFeature} lets a native image look up.
+     *
+     * @param type an instrumentation class
+     * @return the method, or {@code null} if it cannot be looked up
+     */
+    static @Nullable Method instrumentDocumentAndVariablesMethod(Class<?> type) {
+        try {
+            return type.getMethod(INSTRUMENT_DOCUMENT_AND_VARIABLES, INSTRUMENT_DOCUMENT_AND_VARIABLES_PARAMETERS);
+        } catch (NoSuchMethodException | LinkageError e) {
+            return null;
+        }
     }
 
     private boolean usesSingletonPropertyDataFetcher(GraphQLCodeRegistry codeRegistry) {
