@@ -44,10 +44,12 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -78,10 +80,37 @@ class ObservabilityTest {
         execute("{ nope }");
         execute("{ failing }");
 
-        assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "SUCCESS").count());
-        assertEquals(1, timer("graphql.request", "operation", "unknown", "outcome", "REQUEST_ERROR").count());
-        // a failed non-null root field leaves data, which is null
-        assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "PARTIAL").count());
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "query", "graphql.outcome", "SUCCESS").count());
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "operation", "graphql.outcome", "REQUEST_ERROR").count());
+        // an exception whose message is hidden
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "query", "graphql.outcome", "INTERNAL_ERROR").count());
+    }
+
+    @Test
+    void aCancelledRequestIsTimedAndEndsItsSpan() {
+        CompletableFuture<ExecutionResult> result = executor.execute(GraphQLRequest.builder("{ hanging }").build()).toCompletableFuture();
+
+        assertTrue(result.cancel(true));
+
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "query", "graphql.outcome", "CANCELLED").count());
+        SpanData operation = SPANS.getFinishedSpanItems().stream()
+                .filter(span -> span.getName().equals("query")).findFirst().orElseThrow();
+        assertEquals("CANCELLED", operation.getAttributes().get(AttributeKey.stringKey("graphql.outcome")));
+        // the client went away: not an error of the server
+        assertEquals(StatusCode.UNSET, operation.getStatus().getStatusCode());
+    }
+
+    @Test
+    void aRequestThatAnInterceptorRefusesIsTimedAndEndsItsSpan() {
+        ExecutionResult result = executor.execute(GraphQLRequest.builder("{ books { title } }")
+                .extensions(Map.of(RefusingInterceptor.REFUSE, true)).build()).toCompletableFuture().join();
+
+        assertFalse(result.isDataPresent());
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "operation", "graphql.outcome", "REJECTED").count());
+        SpanData operation = SPANS.getFinishedSpanItems().stream()
+                .filter(span -> "REJECTED".equals(span.getAttributes().get(AttributeKey.stringKey("graphql.outcome"))))
+                .findFirst().orElseThrow();
+        assertEquals(StatusCode.ERROR, operation.getStatus().getStatusCode());
     }
 
     @Test
@@ -95,7 +124,7 @@ class ObservabilityTest {
         assertEquals(1, result.getErrors().size(), result.getErrors()::toString);
         assertTrue(result.getErrors().get(0).getMessage().startsWith("maximum query depth exceeded"), result.getErrors()::toString);
         assertEquals(1, registry.find("graphql.request").timers().stream().mapToLong(Timer::count).sum());
-        assertEquals(1, timer("graphql.request", "operation", "query", "outcome", "REQUEST_ERROR").count());
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "query", "graphql.outcome", "REJECTED").count());
         List<SpanData> operations = SPANS.getFinishedSpanItems().stream()
                 .filter(span -> span.getAttributes().get(AttributeKey.stringKey("graphql.operation.type")) != null
                         || span.getName().equals("GraphQL Operation"))
@@ -109,11 +138,14 @@ class ObservabilityTest {
         execute("{ books { id title author { name } } }");
         execute("{ failing }");
 
-        assertEquals(1, timer("graphql.datafetcher", "field", "Query.books", "outcome", "SUCCESS").count());
-        assertEquals(2, timer("graphql.datafetcher", "field", "Book.author", "outcome", "SUCCESS").count());
-        assertEquals(1, timer("graphql.datafetcher", "field", "Query.failing", "outcome", "ERROR").count());
+        assertEquals(1, timer("graphql.datafetcher", "graphql.field.name", "books", "graphql.field.coordinate", "Query.books",
+                "graphql.outcome", "SUCCESS", "graphql.error.type", "NONE").count());
+        assertEquals(2, timer("graphql.datafetcher", "graphql.field.name", "author", "graphql.field.coordinate", "Book.author",
+                "graphql.outcome", "SUCCESS", "graphql.error.type", "NONE").count());
+        assertEquals(1, timer("graphql.datafetcher", "graphql.field.name", "failing", "graphql.field.coordinate", "Query.failing",
+                "graphql.outcome", "ERROR", "graphql.error.type", "IllegalStateException").count());
         Set<String> fields = registry.find("graphql.datafetcher").timers().stream()
-                .map(timer -> timer.getId().getTag("field")).collect(Collectors.toSet());
+                .map(timer -> timer.getId().getTag("graphql.field.coordinate")).collect(Collectors.toSet());
         assertEquals(Set.of("Query.books", "Book.author", "Query.failing"), fields);
     }
 
@@ -121,10 +153,30 @@ class ObservabilityTest {
     void dataLoaderBatchesAreTimedAndSized() {
         execute("{ books { author { name } } }");
 
-        Timer batches = registry.find("graphql.dataloader").tag("outcome", "SUCCESS").timer();
+        Timer batches = registry.find("graphql.dataloader")
+                .tags("graphql.loader.name", "Book.author", "graphql.outcome", "SUCCESS", "graphql.error.type", "NONE").timer();
         assertNotNull(batches, () -> "meters: " + registry.getMeters().stream().map(meter -> meter.getId().toString()).toList());
         assertEquals(1, batches.count());
-        assertEquals(2.0, registry.find("graphql.dataloader.batch.size").summary().totalAmount());
+        assertEquals(2.0, registry.find("graphql.dataloader.batch.size").tag("graphql.loader.name", "Book.author").summary().totalAmount());
+    }
+
+    @Test
+    void theMetersHaveTheTagKeysOfSpringForGraphQL() {
+        execute("{ books { author { name } } }");
+
+        assertEquals(Set.of("graphql.operation.type", "graphql.outcome"), tagKeys("graphql.request"));
+        // and the schema coordinate, which tells apart the fields of the same name of different types
+        assertEquals(Set.of("graphql.field.name", "graphql.field.coordinate", "graphql.outcome", "graphql.error.type"),
+                tagKeys("graphql.datafetcher"));
+        assertEquals(Set.of("graphql.loader.name", "graphql.outcome", "graphql.error.type"), tagKeys("graphql.dataloader"));
+        assertEquals(Set.of("graphql.loader.name"), tagKeys("graphql.dataloader.batch.size"));
+    }
+
+    private Set<String> tagKeys(String meter) {
+        return registry.find(meter).meters().stream()
+                .flatMap(m -> m.getId().getTags().stream())
+                .map(io.micrometer.core.instrument.Tag::getKey)
+                .collect(Collectors.toSet());
     }
 
     @Test
@@ -167,7 +219,10 @@ class ObservabilityTest {
         SpanData operation = spans.stream().filter(span -> span.getName().equals("query")).findFirst().orElseThrow();
         assertEquals(StatusCode.ERROR, field.getStatus().getStatusCode());
         assertEquals(StatusCode.ERROR, operation.getStatus().getStatusCode());
-        assertTrue(field.getEvents().stream().anyMatch(event -> event.getName().equals("exception")));
+        // the type of the exception, without its message, which can hold data of the request
+        assertEquals("java.lang.IllegalStateException", field.getAttributes().get(AttributeKey.stringKey("exception.type")));
+        assertTrue(field.getEvents().isEmpty(), field.getEvents()::toString);
+        assertTrue(field.getAttributes().asMap().values().stream().noneMatch(value -> value.toString().contains("broken")));
     }
 
     @Test
@@ -178,7 +233,8 @@ class ObservabilityTest {
                 .filter(span -> span.getName().equals("Query.late")).findFirst().orElseThrow();
         assertEquals(StatusCode.ERROR, field.getStatus().getStatusCode());
         assertTrue(field.getEndEpochNanos() - field.getStartEpochNanos() >= TimeUnit.MILLISECONDS.toNanos(50));
-        assertTrue(field.getEvents().stream().anyMatch(event -> event.getName().equals("exception")));
+        assertEquals("java.lang.IllegalStateException", field.getAttributes().get(AttributeKey.stringKey("exception.type")));
+        assertTrue(field.getEvents().isEmpty(), field.getEvents()::toString);
         SpanData operation = SPANS.getFinishedSpanItems().stream()
                 .filter(span -> span.getName().equals("query")).findFirst().orElseThrow();
         // the messages of errors are not exported with the operation
@@ -203,7 +259,40 @@ class ObservabilityTest {
     }
 
     private void execute(String query) {
+        long requests = requests(registry);
+        long spans = operationSpans();
         executor.execute(GraphQLRequest.builder(query).build()).toCompletableFuture().join();
+        awaitRequests(registry, requests + 1, spans + 1);
+    }
+
+    /**
+     * @return the number of requests timed
+     */
+    static long requests(MeterRegistry registry) {
+        return registry.find("graphql.request").timers().stream().mapToLong(Timer::count).sum();
+    }
+
+    /**
+     * Waits until the observers of the requests, which run once their results complete, maybe
+     * after they were joined, have timed them and ended their spans.
+     */
+    static void awaitRequests(MeterRegistry registry, long requests, long spans) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (requests(registry) < requests || operationSpans() < spans) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("Expected " + requests + " requests and " + spans + " spans, timed "
+                        + requests(registry) + ", spans " + operationSpans());
+            }
+            Thread.onSpinWait();
+        }
+    }
+
+    /**
+     * @return the number of the spans of requests that ended
+     */
+    static long operationSpans() {
+        return SPANS.getFinishedSpanItems().stream()
+                .filter(span -> span.getAttributes().get(AttributeKey.stringKey("graphql.outcome")) != null).count();
     }
 
     private Timer timer(String name, String... tags) {
