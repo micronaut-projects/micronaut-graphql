@@ -16,10 +16,17 @@
 package io.micronaut.graphql.processor
 
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.annotation.processing.test.JavaParser
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.inject.BeanDefinition
 import spock.lang.TempDir
 
+import javax.annotation.processing.AbstractProcessor
+import javax.annotation.processing.Processor
+import javax.annotation.processing.RoundEnvironment
+import javax.annotation.processing.SupportedAnnotationTypes
+import javax.lang.model.SourceVersion
+import javax.lang.model.element.TypeElement
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -84,6 +91,8 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
     @TempDir
     Path libraryDir
 
+    List<Processor> extraProcessors = []
+
     void setup() {
         System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, schemaDir.toString())
     }
@@ -136,6 +145,34 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a field a dependency resolves"    | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n libraryBook: Book") | RESOLVERS + '@Query @Nullable Book libraryBook() { return null; }' | "The field Query.libraryBook is already resolved by a resolver method of a dependency"
         "two Java enums for one value"     | SCHEMA                                                  | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(KindInput input)") | "Java enums bound to the same schema enum must use the same constant name for each value"
         "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
+    }
+
+    void "a resolver that uses a type another processor generates is bound in the round the type exists"() {
+        given:
+        schema(SCHEMA + '''
+            extend type Query { shelf: Shelf }
+            type Shelf { name: String! }
+            ''')
+        extraProcessors << new ShelfGenerator()
+
+        when: "the resolver of Query.shelf is postponed to the round after the one that generates Shelf"
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class ShelfApi {
+                @io.micronaut.graphql.annotation.Query
+                Shelf shelf() { return null; }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+        def bindings = files.find { it.toUri().toString().endsWith("META-INF/" + GraphQLApiVisitor.BINDINGS_INDEX) }
+
+        then: "the module is checked and indexed with both classes"
+        bindings != null
+        bindings.getCharContent(true).toString().readLines().toSet() == ["@query.books", "@query.book", "@mutation.addBook", "Book.author", "@query.shelf"] as Set
     }
 
     void "#description is rejected without a schema"() {
@@ -343,13 +380,56 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         buildBeanDefinition('test.Api', TYPES + '''
             @io.micronaut.graphql.annotation.GraphQLApi
             class Api {
-            ''' + resolvers.replace('@Query', '@io.micronaut.graphql.annotation.Query')
+            ''' + annotated(resolvers) + '''
+            }
+            ''')
+    }
+
+    private static String annotated(String resolvers) {
+        resolvers.replace('@Query', '@io.micronaut.graphql.annotation.Query')
                 .replace('@Mutation', '@io.micronaut.graphql.annotation.Mutation')
                 .replace('@Subscription', '@io.micronaut.graphql.annotation.Subscription')
                 .replace('@Field', '@io.micronaut.graphql.annotation.Field')
                 .replace('@Source', '@io.micronaut.graphql.annotation.Source')
-                .replace('@Batched', '@io.micronaut.graphql.annotation.Batched') + '''
+                .replace('@Batched', '@io.micronaut.graphql.annotation.Batched')
+    }
+
+    @Override
+    protected JavaParser newJavaParser() {
+        List<Processor> extra = extraProcessors
+        return new JavaParser() {
+            @Override
+            protected List<Processor> getAnnotationProcessors() {
+                List<Processor> processors = super.getAnnotationProcessors()
+                processors.addAll(extra)
+                return processors
             }
-            ''')
+        }
+    }
+
+    /**
+     * Generates the record test.Shelf in the first round, as a second annotation processor of the
+     * compilation would.
+     */
+    @SupportedAnnotationTypes("*")
+    static class ShelfGenerator extends AbstractProcessor {
+
+        private boolean generated
+
+        @Override
+        SourceVersion getSupportedSourceVersion() {
+            return SourceVersion.latestSupported()
+        }
+
+        @Override
+        boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+            if (!generated) {
+                generated = true
+                processingEnv.filer.createSourceFile("test.Shelf").openWriter().withCloseable {
+                    it.write("package test; @io.micronaut.core.annotation.Introspected public record Shelf(String name) {}")
+                }
+            }
+            return false
+        }
     }
 }
