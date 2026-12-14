@@ -196,7 +196,10 @@ class ObservabilityTest {
         SpanData operation = spans.stream().filter(span -> span.getName().equals("query")).findFirst().orElseThrow();
         assertEquals(StatusCode.ERROR, field.getStatus().getStatusCode());
         assertEquals(StatusCode.ERROR, operation.getStatus().getStatusCode());
-        assertTrue(field.getEvents().stream().anyMatch(event -> event.getName().equals("exception")));
+        // the type of the exception, without its message, which can hold data of the request
+        assertEquals("java.lang.IllegalStateException", field.getAttributes().get(AttributeKey.stringKey("exception.type")));
+        assertTrue(field.getEvents().isEmpty(), field.getEvents()::toString);
+        assertTrue(field.getAttributes().asMap().values().stream().noneMatch(value -> value.toString().contains("broken")));
     }
 
     @Test
@@ -207,7 +210,8 @@ class ObservabilityTest {
                 .filter(span -> span.getName().equals("Query.late")).findFirst().orElseThrow();
         assertEquals(StatusCode.ERROR, field.getStatus().getStatusCode());
         assertTrue(field.getEndEpochNanos() - field.getStartEpochNanos() >= TimeUnit.MILLISECONDS.toNanos(50));
-        assertTrue(field.getEvents().stream().anyMatch(event -> event.getName().equals("exception")));
+        assertEquals("java.lang.IllegalStateException", field.getAttributes().get(AttributeKey.stringKey("exception.type")));
+        assertTrue(field.getEvents().isEmpty(), field.getEvents()::toString);
         SpanData operation = SPANS.getFinishedSpanItems().stream()
                 .filter(span -> span.getName().equals("query")).findFirst().orElseThrow();
         // the messages of errors are not exported with the operation

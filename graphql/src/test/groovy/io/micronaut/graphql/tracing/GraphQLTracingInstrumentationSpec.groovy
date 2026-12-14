@@ -47,6 +47,8 @@ import org.dataloader.BatchLoaderEnvironment
 import org.dataloader.DataLoader
 import spock.lang.Specification
 
+import java.util.concurrent.CompletionException
+
 class GraphQLTracingInstrumentationSpec extends Specification {
 
     InMemorySpanExporter spans = InMemorySpanExporter.create()
@@ -154,6 +156,24 @@ class GraphQLTracingInstrumentationSpec extends Specification {
         GraphQLRequestOutcome.TIMEOUT      | StatusCode.ERROR
         GraphQLRequestOutcome.REJECTED     | StatusCode.ERROR
         GraphQLRequestOutcome.CANCELLED    | StatusCode.UNSET
+    }
+
+    void "a failed batch records the type of its exception, without its message"() {
+        given:
+        def loaderTracing = new GraphQLDataLoaderTracing(openTelemetry(spans), new GraphQLTracingConfiguration())
+        def loader = Stub(DataLoader) { getName() >> "authors" }
+
+        when:
+        def ctx = loaderTracing.beginBatchLoader(loader, ["k1"], BatchLoaderEnvironment.newBatchLoaderEnvironment().build())
+        ctx.onDispatched()
+        ctx.onCompleted(null, new CompletionException(new IllegalArgumentException("secret argument")))
+
+        then:
+        def batchSpan = spans.finishedSpanItems.find { it.name == "dataloader authors" }
+        batchSpan.status.statusCode == StatusCode.ERROR
+        batchSpan.status.description == ""
+        batchSpan.attributes.get(AttributeKey.stringKey("exception.type")) == IllegalArgumentException.name
+        batchSpan.events.isEmpty()
     }
 
     void "DataLoaderTracing propagates operation context and baggage and records batch span"() {

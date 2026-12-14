@@ -54,6 +54,7 @@ import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -79,6 +80,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
     private static final AttributeKey<String> FIELD_PATH = AttributeKey.stringKey("graphql.field.path");
     private static final AttributeKey<String> FIELD_COORDINATE = AttributeKey.stringKey("graphql.field.coordinate");
     private static final AttributeKey<String> OUTCOME = AttributeKey.stringKey("graphql.outcome");
+    private static final AttributeKey<String> EXCEPTION_TYPE = AttributeKey.stringKey("exception.type");
 
     private final Tracer tracer;
     private final boolean dataFetchers;
@@ -173,8 +175,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
             return FieldFetchingInstrumentationContext.adapter(SimpleInstrumentationContext.whenCompleted((value, error) -> {
                 requestState.fields.remove(parameters);
                 if (error != null) {
-                    span.recordException(error);
-                    span.setStatus(StatusCode.ERROR);
+                    failed(span, error);
                 } else if (value instanceof DataFetcherResult<?> dfr && dfr.hasErrors()) {
                     span.setStatus(StatusCode.ERROR);
                 }
@@ -182,8 +183,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
             }));
         } catch (RuntimeException | Error e) {
             requestState.fields.remove(parameters);
-            span.recordException(e);
-            span.setStatus(StatusCode.ERROR);
+            failed(span, e);
             span.end();
             throw e;
         }
@@ -207,6 +207,22 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
                 return dataFetcher.get(environment);
             }
         };
+    }
+
+    /**
+     * Marks a span as failed, with the type of the exception, but not its message or its stack
+     * trace, which can hold data of the request, such as the values of arguments.
+     *
+     * @param span the span
+     * @param error the exception
+     */
+    static void failed(Span span, Throwable error) {
+        Throwable cause = error;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        span.setAttribute(EXCEPTION_TYPE, cause.getClass().getName());
+        span.setStatus(StatusCode.ERROR);
     }
 
     /**
@@ -253,7 +269,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
         public void complete(GraphQLRequestOutcome outcome, @Nullable ExecutionResult result, @Nullable Throwable error) {
             span.setAttribute(OUTCOME, outcome.name());
             if (error != null && outcome != GraphQLRequestOutcome.CANCELLED) {
-                span.recordException(error);
+                failed(span, error);
             }
             if (outcome != GraphQLRequestOutcome.SUCCESS && outcome != GraphQLRequestOutcome.CANCELLED) {
                 // Without a description: the messages of errors can hold data of the request.
