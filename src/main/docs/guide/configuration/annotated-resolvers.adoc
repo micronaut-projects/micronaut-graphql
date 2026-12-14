@@ -124,6 +124,17 @@ public record BookPatch(InputValue<String> title, InputValue<Integer> pages) { }
 Integer pages = patch.pages().orElse(book.pages()); // an omitted value keeps the current one
 ----
 
+An argument value that cannot be converted to the type of its parameter, such as `"nope"` for a `UUID`, is the client's error. The method is not called, and the field has an error classified `BAD_REQUEST` that names the argument, or the input field or list element within it, and the type expected. The `argument` and `expectedType` extensions hold them. The error is logged at `DEBUG` only:
+
+[source,json]
+----
+{
+  "message": "Invalid value for input.authors[1].id: expected UUID",
+  "path": ["addBook"],
+  "extensions": {"classification": "BAD_REQUEST", "argument": "input.authors[1].id", "expectedType": "UUID"}
+}
+----
+
 A method can return its value, a `CompletionStage`, or a reactive type. A type that gives one value, such as a `Mono`, gives the field's value, a list for a list field, and a list field collects all the items of a stream such as a `Flux`. A `Future` that is not a `CompletionStage` is rejected, as it cannot be awaited without blocking. A `@Subscription` method returns a `Publisher`, a `Flow.Publisher` or a Kotlin `Flow`. A Kotlin method can be a `suspend` function. Returning a Kotlin `Flow` requires `kotlinx-coroutines-reactive`.
 
 With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Micronaut Validation] on the classpath, `@Valid` and constraint annotations on the parameters of a resolver method are checked before the method runs. The violations are reported as one error, classified `BAD_REQUEST`, whose message lists them and whose `violations` extension holds each one's `path`, from the argument, and `message`:

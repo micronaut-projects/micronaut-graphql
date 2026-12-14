@@ -106,7 +106,7 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         String name = annotationMetadata.stringValue(io.micronaut.graphql.annotation.Argument.class)
                 .filter(s -> !s.isEmpty())
                 .orElseGet(() -> InputConverter.graphQLName(annotationMetadata, argument.getName()));
-        return environment -> converter.convert(environment.containsArgument(name), environment.getArgument(name), argument);
+        return environment -> converter.convertArgument(name, environment.containsArgument(name), environment.getArgument(name), argument);
     }
 
     private static @Nullable ParameterBinder environmentBinder(AnnotationMetadata annotationMetadata, Class<?> type, String name) {
