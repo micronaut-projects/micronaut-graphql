@@ -170,6 +170,8 @@ final class SchemaValidator {
         return switch (context.getLanguage()) {
             case KOTLIN -> true;
             case JAVA -> KaptStubs.isKotlin(type.getNativeType());
+            // a Kotlin class from a library that a Groovy resolver takes
+            case GROOVY -> GroovyClasses.isKotlin(type.getNativeType());
             default -> false;
         };
     }
