@@ -1,0 +1,71 @@
+plugins {
+    id("groovy")
+    id("io.micronaut.build.internal.graphql-base")
+}
+
+description = "Builds sample projects with the GraphQL annotation processor of this repository, to check multi-module builds and incremental compilation"
+
+configurations {
+    // the annotation processor path of a Java or kapt sample
+    sampleProcessor {
+        canBeConsumed = false
+    }
+    // the KSP processor path of a Kotlin sample
+    sampleKsp {
+        canBeConsumed = false
+    }
+    // the compile classpath of a sample library
+    sampleCompile {
+        canBeConsumed = false
+    }
+    // the classpath of a sample application
+    sampleRuntime {
+        canBeConsumed = false
+    }
+}
+
+dependencies {
+    sampleProcessor(projects.micronautGraphqlProcessor)
+    sampleProcessor(mn.micronaut.inject.java)
+    sampleKsp(projects.micronautGraphqlProcessor)
+    sampleKsp(mn.micronaut.inject.kotlin)
+    sampleCompile(projects.micronautGraphqlAnnotations)
+    sampleRuntime(projects.micronautGraphql)
+    sampleRuntime(mn.kotlinx.coroutines.core)
+    sampleRuntime(mn.kotlinx.coroutines.reactive)
+
+    // the Gradle API of the TestKit brings the Groovy 4 that Gradle runs with
+    testImplementation(gradleTestKit())
+    testImplementation("org.spockframework:spock-core:2.4-groovy-4.0") {
+        exclude(group: "org.apache.groovy")
+    }
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+    // the sample builds compile with Gradle and Kotlin daemons of their own
+    maxParallelForks = 1
+    inputs.files(configurations.sampleProcessor).withPropertyName("sampleProcessor").withNormalizer(ClasspathNormalizer)
+    inputs.files(configurations.sampleKsp).withPropertyName("sampleKsp").withNormalizer(ClasspathNormalizer)
+    inputs.files(configurations.sampleCompile).withPropertyName("sampleCompile").withNormalizer(ClasspathNormalizer)
+    inputs.files(configurations.sampleRuntime).withPropertyName("sampleRuntime").withNormalizer(ClasspathNormalizer)
+    def processor = configurations.sampleProcessor
+    def ksp = configurations.sampleKsp
+    def compile = configurations.sampleCompile
+    def runtime = configurations.sampleRuntime
+    def testKitDir = rootProject.layout.buildDirectory.dir("testkit").get().asFile
+    def kotlinVersion = libs.versions.sample.kotlin.get()
+    def kspVersion = libs.versions.sample.ksp.get()
+    jvmArgumentProviders.add({
+        [
+                "-Dsample.processor.path=" + processor.asPath,
+                "-Dsample.ksp.path=" + ksp.asPath,
+                "-Dsample.compile.path=" + compile.asPath,
+                "-Dsample.runtime.path=" + runtime.asPath,
+                "-Dsample.testkit.dir=" + testKitDir,
+                "-Dsample.kotlin.version=" + kotlinVersion,
+                "-Dsample.ksp.version=" + kspVersion
+        ]
+    } as CommandLineArgumentProvider)
+}

@@ -24,7 +24,9 @@ import java.lang.annotation.Target;
 
 /**
  * Attaches a custom GraphQL schema directive application (for example, {@code "@key(fields: \"id\")"})
- * to a type, field, argument, input field, or enum value in generated code-first schemas.
+ * to a type, field, argument, input field, or enum value in generated code-first schemas. The
+ * directive must be defined: by {@link GraphQLDirectiveDefinition} on a {@link GraphQLApi} class
+ * of the module, or by a module it compiles against.
  *
  * @since 6.0.0
  */

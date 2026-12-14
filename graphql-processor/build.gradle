@@ -25,13 +25,6 @@ dependencies {
     testRuntimeOnly(mn.snakeyaml)
 }
 
-tasks.withType(Test).configureEach {
-    // The compiler's classpath is read through javac internals
-    jvmArgs("--add-opens", "jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
-            "--add-opens", "jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
-            "--add-opens", "jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED")
-}
-
 micronautBuild {
     resolutionStrategy {
         force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java.get()}"

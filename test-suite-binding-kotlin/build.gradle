@@ -21,6 +21,13 @@ dependencies {
     testImplementation(mn.micronaut.http.client)
 }
 
+kapt {
+    arguments {
+        // the module's name, which names its native image configuration
+        arg("micronaut.graphql.module", "kotlinBinding")
+    }
+}
+
 application {
     mainClass = "example.kotlin.KotlinApiKt"
 }
