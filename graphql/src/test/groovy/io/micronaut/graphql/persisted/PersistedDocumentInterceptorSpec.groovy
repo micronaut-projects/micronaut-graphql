@@ -141,7 +141,7 @@ class PersistedDocumentInterceptorSpec extends Specification {
         Thread.sleep(700)
         execution.complete(ExecutionResult.newExecutionResult().data([hello: "world"]).build())
 
-        then: "the execution has a deadline of its own"
+        then: "the interceptor does not limit the execution itself, whose deadline the executor enforces"
         result.get(5, TimeUnit.SECONDS).data == [hello: "world"]
         proceeded*.document == [HELLO]
     }

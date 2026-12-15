@@ -1972,6 +1972,31 @@ interface Titled {
         schema.queryType.getFieldDefinition("bye").description == 'Says "bye"'
     }
 
+    void "a one-line description that ends with a backslash keeps it, escaped"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                /**
+                 * The root directory, C:\\
+                 */
+                @Query
+                String root() { return "C:\\\\"; }
+            }
+            ''')
+
+        then: "the backslash is escaped, so that it cannot escape the closing quote"
+        sdl.contains('''  "The root directory, C:\\\\"
+  root: String''')
+
+        and: "the schema parses, and the description keeps its final backslash"
+        buildSchema(sdl).queryType.getFieldDefinition("root").description == 'The root directory, C:\\'
+    }
+
     /**
      * Compiles with a dependency on the classpath that has the given SDL and resolver bindings,
      * as a library built with the processor has: the class that describes its module.
