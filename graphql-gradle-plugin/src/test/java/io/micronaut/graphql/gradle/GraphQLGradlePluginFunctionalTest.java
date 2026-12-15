@@ -239,6 +239,15 @@ class GraphQLGradlePluginFunctionalTest {
         assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
         assertFalse(Files.exists(generated));
         assertFalse(Files.exists(projectDir.resolve("build/classes/java/main/example/client/GetBookQuery.class")));
+
+        // the same when the operations are removed
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        run("compileJava");
+        assertTrue(Files.isRegularFile(generated));
+        delete("src/main/graphql/book.graphql");
+        // Gradle deletes the outputs of a task whose sources become empty, reporting it as executed
+        run("compileJava");
+        assertFalse(Files.exists(generated));
     }
 
     @Test
