@@ -18,6 +18,7 @@ package io.micronaut.graphql.binding;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.service.SoftServiceLoader;
 import io.micronaut.graphql.annotation.GraphQLModule;
+import org.jspecify.annotations.Nullable;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -27,7 +28,9 @@ import java.io.UncheckedIOException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeSet;
 
 /**
@@ -36,13 +39,19 @@ import java.util.TreeSet;
  * generated for it, and its resources in a directory of its own, so that no two modules write the
  * same resource, which would hide one of them in an application packaged as a single jar.
  *
- * @param id    the module's id
- * @param files the SDL files the module was compiled with
+ * <p>A module compiled with this version of the processor also has a generated class,
+ * {@link GeneratedGraphQLModule}, which describes it in place of its index, and holds the
+ * definitions of its SDL files and its resolver methods.</p>
+ *
+ * @param id         the module's id
+ * @param files      the SDL files the module was compiled with
  * @param enumValues the enum values its Java enums bind, as {@code Enum.VALUE=CONSTANT}
+ * @param generated  the generated class of the module, or {@code null} for a module that has only
+ *                   its index
  * @since 6.0.0
  */
 @Internal
-record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues) {
+record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues, @Nullable GeneratedGraphQLModule generated) {
 
     private static final String FILE = "file ";
     private static final String ENUM = "enum ";
@@ -69,6 +78,10 @@ record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues
     static List<GraphQLModules> load(ClassLoader classLoader) {
         List<String> classes = new ArrayList<>();
         SoftServiceLoader.newCollector(GraphQLModule.class.getName(), line -> true, classLoader, name -> name).collect(classes, false);
+        Map<String, GeneratedGraphQLModule> generated = new HashMap<>();
+        for (GeneratedGraphQLModule module : SoftServiceLoader.load(GeneratedGraphQLModule.class, classLoader).disableFork().collectAll()) {
+            generated.putIfAbsent(module.id(), module);
+        }
         List<GraphQLModules> modules = new ArrayList<>();
         for (String className : new TreeSet<>(classes)) {
             String simpleName = className.substring(className.lastIndexOf('.') + 1);
@@ -76,6 +89,17 @@ record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues
                 continue;
             }
             String id = simpleName.substring(GraphQLModule.CLASS_PREFIX.length());
+            GeneratedGraphQLModule module = generated.get(id);
+            if (module != null) {
+                String[] paths = module.files();
+                String[] hashes = module.hashes();
+                List<SchemaFile> files = new ArrayList<>(paths.length);
+                for (int i = 0; i < paths.length; i++) {
+                    files.add(new SchemaFile(paths[i], hashes[i]));
+                }
+                modules.add(new GraphQLModules(id, files, List.of(module.enumValues()), module));
+                continue;
+            }
             String index = GraphQLModule.RESOURCES + id + "/index";
             URL url = classLoader.getResource(index);
             if (url == null) {
@@ -91,7 +115,7 @@ record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues
                     enumValues.add(line.substring(ENUM.length()));
                 }
             }
-            modules.add(new GraphQLModules(id, files, enumValues));
+            modules.add(new GraphQLModules(id, files, enumValues, null));
         }
         return modules;
     }

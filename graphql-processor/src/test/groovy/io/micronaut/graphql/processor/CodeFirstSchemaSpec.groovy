@@ -16,6 +16,7 @@
 package io.micronaut.graphql.processor
 
 import graphql.language.AstPrinter
+import graphql.language.Document
 import graphql.language.StringValue
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
@@ -23,6 +24,7 @@ import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaParser
+import io.micronaut.graphql.binding.GeneratedGraphQLModule
 import spock.lang.TempDir
 
 import javax.tools.JavaFileObject
@@ -2061,9 +2063,17 @@ interface Titled {
         def packageName = source =~ /package\s+([\w.]+)\s*;/
         String simpleName = publicType.find() ? publicType.group(1) : (anyType.find() ? anyType.group(1) : "Api")
         String className = (packageName.find() ? packageName.group(1) + "." : "") + simpleName
-        JavaFileObject file = newJavaParser().generate(className, source)
-                .find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/generated/[^/]+/schema\\.graphqls") }
-        return file?.getCharContent(true)?.toString()
+        def files = newJavaParser().generate(className, source)
+        JavaFileObject file = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/generated/[^/]+/schema\\.graphqls") }
+        String sdl = file?.getCharContent(true)?.toString()
+        if (sdl != null) {
+            // the class generated for the module builds the definitions of the generated schema
+            GeneratedGraphQLModule module = GeneratedModules.load(files)
+            int index = module.files().findIndexOf { it.startsWith("META-INF/micronaut/graphql/generated/") }
+            assert AstPrinter.printAst(new Document(module.definitions()[index].toList())) ==
+                    AstPrinter.printAst(new Document(GeneratedModuleWriter.parse(sdl)))
+        }
+        return sdl
     }
 
     @Override
