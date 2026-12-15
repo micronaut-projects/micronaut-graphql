@@ -28,6 +28,7 @@ import io.micronaut.graphql.GraphQLExecutionConfiguration
 import io.micronaut.graphql.GraphQLInterceptor
 import io.micronaut.graphql.GraphQLRequest
 import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
 
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
@@ -120,8 +121,12 @@ class PersistedDocumentInterceptorSpec extends Specification {
         then:
         result.errors*.errorType == [GraphQLErrorType.TIMEOUT]
         result.errors[0].message == "The operation did not complete within PT0.1S"
-        lookup.isCancelled()
         proceeded.isEmpty()
+
+        and: "the lookup is cancelled once the TIMEOUT answer has completed the result"
+        new PollingConditions(timeout: 5).eventually {
+            assert lookup.isCancelled()
+        }
 
         where:
         description           | request
@@ -141,7 +146,7 @@ class PersistedDocumentInterceptorSpec extends Specification {
         Thread.sleep(700)
         execution.complete(ExecutionResult.newExecutionResult().data([hello: "world"]).build())
 
-        then: "the execution has a deadline of its own"
+        then: "the interceptor does not limit the execution itself, whose deadline the executor enforces"
         result.get(5, TimeUnit.SECONDS).data == [hello: "world"]
         proceeded*.document == [HELLO]
     }
