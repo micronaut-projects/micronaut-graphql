@@ -135,6 +135,7 @@ final class SchemaGenerator {
     private final List<ClassElement> apis;
     private final Set<String> externalDirectives = new HashSet<>();
     private final Element fallback;
+    private final Descriptions descriptions;
     private final Set<String> externalTypes = new HashSet<>();
     /**
      * The fields the SDL of the classpath declares, by type, which a local resolver binds to
@@ -163,11 +164,13 @@ final class SchemaGenerator {
      * @param configuredScalars custom scalar mappings from build options
      * @param apis              the {@link io.micronaut.graphql.annotation.GraphQLApi} classes of the module,
      *                          whose {@link GraphQLDirectiveDefinition} annotations define directives
+     * @param descriptions      the descriptions of the types, fields, arguments and enum values
      * @param fallback          the element to report errors on that no Java element causes
      */
     SchemaGenerator(VisitorContext context, List<ResolverBinding> bindings, SchemaFiles files,
-                    Map<String, String> configuredScalars, List<ClassElement> apis, Element fallback) {
+                    Map<String, String> configuredScalars, List<ClassElement> apis, Descriptions descriptions, Element fallback) {
         this.context = context;
+        this.descriptions = descriptions;
         this.bindings = bindings;
         this.apis = apis;
         this.configuredScalars = configuredScalars;
@@ -437,7 +440,8 @@ final class SchemaGenerator {
         if (ref == null) {
             return null;
         }
-        return field(binding.fieldName(), ref, method, context).inputValueDefinitions(arguments(typeName, binding)).build();
+        return field(binding.fieldName(), ref, descriptions.of(method), method, context)
+                .inputValueDefinitions(arguments(typeName, binding)).build();
     }
 
     /**
@@ -468,7 +472,7 @@ final class SchemaGenerator {
                 InputValueDefinition.Builder input = InputValueDefinition.newInputValueDefinition()
                         .name(argument.name())
                         .type(ref)
-                        .description(SchemaFormatting.description(parameter))
+                        .description(SchemaFormatting.description(descriptions.ofArgument(parameter, binding.method())))
                         .directives(SchemaFormatting.directives(parameter, context));
                 // a constant GraphQL value, whose type the schema validator checks with the rest of the schema
                 String defaultValue = defaultValue(parameter);
@@ -593,7 +597,7 @@ final class SchemaGenerator {
                     + " but it is not annotated with @Introspected or @Serdeable", at);
             return null;
         }
-        ObjectType object = new ObjectType(name, SchemaFormatting.description(type), SchemaFormatting.typeDirectives(type, context));
+        ObjectType object = new ObjectType(name, SchemaFormatting.description(descriptions.of(type)), SchemaFormatting.typeDirectives(type, context));
         objects.put(name, object);
         object.fields.addAll(outputFields(name, type, true));
         if (object.fields.isEmpty()) {
@@ -621,7 +625,7 @@ final class SchemaGenerator {
             Type<?> ref = outputRef(propertyType, nonNull, isId(property, propertyType), customScalarName(property, propertyType),
                     property, "The field " + typeName + "." + name);
             if (ref != null) {
-                fields.add(field(name, ref, property, context).build());
+                fields.add(field(name, ref, descriptions.ofProperty(property, type), property, context).build());
             }
         }
         for (ResolverBinding binding : resolved.values()) {
@@ -681,14 +685,14 @@ final class SchemaGenerator {
         if (fields.isEmpty()) {
             UnionTypeDefinition.Builder union = UnionTypeDefinition.newUnionTypeDefinition()
                     .name(name)
-                    .description(SchemaFormatting.description(type))
+                    .description(SchemaFormatting.description(descriptions.of(type)))
                     .directives(SchemaFormatting.typeDirectives(type, context));
             memberNames.forEach(member -> union.memberType(new TypeName(member)));
             definitions.put(name, union.build());
         } else {
             definitions.put(name, InterfaceTypeDefinition.newInterfaceTypeDefinition()
                     .name(name)
-                    .description(SchemaFormatting.description(type))
+                    .description(SchemaFormatting.description(descriptions.of(type)))
                     .directives(SchemaFormatting.typeDirectives(type, context))
                     .definitions(fields)
                     .build());
@@ -727,7 +731,7 @@ final class SchemaGenerator {
             Type<?> ref = outputRef(returnType, nonNull, isId(method, returnType), customScalarName(method, returnType),
                     method, "The field " + typeName + "." + name);
             if (ref != null) {
-                fields.add(field(name, ref, method, context).build());
+                fields.add(field(name, ref, descriptions.of(method), method, context).build());
             }
         }
         return fields;
@@ -768,13 +772,13 @@ final class SchemaGenerator {
         }
         EnumTypeDefinition.Builder enumType = EnumTypeDefinition.newEnumTypeDefinition()
                 .name(name)
-                .description(SchemaFormatting.description(type))
+                .description(SchemaFormatting.description(descriptions.of(type)))
                 .directives(SchemaFormatting.typeDirectives(type, context));
         if (type instanceof EnumElement enumElement) {
             for (EnumConstantElement constant : enumElement.elements()) {
                 EnumValueDefinition.Builder value = EnumValueDefinition.newEnumValueDefinition()
                         .name(constant.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(constant.getName()))
-                        .description(SchemaFormatting.description(constant))
+                        .description(SchemaFormatting.description(descriptions.of(constant)))
                         .directives(SchemaFormatting.directives(constant, context));
                 enumType.enumValueDefinition(value.build());
             }
@@ -923,7 +927,7 @@ final class SchemaGenerator {
                 Type<?> ref = inputRef(parameter.getGenericType(), parameter, "The input field " + name + "." + fieldName);
                 if (ref != null) {
                     fields.put(fieldName, inputField(fieldName, ref,
-                            SchemaFormatting.description(parameter, type, parameter.getName()),
+                            SchemaFormatting.description(descriptions.ofConstructorParameter(parameter, constructor, type)),
                             SchemaFormatting.directives(parameter, context)));
                 }
             }
@@ -937,7 +941,7 @@ final class SchemaGenerator {
             Type<?> ref = inputRef(property.getGenericType(), property, "The input field " + name + "." + fieldName);
             if (ref != null) {
                 fields.put(fieldName, inputField(fieldName, ref,
-                        SchemaFormatting.description(property),
+                        SchemaFormatting.description(descriptions.ofProperty(property, type)),
                         SchemaFormatting.directives(property, context)));
             }
         }
@@ -948,7 +952,7 @@ final class SchemaGenerator {
         }
         definitions.put(name, InputObjectTypeDefinition.newInputObjectDefinition()
                 .name(name)
-                .description(SchemaFormatting.description(type))
+                .description(SchemaFormatting.description(descriptions.of(type)))
                 .directives(SchemaFormatting.typeDirectives(type, context))
                 .inputValueDefinitions(new ArrayList<>(fields.values()))
                 .build());
@@ -1033,11 +1037,12 @@ final class SchemaGenerator {
     /**
      * A field of a Java element: with its description and directives.
      */
-    private static FieldDefinition.Builder field(String name, Type<?> type, Element element, VisitorContext context) {
+    private static FieldDefinition.Builder field(String name, Type<?> type, @Nullable String description, Element element,
+                                                 VisitorContext context) {
         return FieldDefinition.newFieldDefinition()
                 .name(name)
                 .type(type)
-                .description(SchemaFormatting.description(element))
+                .description(SchemaFormatting.description(description))
                 .directives(SchemaFormatting.directives(element, context));
     }
 
