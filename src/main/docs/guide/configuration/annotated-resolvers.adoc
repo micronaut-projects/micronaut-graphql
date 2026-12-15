@@ -88,6 +88,18 @@ The processor parses the SDL files when the application compiles, and checks the
 * a sealed type whose permitted subtypes are not all members of the union it is returned as;
 * an SDL file that does not parse, or a schema that is not valid.
 
+A message that concerns an SDL definition starts with where the definition is: the path of the SDL file on the classpath, such as `graphql/schema.graphqls`, its line and its column. An error that a Java element causes is still reported on that element, so that the compiler shows both. An error that only the SDL causes, such as a root field that no method resolves, a file that does not parse, or a schema that GraphQL Java rejects, is reported with its SDL location alone. With javac:
+
+[source,text]
+----
+src/main/java/example/BookApi.java:14: error: graphql/schema.graphqls:3:5: The field Query.book has no argument isbn. Its arguments are id
+    Book book(String isbn) {
+                     ^
+error: graphql/schema.graphqls:4:5: No resolver method resolves the field Query.count. Add a @Query method named count to a @GraphQLApi bean
+----
+
+KSP and the Groovy compiler report the same messages. When two modules define the same type or field, the message names the module, file, line and column of each definition.
+
 The processor reads the SDL files from `src/main/resources/graphql`, which it finds from the project directory. To read them from another directory, pass the `micronaut.graphql.schema.dir` annotation processor option, with a path that is absolute or relative to the project directory.
 
 The processor never guesses which SDL files a module has. When it cannot find the project directory, which some compilers do not give, such as the Groovy compiler on a compilation that is not clean, an IDE's compiler, or a build whose output directory is not named `build` or `target`, and no option names the schema directory, the build fails and names the option to set. The `micronaut.graphql.schema.mode` option states how the module defines its schema:
