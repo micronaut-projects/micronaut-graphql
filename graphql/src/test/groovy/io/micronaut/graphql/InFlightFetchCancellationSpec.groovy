@@ -23,6 +23,7 @@ import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -122,7 +123,8 @@ class InFlightFetchCancellationSpec extends Specification {
 
         when:
         ExecutionResult result = execute("subscription { tick { pending } }").get(5, TimeUnit.SECONDS)
-        Disposable subscription = Flux.from(result.getData() as Publisher<ExecutionResult>).subscribe()
+        List<ExecutionResult> received = new CopyOnWriteArrayList<>()
+        Disposable subscription = Flux.from(result.getData() as Publisher<ExecutionResult>).subscribe { received.add(it) }
         STARTED.await(5, TimeUnit.SECONDS)
         subscription.dispose()
 
@@ -130,6 +132,9 @@ class InFlightFetchCancellationSpec extends Specification {
         conditions.eventually {
             assert PENDING.get().cancelled
         }
+
+        and: "the event that the cancelled fetch completes is not delivered"
+        received.isEmpty()
     }
 
     void "a request that completes leaves no pending value registered"() {
