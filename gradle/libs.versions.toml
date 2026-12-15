@@ -9,6 +9,8 @@ graal-svm = "25.0.5"
 sample-kotlin = "2.3.21"
 sample-ksp = "2.3.13"
 shadow = '9.6.1'
+# the Spock of test-suite-incremental, built for the Groovy 4 that the Gradle TestKit runs with
+spock-groovy4 = "2.4-groovy-4.0"
 
 micronaut = "5.2.25"
 micronaut-platform = "5.2.4"
@@ -35,6 +37,7 @@ micronaut-reactor = { module = "io.micronaut.reactor:micronaut-reactor-bom", ver
 micronaut-validation = { module = "io.micronaut.validation:micronaut-validation-bom", version.ref = "micronaut-validation" }
 
 # Other
+spock-core-groovy4 = { module = "org.spockframework:spock-core", version.ref = "spock-groovy4" }
 graal-svm = { module = "org.graalvm.nativeimage:svm", version.ref = "graal-svm" }
 
 # Gradle plugins
