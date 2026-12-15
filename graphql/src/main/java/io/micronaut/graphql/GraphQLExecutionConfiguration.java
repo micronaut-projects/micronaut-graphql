@@ -181,9 +181,8 @@ public class GraphQLExecutionConfiguration {
 
         /**
          * Sets the maximum total length, in characters, of the cached documents; the least
-         * recently used are evicted first. A document shorter than the maximum weight divided by
-         * the {@link #getMaximumSize() maximum size} counts as that long, so that the cache never
-         * holds more than the maximum size either. Default {@value #DEFAULT_MAXIMUM_WEIGHT}.
+         * recently used are evicted first. The cache never holds more than the
+         * {@link #getMaximumSize() maximum size} documents either. Default {@value #DEFAULT_MAXIMUM_WEIGHT}.
          *
          * @param maximumWeight the maximum total length of the cached documents in characters
          * @since 6.0.0

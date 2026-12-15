@@ -291,9 +291,18 @@ final class Descriptions {
                 String name = tag.group(1);
                 String rest = tag.group(2);
                 if (name.equals("param") || name.equals("property")) {
-                    String[] parts = rest.split("\\s+", 2);
-                    currentTag = name + ":" + parts[0];
-                    rest = parts.length > 1 ? parts[1] : "";
+                    String documented;
+                    int close = rest.indexOf(']');
+                    if (rest.startsWith("[") && close > 0) {
+                        // KDoc's @param[name] form
+                        documented = rest.substring(1, close).strip();
+                        rest = rest.substring(close + 1).strip();
+                    } else {
+                        String[] parts = rest.split("\\s+", 2);
+                        documented = parts[0];
+                        rest = parts.length > 1 ? parts[1] : "";
+                    }
+                    currentTag = name + ":" + documented;
                 } else {
                     currentTag = name;
                 }
@@ -446,11 +455,20 @@ final class Descriptions {
     }
 
     private static String entity(String name, String text) {
-        if (name.startsWith("#x") || name.startsWith("#X")) {
-            return new String(Character.toChars(Integer.parseInt(name.substring(2), 16)));
-        }
         if (name.startsWith("#")) {
-            return new String(Character.toChars(Integer.parseInt(name.substring(1))));
+            boolean hex = name.startsWith("#x") || name.startsWith("#X");
+            int codePoint;
+            try {
+                codePoint = Integer.parseInt(name.substring(hex ? 2 : 1), hex ? 16 : 10);
+            } catch (NumberFormatException e) {
+                // beyond the range of an int
+                return text;
+            }
+            // a reference to no character is kept as it is written
+            if (!Character.isValidCodePoint(codePoint) || Character.getType(codePoint) == Character.SURROGATE) {
+                return text;
+            }
+            return new String(Character.toChars(codePoint));
         }
         return ENTITIES.getOrDefault(name, text);
     }
