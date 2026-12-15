@@ -32,6 +32,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.util.clhm.ConcurrentLinkedHashMap;
 import org.jspecify.annotations.Nullable;
 
+import java.util.Iterator;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
@@ -65,6 +66,7 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
     private static final String PENDING_KEY = CachingPreparsedDocumentProvider.class.getName() + ".pending";
 
     private final ConcurrentLinkedHashMap<Key, PreparsedDocumentEntry> cache;
+    private final int maximumSize;
     private final int maximumDocumentLength;
     private final boolean admitOnExecution;
     private final Instrumentation admission = new Admission();
@@ -77,15 +79,12 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      *                              see {@link #admission()}
      */
     CachingPreparsedDocumentProvider(int maximumSize, long maximumWeight, int maximumDocumentLength, boolean admitOnExecution) {
-        // each document weighs at least the share of one document of the maximum weight, rounded
-        // up, so that the number of documents does not exceed its maximum, nor their total length
-        // its own, but for the rounding
-        int minimumWeight = (int) Math.min(Integer.MAX_VALUE, (maximumWeight + maximumSize - 1) / maximumSize);
-        long capacity = minimumWeight == 1 ? maximumWeight : (long) minimumWeight * maximumSize;
+        // the map bounds the total length of the documents, and admit(...) their number
         this.cache = new ConcurrentLinkedHashMap.Builder<Key, PreparsedDocumentEntry>()
-                .maximumWeightedCapacity(capacity)
-                .weigher((Key key, PreparsedDocumentEntry entry) -> Math.max(key.document().length(), minimumWeight))
+                .maximumWeightedCapacity(maximumWeight)
+                .weigher((Key key, PreparsedDocumentEntry entry) -> Math.max(key.document().length(), 1))
                 .build();
+        this.maximumSize = maximumSize;
         // a document heavier than the whole cache would evict every other one, and then itself
         this.maximumDocumentLength = (int) Math.min(maximumDocumentLength, maximumWeight);
         this.admitOnExecution = admitOnExecution;
@@ -120,11 +119,30 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
                 if (admitOnExecution) {
                     context.put(PENDING_KEY, new Pending(key, entry));
                 } else {
-                    cache.put(key, entry);
+                    admit(key, entry);
                 }
             }
         }
         return CompletableFuture.completedFuture(entry);
+    }
+
+    /**
+     * Caches a document, then evicts the least recently used documents beyond the maximum number,
+     * the map itself evicting those beyond the maximum total length. Documents are cached only
+     * once they are parsed and validated, so serializing their admission costs little.
+     *
+     * @param key the key of the document
+     * @param entry the parsed and validated document
+     */
+    private synchronized void admit(Key key, PreparsedDocumentEntry entry) {
+        cache.put(key, entry);
+        while (cache.size() > maximumSize) {
+            Iterator<Key> eldest = cache.ascendingKeySetWithLimit(1).iterator();
+            if (!eldest.hasNext()) {
+                break;
+            }
+            cache.remove(eldest.next());
+        }
     }
 
     /**
@@ -223,7 +241,7 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
             Pending pending = context.get(PENDING_KEY);
             if (pending != null) {
                 context.delete(PENDING_KEY);
-                cache.put(pending.key(), pending.entry());
+                admit(pending.key(), pending.entry());
             }
             return super.beginExecuteOperation(parameters, state);
         }
