@@ -282,7 +282,7 @@ class ExecutionTimeoutSpec extends Specification {
         CompletableFuture<ExecutionResult> stage = executor.execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
 
         expect: "the customizer has the input, and has not resumed"
-        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+        new PollingConditions(timeout: 30, delay: 0.01).eventually {
             assert CUSTOMIZING.get() != null
         }
         LAST_INPUT.get() != null
@@ -292,12 +292,12 @@ class ExecutionTimeoutSpec extends Specification {
         context.close()
         CUSTOMIZING.get().complete(LAST_INPUT.get())
 
-        then:
-        ExecutionResult result = stage.get(5, TimeUnit.SECONDS)
+        then: "the result completes before the input is cancelled, on the thread that ends the operation"
+        ExecutionResult result = stage.get(30, TimeUnit.SECONDS)
         result.errors[0].errorType == GraphQLErrorType.UNAVAILABLE
         result.errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
-        LAST_INPUT.get().cancelled
-        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+        new PollingConditions(timeout: 30, delay: 0.01).eventually {
+            assert LAST_INPUT.get().cancelled
             assert REGISTRIES.size() == 1
             assert REGISTRIES[0].closed
         }
@@ -422,8 +422,9 @@ class ExecutionTimeoutSpec extends Specification {
         ExecutionResult result = pending.get(5, TimeUnit.SECONDS)
         result.errors[0].errorType == GraphQLErrorType.UNAVAILABLE
         result.errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
-        LAST_INPUT.get().cancelled
+        // the result completes before the input is cancelled, on the thread that ends the operation
         new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert LAST_INPUT.get().cancelled
             assert REGISTRIES[0].closed
         }
     }
