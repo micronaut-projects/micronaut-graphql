@@ -127,6 +127,19 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void cleanDeletesOnlyTheGeneratedFiles() {
+        generate(true, Map.of());
+        Path handWritten = Fixtures.write(dir, "out/example/client/Helper.java", "package example.client;\nclass Helper {}\n");
+
+        List<Path> deleted = ClientGenerator.clean(dir.resolve("out"));
+
+        assertEquals(6, deleted.size(), deleted.toString());
+        assertFalse(Files.exists(dir.resolve("out/example/client/GetBookQuery.java")));
+        assertTrue(Files.exists(handWritten));
+        assertEquals(List.of(), ClientGenerator.clean(dir.resolve("missing")));
+    }
+
+    @Test
     void neverReplacesAFileItDidNotGenerate() {
         String handWritten = "package example.client;\npublic class GetBookQuery {}\n";
         Path getBook = Fixtures.write(dir, "out/example/client/GetBookQuery.java", handWritten);

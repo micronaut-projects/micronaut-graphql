@@ -33,19 +33,12 @@ import org.gradle.api.tasks.TaskAction;
 /**
  * Generates Java records for the client operations: a record per operation with nested records for its
  * selections, plus the enums and input objects the operations use. The task is skipped when there are no
- * operations or no schema files.
+ * operations; without schema files it generates nothing and deletes the sources it generated before.
  *
  * @since 6.0.0
  */
 @CacheableTask
 public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
-
-    /**
-     * Creates the task.
-     */
-    public GraphQLGenerateClientTask() {
-        onlyIf("the client schema files exist", task -> !((GraphQLGenerateClientTask) task).getSchemaFiles().isEmpty());
-    }
 
     /**
      * @return the client operation documents; the task is skipped when there are none

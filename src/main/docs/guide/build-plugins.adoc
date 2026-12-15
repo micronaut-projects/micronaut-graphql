@@ -40,7 +40,7 @@ The plugin adds these tasks:
 |Writes the baseline from the current schema, to create it or to accept changes.
 
 |`graphqlGenerateClient`
-|Generates Java records for the client operations into `build/generated/sources/graphql-client`, a source directory of the `main` source set, so `compileJava` runs it first. Skipped when there are no operations.
+|Generates Java records for the client operations into `build/generated/sources/graphql-client`, a source directory of the `main` source set, so `compileJava` runs it first. Skipped when there are no operations. When the operations or the client schema files are removed, the sources it generated before are deleted.
 |===
 
 All the tasks are lazily configured, declare their inputs and outputs (so they are up to date when nothing changed), support the configuration cache, and are cacheable except `graphqlUpdateBaseline`, which writes into the source tree. They run the generator in an isolated worker: see <<build-plugins-generator-classpath, the generator class path>>.
@@ -188,7 +188,7 @@ Add the plugin to the `pom.xml` and bind the goals you need:
 
 |`generate-client`
 |`generate-sources`
-|Generates Java records for the client operations into `target/generated-sources/graphql` and adds that directory to the compile source roots.
+|Generates Java records for the client operations into `target/generated-sources/graphql` and adds that directory to the compile source roots. Without operations, it only deletes the sources it generated before.
 |===
 
 The parameters mirror the Gradle extension, with Maven paths:

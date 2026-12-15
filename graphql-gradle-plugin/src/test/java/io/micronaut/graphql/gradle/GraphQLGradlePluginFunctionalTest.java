@@ -106,9 +106,9 @@ class GraphQLGradlePluginFunctionalTest {
         BuildResult result = run("check");
 
         assertEquals(TaskOutcome.NO_SOURCE, result.task(":graphqlValidate").getOutcome());
-        // the onlyIf conditions (no baseline, no client schema) apply before the empty sources
+        // the onlyIf condition (no baseline) applies before the empty sources
         assertEquals(TaskOutcome.SKIPPED, result.task(":graphqlDiff").getOutcome());
-        assertEquals(TaskOutcome.SKIPPED, result.task(":graphqlGenerateClient").getOutcome());
+        assertEquals(TaskOutcome.NO_SOURCE, result.task(":graphqlGenerateClient").getOutcome());
     }
 
     @Test
@@ -223,6 +223,25 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void removingTheClientSchemaRemovesTheGeneratedSources() {
+        write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client' } }\n");
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        Path generated = projectDir.resolve("build/generated/sources/graphql-client/example/client/GetBookQuery.java");
+
+        run("compileJava");
+        assertTrue(Files.isRegularFile(generated));
+
+        // no clean in between
+        delete("src/main/resources/graphql/schema.graphqls");
+        BuildResult result = run("compileJava");
+
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
+        assertFalse(Files.exists(generated));
+        assertFalse(Files.exists(projectDir.resolve("build/classes/java/main/example/client/GetBookQuery.class")));
+    }
+
+    @Test
     void generatedClientRecordsCompileWithTheProject() {
         write("build.gradle", BUILD + """
 
@@ -320,7 +339,8 @@ class GraphQLGradlePluginFunctionalTest {
         assertEquals(TaskOutcome.SUCCESS, result.task(":compileJava").getOutcome());
         assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlValidate").getOutcome());
         // the client generation does not read the compiled schema, which would be a cycle, and has no schema of its own
-        assertEquals(TaskOutcome.SKIPPED, result.task(":graphqlGenerateClient").getOutcome());
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
+        assertFalse(Files.exists(projectDir.resolve("build/generated/sources/graphql-client/graphql/client/HelloQuery.java")));
         assertTrue(read("build/reports/graphql/validation.txt").contains("1 schema file(s), 1 operation file(s), 0 problem(s)"));
 
         result = run("--configuration-cache", "graphqlValidate", "compileJava");

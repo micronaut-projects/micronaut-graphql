@@ -84,7 +84,10 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
             return;
         }
         if (SourceFiles.expand(List.of(operationsDirectory.toPath()), SourceFiles.OPERATION_EXTENSIONS).isEmpty()) {
-            getLog().info("No GraphQL operations in " + operationsDirectory + ", skipping the client generation");
+            // the operations were removed: the sources generated from them must not be compiled
+            List<Path> deleted = ClientGenerator.clean(outputDirectory.toPath());
+            getLog().info("No GraphQL operations in " + operationsDirectory + ", skipping the client generation"
+                + (deleted.isEmpty() ? "" : " and deleting the " + deleted.size() + " source file(s) generated before"));
             return;
         }
         List<Path> schema = schemaFiles != null && !schemaFiles.isEmpty()

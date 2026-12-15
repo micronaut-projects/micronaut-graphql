@@ -104,12 +104,20 @@ final class GeneratorRunner {
     }
 
     static void generateClient(GraphQLWorkParameters parameters) {
+        Path outputDirectory = parameters.getOutputDirectory().get().getAsFile().toPath();
+        List<Path> schema = paths(parameters.getSchemaFiles());
+        if (SourceFiles.expand(schema, SourceFiles.SCHEMA_EXTENSIONS).isEmpty()) {
+            // the schema was removed: the sources generated from it must not stay in the source set
+            List<Path> deleted = ClientGenerator.clean(outputDirectory);
+            LOG.info("No GraphQL client schema files: deleted {} previously generated source file(s)", deleted.size());
+            return;
+        }
         ClientGenerator.Result result;
         try {
             result = ClientGenerator.generate(new ClientGeneratorConfig(
-                paths(parameters.getSchemaFiles()),
+                schema,
                 paths(parameters.getOperationFiles()),
-                parameters.getOutputDirectory().get().getAsFile().toPath(),
+                outputDirectory,
                 parameters.getPackageName().get(),
                 parameters.getSerdeable().get(),
                 parameters.getScalars().get(),

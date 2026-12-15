@@ -273,9 +273,24 @@ public final class ClientGenerator {
         }
     }
 
-    private static void deleteGenerated(Path directory) throws IOException {
+    /**
+     * Deletes the files that a previous generation wrote to an output directory, the ones that start with
+     * {@link #GENERATED_MARKER}, for when there is nothing left to generate.
+     *
+     * @param outputDirectory the output directory
+     * @return the deleted files
+     */
+    public static List<Path> clean(Path outputDirectory) {
+        try {
+            return deleteGenerated(outputDirectory);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to delete the GraphQL client sources of " + outputDirectory + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static List<Path> deleteGenerated(Path directory) throws IOException {
         if (!Files.isDirectory(directory)) {
-            return;
+            return List.of();
         }
         List<Path> generated;
         try (Stream<Path> walk = Files.walk(directory)) {
@@ -286,6 +301,7 @@ public final class ClientGenerator {
         for (Path file : generated) {
             Files.delete(file);
         }
+        return generated;
     }
 
     private static boolean isGenerated(Path file) {

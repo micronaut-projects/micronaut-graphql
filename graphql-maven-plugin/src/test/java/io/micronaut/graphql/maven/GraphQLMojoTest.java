@@ -144,6 +144,27 @@ class GraphQLMojoTest {
     }
 
     @Test
+    void removingTheLastOperationRemovesTheGeneratedSources() throws Exception {
+        GenerateClientMojo mojo = new GenerateClientMojo();
+        configure(mojo);
+        mojo.operationsDirectory = dir.resolve("src/main/graphql").toFile();
+        mojo.outputDirectory = dir.resolve("target/generated-sources/graphql").toFile();
+        mojo.packageName = "example.client";
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id genre } }");
+        write("target/generated-sources/graphql/example/client/Helper.java", "package example.client;\nclass Helper {}\n");
+        mojo.execute();
+        Path generated = dir.resolve("target/generated-sources/graphql/example/client/GetBookQuery.java");
+        assertTrue(Files.isRegularFile(generated));
+
+        Files.delete(dir.resolve("src/main/graphql/book.graphql"));
+        mojo.execute();
+
+        assertFalse(Files.exists(generated));
+        assertFalse(Files.exists(dir.resolve("target/generated-sources/graphql/example/client/Genre.java")));
+        assertTrue(Files.exists(dir.resolve("target/generated-sources/graphql/example/client/Helper.java")), "not generated, kept");
+    }
+
+    @Test
     void generateClientAddsTheCompileSourceRoot() throws Exception {
         GenerateClientMojo mojo = new GenerateClientMojo();
         configure(mojo);
