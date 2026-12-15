@@ -83,6 +83,29 @@ class DataLoaderRegistryLifecycleSpec extends Specification {
         registries.dependencies[0].disposed
     }
 
+    void "a prototype registry and the prototype beans it depends on are destroyed when a pending query is cancelled"() {
+        given:
+        start("prototype")
+        def registries = context.getBean(Registries)
+
+        when:
+        CompletableFuture<ExecutionResult> result = context.getBean(GraphQLExecutor)
+                .execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+
+        then:
+        registries.created.size() == 1
+        !result.done
+        !registries.created[0].closed
+
+        when:
+        result.cancel(false)
+
+        then:
+        result.cancelled
+        registries.created[0].closed
+        registries.dependencies[0].disposed
+    }
+
     void "a registry that a custom scope holds is not destroyed when a query ends"() {
         given:
         start("custom")
@@ -262,10 +285,12 @@ class DataLoaderRegistryLifecycleSpec extends Specification {
         @Bean
         @Singleton
         GraphQL graphQL() {
-            def registry = new SchemaParser().parse("type Query { hello: String greeting: String } type Subscription { ticks: Int }")
+            def registry = new SchemaParser().parse("type Query { hello: String greeting: String pending: String } type Subscription { ticks: Int }")
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { "world" } as DataFetcher)
+                            // a value that never comes
+                            .dataFetcher("pending", { new CompletableFuture<String>() } as DataFetcher)
                             .dataFetcher("greeting", { env -> env.getDataLoader("greeting").load("world") } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Subscription").dataFetcher("ticks", { Flux.range(1, 3) } as DataFetcher))
                     .build()

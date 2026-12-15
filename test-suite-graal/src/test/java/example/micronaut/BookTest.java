@@ -47,6 +47,11 @@ public class BookTest {
     }
 
     @Test
+    void cursorsAndSizesThatNoPageHasAreRefused() {
+        BookPageQueries.refusesInvalidArguments(client);
+    }
+
+    @Test
     void theSchemaFirstFactoryPagesTheBooks() {
         Map<String, Object> first = BookPageQueries.page(client, "bookPage(first: 2)");
         assertEquals(List.of(

@@ -100,16 +100,15 @@ final class SchemaPrinter {
         if (blocks.isEmpty()) {
             return sdl;
         }
+        String quotedPrefix = '"' + descriptionPrefix;
         StringBuilder expanded = new StringBuilder();
         for (String line : sdl.split("\n", -1)) {
             String block = blocks.get(line.strip());
             if (block == null) {
                 // a description that GraphQL Java prints on the line of what it describes, such as
                 // that of an argument of a directive definition, is an escaped string there
-                for (Map.Entry<String, String> inline : blocks.entrySet()) {
-                    line = line.replace(inline.getKey(), AstPrinter.printAst(StringValue.of(inline.getValue())));
-                }
-                expanded.append(line).append('\n');
+                expandInline(line, quotedPrefix, blocks, expanded);
+                expanded.append('\n');
                 continue;
             }
             String indent = line.substring(0, line.length() - line.stripLeading().length());
@@ -119,6 +118,31 @@ final class SchemaPrinter {
             expanded.append(indent).append("\"\"\"\n");
         }
         return expanded.substring(0, expanded.length() - 1);
+    }
+
+    /**
+     * Appends a line, with each placeholder of a description in it replaced by the description as
+     * an escaped string. The placeholders are found by their prefix, which no other text has.
+     */
+    private static void expandInline(String line, String quotedPrefix, Map<String, String> blocks, StringBuilder expanded) {
+        int from = 0;
+        int at = line.indexOf(quotedPrefix);
+        while (at >= 0) {
+            int end = at + quotedPrefix.length();
+            while (end < line.length() && Character.isDigit(line.charAt(end))) {
+                end++;
+            }
+            String content = end < line.length() && line.charAt(end) == '"' ? blocks.get(line.substring(at, end + 1)) : null;
+            if (content == null) {
+                expanded.append(line, from, end);
+            } else {
+                expanded.append(line, from, at).append(AstPrinter.printAst(StringValue.of(content)));
+                end++;
+            }
+            from = end;
+            at = line.indexOf(quotedPrefix, from);
+        }
+        expanded.append(line, from, line.length());
     }
 
     /**

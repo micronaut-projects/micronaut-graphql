@@ -111,6 +111,55 @@ class MultiModuleSpec extends AbstractSampleSpec {
         result.output.count("count: Int!") == 2
     }
 
+    void "two libraries whose module names differ only in characters that a class name cannot have both reach the application"() {
+        given: "a library named books-api and another named books.api"
+        settings("library", "authors", "app")
+        file("library/build.gradle", javaBuild("""
+            tasks.withType(JavaCompile).configureEach {
+                options.compilerArgs += '-Amicronaut.graphql.module=books-api'
+            }
+            """))
+        file("authors/build.gradle", javaBuild("""
+            dependencies {
+                implementation project(':library')
+            }
+            tasks.withType(JavaCompile).configureEach {
+                options.compilerArgs += '-Amicronaut.graphql.module=books.api'
+            }
+            """))
+        file("authors/src/main/resources/graphql/authors.graphqls", """
+            extend type Query { authors: [String!]! }
+            """)
+        file("authors/src/main/java/authors/AuthorsApi.java", """
+            package authors;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            public class AuthorsApi {
+                @Query
+                public java.util.List<String> authors() { return java.util.List.of("Herbert"); }
+            }
+            """)
+        file("app/build.gradle", read("app/build.gradle").replace("implementation project(':library')",
+                "implementation project(':library')\n                implementation project(':authors')"))
+
+        when:
+        def result = build(":app:printSchema")
+
+        then: "each library has a module of its own, and the application's schema has the fields of both"
+        result.output.contains("books: [Book!]!")
+        result.output.contains("authors: [String!]!")
+        result.output.contains("count: Int!")
+        def modules = { String project ->
+            projectDir.resolve(project + "/build/classes/java/main/io/micronaut/graphql/generated").toFile().list().findAll { it.endsWith(".class") }
+        }
+        // the class that describes the module to its dependents, and the class of its schema
+        modules("library").collect { it.substring(0, it.indexOf('_')) }.sort() == ["GraphQLModule", "GraphQLSchema"]
+        modules("authors").collect { it.substring(0, it.indexOf('_')) }.sort() == ["GraphQLModule", "GraphQLSchema"]
+        modules("library").intersect(modules("authors")).isEmpty()
+    }
+
     void "a field that the library adds reaches the application, which compiles again against it"() {
         given:
         build(":app:compileJava")

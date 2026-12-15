@@ -198,21 +198,8 @@ final class GraphQLHttpStatusMapper {
         return errors(defaultMessage);
     }
 
-    /**
-     * The message of an {@link HttpStatusException}: the message it was given, or else its body
-     * when that is text, or else the reason phrase of its status. An exception made with a body,
-     * such as {@code new HttpStatusException(FORBIDDEN, body)}, has no message.
-     */
     private static String message(HttpStatusException statusException) {
-        String message = statusException.getMessage();
-        if (message != null) {
-            return message;
-        }
-        Object body = statusException.getBody().orElse(null);
-        if (body instanceof CharSequence text) {
-            return text.toString();
-        }
-        return statusException.getStatus().getReason();
+        return HttpStatusMessages.message(statusException);
     }
 
     private static Throwable unwrap(Throwable e) {

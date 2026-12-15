@@ -211,6 +211,31 @@ class ObservabilityTest {
     }
 
     @Test
+    void aRequestThatAnInterceptorPassesOnAsOneOfItsOwnIsStillObserved() {
+        long requests = requests(registry);
+        long operations = operationSpans();
+        Span parent = openTelemetry.getTracer("test").spanBuilder("http").startSpan();
+        try (Scope ignored = parent.makeCurrent()) {
+            executor.execute(GraphQLRequest.builder("query Books { books { title author { name } } }")
+                    .extensions(Map.of(RefusingInterceptor.REBUILD, true)).build()).toCompletableFuture().join();
+        } finally {
+            parent.end();
+        }
+        awaitRequests(registry, requests + 1, operations + 1);
+
+        // timed with the type of its operation, which the instrumentation finds in the context
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "query", "graphql.outcome", "SUCCESS").count());
+        Map<String, SpanData> spans = SPANS.getFinishedSpanItems().stream()
+                .collect(Collectors.toMap(SpanData::getName, span -> span, (a, b) -> a));
+        SpanData operation = spans.get("query");
+        assertNotNull(operation, spans::toString);
+        assertEquals("SUCCESS", operation.getAttributes().get(AttributeKey.stringKey("graphql.outcome")));
+        assertEquals(parent.getSpanContext().getSpanId(), operation.getParentSpanId());
+        assertEquals(operation.getSpanId(), spans.get("Query.books").getParentSpanId());
+        assertEquals(operation.getSpanId(), spans.get("dataloader Book.author").getParentSpanId());
+    }
+
+    @Test
     void aFailingFieldMarksItsSpanAndTheOperation() {
         execute("{ failing }");
 
