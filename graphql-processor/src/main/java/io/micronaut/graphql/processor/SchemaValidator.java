@@ -601,6 +601,10 @@ final class SchemaValidator {
                     fail("The property " + property.getName() + " of " + type.getName() + " has an access annotation,"
                             + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
                             + " method instead", property, field);
+                } else if (accessor != null && hasAccessAnnotation(type, accessor)) {
+                    fail("The component " + accessor.getName() + " of " + type.getName() + " has an access annotation,"
+                            + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
+                            + " method instead", accessor, field);
                 }
                 continue;
             }
@@ -613,8 +617,9 @@ final class SchemaValidator {
                 continue;
             }
             if (accessor != null) {
-                if (!introspected && JavaTypes.hasAccessAnnotation(accessor)) {
-                    fail(accessNotChecked("The component " + accessor.getName() + " of " + type.getName(), type), accessor, field);
+                if (hasAccessAnnotation(type, accessor)) {
+                    checkAccess("The component " + accessor.getName() + " of " + type.getName(), accessor.getName(), type,
+                            introspected, metadata, includes, excludes, accessor, field);
                 }
                 checkValue(field, accessor.getGenericReturnType(), accessor, coordinate);
                 continue;
@@ -689,6 +694,16 @@ final class SchemaValidator {
         } else if (excludes.contains(javaName) || !includes.isEmpty() && !includes.contains(javaName)) {
             fail(accessNotCarried(what, type, "does not include the property"), at, field);
         }
+    }
+
+    /**
+     * @return whether the accessor of a record component, or the component itself, has an access
+     * annotation: an annotation that targets fields only is on the component's field
+     */
+    private static boolean hasAccessAnnotation(ClassElement record, MethodElement accessor) {
+        return JavaTypes.hasAccessAnnotation(accessor)
+                || record.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyInstance().onlyDeclared().named(accessor.getName())).stream()
+                        .anyMatch(JavaTypes::hasAccessAnnotation);
     }
 
     private static String accessNotCarried(String what, ClassElement type, String reason) {
