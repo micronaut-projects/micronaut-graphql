@@ -19,6 +19,7 @@ import graphql.GraphQLContext;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.Ordered;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.graphql.OperationPropagatedContext;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
@@ -108,7 +109,11 @@ final class GraphQLDataLoaderTracing implements DataLoaderInstrumentation, Order
         Thread thread = Thread.currentThread();
         AtomicBoolean restored = new AtomicBoolean();
         // last, once nothing that can fail remains to be done before the batch loader is called
-        PropagatedContext.Scope scope = PropagatedContext.getOrEmpty()
+        // on top of the propagated context of the operation, when the data loader gives it
+        PropagatedContext base = environment != null && environment.getContext() instanceof GraphQLContext graphQLContext
+                ? OperationPropagatedContext.of(graphQLContext)
+                : PropagatedContext.getOrEmpty();
+        PropagatedContext.Scope scope = base
                 .plus(new GraphQLTracingInstrumentation.ContextElement(batchContext, parent))
                 .propagate();
         return new DataLoaderInstrumentationContext<>() {

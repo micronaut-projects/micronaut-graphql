@@ -273,7 +273,7 @@ class GeneratedModulesSpec extends Specification {
             }
         }
         List<GraphQLModules.SchemaFile> schemaFiles = files.keySet().collect { new GraphQLModules.SchemaFile(it, "sha-of-" + it) }
-        return new GraphQLModules(id, schemaFiles, [], generated)
+        return new GraphQLModules(id, schemaFiles, [], generated, null)
     }
 
     /**

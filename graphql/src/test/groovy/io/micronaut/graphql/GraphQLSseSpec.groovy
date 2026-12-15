@@ -228,6 +228,20 @@ class GraphQLSseSpec extends Specification {
         "the operation it names" | [query: "query Q { hello } subscription S { ticks }", operationName: "S"]
     }
 
+    void "a client that accepts text/event-stream as much as JSON gets a stream for a subscription that only the configured parser limits let parse"() {
+        given: "no token limit, and a document of more tokens than GraphQL Java's default limit"
+        start(["graphql.execution.limits.max-tokens": 0])
+        String document = "subscription S { ticks } " + (0..<3100).collect { "query Q${it} { hello }" }.join(" ")
+
+        when:
+        HttpResponse<String> response = httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", [query: document, operationName: "S"])
+                .accept("application/graphql-response+json, text/event-stream"), String)
+
+        then:
+        response.contentType.get().name == "text/event-stream"
+        events(response.body()).last() == [event: "complete", data: null]
+    }
+
     void "a client that accepts text/event-stream as much as JSON gets JSON for a query it names, or a request that is not valid"() {
         given:
         start([:])

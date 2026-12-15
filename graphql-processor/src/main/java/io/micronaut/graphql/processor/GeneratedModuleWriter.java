@@ -163,6 +163,7 @@ final class GeneratedModuleWriter {
      *
      * @param context     the visitor context
      * @param id          the module's id
+     * @param root        the classpath path of the module's schema directory, if it has SDL files
      * @param files       the module's own SDL files, by classpath path
      * @param hashes      the hex SHA-256 digest of each file, by classpath path
      * @param resolvers   the resolver methods of the module
@@ -172,11 +173,11 @@ final class GeneratedModuleWriter {
      * @return whether the class was written: it is not when an SDL file does not parse, which the
      * validation of the schema reports
      */
-    static boolean write(VisitorContext context, String id, Map<String, String> files, Map<String, String> hashes,
+    static boolean write(VisitorContext context, String id, @Nullable String root, Map<String, String> files, Map<String, String> hashes,
                          List<Resolver> resolvers, Iterable<String> enumValues, Iterable<String> apis, Element... originating) {
         Map<String, byte[]> classes;
         try {
-            classes = generate(context, id, files, hashes, resolvers, enumValues, apis);
+            classes = generate(context, id, root, files, hashes, resolvers, enumValues, apis);
         } catch (UnsupportedNodeException e) {
             context.fail("The GraphQL schema of the module cannot be generated as code: " + e.getMessage(),
                     originating.length > 0 ? originating[0] : null);
@@ -203,6 +204,7 @@ final class GeneratedModuleWriter {
      *
      * @param context    the visitor context, or {@code null} outside a compilation
      * @param id         the module's id
+     * @param root       the classpath path of the module's schema directory, if it has SDL files
      * @param files      the module's own SDL files, by classpath path
      * @param hashes     the hex SHA-256 digest of each file, by classpath path
      * @param resolvers  the resolver methods of the module
@@ -210,13 +212,14 @@ final class GeneratedModuleWriter {
      * @param apis       the names of the module's {@code @GraphQLApi} classes
      * @return the bytecode of each class, by class name, the class of the module first
      */
-    static Map<String, byte[]> generate(@Nullable VisitorContext context, String id, Map<String, String> files, Map<String, String> hashes,
-                                        List<Resolver> resolvers, Iterable<String> enumValues, Iterable<String> apis) {
+    static Map<String, byte[]> generate(@Nullable VisitorContext context, String id, @Nullable String root, Map<String, String> files,
+                                        Map<String, String> hashes, List<Resolver> resolvers, Iterable<String> enumValues,
+                                        Iterable<String> apis) {
         Map<String, List<SDLDefinition<?>>> definitions = new LinkedHashMap<>();
         files.forEach((path, content) -> definitions.put(path, parse(content)));
         GeneratedModuleWriter writer = new GeneratedModuleWriter(className(id));
         Map<String, byte[]> classes = new LinkedHashMap<>();
-        for (ClassDef classDef : writer.classes(id, definitions, hashes, resolvers, enumValues, apis)) {
+        for (ClassDef classDef : writer.classes(id, root, definitions, hashes, resolvers, enumValues, apis)) {
             classes.put(classDef.getName(), ByteCodeWriterUtils.writeByteCode(classDef, context));
         }
         return classes;
@@ -262,7 +265,7 @@ final class GeneratedModuleWriter {
         return types;
     }
 
-    private List<ClassDef> classes(String id, Map<String, List<SDLDefinition<?>>> definitions, Map<String, String> hashes,
+    private List<ClassDef> classes(String id, @Nullable String root, Map<String, List<SDLDefinition<?>>> definitions, Map<String, String> hashes,
                                    List<Resolver> resolvers, Iterable<String> enumValues, Iterable<String> apis) {
         List<String> paths = new ArrayList<>(definitions.keySet());
         List<String> fileHashes = new ArrayList<>();
@@ -275,6 +278,10 @@ final class GeneratedModuleWriter {
         }
         Part main = parts.get(0);
         main.methods.add(publicMethod("id", STRING, constant(id)));
+        if (root != null && !root.isEmpty()) {
+            // the directory in which the runtime looks for SDL files added since the compilation
+            main.methods.add(publicMethod("root", STRING, constant(root)));
+        }
         main.methods.add(publicMethod("files", STRING_ARRAY, strings(paths)));
         main.methods.add(publicMethod("hashes", STRING_ARRAY, strings(fileHashes)));
         main.methods.add(publicMethod("definitions", TypeDef.array(ClassTypeDef.of(SDLDefinition.class), 2),

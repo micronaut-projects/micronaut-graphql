@@ -204,5 +204,5 @@ graphql:
 ----
 <1> Enables/disables the cache. Default `true`.
 <2> The maximum number of cached documents. Default `1000`.
-<3> The maximum total length, in characters, of the cached documents. A document shorter than `maximum-weight` divided by `maximum-size` counts as that long, so that the cache holds no more than `maximum-size` documents either. Default `1048576`.
+<3> The maximum total length, in characters, of the cached documents. The cache holds no more than `maximum-size` documents, and no more than `maximum-weight` characters in all. Default `1048576`.
 <4> The maximum length, in characters, of a document that is cached. A longer document is still executed, but it is parsed and validated on every request. Default `65536`.

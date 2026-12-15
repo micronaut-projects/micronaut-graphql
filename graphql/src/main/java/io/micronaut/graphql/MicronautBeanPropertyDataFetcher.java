@@ -31,6 +31,8 @@ import io.micronaut.graphql.binding.FormattedValues;
 import io.micronaut.graphql.binding.PropertyAccess;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Map;
 import java.util.Optional;
@@ -51,6 +53,7 @@ import java.util.function.Supplier;
  */
 final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
 
+    private static final Logger LOG = LoggerFactory.getLogger(MicronautBeanPropertyDataFetcher.class);
     private static final Object UNRESOLVED = new Object();
     private static final Object HIDDEN = new Object();
     // per source class, what each field name reads: the fields of a schema bound the maps
@@ -130,6 +133,9 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             // a date, a time or a number in the format of its @Format
             return ruled.formatted() ? FormattedValues.format(value, ruled.property().getAnnotationMetadata(), ConversionService.SHARED) : value;
         }
+        if (resolution instanceof DeniedProperty denied) {
+            return denied.access().check(rolesResolver, environmentSupplier.get());
+        }
         return ((BeanProperty<Object, Object>) resolution).get(source);
     }
 
@@ -140,18 +146,32 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
      */
     private static Object resolve(Class<?> type, String propertyName) {
         BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(type).orElse(null);
-        if (introspection == null) {
-            return UNRESOLVED;
-        }
-        Object property = resolve(introspection, propertyName);
+        Object property = introspection == null ? UNRESOLVED : resolve(introspection, propertyName);
         if (property instanceof BeanProperty<?, ?> beanProperty) {
             PropertyAccess access = PropertyAccess.of(beanProperty.getAnnotationMetadata(), introspection.getAnnotationMetadata());
+            if (access == null && PropertyAccess.isRestricted(type, beanProperty.getName())) {
+                return denied(type, beanProperty.getName(), "its introspection does not carry the annotation");
+            }
             boolean formatted = FormattedValues.isFormatted(beanProperty.getAnnotationMetadata());
             if (access != null || formatted) {
                 return new RuledProperty(beanProperty, access, formatted);
             }
+        } else if (property == UNRESOLVED && PropertyAccess.isRestricted(type, propertyName)) {
+            // read otherwise without the introspection, which would not check the annotation
+            return denied(type, propertyName, introspection == null ? "it is not introspected"
+                    : "its introspection does not include the property");
         }
         return property;
+    }
+
+    /**
+     * A property whose access annotation the introspection does not carry is denied to every
+     * user, rather than read unchecked.
+     */
+    private static DeniedProperty denied(Class<?> type, String propertyName, String reason) {
+        LOG.warn("The property {} of {} has an access annotation, which cannot be checked as {}: it is denied to every user."
+                + " Introspect the type with its annotation metadata and the property", propertyName, type.getName(), reason);
+        return new DeniedProperty(PropertyAccess.denyAll());
     }
 
     private static Object resolve(BeanIntrospection<?> introspection, String propertyName) {
@@ -202,6 +222,14 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             return optionalDouble.isPresent() ? optionalDouble.getAsDouble() : null;
         }
         return value;
+    }
+
+    /**
+     * A property with an access annotation that cannot be checked, which no user may read.
+     *
+     * @param access the rule that denies every user
+     */
+    private record DeniedProperty(PropertyAccess access) {
     }
 
     /**

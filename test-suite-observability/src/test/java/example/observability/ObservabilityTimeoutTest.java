@@ -43,8 +43,14 @@ class ObservabilityTimeoutTest {
 
     @BeforeEach
     void reset() {
+        // the first request builds the schema, and loads the classes that execute it, which can
+        // take longer than the timeout, before the operation starts: the request then times out
+        // before its type is known
+        executor.execute(GraphQLRequest.builder("{ books { title } }").build()).toCompletableFuture().join();
+        ObservabilityTest.awaitRequests(registry, 1, 1);
         ObservabilityTest.SPANS.reset();
         registry.clear();
+        BookApi.HANGING.set(0);
     }
 
     @Test
@@ -52,6 +58,8 @@ class ObservabilityTimeoutTest {
         ExecutionResult result = executor.execute(GraphQLRequest.builder("{ hanging }").build()).toCompletableFuture().join();
 
         assertEquals("TIMEOUT", result.getErrors().get(0).getErrorType().toString());
+        // timed out while the resolver hung, rather than before the operation started
+        assertEquals(1, BookApi.HANGING.get());
         ObservabilityTest.awaitRequests(registry, 1, 1);
         assertEquals(1, ObservabilityTest.requests(registry));
         assertNotNull(registry.find("graphql.request").tags("graphql.operation.type", "query", "graphql.outcome", "TIMEOUT").timer());
