@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql;
 
+import graphql.GraphQLContext;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.FlowAdapters;
@@ -40,7 +41,7 @@ import java.util.concurrent.Flow;
  * @since 6.0.0
  */
 @Internal
-final class InFlightFetches {
+public final class InFlightFetches {
 
     /**
      * The {@link graphql.GraphQLContext} key under which the pending values of an execution are held.
@@ -76,6 +77,20 @@ final class InFlightFetches {
             add(future);
         }
         return tracked;
+    }
+
+    /**
+     * Registers a value that an execution waits for, but that no data fetcher returned, such as
+     * that of a batch loader, if it is a pending future, until it completes.
+     *
+     * @param context the context of the execution
+     * @param value   the value
+     */
+    public static void register(GraphQLContext context, @Nullable Object value) {
+        InFlightFetches fetches = context.get(KEY);
+        if (fetches != null && value instanceof CompletableFuture<?> future && !future.isDone()) {
+            fetches.add(future);
+        }
     }
 
     private void add(CompletableFuture<?> future) {
