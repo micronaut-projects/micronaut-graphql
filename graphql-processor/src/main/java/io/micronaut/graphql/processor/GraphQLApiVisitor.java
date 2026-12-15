@@ -191,7 +191,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     schema = schema.withOwnFile(ModuleWriter.generatedSchema(id), generated);
                 }
             }
-            validator = schema.isEmpty() ? null : new SchemaValidator(context, schema, bindings, classes.get(0));
+            validator = schema.isEmpty() ? null : new SchemaValidator(context, schema, bindings);
             if (validator != null) {
                 validator.validate();
             }
