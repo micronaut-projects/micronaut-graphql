@@ -248,7 +248,7 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         @Nullable PropertyAccess denied(Class<?> type, String propertyName) {
             // the fields of a schema bound the map
             return unresolved.computeIfAbsent(propertyName, name -> PropertyAccess.isRestricted(type, name)
-                    ? Optional.of(denied(type, name, introspected ? "its introspection does not include the property" : "it is not introspected"))
+                    ? Optional.of(MicronautBeanPropertyDataFetcher.denied(type, name, introspected ? "its introspection does not include the property" : "it is not introspected"))
                     : Optional.empty()).orElse(null);
         }
     }
