@@ -405,13 +405,27 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
             @GraphQLOperation("{ books { year } }")
             java.util.List<Year> years();
+
+            @GraphQLOperation("{ books { year } }")
+            java.util.List<DoubleYear> doubleYears();
+
+            @GraphQLOperation("{ books { year } }")
+            java.util.List<BoxedDoubleYear> boxedDoubleYears();
+
+            @GraphQLOperation("{ books { year } }")
+            java.util.List<FloatYear> floatYears();
+
+            @GraphQLOperation("{ book(id: 1) { year } }")
+            @GraphQLPath("book.year")
+            @Nullable Double yearAsDouble();
             ''')
 
-        then:
+        then: "a double or a Double holds every Int, as the warning of a float advises"
         warnings() == [
             "The field Book.rating has the type Float in the schema, but the property rating of FloatRating is java.lang.Float, which rounds a Float, a double-precision number. Use double, Double or BigDecimal",
             "The field Book.id has the type ID in the schema, but the property id of LongId is long, which reads an ID only when it is an integer: the service writes an ID as a string, which may be any text. Use String",
-            "The field Book.title has the type String in the schema, but the property title of NumberTitle is int, which reads a String only when it is a number. Use String"
+            "The field Book.title has the type String in the schema, but the property title of NumberTitle is int, which reads a String only when it is a number. Use String",
+            "The field Book.year has the type Int in the schema, but the property year of FloatYear is float, which holds integers exactly only up to 2^24, so a larger Int is rounded. Use int, long or double"
         ]
     }
 
@@ -508,6 +522,15 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
             @Serdeable
             record ShortYear(short year) {}
+
+            @Serdeable
+            record DoubleYear(double year) {}
+
+            @Serdeable
+            record BoxedDoubleYear(Double year) {}
+
+            @Serdeable
+            record FloatYear(float year) {}
 
             @Serdeable
             record NumberTitle(int title) {}

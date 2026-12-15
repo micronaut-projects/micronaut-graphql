@@ -385,6 +385,9 @@ final class ClientOperationChecker {
                 } else if (kind == OutputKind.FLOAT) {
                     problem = "which holds integers exactly only up to 2^24, so a larger Int is rounded. Use int, long or double";
                     warning = true;
+                } else if (kind == OutputKind.DOUBLE) {
+                    // a double, as each type of its kind, holds every 32-bit integer exactly
+                    return;
                 }
             }
             case "Float" -> {
