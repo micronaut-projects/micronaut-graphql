@@ -46,6 +46,10 @@ import org.reactivestreams.Subscription
 import reactor.core.publisher.BaseSubscriber
 import java.time.Duration
 import reactor.core.publisher.Flux
+import reactor.core.Disposable
+import reactor.core.Disposables
+import reactor.core.scheduler.Scheduler
+import reactor.core.scheduler.Schedulers
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
@@ -53,6 +57,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 
 class IncrementalDeliverySpec extends Specification {
@@ -691,6 +696,42 @@ class IncrementalDeliverySpec extends Specification {
         state?.release?.countDown()
     }
 
+    void "a payload that arrives after the deadline, before the timer fires, is reported as timed out at its path"() {
+        given:
+        start(true, ["graphql.execution.timeout": "300ms"])
+        state.release = new CountDownLatch(1)
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+        String document = '{ book(id: "1") { title ... @defer(label: "later") { slow } } }'
+        // the timers of the payloads never fire: the deadline passes, and the timer does not
+        Schedulers.setFactory(new Schedulers.Factory() {
+            @Override
+            Scheduler newParallel(int parallelism, ThreadFactory threadFactory) {
+                new FrozenTimers()
+            }
+        })
+
+        when:
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(document).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        CompletableFuture<List<DelayedIncrementalPartialResult>> received = Flux.from(result.incrementalItemPublisher).collectList().toFuture()
+        Thread.sleep(500)
+        state.release.countDown()
+        List<Map> payloads = received.get(5, TimeUnit.SECONDS)*.toSpecification()
+
+        then: "the payload is not delivered, and its fragment is reported as timed out"
+        payloads.size() == 1
+        payloads[0].hasNext == false
+        payloads[0].incremental.size() == 1
+        payloads[0].incremental[0].path == ["book"]
+        payloads[0].incremental[0].label == "later"
+        payloads[0].incremental[0].data == null
+        payloads[0].incremental[0].errors[0].extensions.classification == "TIMEOUT"
+
+        cleanup:
+        Schedulers.resetFactory()
+        state?.release?.countDown()
+    }
+
     void "the timeout is one deadline for the operation, though each payload arrives within it of the one before"() {
         given:
         start(true, ["graphql.execution.timeout": "400ms"])
@@ -1087,4 +1128,47 @@ class IncrementalDeliverySpec extends Specification {
         return condition()
     }
 
+    /**
+     * A scheduler whose delayed tasks never run.
+     */
+    static class FrozenTimers implements Scheduler {
+        @Override
+        Disposable schedule(Runnable task) {
+            Thread.startVirtualThread(task)
+            Disposables.single()
+        }
+
+        @Override
+        Disposable schedule(Runnable task, long delay, TimeUnit unit) {
+            Disposables.single()
+        }
+
+        @Override
+        Scheduler.Worker createWorker() {
+            Scheduler scheduler = this
+            new Scheduler.Worker() {
+                private final Disposable.Composite tasks = Disposables.composite()
+
+                @Override
+                Disposable schedule(Runnable task) {
+                    scheduler.schedule(task)
+                }
+
+                @Override
+                Disposable schedule(Runnable task, long delay, TimeUnit unit) {
+                    scheduler.schedule(task, delay, unit)
+                }
+
+                @Override
+                void dispose() {
+                    tasks.dispose()
+                }
+
+                @Override
+                boolean isDisposed() {
+                    tasks.isDisposed()
+                }
+            }
+        }
+    }
 }

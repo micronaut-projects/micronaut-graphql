@@ -882,7 +882,6 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                                                                          @Nullable DeferredFragments fragments,
                                                                          OwnThreads threads) {
         long deadlineNanos = threads.deadlineNanos();
-        Flux<DelayedIncrementalPartialResult> source = fragments == null ? payloadSource : payloadSource.doOnNext(fragments::delivered);
         // what is left is measured when the payloads are subscribed, which a caller may do well
         // after it got the initial result, and again after each payload
         Flux<DelayedIncrementalPartialResult> payloads = Flux.defer(() -> {
@@ -890,16 +889,19 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                 // the deadline passed before the subscription: the timeout ends the payloads at
                 // once, though one is ready. The source is subscribed and cancelled, so that its
                 // hooks still run
-                cancelUnsubscribed(source);
+                cancelUnsubscribed(payloadSource);
                 return Flux.error(new TimeoutException());
             }
-            return source.timeout(Mono.delay(untilDeadline(deadlineNanos)), payload -> Mono.delay(untilDeadline(deadlineNanos)))
+            return payloadSource.timeout(Mono.delay(untilDeadline(deadlineNanos)), payload -> Mono.delay(untilDeadline(deadlineNanos)))
                     // a payload that arrives once the deadline has passed, before the timer fires,
-                    // is not delivered either
+                    // is not delivered either, and its fragments are reported as timed out
                     .handle((payload, sink) -> {
                         if (System.nanoTime() - deadlineNanos >= 0) {
                             sink.error(new TimeoutException());
                         } else {
+                            if (fragments != null) {
+                                fragments.delivered(payload);
+                            }
                             sink.next(payload);
                         }
                     });
