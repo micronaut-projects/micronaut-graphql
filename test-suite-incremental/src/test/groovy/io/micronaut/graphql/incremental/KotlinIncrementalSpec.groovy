@@ -145,6 +145,11 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         moduleClass().contains("@query.count")
         moduleClass().contains("@query.books")
 
+        and: "the generated class of the module builds the schema and lists both resolver methods"
+        schemaClass().contains("app.BookApi")
+        schemaClass().contains("app.CountApi")
+        schemaClass().contains("Query")
+
         where:
         tool << ["ksp", "kapt"]
     }
@@ -169,6 +174,41 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         and: "the module still binds the resolvers of the files that did not change"
         moduleClass().contains("@query.count")
         moduleClass().contains("@query.books")
+        schemaClass().contains("app.BookApi")
+        schemaClass().contains("app.CountApi")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
+    void "with #tool, a new SDL field and its resolver are in the generated class of the module"() {
+        given:
+        sample(tool)
+        build("compileKotlin")
+
+        when:
+        file("src/main/resources/graphql/schema.graphqls", """
+            type Query { books: [Book!]! count: Int! total: Int! }
+            type Book { title: String! }
+            """)
+        file("src/main/kotlin/app/CountApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            open class CountApi {
+                @Query open fun count(): Int = 1
+                @Query open fun total(): Int = 2
+            }
+            """)
+        def result = build("compileKotlin", "--info")
+        report(result)
+
+        then:
+        moduleClass().contains("@query.total")
+        schemaClass().contains("total")
+        schemaClass().contains("app.BookApi")
 
         where:
         tool << ["ksp", "kapt"]
@@ -313,6 +353,19 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         if (Files.isDirectory(logs)) {
             Files.list(logs).each { println("== " + it.fileName + "\n" + Files.readString(it)) }
         }
+    }
+
+    /**
+     * @return the constants of the class that the processor generated for the definitions and
+     * the resolver methods of the module
+     */
+    String schemaClass() {
+        List<Path> classes = Files.walk(projectDir.resolve("build"))
+                .filter { it.fileName.toString().startsWith("GraphQLSchema_") && it.fileName.toString().endsWith(".class") }
+                .filter { !it.toString().contains("kspCaches") }
+                .toList()
+        assert classes.size() == 1: classes
+        return new String(Files.readAllBytes(classes[0]), "ISO-8859-1")
     }
 
     /**
