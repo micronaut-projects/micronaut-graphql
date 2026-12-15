@@ -78,6 +78,10 @@ final class DefaultValueConverter {
         if ("null".equals(stripped) && !type.isPrimitive() && !isStringScalar(type)) {
             return "null";
         }
+        if (isListLike(type) && stripped.startsWith("[")) {
+            // before the scalars: an array, such as a String[], is assignable to its component type
+            return convertJson(stripped, type, parameter, context);
+        }
         if (isStringScalar(type)) {
             // the declared type picks the parsing: a string is the value itself, even one that
             // starts as JSON does
@@ -91,9 +95,6 @@ final class DefaultValueConverter {
         }
         if (isNumberScalar(type) && NUMBER.matcher(stripped).matches()) {
             return stripped;
-        }
-        if (isListLike(type) && stripped.startsWith("[")) {
-            return convertJson(stripped, type, parameter, context);
         }
         if (!type.isPrimitive() && !isScalar(type) && stripped.startsWith("{")) {
             return convertJson(stripped, type, parameter, context);

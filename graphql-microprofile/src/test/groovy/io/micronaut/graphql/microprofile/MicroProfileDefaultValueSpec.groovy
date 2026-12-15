@@ -44,4 +44,27 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         query('{ token }', api) == [token: "***Hero3"]
         query('{ token(mask: null, times: null) }', api) == [token: "***Hero3"]
     }
+
+    void "a JSON array default of a String array is a list of its strings, which a resolver receives one by one"() {
+        when:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String tags(@DefaultValue("[\\"a\\", \\"b\\"]") String[] tags) {
+                    return tags.length + ":" + String.join("|", tags);
+                }
+            }
+            ''')
+
+        then:
+        schema(api).contains('tags(tags: [String] = ["a", "b"]): String')
+
+        expect:
+        query('{ tags }', api) == [tags: "2:a|b"]
+    }
 }
