@@ -21,7 +21,13 @@ import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
+import graphql.ExecutionInput
+import io.micronaut.context.annotation.Primary
+import io.micronaut.core.async.publisher.Publishers
 import io.micronaut.graphql.GraphQLErrorType
+import io.micronaut.graphql.GraphQLExecutionInputCustomizer
+import io.micronaut.http.MutableHttpResponse
+import org.reactivestreams.Publisher
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.annotation.Batched
@@ -62,12 +68,30 @@ class PrincipalParameterSpec extends Specification {
         then:
         result.data == [whoami: whoami, maybe: name, optional: name, items: [[owner: name]]]
         result.errors*.errorType == errors
-        result.errors*.path == errors.isEmpty() ? [] : [["whoami"]]
+        result.errors*.path == (errors.isEmpty() ? [] : [["whoami"]])
 
         where:
         user    | whoami  | name        | errors
         "alice" | "alice" | "alice"     | []
         null    | null    | "anonymous" | [GraphQLErrorType.UNAUTHORIZED]
+    }
+
+    void "a batched resolver method sees the user of the HTTP request that a customizer supplies, as the others do"() {
+        given: "a customizer that replaces the HTTP request of the operation with one of bob"
+        ApplicationContext customized = ApplicationContext.run(["spec.name": "PrincipalParameterSpec", "spec.bob-customizer": true])
+        MutableHttpRequest<?> httpRequest = HttpRequest.POST("/graphql", "")
+        httpRequest.setUserPrincipal({ -> "alice" } as Principal)
+        GraphQLRequest request = GraphQLRequest.builder("{ whoami items { owner } }").httpRequest(httpRequest).build()
+
+        when:
+        ExecutionResult result = customized.getBean(GraphQLExecutor).execute(request).toCompletableFuture().join()
+
+        then:
+        result.errors.isEmpty()
+        result.data == [whoami: "bob", items: [[owner: "bob"]]]
+
+        cleanup:
+        customized.close()
     }
 
     void "a request without an HTTP request has no user"() {
@@ -82,6 +106,20 @@ class PrincipalParameterSpec extends Specification {
 
     @Introspected
     static record Item(String id) {
+    }
+
+    @Singleton
+    @Primary
+    @Requires(property = "spec.name", value = "PrincipalParameterSpec")
+    @Requires(property = "spec.bob-customizer")
+    static class BobCustomizer implements GraphQLExecutionInputCustomizer {
+        @Override
+        Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest, MutableHttpResponse<String> httpResponse) {
+            MutableHttpRequest<?> bob = HttpRequest.POST("/graphql", "")
+            bob.setUserPrincipal({ -> "bob" } as Principal)
+            executionInput.graphQLContext.put(HttpRequest, bob)
+            return Publishers.just(executionInput)
+        }
     }
 
     @Singleton

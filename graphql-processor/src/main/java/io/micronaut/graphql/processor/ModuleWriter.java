@@ -78,13 +78,35 @@ final class ModuleWriter {
     static String id(VisitorContext context, Collection<String> apis) {
         String option = ProcessorOptions.get(context, MODULE_OPTION);
         if (option != null && !option.isBlank()) {
-            StringBuilder id = new StringBuilder();
-            for (char c : option.toCharArray()) {
-                id.append(Character.isLetterOrDigit(c) && c < 128 ? c : '_');
-            }
-            return id.toString();
+            return id(option);
         }
         return sha256(String.join("\n", new TreeSet<>(apis))).substring(0, 16);
+    }
+
+    /**
+     * The id of a module named by the {@value #MODULE_OPTION} option: the name, if it has only
+     * ASCII letters and digits, and otherwise the name with an underscore for each other
+     * character, followed by a digest of the name, so that distinct names, such as
+     * {@code books-api} and {@code books.api}, have distinct ids.
+     *
+     * @param name the name of the module
+     * @return its id
+     */
+    static String id(String name) {
+        StringBuilder id = new StringBuilder(name.length() + 9);
+        boolean replaced = false;
+        for (char c : name.toCharArray()) {
+            if (c < 128 && Character.isLetterOrDigit(c)) {
+                id.append(c);
+            } else {
+                id.append('_');
+                replaced = true;
+            }
+        }
+        if (replaced) {
+            id.append('_').append(sha256(name), 0, 8);
+        }
+        return id.toString();
     }
 
     /**

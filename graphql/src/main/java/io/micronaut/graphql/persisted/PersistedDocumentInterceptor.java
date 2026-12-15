@@ -27,6 +27,7 @@ import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.util.clhm.ConcurrentLinkedHashMap;
 import io.micronaut.graphql.GraphQLErrorType;
+import io.micronaut.graphql.ExecutionParserOptions;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLInterceptor;
 import io.micronaut.graphql.GraphQLRequest;
@@ -89,10 +90,8 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                                  PersistedDocumentsConfiguration configuration,
                                  GraphQLExecutionConfiguration executionConfiguration) {
         configuration.requireEnabledIfTrustedOnly();
-        Integer maxTokens = executionConfiguration.getLimits().getMaxTokens();
-        this.parserOptions = maxTokens == null
-                ? ParserOptions.getDefaultOperationParserOptions()
-                : ParserOptions.getDefaultOperationParserOptions().transform(builder -> builder.maxTokens(maxTokens));
+        // the options that the executor parses the document with
+        this.parserOptions = ExecutionParserOptions.of(executionConfiguration);
         List<PersistedDocumentStore> sorted = new ArrayList<>(stores);
         OrderUtil.sort(sorted);
         this.stores = List.copyOf(sorted);
