@@ -25,6 +25,7 @@ import graphql.language.InterfaceTypeDefinition;
 import graphql.language.ListType;
 import graphql.language.Node;
 import graphql.language.NonNullType;
+import graphql.language.NullValue;
 import graphql.language.ObjectTypeDefinition;
 import graphql.language.OperationTypeDefinition;
 import graphql.language.ScalarTypeDefinition;
@@ -454,9 +455,11 @@ final class SchemaValidator {
                 continue;
             }
             Type<?> schemaType = definition.getType();
-            if (definition.getDefaultValue() != null && !(schemaType instanceof NonNullType)
+            if (definition.getDefaultValue() != null && !(definition.getDefaultValue() instanceof NullValue)
+                    && !(schemaType instanceof NonNullType)
                     && parameter.getType().isPrimitive() && !parameter.getType().isArray()) {
-                // the runtime binds the default value for an explicit null, as for a non-null argument
+                // the runtime binds the default value for an explicit null, as for a non-null argument;
+                // a default of null is no value for a primitive, which an omitted argument would leave null
                 schemaType = NonNullType.newNonNullType(schemaType).build();
             }
             checkInput(schemaType, parameter.getGenericType(),

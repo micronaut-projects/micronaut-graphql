@@ -16,9 +16,11 @@
 package io.micronaut.graphql.binding;
 
 import graphql.GraphQLContext;
+import graphql.execution.DataFetcherResult;
 import graphql.language.OperationDefinition;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
@@ -61,14 +63,20 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
     private final boolean mapped;
     private final boolean sourceIsSet;
     private final DataLoaderOptions baseOptions;
+    private final @Nullable ConversionService formatter;
 
     /**
-     * @param key    the key of the data loader, the type and field name
-     * @param method the batch method
+     * @param key       the key of the data loader, the type and field name
+     * @param method    the batch method
+     * @param converter converts the values of a method with {@code @Format}
      */
-    BatchedDataFetcher(String key, ResolverMethod method) {
+    BatchedDataFetcher(String key, ResolverMethod method, InputConverter converter) {
         this.key = key;
         this.method = method;
+        // the value of each object of a method with @Format is formatted into a string, as a
+        // field that is not batched formats it
+        this.formatter = FormattedValues.isFormatted(method.method().getAnnotationMetadata())
+                ? converter.conversionService() : null;
         Argument<?>[] arguments = method.method().getArguments();
         this.binders = new BatchBinder[arguments.length];
         boolean isSet = false;
@@ -94,7 +102,7 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         GraphQLRequest request = graphQLContext.get(GraphQLRequest.class);
         DataLoader<Object, Object> loader = registry.computeIfAbsent(key, name -> dataLoader(name, request, graphQLContext));
         Object source = environment.getSource();
-        CompletableFuture<Object> value = loader.load(source);
+        CompletableFuture<Object> value = formatter == null ? loader.load(source) : loader.load(source).thenApply(this::format);
         OperationDefinition operation = environment.getOperationDefinition();
         if (operation == null || operation.getOperation() != OperationDefinition.Operation.SUBSCRIPTION) {
             return value;
@@ -153,6 +161,13 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         return CompletableFuture.completedFuture(mapped
                 ? (result == null ? Map.of() : result)
                 : normalizePositional(result, size));
+    }
+
+    private @Nullable Object format(@Nullable Object value) {
+        if (value instanceof DataFetcherResult<?> fetcherResult) {
+            return fetcherResult.map(data -> FormattedValues.format(data, method.method().getAnnotationMetadata(), formatter));
+        }
+        return FormattedValues.format(value, method.method().getAnnotationMetadata(), formatter);
     }
 
     private static Object normalizePositional(@Nullable Object result, int size) {
