@@ -1014,13 +1014,21 @@ final class SchemaValidator {
         return values;
     }
 
+    /**
+     * The readable properties of a class by the names of their fields, as the default property
+     * fetcher reads them: a property that {@code @GraphQLName} names for a field takes precedence
+     * over one whose Java name is the field's, in whichever order the class declares them.
+     */
     private static Map<String, PropertyElement> properties(ClassElement type) {
         Map<String, PropertyElement> properties = new HashMap<>();
+        Map<String, PropertyElement> plain = new HashMap<>();
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
             if (!JavaTypes.isIgnoredOutput(property) && !property.isWriteOnly()) {
-                properties.put(JavaTypes.graphQLName(property, property.getName()), property);
+                String name = JavaTypes.graphQLName(property, property.getName());
+                (name.equals(property.getName()) ? plain : properties).putIfAbsent(name, property);
             }
         }
+        plain.forEach(properties::putIfAbsent);
         return properties;
     }
 

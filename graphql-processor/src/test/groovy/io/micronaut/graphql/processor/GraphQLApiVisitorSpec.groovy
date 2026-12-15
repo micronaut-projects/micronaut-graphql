@@ -887,6 +887,30 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a property not included"             | ""                                                         | '@io.micronaut.core.annotation.Introspected(includes = "note") public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which cannot be checked, as the introspection of test.Api$Secret does not include the property'
     }
 
+    void "a property that a constructor parameter names for a field is checked against it, rather than the property of the field's Java name, #order"() {
+        given:
+        schema("type Query { book: Book } type Book { title: String }")
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query @Nullable Book book() { return null; }
+            @io.micronaut.core.annotation.Introspected
+            public static class Book {
+                private final String displayTitle;
+                public Book(@io.micronaut.graphql.annotation.GraphQLName("title") String displayTitle) { this.displayTitle = displayTitle; }
+            ''' + getters + '''
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods()*.methodName == ["book"]
+
+        where:
+        order                    | getters
+        "declared first"         | 'public String getDisplayTitle() { return displayTitle; } public Boolean getTitle() { return true; }'
+        "declared after"         | 'public Boolean getTitle() { return true; } public String getDisplayTitle() { return displayTitle; }'
+    }
+
     void "an introspected type with access annotations compiles, also with a field that a @Field method resolves"() {
         given:
         schema("type Query { secret: Secret } type Secret { code: String note: String }")
