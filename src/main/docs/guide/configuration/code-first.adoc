@@ -31,7 +31,7 @@ public record Book(@GraphQLId @NonNull String id, @NonNull String title, @Nullab
 public record BookInput(@NonNull String title, @Nullable Genre genre) { }
 ----
 
-The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the name that the `micronaut.graphql.module` annotation processor option gives the module, or else a hash of the names of its `@GraphQLApi` classes. The class that the processor generates for the module lists the file as its SDL and builds its definitions, which the runtime merges like those of any other SDL file, without parsing it:
+The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the module's id. With the `micronaut.graphql.module` annotation processor option, the id is the name it gives the module if that has only ASCII letters and digits, and otherwise the name with `_` for each other character, followed by `_` and the first 8 hexadecimal digits of the name's SHA-256 digest, so `books-api` becomes `books_api_` and 8 hexadecimal digits. Without the option, the id is the first 16 hexadecimal digits of a SHA-256 digest of the names of the module's `@GraphQLApi` classes. The class that the processor generates for the module lists the file as its SDL and builds its definitions, which the runtime merges like those of any other SDL file, without parsing it:
 
 .META-INF/micronaut/graphql/generated/<module>/schema.graphqls
 [source,graphql]
