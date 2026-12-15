@@ -437,6 +437,53 @@ class GraphQLTesterSpec extends Specification {
         "graphql" | [errors: [[message: "down"]]]         | null
     }
 
+    void "with a client that gives an error status as a response, a status that HttpStatus does not name is read: #kind"() {
+        given:
+        def configuration = new DefaultHttpClientConfiguration()
+        configuration.exceptionOnErrorStatus = false
+        def lenientClient = HttpClient.create(server.URL, configuration)
+        def custom = GraphQLTester.create(new HttpGraphQLTransport(lenientClient, "/broken/custom/" + kind, jsonMapper), jsonMapper)
+
+        when:
+        Map<String, Object> answer = null
+        Exception failure = null
+        try {
+            answer = custom.document("{ books { title } }").execute().toMap()
+        } catch (IllegalStateException e) {
+            failure = e
+        }
+
+        then:
+        answer == response
+        failure == null ? message == null : failure.message.startsWith(message)
+
+        cleanup:
+        lenientClient.close()
+
+        where:
+        kind      | response                      | message
+        "graphql" | [errors: [[message: "down"]]] | null
+        "nodata"  | null                          | "The request failed: The response is not a GraphQL response: 599"
+    }
+
+    void "a result that fails to convert with an error fails the response at once"() {
+        given:
+        ExecutionResult result = Stub(ExecutionResult) {
+            toSpecification() >> { throw new AssertionError("broken result") }
+        }
+        GraphQLExecutor executor = { GraphQLRequest request -> CompletableFuture.completedFuture(result) } as GraphQLExecutor
+        def tester = GraphQLTester.create(new ExecutorGraphQLTransport(executor), jsonMapper)
+
+        when:
+        long start = System.nanoTime()
+        tester.document("{ books { title } }").execute()
+
+        then:
+        Throwable failure = thrown()
+        (failure instanceof AssertionError ? failure : failure.cause) instanceof AssertionError
+        java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - start) < 5
+    }
+
     void "an executor whose stage does not support toCompletableFuture() still answers in process"() {
         given:
         def result = ExecutionResult.newExecutionResult().data([books: []]).build()
@@ -1007,6 +1054,12 @@ class GraphQLTesterSpec extends Specification {
             String body = [empty: '{"errors":[]}', data: '{"data":"unavailable"}', message: '{"errors":[{"code":1}]}',
                            nodata: '{"data":null}', graphql: '{"errors":[{"message":"down"}]}'][kind]
             return HttpResponse.serverError(body).contentType(MediaType.APPLICATION_JSON_TYPE)
+        }
+
+        @Post(value = "/custom/{kind}", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> custom(String kind) {
+            String body = [nodata: '{"data":null}', graphql: '{"errors":[{"message":"down"}]}'][kind]
+            return HttpResponse.<String>status(599, "Custom").body(body).contentType(MediaType.APPLICATION_JSON_TYPE)
         }
     }
 
