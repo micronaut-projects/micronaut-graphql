@@ -477,8 +477,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                 release.run();
             }
         });
-        // cancelling the result cancels the execution, and discards its result if it completed
-        // the moment the result was cancelled
+        // cancelling the result cancels the execution, discards its result if it completed the
+        // moment the result was cancelled, and releases the registry: the action above is
+        // skipped once the result it would complete is cancelled
         released.whenComplete((result, error) -> {
             if (released.isCancelled()) {
                 execution.cancel(false);
@@ -486,6 +487,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                     if (e == null) {
                         discard(executionResult);
                     }
+                    release.run();
                 });
             }
         });

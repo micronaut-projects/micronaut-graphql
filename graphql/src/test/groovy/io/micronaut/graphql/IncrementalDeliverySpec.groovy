@@ -50,6 +50,7 @@ import spock.lang.AutoCleanup
 import spock.lang.Specification
 
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -335,6 +336,35 @@ class IncrementalDeliverySpec extends Specification {
         state.registries[0].closed
         state.inputs.last().cancelled
         received.isEmpty()
+
+        cleanup:
+        state?.release?.countDown()
+    }
+
+    void "cancelling an operation that defers fragments before its initial result releases the registry"() {
+        given:
+        start()
+        state.release = new CountDownLatch(1)
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+        // the initial result waits for the slow field
+        String document = '{ book(id: "1") { slow ... @defer { a: delayed(ms: 10) } } }'
+
+        when:
+        CompletableFuture<ExecutionResult> result = executor.execute(GraphQLRequest.builder(document).incrementalDelivery(true).build())
+                .toCompletableFuture()
+
+        then:
+        eventually { state.slowCalls.get() == 1 }
+        !result.done
+        !state.registries[0].closed
+
+        when:
+        result.cancel(false)
+
+        then:
+        result.cancelled
+        eventually { state.registries[0].closed }
+        state.inputs.last().cancelled
 
         cleanup:
         state?.release?.countDown()
