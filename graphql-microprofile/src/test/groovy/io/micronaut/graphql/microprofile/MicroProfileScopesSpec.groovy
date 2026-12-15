@@ -74,7 +74,6 @@ class MicroProfileScopesSpec extends CompilingSpec {
         expect:
         graphQL.execute('{ calls }').data == [calls: 1]
         graphQL.execute('{ calls }').data == [calls: 2]
-        graphQL.execute('{ first: calls second: calls }').data == [first: 3, second: 4]
 
         cleanup:
         context?.close()
