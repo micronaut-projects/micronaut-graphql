@@ -17,6 +17,7 @@ package io.micronaut.graphql.microprofile
 
 
 import java.nio.file.Files
+import java.nio.file.Path
 
 class MicroProfileIdSpec extends CompilingSpec {
 
@@ -57,6 +58,54 @@ class MicroProfileIdSpec extends CompilingSpec {
         "java.math.BigInteger"       | "ID"
         "java.util.List<String>"     | "[ID]"
         "java.util.Optional<Long>"   | "ID"
+    }
+
+    void "@Id on a query that gives its value later is an ID of the value"() {
+        when:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import java.util.UUID;
+            import java.util.concurrent.CompletableFuture;
+            import java.util.concurrent.CompletionStage;
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                @Id
+                public CompletionStage<UUID> key() {
+                    return CompletableFuture.completedFuture(UUID.fromString("123e4567-e89b-12d3-a456-426614174000"));
+                }
+            }
+            ''')
+
+        then:
+        schema(api).contains("key: ID\n")
+
+        expect:
+        query('{ key }', api) == [key: "123e4567-e89b-12d3-a456-426614174000"]
+    }
+
+    void "@Id on a query that gives a value of another type later fails the build"() {
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                @Id
+                public java.util.concurrent.CompletionStage<Double> key() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@Id of MicroProfile GraphQL is allowed on a String, an integer type")
+        e.message.contains("not on java.lang.Double")
     }
 
     void "@Id on #position of type #type fails the build"() {

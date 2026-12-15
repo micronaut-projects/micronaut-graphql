@@ -51,7 +51,7 @@ The annotations map as follows:
 |`@GraphQLApi`, a singleton bean
 
 |`@ApplicationScoped`, `@RequestScoped`, `@Dependent` of CDI
-|`@Singleton`, `@RequestScope`, `@Prototype`
+|`@Singleton`, `@RequestScope`, `@Prototype`; a `@Dependent` `@GraphQLApi` class is a `@Singleton`, which MicroProfile GraphQL treats it as, so that its state lasts from one call to the next
 
 |`@Query`, `@Mutation`, and the `@Subscription` of SmallRye GraphQL
 |`@Query`, `@Mutation`, `@Subscription`

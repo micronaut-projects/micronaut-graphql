@@ -50,6 +50,12 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
 
     private static final Object[] EMPTY_ARGS = new Object[0];
 
+    /**
+     * The {@code @DefaultValue} of MicroProfile GraphQL, by name: an argument with it takes its
+     * default value for an explicit null as well, as MicroProfile GraphQL binds it.
+     */
+    private static final String MICROPROFILE_DEFAULT_VALUE = "org.eclipse.microprofile.graphql.DefaultValue";
+
     private final ResolverMethod method;
     private final ParameterBinder[] binders;
     private final boolean subscription;
@@ -143,18 +149,21 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         String name = annotationMetadata.stringValue(io.micronaut.graphql.annotation.Argument.class)
                 .filter(s -> !s.isEmpty())
                 .orElseGet(() -> InputConverter.graphQLName(annotationMetadata, argument.getName()));
+        // a nullable argument with a default value sent as an explicit null: a primitive, which
+        // cannot be null, and an argument with the @DefaultValue of MicroProfile GraphQL take the
+        // default value; any other argument is null, as GraphQL sends it
+        boolean nullTakesDefault = type.isPrimitive() || annotationMetadata.hasAnnotation(MICROPROFILE_DEFAULT_VALUE);
         return environment -> {
             GraphQLArgument definition = environment.getFieldDefinition().getArgument(name);
-            Object value = converter.convertArgument(name, environment.containsArgument(name), environment.getArgument(name), argument,
-                    definition == null ? null : definition.getType());
-            if (value == null && type.isPrimitive() && definition != null && definition.hasSetDefaultValue()) {
-                // a nullable argument with a default value, such as MicroProfile GraphQL declares, sent as an
-                // explicit null: a primitive takes the default value
-                Object defaultValue = ValuesResolver.valueToInternalValue(definition.getArgumentDefaultValue(),
+            boolean present = environment.containsArgument(name);
+            Object value = environment.getArgument(name);
+            if (value == null && nullTakesDefault && definition != null && definition.hasSetDefaultValue()) {
+                // before the conversion, which a null would fail for a primitive or a non-null parameter
+                value = ValuesResolver.valueToInternalValue(definition.getArgumentDefaultValue(),
                         definition.getType(), environment.getGraphQlContext(), environment.getLocale());
-                return converter.convertArgument(name, true, defaultValue, argument, definition.getType());
+                present = true;
             }
-            return value;
+            return converter.convertArgument(name, present, value, argument, definition == null ? null : definition.getType());
         };
     }
 

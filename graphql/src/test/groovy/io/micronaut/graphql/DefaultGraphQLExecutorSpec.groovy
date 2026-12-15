@@ -9,6 +9,7 @@ import graphql.language.OperationDefinition
 import graphql.parser.Parser
 import graphql.parser.ParserOptions
 import graphql.schema.DataFetcher
+import graphql.schema.GraphQLSchema
 import graphql.validation.QueryComplexityLimits
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
@@ -283,8 +284,10 @@ class DefaultGraphQLExecutorSpec extends Specification {
         }
         ParserOptions lax = ParserOptions.newParserOptions().maxTokens(1000).build()
         ParserOptions strict = ParserOptions.newParserOptions().maxTokens(10).build()
+        GraphQLSchema schema = new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse("type Query { hello: String }"), RuntimeWiring.MOCKED_WIRING)
         def input = { Map<Object, Object> context ->
-            ExecutionInput.newExecutionInput().query("{ hello }").graphQLContext(context).build()
+            // with the schema that the instrumentation records for the request
+            ExecutionInput.newExecutionInput().query("{ hello }").graphQLContext(context + [(CachingPreparsedDocumentProvider.SCHEMA_KEY): schema]).build()
         }
 
         when:
@@ -328,19 +331,21 @@ class DefaultGraphQLExecutorSpec extends Specification {
         ParserOptions p2 = ParserOptions.newParserOptions().maxTokens(1000).build()
         QueryComplexityLimits l1 = QueryComplexityLimits.newLimits().maxDepth(5).build()
         QueryComplexityLimits l2 = QueryComplexityLimits.newLimits().maxDepth(5).build()
+        GraphQLSchema schema = new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse("type Query { hello: String }"), RuntimeWiring.MOCKED_WIRING)
 
         when:
         cache.getDocumentAsync(ExecutionInput.newExecutionInput().query("{ hello }")
-                .graphQLContext([(ParserOptions): p1, (QueryComplexityLimits.KEY): l1]).build(), parse).join()
+                .graphQLContext([(ParserOptions): p1, (QueryComplexityLimits.KEY): l1, (CachingPreparsedDocumentProvider.SCHEMA_KEY): schema]).build(), parse).join()
         cache.getDocumentAsync(ExecutionInput.newExecutionInput().query("{ hello }")
-                .graphQLContext([(ParserOptions): p2, (QueryComplexityLimits.KEY): l2]).build(), parse).join()
+                .graphQLContext([(ParserOptions): p2, (QueryComplexityLimits.KEY): l2, (CachingPreparsedDocumentProvider.SCHEMA_KEY): schema]).build(), parse).join()
 
         then:
         parses.get() == 1
         cache.size() == 1
 
         when:
-        cache.getDocumentAsync(ExecutionInput.newExecutionInput().query("{ hello hello hello hello }").build(), parse).join()
+        cache.getDocumentAsync(ExecutionInput.newExecutionInput().query("{ hello hello hello hello }")
+                .graphQLContext([(CachingPreparsedDocumentProvider.SCHEMA_KEY): schema]).build(), parse).join()
 
         then:
         parses.get() == 2
