@@ -179,6 +179,49 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
     }
 
+    void "an error about #description names the SDL file, line and column of the definition"() {
+        given: "the SDL file, whose path relative to the classpath root is graphql/schema.graphqls"
+        schema(sdl)
+
+        when:
+        build(resolvers)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                       | sdl                                                                              | resolvers                                                   | message
+        "a field missing from a type"     | SCHEMA                                                                           | RESOLVERS + '@Query String bookz() { return ""; }'          | "graphql/schema.graphqls:2:9: The schema has no field Query.bookz for Api.bookz to resolve"
+        "an argument missing"             | SCHEMA                                                                           | RESOLVERS.replace("String id", "String isbn")               | "graphql/schema.graphqls:4:13: The field Query.book has no argument isbn. Its arguments are id"
+        "an argument's type"              | SCHEMA                                                                           | RESOLVERS.replace("@Nullable Integer first", "int first")   | "graphql/schema.graphqls:3:19: The argument Query.books(first) is nullable in the schema, but bound to the primitive type int"
+        "a field's type"                  | SCHEMA                                                                           | RESOLVERS.replace("Book addBook", "@Nullable Book addBook") | "graphql/schema.graphqls:7:13: The field Mutation.addBook is non-null in the schema, but test.Book is declared nullable"
+        "a property's type"               | SCHEMA.replace("title: String!\n            genre", "title: Int!\n            genre") | RESOLVERS                                       | "graphql/schema.graphqls:11:13: The field Book.title has the type Int in the schema, which java.lang.String does not map to"
+        "a field no property resolves"    | SCHEMA.replace("author: String!", "author: String!\n isbn: String!")             | RESOLVERS                                                   | "graphql/schema.graphqls:14:2: No resolver method or property resolves the field Book.isbn"
+        "a root field with no resolver"   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n count: Int!")       | RESOLVERS                                                   | "graphql/schema.graphqls:5:2: No resolver method resolves the field Query.count"
+        "an enum value with no constant"  | SCHEMA.replace("FICTION HISTORY", "FICTION HISTORY POETRY")                      | RESOLVERS                                                   | "graphql/schema.graphqls:15:38: The enum Genre has the value POETRY, which test.Genre has no constant for"
+        "a constant not in the enum"      | SCHEMA.replace("FICTION HISTORY", "FICTION")                                     | RESOLVERS                                                   | "graphql/schema.graphqls:15:9: The constant HISTORY of test.Genre is not a value of the enum Genre"
+        "an input field"                  | SCHEMA.replace("genre: Genre! }", "genre: Genre! isbn: String }")                | RESOLVERS                                                   | "graphql/schema.graphqls:16:56: The input type BookInput has the field isbn"
+        "an invalid schema"               | SCHEMA + "type Broken { field: Missing }"                                        | RESOLVERS                                                   | "graphql/schema.graphqls:17:9: The GraphQL schema is invalid: The field type 'Missing' is not present when resolving type 'Broken'"
+        "an SDL file that does not parse" | SCHEMA + "type Broken { field( }"                                                | RESOLVERS                                                   | "graphql/schema.graphqls:17:30: The GraphQL schema file graphql/schema.graphqls is invalid: Invalid syntax"
+    }
+
+    void "an error about the SDL alone is reported on no Java element, and one about a resolver on the resolver"() {
+        given:
+        schema(SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n count: Int!"))
+
+        when:
+        build(RESOLVERS.replace("String id", "String isbn"))
+
+        then: "the root field that no method resolves is reported with its SDL location alone"
+        def e = thrown(RuntimeException)
+        e.message.contains("error: graphql/schema.graphqls:5:2: No resolver method resolves the field Query.count")
+        !(e.message =~ /Api\.java:\d+: error: graphql\/schema\.graphqls:5:2:/)
+
+        and: "the argument that the field does not have, on the parameter, with the SDL location of the field"
+        e.message =~ /Api\.java:\d+: error: graphql\/schema\.graphqls:4:13: The field Query\.book has no argument isbn/
+    }
+
     void "a resolver that uses a type another processor generates is bound in the round the type exists"() {
         given:
         schema(SCHEMA + '''
@@ -298,9 +341,9 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         where:
         description              | sdl                                                                | message
-        "defines a type"         | "extend type Query { count: Int! } type Book { isbn: String }"     | "The GraphQL type Book is defined both by the module of library.LibraryApi, in graphql/schema.graphqls and by this module, in graphql/schema.graphqls. Define each type in one module, and add to it in the others with 'extend type'"
-        "defines a field"        | "extend type Query { count: Int! books: [Book!]! }"                | "The GraphQL field Query.books is defined both by the module of library.LibraryApi, in graphql/schema.graphqls and by this module, in graphql/schema.graphqls"
-        "defines the query type" | "type Query { count: Int! }"                                       | "The GraphQL type Query is defined both by the module of library.LibraryApi"
+        "defines a type"         | "extend type Query { count: Int! } type Book { isbn: String }"     | "graphql/schema.graphqls:1:35: The GraphQL type Book is defined both by the module of library.LibraryApi, in graphql/schema.graphqls:3:13 and by this module, in graphql/schema.graphqls:1:35. Define each type in one module, and add to it in the others with 'extend type'"
+        "defines a field"        | "extend type Query { count: Int! books: [Book!]! }"                | "graphql/schema.graphqls:1:33: The GraphQL field Query.books is defined both by the module of library.LibraryApi, in graphql/schema.graphqls:2:26 and by this module, in graphql/schema.graphqls:1:33"
+        "defines the query type" | "type Query { count: Int! }"                                       | "graphql/schema.graphqls:1:1: The GraphQL type Query is defined both by the module of library.LibraryApi, in graphql/schema.graphqls:2:13"
     }
 
     void "a library's SDL larger than a class file constant is read whole"() {
