@@ -129,9 +129,9 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     @Override
     public void visitClass(ClassElement element, VisitorContext context) {
         if (written && !apis.contains(element.getName())) {
-            // another processor generated the class after the module was checked and indexed
+            // another processor generated the class after the module was checked and its classes written
             context.fail("The @GraphQLApi class " + element.getName() + " was generated after the GraphQL schema of the module"
-                    + " was checked and its index written. Generate @GraphQLApi classes in the first round of annotation"
+                    + " was checked and its classes written. Generate @GraphQLApi classes in the first round of annotation"
                     + " processing, or write them by hand", element);
         }
         apis.add(element.getName());
@@ -148,7 +148,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     }
 
     /**
-     * Checks the module against its schema, and writes its indexes, once every {@link GraphQLApi}
+     * Checks the module against its schema, and writes its classes, once every {@link GraphQLApi}
      * class can be resolved. A class that refers to a type that another annotation processor
      * generates is postponed by the compiler to a later round, in which this method is called again:
      * until then the module is not complete, and nothing is checked or written.
@@ -166,6 +166,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         Element[] originating;
         String id;
         List<ResolverBinding> bindings = new ArrayList<>();
+        // the @GraphQLApi class of each binding, whose bean definition the runtime looks up
+        List<String> beanTypes = new ArrayList<>();
         SchemaValidator validator;
         SchemaFiles schema;
         String generated = null;
@@ -182,7 +184,10 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 for (MethodElement method : api.getEnclosedElements(ElementQuery.ALL_METHODS)) {
                     if (method.getOwningType().hasStereotype(GraphQLApi.class)) {
                         // the errors were reported when the method was visited
-                        bindings.addAll(bindings(method, context, (message, element) -> { }));
+                        for (ResolverBinding binding : bindings(method, context, (message, element) -> { })) {
+                            bindings.add(binding);
+                            beanTypes.add(api.getName());
+                        }
                     }
                 }
             }
@@ -248,12 +253,32 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         String option = ProcessorOptions.get(context, ModuleWriter.MODULE_OPTION);
         String name = option != null && !option.isBlank() ? "the module " + option : "the module of " + new TreeSet<>(apis).first();
-        ModuleWriter.write(context, id, name, schema.mode(), schema.ownFiles(), schema.externalModules(), bindingCoordinates(bindings),
+        ModuleWriter.write(context, id, name, schema.ownFiles(), schema.externalModules(), bindingCoordinates(bindings),
                 validator != null ? validator.enumValues() : Set.of(), originating);
         if (generated != null && !generated.isEmpty()) {
             // the generated schema, at a path of the module's own, to read, diff or publish
             ModuleWriter.writeResource(context, ModuleWriter.generatedSchema(id), generated, originating);
         }
+        Map<String, String> hashes = new LinkedHashMap<>();
+        schema.ownFiles().forEach((path, content) -> hashes.put(path, ModuleWriter.sha256(content)));
+        GeneratedModuleWriter.write(context, id, schema.ownFiles(), hashes, resolvers(bindings, beanTypes),
+                validator != null ? validator.enumValues() : Set.of(), new TreeSet<>(apis), originating);
+    }
+
+    /**
+     * @return the resolver methods, as the generated class of the module gives them to the runtime
+     */
+    private static List<GeneratedModuleWriter.Resolver> resolvers(List<ResolverBinding> bindings, List<String> beanTypes) {
+        List<GeneratedModuleWriter.Resolver> resolvers = new ArrayList<>(bindings.size());
+        for (int i = 0; i < bindings.size(); i++) {
+            ResolverBinding binding = bindings.get(i);
+            boolean field = binding.kind() == ResolverBinding.Kind.FIELD;
+            resolvers.add(new GeneratedModuleWriter.Resolver(beanTypes.get(i), binding.method().getName(),
+                    GeneratedModuleWriter.parameterTypes(binding.method()), field ? null : binding.typeName(),
+                    field ? binding.typeName() : null, binding.fieldName(), binding.batched(),
+                    !field && binding.method().hasStereotype(Field.class)));
+        }
+        return resolvers;
     }
 
     private static Map<String, String> configuredScalars(@Nullable String option, VisitorContext context, Element fallback) {
