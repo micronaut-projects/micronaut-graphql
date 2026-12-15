@@ -307,7 +307,7 @@ enum Genre {
 
         then:
         def e = thrown(RuntimeException)
-        e.message.find(~/The GraphQL schema file META-INF\/micronaut\/graphql\/generated\/[^\/]+\/schema\.graphqls is invalid: Invalid syntax/)
+        e.message.find(~/META-INF\/micronaut\/graphql\/generated\/([^\/]+)\/schema\.graphqls:\d+:\d+: The GraphQL schema file META-INF\/micronaut\/graphql\/generated\/\1\/schema\.graphqls is invalid: Invalid syntax/)
     }
 
     void "the GraphQL annotations of a primary constructor parameter apply to the property of the same name"() {
@@ -318,6 +318,12 @@ enum Genre {
             import io.micronaut.core.annotation.Introspected;
             import io.micronaut.graphql.annotation.*;
 
+            /**
+             * A book.
+             *
+             * @param title the documented title
+             * @param isbn  the ISBN
+             */
             @Introspected
             final class Book {
                 private final String id;
@@ -342,8 +348,8 @@ enum Genre {
             }
             ''')
 
-        then:
-        sdl.contains("type Book {\n  id: ID\n  \"The title\"\n  name: String\n  isbn: String\n}")
+        then: "the @GraphQLDescription of the parameter takes precedence over the comment of the class, as on the property"
+        sdl.contains("\"A book.\"\ntype Book {\n  id: ID\n  \"The title\"\n  name: String\n  \"the ISBN\"\n  isbn: String\n}")
     }
 
     void "a description is written so that no text in it can end it or add to the schema"() {
@@ -457,7 +463,10 @@ enum Genre {
   day(
     "The date"
     date: String
-    "Line one\\nline two"
+    """
+    Line one
+    line two
+    """
     zone: String
   ): String
   "The week"
@@ -1468,9 +1477,10 @@ directive @key(fields: String!) repeatable on OBJECT | INTERFACE
             }
             ''')
 
-        then:
+        then: "the error names where the generated schema applies it"
         def e = thrown(RuntimeException)
         e.message.contains("key")
+        e.message.find(~/META-INF\/micronaut\/graphql\/generated\/[^\/]+\/schema\.graphqls:\d+:\d+: The GraphQL schema is invalid: .*key/)
     }
 
     void "a directive definition is checked"() {
@@ -1738,6 +1748,333 @@ directive @key(fields: String!) repeatable on OBJECT | INTERFACE
         book.getFieldDefinition('title') != null
         book.getFieldDefinition('summary') != null
         book.interfaces*.name == ['Item']
+    }
+
+    static final String DOCUMENTED = '''
+        package test;
+
+        import io.micronaut.core.annotation.Introspected;
+        import io.micronaut.core.annotation.NonNull;
+        import io.micronaut.graphql.annotation.*;
+        import org.jspecify.annotations.Nullable;
+        import java.util.List;
+
+        /**
+         * The genre of a book.
+         *
+         * @since 1.0
+         */
+        enum Genre {
+            /** Invented stories. */
+            FICTION,
+            /**
+             * Stories of the past, see {@link Book}.
+             */
+            HISTORY
+        }
+
+        /**
+         * A published book, with a {@code title}.
+         *
+         * <p>Books are <em>immutable</em> &amp; shared.</p>
+         *
+         * @param id    the identifier
+         * @param title the title, as in {@literal a<b>}
+         * @param genre the {@link Genre genre} of the book
+         * @see Author
+         */
+        @Introspected
+        record Book(@NonNull String id, @NonNull String title, @Nullable Genre genre) {}
+
+        /**
+         * An author.
+         */
+        @Introspected
+        class Author {
+            /** The name of the author. */
+            private String name;
+            private int age;
+
+            public String getName() { return name; }
+            public void setName(String name) { this.name = name; }
+
+            /**
+             * @return the age of the author, in years
+             */
+            public int getAge() { return age; }
+            public void setAge(int age) { this.age = age; }
+        }
+
+        /**
+         * The data of a new book.
+         *
+         * @param title the title of the new book
+         */
+        @Introspected
+        record BookInput(@NonNull String title, @Nullable Genre genre) {}
+
+        /**
+         * Something that has a title.
+         */
+        sealed interface Titled permits Magazine {
+            /**
+             * The title of the item.
+             */
+            String getTitle();
+        }
+
+        @Introspected
+        final class Magazine implements Titled {
+            public String getTitle() { return "t"; }
+        }
+
+        @GraphQLApi
+        class Api {
+            /**
+             * Lists the books, at most {@code first}.
+             *
+             * @param first the number of books
+             * @param genre the genre, see {@link Genre#HISTORY}
+             * @return the books
+             */
+            @Query
+            @NonNull List<@NonNull Book> books(@Nullable Integer first, @Nullable Genre genre) { return List.of(); }
+
+            /**
+             * @return the author of the books
+             */
+            @Query
+            @Nullable Author author() { return null; }
+
+            /** Finds anything with a title. */
+            @Query
+            @Nullable Titled titled() { return null; }
+
+            /**
+             * Adds a book.
+             *
+             * @param input the book to add
+             */
+            @Mutation
+            @Nullable Book addBook(@NonNull BookInput input) { return null; }
+
+            @Query
+            @GraphQLDescription("Counts the books")
+            int count() { return 0; }
+        }
+        '''
+
+    void "documentation comments describe the types, fields, arguments and enum values of the generated schema"() {
+        when:
+        String sdl = generate(DOCUMENTED)
+
+        then: "a method by its main description, or else its @return tag, and its arguments by their @param tags"
+        sdl.contains('''type Query {
+  "the author of the books"
+  author: Author
+  "Lists the books, at most `first`."
+  books(
+    "the number of books"
+    first: Int
+    "the genre, see Genre.HISTORY"
+    genre: Genre
+  ): [Book!]!
+  "Counts the books"
+  count: Int!
+  "Finds anything with a title."
+  titled: Titled
+}''')
+        sdl.contains('''type Mutation {
+  "Adds a book."
+  addBook(
+    "the book to add"
+    input: BookInput!
+  ): Book
+}''')
+
+        and: "a record and its components by its main description and its @param tags, with the markup turned into text and the paragraphs kept"
+        sdl.contains('''"""
+A published book, with a `title`.
+
+Books are immutable & shared.
+"""
+type Book {
+  "the identifier"
+  id: String!
+  "the title, as in a<b>"
+  title: String!
+  "the genre of the book"
+  genre: Genre
+}''')
+
+        and: "a property by the comment of its field, or of its getter"
+        sdl.contains('"An author."\ntype Author {')
+        sdl.contains('  "The name of the author."\n  name: String\n')
+        sdl.contains('  "the age of the author, in years"\n  age: Int!\n')
+
+        and: "an enum and its values"
+        sdl.contains('''"The genre of a book."
+enum Genre {
+  "Invented stories."
+  FICTION
+  "Stories of the past, see Book."
+  HISTORY
+}''')
+
+        and: "an input type and its fields built through the constructor"
+        sdl.contains('''"The data of a new book."
+input BookInput {
+  "the title of the new book"
+  title: String!
+  genre: Genre
+}''')
+
+        and: "an interface and its fields"
+        sdl.contains('''"Something that has a title."
+interface Titled {
+  "The title of the item."
+  title: String
+}''')
+
+        and: "the generated schema is valid, and has the descriptions"
+        def schema = buildSchema(sdl)
+        schema.getObjectType("Book").description == "A published book, with a `title`.\n\nBooks are immutable & shared."
+        schema.getObjectType("Book").getFieldDefinition("title").description == "the title, as in a<b>"
+        schema.queryType.getFieldDefinition("books").getArgument("first").description == "the number of books"
+    }
+
+    void "@GraphQLDescription takes precedence over the documentation comment"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.annotation.NonNull;
+            import io.micronaut.graphql.annotation.*;
+            import org.jspecify.annotations.Nullable;
+            import java.util.List;
+
+            /** Javadoc of the genre. */
+            @GraphQLDescription("Annotated genre")
+            enum Genre {
+                /** Javadoc of the value. */
+                @GraphQLDescription("Annotated value")
+                FICTION
+            }
+
+            /**
+             * Javadoc of the book.
+             *
+             * @param title javadoc of the title
+             */
+            @Introspected
+            @GraphQLDescription("Annotated book")
+            record Book(@GraphQLDescription("Annotated title") @NonNull String title, @Nullable Genre genre) {}
+
+            /**
+             * Javadoc of the input.
+             *
+             * @param title javadoc of the input title
+             */
+            @Introspected
+            @GraphQLDescription("Annotated input")
+            record BookInput(@GraphQLDescription("Annotated input title") @NonNull String title) {}
+
+            @GraphQLApi
+            class Api {
+                /**
+                 * Javadoc of books.
+                 *
+                 * @param first javadoc of first
+                 */
+                @Query
+                @GraphQLDescription("Annotated books")
+                @NonNull List<@NonNull Book> books(@GraphQLDescription("Annotated first") @Nullable Integer first) { return List.of(); }
+
+                /**
+                 * Javadoc of addBook.
+                 *
+                 * @param input javadoc of input
+                 */
+                @Mutation
+                @GraphQLDescription("Annotated addBook")
+                @Nullable Book addBook(@GraphQLDescription("Annotated input argument") @NonNull BookInput input) { return null; }
+            }
+            ''')
+
+        then:
+        !sdl.toLowerCase().contains("javadoc")
+        sdl.contains('"Annotated genre"\nenum Genre {\n  "Annotated value"\n  FICTION\n}')
+        sdl.contains('"Annotated book"\ntype Book {\n  "Annotated title"\n  title: String!')
+        sdl.contains('"Annotated input"\ninput BookInput {\n  "Annotated input title"\n  title: String!\n}')
+        sdl.contains('  "Annotated books"\n  books(\n    "Annotated first"\n    first: Int\n  ): [Book!]!')
+        sdl.contains('  "Annotated addBook"\n  addBook(\n    "Annotated input argument"\n    input: BookInput!\n  ): Book')
+    }
+
+    void "the descriptions option set to none leaves the documentation comments out of the schema"() {
+        given:
+        options[Descriptions.OPTION] = Descriptions.NONE
+
+        when:
+        String sdl = generate(DOCUMENTED)
+
+        then: "only @GraphQLDescription describes the schema"
+        sdl.count('"') == 2
+        sdl.contains('  "Counts the books"\n  count: Int!')
+        sdl.contains('type Query {\n  author: Author\n  books(first: Int, genre: Genre): [Book!]!')
+    }
+
+    void "a descriptions option that is neither javadoc nor none fails the build"() {
+        given:
+        options[Descriptions.OPTION] = "kdoc"
+
+        when:
+        generate(DOCUMENTED)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The annotation processor option micronaut.graphql.schema.descriptions is kdoc, which is none of javadoc and none")
+    }
+
+    void "a multi-line description is a block string on lines of its own, and a single line one, which may end with a quote, an escaped string"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                /**
+                 * Says hello.
+                 *
+                 * <p>Politely, with {@code """quotes"""}.
+                 */
+                @Query
+                String hello() { return "hi"; }
+
+                /**
+                 * Says "bye"
+                 */
+                @Query
+                String bye() { return "bye"; }
+            }
+            ''')
+
+        then:
+        sdl.contains('''type Query {
+  "Says \\"bye\\""
+  bye: String
+  """
+  Says hello.
+
+  Politely, with `\\"""quotes\\"""`.
+  """
+  hello: String
+}''')
+        def schema = buildSchema(sdl)
+        schema.queryType.getFieldDefinition("hello").description == 'Says hello.\n\nPolitely, with `"""quotes"""`.'
+        schema.queryType.getFieldDefinition("bye").description == 'Says "bye"'
     }
 
     /**
