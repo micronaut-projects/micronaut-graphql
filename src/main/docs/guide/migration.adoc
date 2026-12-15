@@ -210,11 +210,12 @@ Publisher<ExecutionResult> result = graphQLInvocation.invoke(data, httpRequest, 
 // 6.0
 GraphQLRequest request = GraphQLRequest.builder("{ books { title } }")
         .variables(Map.of())
+        .httpRequest(httpRequest)
         .build();
 CompletionStage<ExecutionResult> result = graphQLExecutor.execute(request);
 ----
 
-A request built without `httpRequest(...)` is not given to the `GraphQLExecutionInputCustomizer`, which needs an HTTP request. Set `httpRequest` on the builder to run it, and `allowedOperations` to restrict the operation types the request may execute (every type by default).
+Keep the `httpRequest(...)` call when the 5.x code passed an HTTP request: without it, the request is not given to the `GraphQLExecutionInputCustomizer`, and interceptors such as the `TenantInterceptor` above see no request headers. Leave it out for a request that has no HTTP request. Set `allowedOperations` to restrict the operation types the request may execute (every type by default).
 
 [[migration-result-handler]]
 === A result handler
@@ -330,16 +331,15 @@ A subclass passes the new arguments to the constructor:
 
 [source,java]
 ----
-// 5.x
+// 5.x (5.2.x adds a fourth parameter, GraphQLHttpConfiguration)
 @Replaces(GraphQLController.class)
 @Controller("${graphql.path:/graphql}")
 public class AppGraphQLController extends GraphQLController {
 
     public AppGraphQLController(GraphQLInvocation invocation,
                                 GraphQLExecutionResultHandler resultHandler,
-                                GraphQLJsonSerializer serializer,
-                                GraphQLHttpConfiguration httpConfiguration) {
-        super(invocation, resultHandler, serializer, httpConfiguration);
+                                GraphQLJsonSerializer serializer) {
+        super(invocation, resultHandler, serializer);
     }
 }
 
@@ -365,7 +365,7 @@ An override of a handler method must use the new parameters and return type. Mos
 [[migration-serializer]]
 === The JSON serializer and the response body
 
-The HTTP endpoint answers with a `byte[]` body instead of a `String`: it writes the result with `GraphQLJsonSerializer.serializeToBytes`, and reads a request body with `deserialize(byte[], Class)`. A filter that reads the body of a GraphQL response must expect a `byte[]`.
+The HTTP endpoint answers a JSON response (`application/graphql-response+json` or `application/json`) with a `byte[]` body instead of a `String`: it writes the result with `GraphQLJsonSerializer.serializeToBytes`, and reads a request body with `deserialize(byte[], Class)`. A filter that reads the body of a JSON GraphQL response must expect a `byte[]`. A `text/event-stream` response, such as a subscription over server-sent events, has a body that is a publisher of events instead: a filter must leave that body as it is, and check the response's content type before it reads the body as `byte[]`.
 
 An implementation of `GraphQLJsonSerializer` written for 5.x keeps working, since the new methods default to the `String` methods. A subclass of `JacksonGraphQLJsonSerializer` does not, if it overrides only the `String` methods, since `JacksonGraphQLJsonSerializer` overrides the `byte[]` methods too:
 
@@ -385,7 +385,7 @@ public class LoggingGraphQLJsonSerializer extends JacksonGraphQLJsonSerializer {
     @Override
     public String serialize(Object object) {
         String json = super.serialize(object);
-        LOG.debug("GraphQL response: {}", json);
+        LOG.debug("GraphQL response of {} characters", json.length());
         return json;
     }
 }
@@ -394,7 +394,7 @@ public class LoggingGraphQLJsonSerializer extends JacksonGraphQLJsonSerializer {
     @Override
     public byte[] serializeToBytes(Object object) {
         byte[] json = super.serializeToBytes(object);
-        LOG.debug("GraphQL response: {}", new String(json, StandardCharsets.UTF_8));
+        LOG.debug("GraphQL response of {} bytes", json.length);
         return json;
     }
 ----
@@ -460,7 +460,7 @@ Micronaut GraphQL 6.0 ships safe-by-default limits and protocol checks. An appli
 | `POST` without a `query`
 | Executed as an empty document
 | `422 Unprocessable Entity`
-| With `graphql.http.legacy-status-codes: true`, `200` and an error
+| With `graphql.http.legacy-status-codes: true`, `200` and an error when the response is `application/json`; still `422` when the client accepts `application/graphql-response+json`
 
 | Error responses of the GraphQL endpoint
 | Micronaut error body
