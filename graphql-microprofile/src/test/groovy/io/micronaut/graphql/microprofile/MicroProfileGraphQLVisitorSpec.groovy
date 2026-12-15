@@ -965,6 +965,7 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
         "@DateFormat without a pattern" | '@Query @DateFormat(locale = "en-GB") public java.time.LocalDate day() { return null; }' | "@DateFormat of MicroProfile GraphQL needs the pattern of the date or the time"
         "malformed JSON default"     | '@Query public String books(@DefaultValue("{bad") Book book) { return ""; }'        | "@DefaultValue of MicroProfile GraphQL has invalid JSON"
         "a raw tab in a JSON string" | '@Query public String books(@DefaultValue("{\\"title\\": \\"a\tb\\"}") Book book) { return ""; }' | "unescaped control character U+0009"
+        "a signed unicode escape"    | '@Query public String books(@DefaultValue("{\\"title\\": \\"\\\\u+041\\"}") Book book) { return ""; }' | "invalid unicode escape"
         "a default value on a method" | '@Query @DefaultValue("1") public String one() { return ""; }'                     | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only"
     }
 
@@ -1019,7 +1020,7 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
         sdl.contains('filter: Secondary = {title : "Hi", kind : B}')
     }
 
-    void "a string default is the value itself, even one that starts as JSON does, and a JSON default may escape a control character"() {
+    void "a string default is the value itself, even one that starts as JSON does, and a JSON default may escape a control character or a unicode character"() {
         given:
 
         when:
@@ -1040,7 +1041,8 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
                 @Query
                 public String label(@DefaultValue("[draft]") String bracketed,
                                     @DefaultValue("{braced}") String braced,
-                                    @DefaultValue("{\\"title\\": \\"a\\\\tb\\"}") Book book) {
+                                    @DefaultValue("{\\"title\\": \\"a\\\\tb\\"}") Book book,
+                                    @DefaultValue("{\\"title\\": \\"\\\\u0041\\"}") Book unicode) {
                     return bracketed;
                 }
             }
@@ -1050,6 +1052,7 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
         sdl.contains('bracketed: String = "[draft]"')
         sdl.contains('braced: String = "{braced}"')
         sdl.contains('book: BookInput = {title : "a\\tb"}')
+        sdl.contains('unicode: BookInput = {title : "A"}')
     }
 
     @spock.lang.Unroll

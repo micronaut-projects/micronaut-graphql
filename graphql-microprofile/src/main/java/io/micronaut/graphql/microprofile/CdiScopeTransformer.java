@@ -40,6 +40,11 @@ abstract class CdiScopeTransformer implements NamedAnnotationTransformer {
      */
     static final String PACKAGE = "jakarta.enterprise.context.";
 
+    /**
+     * The name of {@code @Prototype} of Micronaut.
+     */
+    static final String PROTOTYPE = "io.micronaut.context.annotation.Prototype";
+
     private final String name;
     private final String target;
 

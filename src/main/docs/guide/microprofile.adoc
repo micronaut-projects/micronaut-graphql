@@ -26,7 +26,7 @@ snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprof
 |`@GraphQLApi` singleton bean
 
 |CDI `@ApplicationScoped`, `@RequestScoped`, `@Dependent`
-|`@Singleton`, `@RequestScope`, `@Prototype`
+|`@Singleton`, `@RequestScope`, `@Prototype`; a `@Dependent` `@GraphQLApi` class is a `@Singleton`, as MicroProfile GraphQL treats it, so its state lasts from one call to the next
 
 |`@Query`, `@Mutation`, and SmallRye `@Subscription`
 |`@Query`, `@Mutation`, `@Subscription`

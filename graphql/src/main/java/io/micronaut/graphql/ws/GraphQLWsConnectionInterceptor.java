@@ -33,10 +33,13 @@ import java.util.Map;
  * is rejected. A {@code subscribe} message sent before {@code connection_init} closes the
  * connection with {@code 4401 Unauthorized}.</p>
  *
- * <p>An interceptor can keep what it learns, such as the authenticated user, in the
- * {@link WebSocketSession}. The session and the payload of the {@code connection_init} message are
- * in the {@link graphql.GraphQLContext} of every operation of the connection, under
- * {@link #SESSION_CONTEXT_KEY} and {@link #CONNECTION_INIT_PAYLOAD_CONTEXT_KEY}.</p>
+ * <p>An interceptor should not keep what it learns, such as the authenticated user, in the
+ * {@link WebSocketSession}: with Micronaut Session, its attributes are those of the HTTP session,
+ * which every connection of the same HTTP session shares, so another connection would see them.
+ * The payload of the {@code connection_init} message, which identifies the client of this
+ * connection, and the session are in the {@link graphql.GraphQLContext} of every operation of the
+ * connection, under {@link #CONNECTION_INIT_PAYLOAD_CONTEXT_KEY} and {@link #SESSION_CONTEXT_KEY}:
+ * a resolver resolves the user from the payload.</p>
  *
  * @author Graeme Rocher
  * @since 6.0.0

@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.visitor.VisitorContext;
 
 import java.util.Set;
@@ -46,6 +47,26 @@ final class IdTypes {
         "int", "java.lang.Integer",
         "long", "java.lang.Long",
         "java.math.BigInteger");
+
+    /**
+     * The types that a method returns to give its value later, or its values, as the annotation
+     * processor of Micronaut GraphQL unwraps them.
+     */
+    private static final Set<String> ASYNC = Set.of(
+        "java.util.concurrent.CompletionStage",
+        "java.util.concurrent.CompletableFuture",
+        "reactor.core.publisher.Mono",
+        "reactor.core.publisher.Flux",
+        "io.reactivex.rxjava3.core.Single",
+        "io.reactivex.rxjava3.core.Maybe",
+        "io.reactivex.rxjava3.core.Flowable",
+        "io.reactivex.rxjava3.core.Observable",
+        "io.smallrye.mutiny.Uni",
+        "io.smallrye.mutiny.Multi",
+        "kotlinx.coroutines.Deferred",
+        "kotlinx.coroutines.flow.Flow",
+        "org.reactivestreams.Publisher",
+        "java.util.concurrent.Flow.Publisher");
 
     private IdTypes() {
     }
@@ -82,15 +103,33 @@ final class IdTypes {
      */
     private static ClassElement valueType(Element element) {
         if (element instanceof MethodElement method) {
+            ParameterElement[] parameters = method.getParameters();
+            if (method.isSuspend() && parameters.length > 0
+                && parameters[parameters.length - 1].getType().getName().equals("kotlin.coroutines.Continuation")) {
+                // the result of a suspend function, inside its continuation
+                return parameters[parameters.length - 1].getGenericType().getFirstTypeArgument().orElse(null);
+            }
             if (method.getParameters().length == 1 && "void".equals(method.getReturnType().getName())) {
                 return method.getParameters()[0].getGenericType();
             }
-            return method.getGenericReturnType();
+            return async(method.getGenericReturnType());
         }
         if (element instanceof io.micronaut.inject.ast.TypedElement typed) {
             return typed.getGenericType();
         }
         return null;
+    }
+
+    /**
+     * @return the type of the value of a method that gives it later, such as a {@code CompletionStage},
+     * or of the values of a {@code Publisher}, or the type itself
+     */
+    private static ClassElement async(ClassElement type) {
+        if (ASYNC.contains(type.getName()) || type.isAssignable("java.util.concurrent.CompletionStage")
+            || type.isAssignable("org.reactivestreams.Publisher")) {
+            return type.getFirstTypeArgument().orElse(type);
+        }
+        return type;
     }
 
     /**
