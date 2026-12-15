@@ -44,7 +44,7 @@ snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprof
 |Renamed property in object type, input type, or both
 
 |`@Description`
-|`@GraphQLDescription`
+|`@GraphQLDescription`, which wins over a documentation comment. As in code-first, an element without one takes its description from its Javadoc or KDoc, unless `micronaut.graphql.schema.descriptions` is `none` (see <<code-first, Code-first Schemas>>)
 
 |`@Id` on a `String`, an integer type (`byte`, `short`, `int`, `long`, `BigInteger`, or their wrappers) or a `UUID`, or an array, collection or `Optional` of them
 |`@GraphQLId`
