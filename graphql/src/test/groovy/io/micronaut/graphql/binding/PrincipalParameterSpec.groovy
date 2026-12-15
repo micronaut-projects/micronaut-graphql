@@ -62,7 +62,7 @@ class PrincipalParameterSpec extends Specification {
         then:
         result.data == [whoami: whoami, maybe: name, optional: name, items: [[owner: name]]]
         result.errors*.errorType == errors
-        result.errors*.path == errors.isEmpty() ? [] : [["whoami"]]
+        result.errors*.path == (errors.isEmpty() ? [] : [["whoami"]])
 
         where:
         user    | whoami  | name        | errors
