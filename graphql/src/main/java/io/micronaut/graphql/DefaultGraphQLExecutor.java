@@ -275,7 +275,13 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             return result;
         }
         OwnThreads threads = new OwnThreads();
-        TimeoutSweeper.Entry deadline = sweeper.register(result, null, timeout);
+        // the request's threads are stopped and interrupted as soon as it times out, apart from
+        // completing the result: a resolver blocked on a worker of the executor that completes
+        // it, which it may hold the last of, is interrupted first, rather than waited for
+        TimeoutSweeper.Entry deadline = sweeper.register(result, null, timeout, () -> {
+            threads.stop();
+            threads.interrupt();
+        });
         threads.deadline = deadline;
         AtomicReference<@Nullable CompletionStage<ExecutionResult>> chained = new AtomicReference<>();
         // timing out, or cancelling the result, for example because the client went away, cancels

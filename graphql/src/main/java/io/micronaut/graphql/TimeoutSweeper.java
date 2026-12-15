@@ -114,6 +114,13 @@ final class TimeoutSweeper implements AutoCloseable {
      * the completer may already be shut down with the application.
      */
     private static final Executor SHUTDOWN_COMPLETER = task -> Thread.ofVirtual().name("graphql-shutdown-completer").start(task);
+    /**
+     * Stops each operation that times out, such as by interrupting a resolver that blocks, on a
+     * virtual thread of its own: apart from the completer, whose workers may be the very ones that
+     * the operation's resolvers hold, and apart from the sweeper, which what stopping runs, such
+     * as the callbacks of the pending values that it cancels, must not hold up.
+     */
+    private static final Executor STOPPER = task -> Thread.ofVirtual().name("graphql-timeout-stopper").start(task);
 
     /**
      * Completes the operations that closing ends, for tests.
@@ -244,9 +251,30 @@ final class TimeoutSweeper implements AutoCloseable {
      * @return the entry of the operation
      */
     Entry register(CompletableFuture<ExecutionResult> result, @Nullable ExecutionInput input, Duration timeout) {
+        return register(result, input, timeout, null);
+    }
+
+    /**
+     * Times out an operation unless it completes within the timeout. The caller calls
+     * {@link Entry#done()} when the result completes.
+     *
+     * @param result  the result of the operation, which the timeout completes with an error
+     *                classified {@link GraphQLErrorType#TIMEOUT}
+     * @param input   the input of the operation, which the timeout cancels, if it is known: the
+     *                executor cancels the execution of a request when its result completes
+     * @param timeout the timeout
+     * @param stop    what stops the operation when it times out, such as interrupting the threads
+     *                that run its resolvers, if anything: it runs as soon as the operation times
+     *                out, apart from the completer, whose workers may be the ones those
+     *                resolvers hold, so that completing the result never waits for them
+     * @return the entry of the operation
+     */
+    Entry register(CompletableFuture<ExecutionResult> result, @Nullable ExecutionInput input, Duration timeout,
+                   @Nullable Runnable stop) {
         long nanos = nanos(timeout);
         long needed = tick(nanos);
         Entry entry = new Entry(System.nanoTime() + nanos, needed, timeout, result, input);
+        entry.stop = stop;
         Entry previous = tail.getAndSet(entry);
         // links the entry for the sweeper, which may see the tail before the link; a release
         // store, so that the sweeper sees the entry's fields, without a full fence
@@ -615,9 +643,18 @@ final class TimeoutSweeper implements AutoCloseable {
         // cancelled the input too
         CompletableFuture<ExecutionResult> future = entry.result;
         ExecutionInput input = entry.input;
+        Runnable stop = entry.stop;
         entry.done();
         if (future == null) {
             return;
+        }
+        if (stop != null) {
+            try {
+                STOPPER.execute(stop);
+            } catch (RuntimeException | Error e) {
+                // such as a thread that could not be created: the completion stops it too
+                LOG.warn("An operation that timed out could not be stopped on a thread of its own", e);
+            }
         }
         GraphQLErrorType type = outcome == Entry.SHUT_DOWN ? GraphQLErrorType.UNAVAILABLE : GraphQLErrorType.TIMEOUT;
         Runnable timeOut = () -> end(future, input, type, message);
@@ -680,6 +717,10 @@ final class TimeoutSweeper implements AutoCloseable {
         private final @Nullable Duration timeout;
         private volatile @Nullable CompletableFuture<ExecutionResult> result;
         private volatile @Nullable ExecutionInput input;
+        /**
+         * What stops the operation when it times out, which only the claim's owner reads.
+         */
+        private volatile @Nullable Runnable stop;
 
         private Entry() {
             this(0, MAX_TICK, null, null, null);
@@ -737,6 +778,7 @@ final class TimeoutSweeper implements AutoCloseable {
         void done() {
             result = null;
             input = null;
+            stop = null;
         }
 
         /**
