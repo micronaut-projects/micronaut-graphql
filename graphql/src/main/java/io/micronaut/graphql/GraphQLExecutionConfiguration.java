@@ -51,14 +51,16 @@ public class GraphQLExecutionConfiguration {
     }
 
     /**
-     * Sets how long an operation may run before it is cancelled and answered with an error. A
-     * subscription's timeout covers only the start of the subscription. Timeouts are checked
-     * periodically rather than scheduled for each operation: every tenth of the shortest
-     * timeout, at most every 50 ms and at least every 2 ms. An operation is therefore found to
-     * have timed out up to one check after its timeout passes, and is then answered from a
-     * shared thread pool, so a busy application may answer it later still. When the application
-     * shuts down, operations still running are answered with the same error and cancelled.
-     * Default none.
+     * Sets how long an operation may run before it is cancelled and answered with an error
+     * classified {@code TIMEOUT}. A subscription's timeout covers only the start of the
+     * subscription. Timeouts are checked periodically rather than scheduled for each operation:
+     * every tenth of the shortest timeout, but never less often than every 50 ms nor more often
+     * than every 2 ms. The check bounds when a timeout is detected: up to one check after it
+     * passes. The operation is then stopped at once, and its answer delivered separately, on the
+     * {@code blocking} executor, so a busy application may answer it later still; if that
+     * executor rejects the answer, the thread that checks the timeouts delivers it. When the
+     * application shuts down, the operations that have a timeout and are still running are
+     * cancelled and answered with an error classified {@code UNAVAILABLE} instead. Default none.
      *
      * @param timeout the timeout
      */
