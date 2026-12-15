@@ -26,6 +26,7 @@ import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.SchemaPrinter
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.graphql.binding.GeneratedGraphQLModule
+import io.micronaut.inject.visitor.VisitorContext
 import spock.lang.Specification
 
 import java.nio.file.Files
@@ -256,6 +257,46 @@ class GeneratedModuleSpec extends Specification {
         then:
         classes.size() > 1
         sameDefinitions(module.definitions()[0], schema)
+
+        and: "the other classes are named so that no module's class can have their names, whatever its id"
+        classes.keySet().drop(1).every { it.startsWith(GeneratedModuleWriter.className("huge") + '$') }
+    }
+
+    void "a module of 10,000 SDL files, more than the code of one method can list, compiles in classes that the JVM loads"() {
+        given:
+        Map<String, String> files = [:]
+        files["graphql/schema.graphqls"] = "type Query { a: Int }"
+        9999.times { files["graphql/types/type" + it + ".graphqls"] = "type Type" + it + " { field" + it + ": String }" }
+        Map<String, String> hashes = files.collectEntries { path, content -> [path, ModuleWriter.sha256(content)] }
+
+        when:
+        GeneratedGraphQLModule module = load(GeneratedModuleWriter.generate(null, "many", "graphql", files, hashes, [], [], []))
+
+        then:
+        module.files().length == 10_000
+        module.definitions().length == 10_000
+        module.definitions()[9999][0].name == "Type9998"
+    }
+
+    void "a module whose class cannot be generated fails the compilation, and one whose SDL file does not parse is left to the validation"() {
+        given:
+        VisitorContext context = Mock(VisitorContext)
+
+        when: "the digest of a file is missing"
+        boolean written = GeneratedModuleWriter.write(context, "broken", null, ["graphql/schema.graphqls": "type Query { a: Int }"], [:],
+                [], [], [])
+
+        then:
+        !written
+        1 * context.fail({ it.startsWith("The GraphQL schema of the module cannot be generated as code: ") }, _)
+
+        when: "a file does not parse"
+        written = GeneratedModuleWriter.write(context, "unparsed", null, ["graphql/schema.graphqls": "type Query {"],
+                ["graphql/schema.graphqls": "x"], [], [], [])
+
+        then:
+        !written
+        0 * context.fail(*_)
     }
 
     void "a description longer than a constant of a class file is built from several constants"() {
