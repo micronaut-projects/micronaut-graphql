@@ -128,7 +128,8 @@ public final class FormattedValues {
      */
     static Object parse(CharSequence value, Argument<?> target, ConversionService conversionService) {
         AnnotationMetadata annotationMetadata = target.getAnnotationMetadata();
-        Locale locale = locale(annotationMetadata);
+        Locale configured = locale(annotationMetadata);
+        Locale locale = configured != null ? configured : Locale.getDefault();
         Class<?> type = target.getWrapperType();
         if (Number.class.isAssignableFrom(type)) {
             String pattern = annotationMetadata.stringValue(Format.class).orElse("");
