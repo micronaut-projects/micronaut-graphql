@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql
 
+import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.schema.DataFetcher
 import graphql.schema.idl.RuntimeWiring
@@ -33,11 +34,13 @@ import io.micronaut.http.client.StreamingHttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
+import jakarta.inject.Singleton
 import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -265,6 +268,25 @@ class GraphQLSseSpec extends Specification {
         e.response.contentType.get().name == GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON
     }
 
+    void "a client that accepts text/event-stream as much as JSON gets the response of the operation an interceptor selects: #description"() {
+        given:
+        start([:])
+
+        when:
+        HttpResponse<String> response = httpClient.toBlocking().exchange(HttpRequest.POST("/graphql",
+                [query: "query Q { hello } subscription S { ticks }", operationName: sent, extensions: [switchTo: selected]])
+                .accept("application/graphql-response+json, application/json, text/event-stream"), String)
+
+        then:
+        response.contentType.get().name == contentType
+        response.body().contains(content)
+
+        where:
+        description                         | sent | selected | contentType                                    | content
+        "a subscription for the query sent" | "Q"  | "S"      | "text/event-stream"                            | '"ticks":3'
+        "a query for the subscription sent" | "S"  | "Q"      | GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON | '"hello":"world"'
+    }
+
     void "event streams can be turned off"() {
         when:
         start(["graphql.http.sse.enabled": false])
@@ -356,6 +378,20 @@ class GraphQLSseSpec extends Specification {
             }
             String data = fields.data
             [event: fields.event, data: data ? mapper.readValue(data, Map) : null]
+        }
+    }
+
+    /**
+     * Executes the operation that the switchTo extension of a request names instead of the one it names.
+     */
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLSseSpec")
+    static class SwitchingInterceptor implements GraphQLInterceptor {
+
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            Object switchTo = request.extensions?.get("switchTo")
+            return chain.proceed(switchTo instanceof String ? request.mutate().operationName(switchTo).build() : request)
         }
     }
 

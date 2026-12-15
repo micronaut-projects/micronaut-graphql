@@ -1,5 +1,6 @@
 package io.micronaut.graphql
 
+import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.execution.instrumentation.InstrumentationState
@@ -66,6 +67,66 @@ class DocumentCacheSchemaSpec extends Specification {
 
         where:
         restriction << ["schema", "visibility"]
+    }
+
+    void "a GraphQL derived from the bean for another schema does not reuse the documents validated against the bean's schema"() {
+        given:
+        context = ApplicationContext.run(["spec.name": DocumentCacheSchemaSpec.simpleName, "spec.restriction": "schema"])
+        GraphQL graphQL = context.getBean(GraphQL)
+        CachingPreparsedDocumentProvider cache = graphQL.preparsedDocumentProvider as CachingPreparsedDocumentProvider
+        GraphQL derived = graphQL.transform { it.schema(restrictedSchema()) }
+
+        when: "the bean executes a document"
+        ExecutionResult full = graphQL.execute(ExecutionInput.newExecutionInput("{ secret open }").build())
+
+        then: "it is cached"
+        full.data == [secret: "s3cr3t", open: "hello"]
+        cache.size() == 1
+
+        when: "the derived GraphQL, which shares the cache, executes the same document"
+        ExecutionResult restricted = derived.execute(ExecutionInput.newExecutionInput("{ secret open }").build())
+
+        then: "it is validated against the derived GraphQL's own schema"
+        restricted.errors*.message.any { it.contains("secret") }
+        !restricted.isDataPresent()
+
+        when: "both execute it again"
+        ExecutionResult fullAgain = graphQL.execute(ExecutionInput.newExecutionInput("{ secret open }").build())
+        ExecutionResult restrictedAgain = derived.execute(ExecutionInput.newExecutionInput("{ secret open }").build())
+
+        then:
+        fullAgain.data == [secret: "s3cr3t", open: "hello"]
+        restrictedAgain.errors*.message.any { it.contains("secret") }
+        !restrictedAgain.isDataPresent()
+    }
+
+    void "a GraphQL that keeps the cache but not the instrumentation that records the schema caches nothing"() {
+        given:
+        context = ApplicationContext.run(["spec.name": DocumentCacheSchemaSpec.simpleName, "spec.restriction": "schema"])
+        GraphQL graphQL = context.getBean(GraphQL)
+        CachingPreparsedDocumentProvider cache = graphQL.preparsedDocumentProvider as CachingPreparsedDocumentProvider
+        GraphQL derived = graphQL.transform { it.schema(restrictedSchema()).instrumentation(SimplePerformantInstrumentation.INSTANCE) }
+
+        when:
+        ExecutionResult result = derived.execute(ExecutionInput.newExecutionInput("{ open }").build())
+
+        then: "the document is validated, and not cached for any schema"
+        result.data == [open: "hello"]
+        cache.size() == 0
+
+        when: "the derived GraphQL sends a document the bean's schema accepts"
+        ExecutionResult restricted = derived.execute(ExecutionInput.newExecutionInput("{ secret open }").build())
+
+        then: "it is validated against the derived schema"
+        restricted.errors*.message.any { it.contains("secret") }
+        cache.size() == 0
+    }
+
+    private static GraphQLSchema restrictedSchema() {
+        def wiring = RuntimeWiring.newRuntimeWiring()
+                .type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("open", { "hello" } as DataFetcher))
+                .build()
+        return new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse("type Query { open: String }"), wiring)
     }
 
     private static ExecutionResult execute(GraphQLExecutor executor, boolean restricted) {
