@@ -41,10 +41,7 @@ class TokenInterceptor implements GraphQLWsConnectionInterceptor {
     Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
         Mono.from(validator.validate(payload.token as String))
                 .switchIfEmpty(Mono.error(new IllegalArgumentException("Invalid token")))
-                .map { String user ->
-                    session.put("user", user)
-                    [:] as Map<String, Object>
-                }
+                .thenReturn([:] as Map<String, Object>) // the connection is acknowledged
     }
 }
 // end::clazz[]

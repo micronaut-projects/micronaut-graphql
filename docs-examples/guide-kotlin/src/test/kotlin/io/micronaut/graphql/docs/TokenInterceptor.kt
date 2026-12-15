@@ -32,9 +32,6 @@ class TokenInterceptor(private val validator: TokenValidator) : GraphQLWsConnect
     override fun onConnectionInit(payload: Map<String, Any>, session: WebSocketSession): Publisher<Map<String, Any>> =
         Mono.from(validator.validate(payload["token"] as String))
             .switchIfEmpty(Mono.error(IllegalArgumentException("Invalid token")))
-            .map { user ->
-                session.put("user", user)
-                emptyMap()
-            }
+            .thenReturn(emptyMap<String, Any>()) // the connection is acknowledged
 }
 // end::clazz[]

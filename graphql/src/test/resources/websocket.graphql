@@ -27,4 +27,5 @@ type MutationRoot {
 
 type SubscriptionRoot {
     counter: Int!
+    failing: Int!
 }

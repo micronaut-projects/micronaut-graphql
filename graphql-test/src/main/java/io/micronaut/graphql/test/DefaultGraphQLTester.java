@@ -38,10 +38,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -60,6 +62,13 @@ import java.util.function.Predicate;
  */
 @Internal
 final class DefaultGraphQLTester implements GraphQLTester {
+
+    /**
+     * The operation types of a request that has a single response.
+     */
+    private static final Set<OperationDefinition.Operation> SINGLE_RESPONSE =
+        Collections.unmodifiableSet(EnumSet.of(OperationDefinition.Operation.QUERY, OperationDefinition.Operation.MUTATION));
+
     static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
 
     private static final Object MISSING = new Object();
@@ -182,7 +191,9 @@ final class DefaultGraphQLTester implements GraphQLTester {
                 // its response would be a stream of responses, which execute() cannot give
                 throw new IllegalStateException("The operation is a subscription: run it with executeSubscription(), which gives its responses");
             }
-            GraphQLRequest request = request();
+            // a query or a mutation only, whatever the operation turns out to be, such as one that a
+            // request names by its hash alone, which the executor resolves
+            GraphQLRequest request = request().mutate().allowedOperations(SINGLE_RESPONSE).build();
             Map<String, String> headersSnapshot = headers.isEmpty() ? Map.of() : Map.copyOf(headers);
             CompletableFuture<Map<String, Object>> response = new CompletableFuture<>();
             // the transport's stage, or CANCELLED once the request has timed out, so that a stage

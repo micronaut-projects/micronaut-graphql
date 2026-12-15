@@ -26,7 +26,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 /**
- * Refuses the requests that have the {@value #REFUSE} extension, without executing them.
+ * Refuses the requests that have the {@value #REFUSE} extension, without executing them, and
+ * passes on a request of its own, built from the document of one that has the {@value #REBUILD}
+ * extension.
  */
 @Singleton
 public class RefusingInterceptor implements GraphQLInterceptor {
@@ -36,11 +38,22 @@ public class RefusingInterceptor implements GraphQLInterceptor {
      */
     public static final String REFUSE = "refuse";
 
+    /**
+     * The extension of the requests that are passed on as a request of the interceptor's own.
+     */
+    public static final String REBUILD = "rebuild";
+
     @Override
     public CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
         if (request.getExtensions().containsKey(REFUSE)) {
             return CompletableFuture.completedFuture(ExecutionResult.newExecutionResult()
                     .addError(GraphqlErrorBuilder.newError().message("Refused").errorType(GraphQLErrorType.FORBIDDEN).build())
+                    .build());
+        }
+        if (request.getExtensions().containsKey(REBUILD)) {
+            return chain.proceed(GraphQLRequest.builder(request.getDocument())
+                    .operationName(request.getOperationName())
+                    .variables(request.getVariables())
                     .build());
         }
         return chain.proceed(request);

@@ -29,9 +29,15 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @GraphQLApi
 public class BookApi {
+
+    /**
+     * The number of times the hanging field was resolved.
+     */
+    public static final AtomicInteger HANGING = new AtomicInteger();
 
     private static final Map<String, Author> AUTHORS = Map.of("a1", new Author("a1", "Ursula"), "a2", new Author("a2", "Iain"));
 
@@ -59,6 +65,7 @@ public class BookApi {
 
     @Query
     public CompletionStage<String> hanging() {
+        HANGING.incrementAndGet();
         // never completes
         return new CompletableFuture<>();
     }

@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql;
 
+import graphql.ExceptionWhileDataFetching;
 import graphql.execution.instrumentation.InstrumentationState;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.annotation.Internal;
@@ -45,14 +46,20 @@ final class FetchEnvironments implements InstrumentationState {
     private final Map<graphql.GraphQLError, DataFetchingEnvironment> environments = Collections.synchronizedMap(new IdentityHashMap<>());
 
     /**
-     * Records the environment of a field whose data fetcher failed.
+     * Records the environment of a field whose data fetcher failed, for the errors that the
+     * {@link GraphQLErrorMapper} resolves and so takes the environment of: those of the
+     * {@link ExceptionWhileDataFetching} type. Another error, which a custom
+     * {@link graphql.execution.DataFetcherExceptionHandler} may make, is reported as it is, and
+     * its environment, which nothing would take, is not recorded.
      *
      * @param errors      the errors that GraphQL Java made of the exception
      * @param environment the environment of the field
      */
     void record(List<graphql.GraphQLError> errors, DataFetchingEnvironment environment) {
         for (graphql.GraphQLError error : errors) {
-            environments.put(error, environment);
+            if (error instanceof ExceptionWhileDataFetching) {
+                environments.put(error, environment);
+            }
         }
     }
 
