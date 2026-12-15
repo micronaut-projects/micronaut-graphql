@@ -35,16 +35,10 @@ import io.micronaut.graphql.binding.PropertyAccess;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
 
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.UncheckedIOException;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
-import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -74,12 +68,6 @@ import java.util.function.Supplier;
  */
 @Internal
 public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
-
-    /**
-     * The index of the property that the annotation processor bound each field of a class to:
-     * {@code class#field=property} lines.
-     */
-    static final String FIELD_PROPERTIES_INDEX = "META-INF/micronaut/graphql/field-properties";
 
     /**
      * The introspected readable fields of each class, or {@link IntrospectedFields#NONE} if the
@@ -135,14 +123,15 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * schema, such as one that the application builds itself, need not name its fields as the
      * processor did, so it is not given it.
      *
-     * @param classLoader   the class loader to read the index of the annotation processor from
+     * @param index         the property that each field is read from, as the modules compiled
+     *                      by the annotation processor list them: {@code class#field=property}
      * @param rolesResolver finds the roles of a request's user, for the access annotations of
      *                      properties, or {@code null} if no bean does, which denies a property
      *                      with an access annotation to every user
      * @return the factory of the data fetcher, which reads the fields of the index from their properties
      */
-    public static DataFetcherFactory<Object> factory(ClassLoader classLoader, @Nullable GraphQLRolesResolver rolesResolver) {
-        Map<String, Map<String, String>> properties = boundProperties(classLoader);
+    public static DataFetcherFactory<Object> factory(Collection<String> index, @Nullable GraphQLRolesResolver rolesResolver) {
+        Map<String, Map<String, String>> properties = boundProperties(index);
         if (properties.isEmpty()) {
             return factory(rolesResolver);
         }
@@ -322,33 +311,22 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * Reads the indexes of the annotation processor: a field that modules compiled separately
      * bound to properties of different names is left to the introspection.
      */
-    private static Map<String, Map<String, String>> boundProperties(ClassLoader classLoader) {
+    private static Map<String, Map<String, String>> boundProperties(Collection<String> index) {
         Map<String, Map<String, String>> properties = new HashMap<>();
         Set<String> ambiguous = new HashSet<>();
-        try {
-            Enumeration<URL> indexes = classLoader.getResources(FIELD_PROPERTIES_INDEX);
-            while (indexes.hasMoreElements()) {
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(indexes.nextElement().openStream(), StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        line = line.trim();
-                        int hash = line.indexOf('#');
-                        int equals = line.indexOf('=', hash + 1);
-                        if (line.startsWith("#") || hash <= 0 || equals <= hash + 1) {
-                            continue;
-                        }
-                        String className = line.substring(0, hash);
-                        String field = line.substring(hash + 1, equals);
-                        String property = line.substring(equals + 1);
-                        String previous = properties.computeIfAbsent(className, name -> new HashMap<>()).putIfAbsent(field, property);
-                        if (previous != null && !previous.equals(property)) {
-                            ambiguous.add(className + "#" + field);
-                        }
-                    }
-                }
+        for (String line : index) {
+            int hash = line.indexOf('#');
+            int equals = line.indexOf('=', hash + 1);
+            if (hash <= 0 || equals <= hash + 1) {
+                continue;
             }
-        } catch (IOException e) {
-            throw new UncheckedIOException("Unable to read " + FIELD_PROPERTIES_INDEX, e);
+            String className = line.substring(0, hash);
+            String field = line.substring(hash + 1, equals);
+            String property = line.substring(equals + 1);
+            String previous = properties.computeIfAbsent(className, name -> new HashMap<>()).putIfAbsent(field, property);
+            if (previous != null && !previous.equals(property)) {
+                ambiguous.add(className + "#" + field);
+            }
         }
         Map<String, Map<String, String>> unambiguous = new HashMap<>();
         properties.forEach((className, fields) -> {

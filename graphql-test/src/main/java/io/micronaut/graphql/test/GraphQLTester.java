@@ -21,6 +21,7 @@ import io.micronaut.json.JsonMapper;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
+import java.security.Principal;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -77,6 +78,33 @@ public interface GraphQLTester {
     GraphQLTester withTimeout(Duration timeout);
 
     /**
+     * Runs requests as a user. In process, a request is given an HTTP request whose principal is
+     * the user, so that {@code HttpRequest.getUserPrincipal()}, a resolver parameter of type
+     * {@code Authentication} or {@code Principal}, and the roles resolver of access annotations
+     * such as {@code @RolesAllowed} and {@code @Secured}, which reads the roles of an
+     * {@code Authentication}, all find it. Over HTTP, a request cannot be given a user: send the
+     * credentials the application authenticates, such as an {@code Authorization} header, with
+     * {@link Request#header(String, String)}. A transport that cannot run a request as a user
+     * fails the request.
+     *
+     * @param user the user, such as an {@code Authentication} of Micronaut Security
+     * @return a tester that runs requests as the user; this tester runs them as it did
+     * @since 6.0.0
+     */
+    GraphQLTester withUser(Principal user);
+
+    /**
+     * Runs requests as a user with roles: an {@code Authentication} of Micronaut Security, which
+     * must be on the classpath, as {@link #withUser(Principal)} does.
+     *
+     * @param name  the name of the user
+     * @param roles the roles of the user
+     * @return a tester that runs requests as the user; this tester runs them as it did
+     * @since 6.0.0
+     */
+    GraphQLTester withUser(String name, String... roles);
+
+    /**
      * Creates a tester that runs requests in process.
      *
      * @param executor   the executor
@@ -95,7 +123,7 @@ public interface GraphQLTester {
      * @return the tester
      */
     static GraphQLTester create(GraphQLTransport transport, JsonMapper jsonMapper) {
-        return new DefaultGraphQLTester(transport, jsonMapper, DefaultGraphQLTester.DEFAULT_TIMEOUT);
+        return new DefaultGraphQLTester(transport, jsonMapper, DefaultGraphQLTester.DEFAULT_TIMEOUT, null);
     }
 
     /**
@@ -130,7 +158,10 @@ public interface GraphQLTester {
         Request extension(String name, @Nullable Object value);
 
         /**
-         * Adds a transport header to send with the request when supported by the transport.
+         * Adds a header to send with the request. Over HTTP it is a header of the HTTP request. In
+         * process, the request is given an HTTP request that carries the headers, which the
+         * interceptors, the execution input customizers and the resolvers read as they would those
+         * of a request that came over HTTP. A transport that cannot send headers fails the request.
          *
          * @param name  the header name
          * @param value the header value
@@ -140,7 +171,7 @@ public interface GraphQLTester {
         Request header(String name, String value);
 
         /**
-         * Adds transport headers to send with the request when supported by the transport.
+         * Adds headers to send with the request, as {@link #header(String, String)} does.
          *
          * @param headers the headers to add
          * @return this request
@@ -149,7 +180,9 @@ public interface GraphQLTester {
         Request headers(Map<String, String> headers);
 
         /**
-         * Runs the request and waits for its response.
+         * Runs the request and waits for its response. A subscription, whose responses are a
+         * stream, is run with {@link #executeSubscription()}: this method throws an
+         * {@link IllegalStateException} for one.
          *
          * @return the response
          */

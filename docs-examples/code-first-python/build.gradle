@@ -30,3 +30,9 @@ tasks.withType(Test).configureEach {
     useJUnitPlatform()
     systemProperty "micronaut.python.pool.enabled", "false"
 }
+
+tasks.named("compileTestPython") {
+    // the Python compiler reads the annotation processor options from its system properties: the module's
+    // name names the directory of its generated schema
+    systemProperties.put("micronaut.graphql.module", "codeFirst")
+}

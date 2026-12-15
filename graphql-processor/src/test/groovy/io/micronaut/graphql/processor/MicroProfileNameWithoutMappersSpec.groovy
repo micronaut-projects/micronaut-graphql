@@ -18,6 +18,7 @@ package io.micronaut.graphql.processor
 import graphql.ExecutionResult
 import graphql.GraphQL
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.annotation.processing.test.JavaParser
 import io.micronaut.context.ApplicationContext
 
 import javax.tools.JavaFileObject
@@ -31,10 +32,7 @@ import java.nio.file.Path
 class MicroProfileNameWithoutMappersSpec extends AbstractTypeElementSpec {
 
     void "without the mappers, a MicroProfile @Name names no field, beside a @GraphQLName or not, as the runtime does not read it"() {
-        given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
-
-        when:
+        when: "the module is compiled code first, so the schema is generated"
         Path classes = compile("test.Api", '''
             package test;
 
@@ -61,7 +59,7 @@ class MicroProfileNameWithoutMappersSpec extends AbstractTypeElementSpec {
             ''')
 
         then:
-        String sdl = Files.readString(classes.resolve("META-INF/graphql/schema.graphqls"))
+        String sdl = Files.readString(classes.resolve("META-INF/micronaut/graphql/generated/test/schema.graphqls"))
         sdl.contains("type Paint {\n  color: String\n  hue: String\n}")
         !sdl.contains("shade")
         !sdl.contains("tint")
@@ -78,7 +76,22 @@ class MicroProfileNameWithoutMappersSpec extends AbstractTypeElementSpec {
 
         cleanup:
         context?.close()
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    /**
+     * Compiles a module named test, code first.
+     */
+    @Override
+    protected JavaParser newJavaParser() {
+        return new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                Set<String> options = new LinkedHashSet<>(super.getCompilerOptions())
+                options << "-Amicronaut.graphql.schema.mode=code-first"
+                options << "-Amicronaut.graphql.module=test"
+                return options
+            }
+        }
     }
 
     /**

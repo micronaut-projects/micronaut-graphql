@@ -28,7 +28,7 @@ class CatalogApiTest extends Specification {
 
     void "the schema is generated from the methods"() {
         when:
-        String sdl = getClass().classLoader.getResourceAsStream("META-INF/graphql/schema.graphqls").withCloseable { it.text }
+        String sdl = getClass().classLoader.getResourceAsStream("META-INF/micronaut/graphql/generated/codeFirst/schema.graphqls").withCloseable { it.text }
 
         then:
         sdl.contains("book(id: ID!): Book")

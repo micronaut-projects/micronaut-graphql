@@ -15,7 +15,6 @@
  */
 package io.micronaut.graphql.microprofile
 
-import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.graphql.annotation.Argument
 import io.micronaut.graphql.annotation.Batched
@@ -24,7 +23,6 @@ import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.GraphQLName
 import io.micronaut.graphql.annotation.Mutation
 import io.micronaut.graphql.annotation.Query
-import io.micronaut.graphql.processor.GraphQLApiVisitor
 import io.micronaut.inject.BeanDefinition
 
 import graphql.ExecutionResult
@@ -35,7 +33,7 @@ import javax.tools.JavaFileObject
 import java.nio.file.Files
 import java.nio.file.Path
 
-class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
+class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
 
     void "the annotations of MicroProfile GraphQL are mapped onto those of Micronaut GraphQL"() {
         when:
@@ -104,10 +102,9 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
     void "a model class is named for output and input apart, and @Name and @Ignore apply where they are placed"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when:
-        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", '''
+        String sdl = buildAndReadResourceAsString(GENERATED, '''
             package test;
 
             import org.eclipse.microprofile.graphql.*;
@@ -162,14 +159,10 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
         and: "a mutation with a source is named as a setter is, and its field of the source's type as a getter is"
         sdl.contains("getStatus(draft: DraftInput): String")
-
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "the @JsonbProperty and @JsonbTransient of JSON-B name and leave out what MicroProfile GraphQL names and leaves out"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
         String source = '''
             package test;
 
@@ -205,7 +198,7 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
             '''
 
         when:
-        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", source)
+        String sdl = buildAndReadResourceAsString(GENERATED, source)
 
         then:
         sdl.contains("testIntPrimitive: Int!")
@@ -218,14 +211,11 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         then:
         introspection.getRequiredProperty("costumeColor", String).stringValue(GraphQLName).get() == "colorOfCostume"
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     @spock.lang.Unroll
     void "@Name takes precedence over @JsonbProperty when #order"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
         String source = '''
             package test;
 
@@ -254,7 +244,7 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
             .replace('ANNOTATIONS("Argument")', annotations("Argument"))
 
         when:
-        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", source)
+        String sdl = buildAndReadResourceAsString(GENERATED, source)
 
         then:
         sdl.contains("nameQuery(nameArgument: Int!): Int!")
@@ -271,8 +261,6 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         and: "the introspection keeps @Name beside the GraphQL name mapped from it"
         introspection.getRequiredProperty("costumeColor", String).stringValue("org.eclipse.microprofile.graphql.Name").get() == "nameField"
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
 
         where:
         order                        | annotations
@@ -282,7 +270,6 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
     void "a model compiled apart, with @JsonbProperty declared before @Name, is named by @Name in the schema and at runtime"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when: "the model is compiled, as a dependency of the resolvers"
         Path model = compile("test.model.Hero", '''
@@ -318,7 +305,7 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         }
 
         then:
-        String sdl = Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls"))
+        String sdl = Files.readString(resolvers.resolve(GENERATED))
         sdl.contains("type Hero {\n  nameColor: String\n}")
         !sdl.contains("jsonb")
 
@@ -334,12 +321,10 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
         cleanup:
         context?.close()
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "the fields of a model compiled without the mappers read the properties the schema bound them to"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when: "the model is compiled by a dependency without Micronaut GraphQL for MicroProfile"
         Path model = compileWithoutMappers("test.model.Paint", PAINT)
@@ -361,7 +346,7 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         }
 
         then: "the schema names the fields by @Name and @JsonbProperty, which the introspection of the model does not"
-        Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls"))
+        Files.readString(resolvers.resolve(GENERATED))
             .contains("type Paint {\n  shade: String\n  right: String\n  left: String\n  hue: String\n}")
         def introspection = BeanIntrospection.getIntrospection(new URLClassLoader([model.toUri().toURL()] as URL[], getClass().classLoader).loadClass("test.model.Paint"))
         !introspection.getRequiredProperty("color", String).hasAnnotation(GraphQLName)
@@ -369,13 +354,10 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         expect:
         query(model, resolvers, "{ paint { shade left right hue } }") == [paint: [shade: "Brown", left: "right value", right: "left value", hue: "Sepia"]]
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "the fields of a model compiled with the mappers read the properties that resolvers compiled without them bound them to"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when: "the model is compiled with Micronaut GraphQL for MicroProfile"
         Path model = compile("test.model.Paint", PAINT)
@@ -398,19 +380,16 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         }
 
         then: "the schema names the fields by the properties, which the introspection of the model does not"
-        Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls"))
+        Files.readString(resolvers.resolve(GENERATED))
             .contains("type Paint {\n  color: String\n  left: String\n  right: String\n  tint: String\n}")
 
         expect:
         query(model, resolvers, "{ paint { color left right tint } }") == [paint: [color: "Brown", left: "left value", right: "right value", tint: "Sepia"]]
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "the input fields of a model compiled without the mappers set the properties and constructor parameters the schema bound them to"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when: "the model is compiled by a dependency without Micronaut GraphQL for MicroProfile"
         Path model = compileWithoutMappers("test.model.Inputs", INPUTS)
@@ -436,7 +415,7 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         }
 
         then: "the schema names the input fields by @JsonbProperty and @Name, which the introspection of the model does not"
-        String sdl = Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls"))
+        String sdl = Files.readString(resolvers.resolve(GENERATED))
         sdl.contains("input PaintInput {\n  shade: String\n}")
         sdl.contains("input TintInput {\n  shade: String\n  color: String\n}")
 
@@ -444,13 +423,10 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         query(model, resolvers, 'mutation { mix(paint: {shade: "Brown"}) blend(tint: {shade: "Brown", color: "Sepia"}) }') ==
                 [mix: "Brown", blend: "Brown/Sepia"]
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "the input fields of a model compiled with the mappers set the properties and constructor parameters that resolvers compiled without them bound them to"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when: "the model is compiled with Micronaut GraphQL for MicroProfile"
         Path model = compile("test.model.Inputs", INPUTS)
@@ -478,7 +454,7 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         }
 
         then: "the schema names the input fields by the properties and parameters, which the introspection of the model does not"
-        String sdl = Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls"))
+        String sdl = Files.readString(resolvers.resolve(GENERATED))
         sdl.contains("input PaintInput {\n  color: String\n}")
         sdl.contains("input TintInput {\n  color: String\n  shade: String\n}")
 
@@ -486,13 +462,10 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         query(model, resolvers, 'mutation { mix(paint: {color: "Brown"}) blend(tint: {color: "Brown", shade: "Sepia"}) }') ==
                 [mix: "Brown", blend: "Brown/Sepia"]
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "the fields of the subtypes of a sealed type from a model compiled without the mappers read the properties the schema bound them to"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when: "the model is compiled by a dependency without Micronaut GraphQL for MicroProfile"
         Path model = compileWithoutMappers("test.model.Palette", '''
@@ -552,7 +525,7 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         }
 
         then:
-        String sdl = Files.readString(resolvers.resolve("META-INF/graphql/schema.graphqls"))
+        String sdl = Files.readString(resolvers.resolve(GENERATED))
         sdl.contains("union Pigment")
         sdl.contains("interface Colorant")
 
@@ -563,8 +536,6 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
             colorant { name ... on Dye { shade } }
         }''') == [paint: [shade: "Brown"], ink: [tone: "Black"], colorant: [name: "Woad", shade: "Indigo"]]
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "each class of a type of the schema reads a field from the property the schema bound it to in that class"() {
@@ -579,7 +550,6 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
                 shade: String
             }
             ''')
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, schemaDir.toString())
 
         when:
         Path model = compileWithoutMappers("test.model.Paints", '''
@@ -602,7 +572,7 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
             }
             ''')
         Path resolvers = withClassPath(model) {
-            compile("test.Api", '''
+            compileSchemaFirst("test.Api", '''
                 package test;
 
                 import org.eclipse.microprofile.graphql.*;
@@ -616,22 +586,16 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
                     @Query
                     public Paints.OtherPaint otherPaint() { return new Paints.OtherPaint(); }
                 }
-                ''')
+                ''', schemaDir)
         }
-
-        and: "the schema file is with the classes of the resolvers, as a resource of the application"
-        Files.createDirectories(resolvers.resolve("graphql"))
-        Files.copy(schemaDir.resolve("schema.graphqls"), resolvers.resolve("graphql/schema.graphqls"))
 
         then:
         query(model, resolvers, "{ paint { shade } otherPaint { shade } }") == [paint: [shade: "Brown"], otherPaint: [shade: "Umber"]]
 
         and: "the index binds the field to a property of each class"
-        Files.readString(resolvers.resolve("META-INF/micronaut/graphql/field-properties")).readLines().containsAll(
+        index(resolvers, "field").containsAll(
             ['test.model.Paints$Paint#shade=color', 'test.model.Paints$OtherPaint#shade=shade'])
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     @spock.lang.Unroll
@@ -650,7 +614,6 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
                 finish: String
             }
             ''')
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, schemaDir.toString())
 
         when:
         Path model = compileWithoutMappers("test.model.Paints", '''
@@ -673,7 +636,7 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
             }
             '''.replace("INTROSPECTED", introspected))
         Path resolvers = withClassPath(model) {
-            compile("test.Api", '''
+            compileSchemaFirst("test.Api", '''
                 package test;
 
                 import org.eclipse.microprofile.graphql.*;
@@ -687,18 +650,12 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
                     @Query
                     public Paints.DetailedPaint detailedPaint() { return new Paints.DetailedPaint(); }
                 }
-                ''')
+                ''', schemaDir)
         }
-
-        and: "the schema file is with the classes of the resolvers, as a resource of the application"
-        Files.createDirectories(resolvers.resolve("graphql"))
-        Files.copy(schemaDir.resolve("schema.graphqls"), resolvers.resolve("graphql/schema.graphqls"))
 
         then: "the same DetailedPaint is read as a Paint and as a DetailedPaint"
         query(model, resolvers, "{ paint { shade } detailedPaint { finish } }") == [paint: [shade: "Brown"], detailedPaint: [finish: "Matte"]]
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
 
         where: "an introspection of the subclass with the properties of Paint, and one without"
         introspected << ['@Introspected', '@Introspected(includes = "finish")']
@@ -706,7 +663,6 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
     void "a GraphQL bean of the application reads the properties its own schema names, whatever the processor bound fields to"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when: "the model is compiled by a dependency without Micronaut GraphQL for MicroProfile"
         Path model = compileWithoutMappers("test.model.Paint", PAINT)
@@ -746,19 +702,16 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         }
 
         then: "the processor bound the fields of the generated schema, which the bean does not use, to the swapped properties"
-        Files.readString(resolvers.resolve("META-INF/micronaut/graphql/field-properties")).readLines()
+        index(resolvers, "field")
             .containsAll(["test.model.Paint#left=right", "test.model.Paint#right=left"])
 
         and:
         query(model, resolvers, "{ paint { left right } }") == [paint: [left: "left value", right: "right value"]]
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "a code registry of a configurer without a default data fetcher keeps the one that reads the properties the schema bound fields to"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when: "the model is compiled by a dependency without Micronaut GraphQL for MicroProfile"
         Path model = compileWithoutMappers("test.model.Paint", PAINT)
@@ -793,13 +746,10 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         then:
         query(model, resolvers, "{ paint { shade } }") == [paint: [shade: "Brown"]]
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "a default data fetcher of the application replaces the one that reads the properties the schema bound fields to"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when:
         Path resolvers = compile("test.Api", '''
@@ -834,10 +784,8 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         query(resolvers, resolvers, "{ book { title } }") == [book: [title: "custom"]]
 
         and: "the processor bound the field to its property"
-        Files.readString(resolvers.resolve("META-INF/micronaut/graphql/field-properties")).readLines().contains("test.Book#title=title")
+        index(resolvers, "field").contains("test.Book#title=title")
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     /**
@@ -904,10 +852,9 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
     void "a nested class with @Type is named without its enclosing class as an input type"() {
         given: "no schema files, so the schema is generated"
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when:
-        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", '''
+        String sdl = buildAndReadResourceAsString(GENERATED, '''
             package test;
 
             import org.eclipse.microprofile.graphql.*;
@@ -937,8 +884,6 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         sdl.contains("input CapeInput {\n  color: String\n}")
         !sdl.contains('$')
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "#description fails the build"() {
@@ -962,10 +907,9 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
 
     void "broadened @DefaultValue types and @Type vs @Name precedence are supported"() {
         given:
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when:
-        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", '''
+        String sdl = buildAndReadResourceAsString(GENERATED, '''
             package test;
 
             import org.eclipse.microprofile.graphql.*;
@@ -1010,17 +954,13 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         sdl.contains('ids: [Int] = [1, 2]')
         sdl.contains('kinds: [Kind] = [A, B]')
         sdl.contains('filter: Secondary = {title : "Hi", kind : B}')
-
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     void "a string default is the value itself, even one that starts as JSON does, and a JSON default may escape a control character"() {
         given:
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
 
         when:
-        String sdl = buildAndReadResourceAsString("META-INF/graphql/schema.graphqls", '''
+        String sdl = buildAndReadResourceAsString(GENERATED, '''
             package test;
 
             import org.eclipse.microprofile.graphql.*;
@@ -1047,9 +987,6 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         sdl.contains('bracketed: String = "[draft]"')
         sdl.contains('braced: String = "{braced}"')
         sdl.contains('book: BookInput = {title : "a\\tb"}')
-
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
     }
 
     @spock.lang.Unroll
@@ -1084,81 +1021,6 @@ class MicroProfileGraphQLVisitorSpec extends AbstractTypeElementSpec {
         '@DefaultValue("x")'      | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only, not on the fields of an input type"
         '@DateFormat("yyyy")'     | "@DateFormat of MicroProfile GraphQL formats a LocalDate"
         '@NumberFormat("#.0")'    | "@NumberFormat of MicroProfile GraphQL formats a number"
-    }
-
-    /**
-     * Compiles a class with the annotation processors, and writes what the compilation generates
-     * to a directory, as the classes of a dependency.
-     */
-    private Path compile(String className, String source) {
-        Path output = Files.createTempDirectory("classes")
-        newJavaParser().withCloseable { parser ->
-            write(parser.generate(className, source), output)
-        }
-        return output
-    }
-
-    /**
-     * Compiles a class as {@link #compile} does, but as a module that does not have Micronaut
-     * GraphQL for MicroProfile on its annotation processor path: with the processors loaded apart,
-     * from the classpath of the tests without the classes of this module, so that none of its
-     * mappers and visitors is loaded.
-     */
-    private static Path compileWithoutMappers(String className, String source) {
-        Path output = Files.createTempDirectory("classes")
-        String classPath = System.getProperty("java.class.path")
-        List<String> entries = classPath.split(File.pathSeparator).findAll { String entry ->
-            !entry.contains("graphql-microprofile" + File.separator + "build") && !new File(entry).name.startsWith("micronaut-graphql-microprofile")
-        }
-        URLClassLoader processors = new URLClassLoader(entries.collect { new File(it).toURI().toURL() } as URL[], ClassLoader.platformClassLoader)
-        Thread thread = Thread.currentThread()
-        ClassLoader contextClassLoader = thread.contextClassLoader
-        System.setProperty("java.class.path", entries.join(File.pathSeparator))
-        thread.contextClassLoader = processors
-        try {
-            def parser = processors.loadClass("io.micronaut.annotation.processing.test.JavaParser").getDeclaredConstructor().newInstance()
-            try {
-                write(parser.generate(className, source), output)
-            } finally {
-                parser.close()
-            }
-        } finally {
-            thread.contextClassLoader = contextClassLoader
-            System.setProperty("java.class.path", classPath)
-            processors.close()
-        }
-        return output
-    }
-
-    private static void write(Iterable<? extends JavaFileObject> files, Path output) {
-        for (JavaFileObject file : files) {
-            // the path of the file, after the location it was written to
-            String path = file.toUri().path.replaceFirst('^/[A-Z_]+/', '')
-            InputStream content
-            try {
-                content = file.openInputStream()
-            } catch (FileNotFoundException ignored) {
-                // a file that was opened for writing but not written
-                continue
-            }
-            Path target = output.resolve(path)
-            Files.createDirectories(target.parent)
-            content.withCloseable { Files.copy(it, target) }
-        }
-    }
-
-    /**
-     * Compiles with a dependency on the classpath.
-     */
-    private static <T> T withClassPath(Path dependency, Closure<T> build) {
-        String classPath = System.getProperty("java.class.path")
-        // the test compiler has no -classpath option, so javac reads this property
-        System.setProperty("java.class.path", classPath + File.pathSeparator + dependency)
-        try {
-            return build.call()
-        } finally {
-            System.setProperty("java.class.path", classPath)
-        }
     }
 
     private static io.micronaut.inject.ExecutableMethod<?, ?> method(BeanDefinition<?> definition, String name) {

@@ -19,7 +19,7 @@ import graphql.ExecutionResult
 import graphql.GraphQL
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.context.ApplicationContext
-import io.micronaut.graphql.processor.GraphQLApiVisitor
+import io.micronaut.annotation.processing.test.JavaParser
 
 import javax.tools.Diagnostic
 import javax.tools.JavaFileObject
@@ -32,13 +32,29 @@ import java.nio.file.Path
  */
 abstract class CompilingSpec extends AbstractTypeElementSpec {
 
-    void setup() {
-        // no schema files, so the schema is generated
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, Files.createTempDirectory("schema").toString())
-    }
+    /**
+     * The schema that the processor generates for a module compiled by a test.
+     */
+    static final String GENERATED = "META-INF/micronaut/graphql/generated/test/schema.graphqls"
 
-    void cleanup() {
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    /**
+     * The processor options of a module without schema files, so the schema is generated, named test.
+     */
+    static final List<String> CODE_FIRST = ["-Amicronaut.graphql.schema.mode=code-first", "-Amicronaut.graphql.module=test"]
+
+    /**
+     * Compiles a module without schema files, so the schema is generated, named test.
+     */
+    @Override
+    protected JavaParser newJavaParser() {
+        return new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                Set<String> options = new LinkedHashSet<>(super.getCompilerOptions())
+                options.addAll(CODE_FIRST)
+                return options
+            }
+        }
     }
 
     /**
@@ -46,8 +62,30 @@ abstract class CompilingSpec extends AbstractTypeElementSpec {
      * to a directory, as the classes of a module, and its warnings to a list.
      */
     protected Path compile(String className, String source, List<String> warnings = []) {
+        return compileWith(newJavaParser(), className, source, warnings)
+    }
+
+    /**
+     * Compiles a class as {@link #compile} does, but as a module whose schema is the SDL files of
+     * a directory, named test.
+     */
+    protected Path compileSchemaFirst(String className, String source, Path schemaDir) {
+        JavaParser parser = new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                Set<String> options = new LinkedHashSet<>(super.getCompilerOptions())
+                options << "-Amicronaut.graphql.schema.mode=schema-first"
+                options << "-Amicronaut.graphql.schema.dir=" + schemaDir
+                options << "-Amicronaut.graphql.module=test"
+                return options
+            }
+        }
+        return compileWith(parser, className, source, [])
+    }
+
+    private static Path compileWith(JavaParser javaParser, String className, String source, List<String> warnings) {
         Path output = Files.createTempDirectory("classes")
-        newJavaParser().withCloseable { parser ->
+        javaParser.withCloseable { parser ->
             write(parser.generate(className, source), output)
             warnings.addAll(parser.diagnosticCollector.diagnostics
                 .findAll { it.kind == Diagnostic.Kind.WARNING || it.kind == Diagnostic.Kind.MANDATORY_WARNING }
@@ -82,7 +120,20 @@ abstract class CompilingSpec extends AbstractTypeElementSpec {
         System.setProperty("java.class.path", entries.join(File.pathSeparator))
         thread.contextClassLoader = processors
         try {
-            def parser = processors.loadClass("io.micronaut.annotation.processing.test.JavaParser").getDeclaredConstructor().newInstance()
+            // the parser of the processors' class loader, with the processor options of the module:
+            // javac reads them only from the compiler, not from system properties
+            String options = CODE_FIRST.collect { "'" + it + "'" }.join(", ")
+            Class<?> parserClass = new GroovyClassLoader(processors).parseClass("""
+                class OptionsJavaParser extends io.micronaut.annotation.processing.test.JavaParser {
+                    @Override
+                    protected Set<String> getCompilerOptions() {
+                        Set<String> options = new LinkedHashSet<>(super.getCompilerOptions())
+                        options.addAll([$options])
+                        return options
+                    }
+                }
+                """)
+            def parser = parserClass.getDeclaredConstructor().newInstance()
             try {
                 write(parser.generate(className, source), output)
             } finally {
@@ -140,7 +191,16 @@ abstract class CompilingSpec extends AbstractTypeElementSpec {
     }
 
     protected static String schema(Path module) {
-        return Files.readString(module.resolve("META-INF/graphql/schema.graphqls"))
+        return Files.readString(module.resolve(GENERATED))
+    }
+
+    /**
+     * @return the lines of a kind in the index of the module named test, without the kind
+     */
+    protected static List<String> index(Path module, String kind) {
+        return Files.readAllLines(module.resolve("META-INF/micronaut/graphql/modules/test/index"))
+            .findAll { it.startsWith(kind + " ") }
+            .collect { it.substring(kind.length() + 1) }
     }
 
     private static void write(Iterable<? extends JavaFileObject> files, Path output) {

@@ -60,20 +60,17 @@ import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.io.UncheckedIOException;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Enumeration;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -91,24 +88,6 @@ import java.util.function.Supplier;
 @Factory
 @Requires(condition = GraphQLApiCondition.class)
 final class GraphQLApiFactory {
-
-    /**
-     * The resource that lists the SDL files the annotation processor found, one classpath path
-     * per line. Each module that has SDL files writes one.
-     */
-    static final String SCHEMA_INDEX = "META-INF/micronaut/graphql/schema-files";
-
-    /**
-     * The index of the enum values whose Java constant has another name, written by the
-     * annotation processor: {@code Enum.VALUE=CONSTANT} lines.
-     */
-    static final String ENUM_VALUES_INDEX = "META-INF/micronaut/graphql/enum-values";
-
-    /**
-     * The index of the constructor parameter or writable property that each field of an input
-     * object type sets, written by the annotation processor: {@code class#field=property} lines.
-     */
-    static final String INPUT_PROPERTIES_INDEX = "META-INF/micronaut/graphql/input-properties";
 
     private static final String DEFAULT_SCHEMA = "graphql/schema.graphqls";
     private static final String CLASSPATH = "classpath:";
@@ -166,12 +145,14 @@ final class GraphQLApiFactory {
         }
         // reads the fields that the processor bound to properties from them, unless a configurer
         // gives the wiring a default data fetcher of its own
-        DataFetcherFactory<Object> defaultDataFetcher = MicronautBeanPropertyDataFetcher.factory(beanContext.getClassLoader(), rolesResolver);
+        List<GraphQLModules> modules = GraphQLModules.load(beanContext.getClassLoader());
+        DataFetcherFactory<Object> defaultDataFetcher = MicronautBeanPropertyDataFetcher.factory(
+                modules.stream().flatMap(module -> module.fieldProperties().stream()).toList(), rolesResolver);
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring()
                 .codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(defaultDataFetcher));
         // sets the constructor parameters and properties that the processor bound input fields to
         InputConverter converter = new InputConverter(conversionService,
-                InputConverter.boundProperties(indexLines(beanContext.getClassLoader(), INPUT_PROPERTIES_INDEX)));
+                InputConverter.boundProperties(modules.stream().flatMap(module -> module.inputProperties().stream()).toList()));
         bindResolvers(beanContext, configuration, converter, rootTypes(registry), rolesResolver, wiring);
         registry.scalars().forEach((name, scalar) -> {
             GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
@@ -383,11 +364,18 @@ final class GraphQLApiFactory {
         return roots;
     }
 
-    private static TypeDefinitionRegistry typeDefinitions(ClassLoader classLoader,
+    static TypeDefinitionRegistry typeDefinitions(ClassLoader classLoader,
                                                           ResourceResolver resourceResolver,
                                                           GraphQLSchemaConfiguration configuration,
                                                           boolean hasConfigurers) {
-        List<String> locations = configuration.getLocations().isEmpty() ? indexedLocations(classLoader) : configuration.getLocations();
+        List<String> locations = configuration.getLocations();
+        if (locations.isEmpty()) {
+            List<GraphQLModules> modules = GraphQLModules.load(classLoader);
+            if (configuration.isCheckFiles()) {
+                SchemaFilesCheck.check(classLoader, modules);
+            }
+            locations = indexedLocations(modules);
+        }
         if (locations.isEmpty() && resourceResolver.getResource(CLASSPATH + DEFAULT_SCHEMA).isPresent()) {
             locations = List.of(CLASSPATH + DEFAULT_SCHEMA);
         }
@@ -409,12 +397,22 @@ final class GraphQLApiFactory {
         return registry;
     }
 
-    private static List<String> indexedLocations(ClassLoader classLoader) {
-        Set<String> locations = new LinkedHashSet<>();
-        for (String line : indexLines(classLoader, SCHEMA_INDEX)) {
-            locations.add(CLASSPATH + line);
+    /**
+     * @return the copies of the SDL files that the modules on the classpath were compiled with, a
+     * file that several modules were compiled with once
+     */
+    static List<String> indexedLocations(ClassLoader classLoader) {
+        return indexedLocations(GraphQLModules.load(classLoader));
+    }
+
+    private static List<String> indexedLocations(List<GraphQLModules> modules) {
+        Map<GraphQLModules.SchemaFile, String> locations = new LinkedHashMap<>();
+        for (GraphQLModules module : modules) {
+            for (GraphQLModules.SchemaFile file : module.files()) {
+                locations.putIfAbsent(file, CLASSPATH + module.copy(file));
+            }
         }
-        return List.copyOf(locations);
+        return List.copyOf(locations.values());
     }
 
     /**
@@ -424,7 +422,11 @@ final class GraphQLApiFactory {
      */
     static void wireRenamedEnumValues(ClassLoader classLoader, TypeDefinitionRegistry registry, RuntimeWiring.Builder wiring) {
         Map<String, Map<String, String>> constants = new HashMap<>();
-        for (String line : indexLines(classLoader, ENUM_VALUES_INDEX)) {
+        List<String> lines = new ArrayList<>();
+        for (GraphQLModules module : GraphQLModules.load(classLoader)) {
+            lines.addAll(module.enumValues());
+        }
+        for (String line : lines) {
             int dot = line.indexOf('.');
             int equals = line.indexOf('=');
             if (dot > 0 && equals > dot) {
@@ -446,23 +448,5 @@ final class GraphQLApiFactory {
                 wiring.type(TypeRuntimeWiring.newTypeWiring(enumName).enumValues(name -> values.getOrDefault(name, name)));
             }
         });
-    }
-
-    private static List<String> indexLines(ClassLoader classLoader, String index) {
-        List<String> lines = new ArrayList<>();
-        try {
-            Enumeration<URL> indexes = classLoader.getResources(index);
-            while (indexes.hasMoreElements()) {
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(indexes.nextElement().openStream(), StandardCharsets.UTF_8))) {
-                    reader.lines()
-                            .map(String::trim)
-                            .filter(line -> !line.isEmpty() && !line.startsWith("#"))
-                            .forEach(lines::add);
-                }
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException("Unable to read " + index, e);
-        }
-        return lines;
     }
 }

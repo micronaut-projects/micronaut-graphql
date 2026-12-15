@@ -16,7 +16,7 @@ class CatalogApiTest:
 
     @Test
     def test_the_schema_is_generated_from_the_methods(self) -> None:
-        stream = self.resource_resolver.getResourceAsStream("classpath:META-INF/graphql/schema.graphqls").get()
+        stream = self.resource_resolver.getResourceAsStream("classpath:META-INF/micronaut/graphql/generated/codeFirst/schema.graphqls").get()
         try:
             sdl = bytes(stream.readAllBytes()).decode("utf-8")
         finally:

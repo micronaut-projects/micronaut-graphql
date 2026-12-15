@@ -22,25 +22,37 @@ import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.annotation.processing.test.JavaParser
 import spock.lang.TempDir
 
+import javax.tools.JavaFileObject
+import javax.tools.ToolProvider
 import java.nio.file.Files
 import java.nio.file.Path
 
 class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
 
-    static final String GENERATED = "META-INF/graphql/schema.graphqls"
+    /**
+     * The schema that a code-first dependency generated, as the processor writes it.
+     */
+    static final String GENERATED = "META-INF/micronaut/graphql/generated/dependency/schema.graphqls"
+
+    /**
+     * The annotation processor options of the compilation.
+     */
+    Map<String, String> options = [:]
+
+    /**
+     * The directories the compilations have on their classpath, besides that of the test.
+     */
+    List<Path> classpath = []
 
     @TempDir
-    Path emptySchemaDir
+    Path libraryDir
 
     void setup() {
         // no SDL files, so the schema is generated
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, emptySchemaDir.toString())
-    }
-
-    void cleanup() {
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+        options[SchemaFiles.MODE_OPTION] = SchemaFiles.CODE_FIRST
     }
 
     void "the schema is generated from the resolver methods and the types they reach"() {
@@ -111,10 +123,10 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
 
         then:
         sdl.contains('''type Query {
-  "Lists the books"
-  books(first: Int, genre: Genre): [Book!]!
   book(id: ID!): Book
   bookPage(first: Int!, after: String): BookConnection!
+  "Lists the books"
+  books(first: Int, genre: Genre): [Book!]!
   search(text: String!): [SearchResult]
 }''')
         sdl.contains('''type Mutation {
@@ -295,7 +307,7 @@ enum Genre {
 
         then:
         def e = thrown(RuntimeException)
-        e.message.contains("The GraphQL schema file META-INF/graphql/schema.graphqls is invalid: Invalid syntax")
+        e.message.find(~/The GraphQL schema file META-INF\/micronaut\/graphql\/generated\/[^\/]+\/schema\.graphqls is invalid: Invalid syntax/)
     }
 
     void "the GraphQL annotations of a primary constructor parameter apply to the property of the same name"() {
@@ -393,6 +405,8 @@ enum Genre {
 
         then:
         sdl.contains('''type Query {
+  "Counts the books"
+  count(author: String): Int!
   "Finds a book"
   find(
     "The title"
@@ -404,17 +418,53 @@ enum Genre {
     "The edition"
     edition: Int!
   ): String @deprecated
-  "Counts the books"
-  count(author: String): Int!
 }''')
 
         and: "the schema parses back to the same fields"
         def query = new SchemaParser().parse(sdl).getType("Query").get()
-        query.fieldDefinitions*.name == ["find", "lookup", "count"]
-        query.fieldDefinitions[0].inputValueDefinitions*.description*.content == ["The title", null]
-        query.fieldDefinitions[1].inputValueDefinitions*.description*.content == [null, "The edition"]
-        query.fieldDefinitions[1].directives*.name == ["deprecated"]
-        query.fieldDefinitions[2].description.content == "Counts the books"
+        query.fieldDefinitions*.name == ["count", "find", "lookup"]
+        query.fieldDefinitions[1].inputValueDefinitions*.description*.content == ["The title", null]
+        query.fieldDefinitions[2].inputValueDefinitions*.description*.content == [null, "The edition"]
+        query.fieldDefinitions[2].directives*.name == ["deprecated"]
+        query.fieldDefinitions[0].description.content == "Counts the books"
+    }
+
+    void "the arguments of a field are each on a line of their own when one of them has a description"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Nullable;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String day(@GraphQLDescription("The date") @Nullable String date, @Nullable @GraphQLDescription("Line one\\nline two") String zone) { return null; }
+
+                @Query
+                @GraphQLDescription("The week")
+                @Deprecated
+                String week(@Nullable String date) { return null; }
+
+                @Query
+                String year(@Nullable String date, int offset) { return null; }
+            }
+            ''')
+
+        then: "each argument is indented below the field, and a field without described arguments, described or not, keeps them on its line"
+        sdl.contains('''type Query {
+  day(
+    "The date"
+    date: String
+    "Line one\\nline two"
+    zone: String
+  ): String
+  "The week"
+  week(date: String): String @deprecated
+  year(date: String, offset: Int!): String
+}''')
+        new SchemaParser().parse(sdl).getType("Query").get().fieldDefinitions*.name == ["day", "week", "year"]
     }
 
     void "a default value of a field that a dependency declares fails the build"() {
@@ -791,11 +841,11 @@ enum Genre {
 
     void "a module that only resolves fields a dependency declares generates no schema"() {
         when:
-        ClassLoader loader = withDependency('''
+        String sdl = withDependency('''
                 type Query { book(id: ID!): Book }
                 type Book { title: String! }
                 ''', []) {
-            buildClassLoader('test.Api', '''
+            generate('''
                 package test;
 
                 import io.micronaut.core.annotation.Introspected;
@@ -813,7 +863,7 @@ enum Genre {
         }
 
         then: "the binding is validated against the dependency, and no empty schema is written"
-        loader.getResource(GENERATED) == null
+        sdl == null
     }
 
     void "an ordinary object of a dependency named Mutation becomes the mutation root"() {
@@ -866,11 +916,11 @@ enum Genre {
 
     void "a module that only resolves fields of a dependency's generated schema compiles"() {
         when: "the dependency generated its schema at the default path"
-        ClassLoader loader = withDependency('''
+        String sdl = withDependency('''
                 type Query { book(id: ID!): Book }
                 type Book { title: String! }
                 ''', [], GENERATED) {
-            buildClassLoader('test.Api', '''
+            generate('''
                 package test;
 
                 import io.micronaut.core.annotation.Introspected;
@@ -888,7 +938,7 @@ enum Genre {
         }
 
         then: "it compiles, and writes no schema that would hide the dependency's"
-        loader.getResource(GENERATED) == null
+        sdl == null
     }
 
     void "two uses of a generic class with different type arguments fail the build"() {
@@ -914,7 +964,7 @@ enum Genre {
                 Box<Book> book() { return null; }
 
                 @Query
-                Box<Author> author() { return null; }
+                Box<Author> writer() { return null; }
             }
             ''')
 
@@ -948,7 +998,7 @@ enum Genre {
                 Box<List<List<List<List<Book>>>>> book() { return null; }
 
                 @Query
-                Box<List<List<List<List<Author>>>>> author() { return null; }
+                Box<List<List<List<List<Author>>>>> writer() { return null; }
             }
             ''')
 
@@ -1222,7 +1272,7 @@ enum Genre {
 
     void "an iterable class mapped to a scalar is one value of it, as an output and an input"() {
         given:
-        System.setProperty(GraphQLApiVisitor.SCALARS_OPTION, "test.Path=Route")
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "test.Path=Route"
 
         when:
         String sdl = generate('''
@@ -1265,8 +1315,6 @@ enum Genre {
         sdl.contains('scalar Route\n')
         !sdl.contains('[Point]')
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCALARS_OPTION)
     }
 
     void "a resolver for a generated connection field replaces it rather than declaring it again"() {
@@ -1323,7 +1371,7 @@ enum Genre {
 
     void "supports @GraphQLScalar, scalar options, @GraphQLDeprecated reasons, and @GraphQLDirective"() {
         given:
-        System.setProperty(GraphQLApiVisitor.SCALARS_OPTION, "java.time.Duration=Duration")
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "java.time.Duration=Duration"
 
         when:
         String sdl = withDependency('''
@@ -1366,8 +1414,187 @@ enum Genre {
         sdl.contains('  legacyName: String @deprecated(reason: "Use displayName instead")\n')
         sdl.contains('  product: Product @tag(name: "catalog")\n')
 
-        cleanup:
-        System.clearProperty(GraphQLApiVisitor.SCALARS_OPTION)
+    }
+
+    void "a module with no dependency declares the directives it applies"() {
+        when: "the example of @GraphQLDirective, in a module of its own"
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLDirective("@key(fields: \\"id\\")")
+            @Introspected
+            record Product(@GraphQLId String id, String name) {}
+
+            @GraphQLApi
+            @GraphQLDirectiveDefinition("directive @key(fields: String!) repeatable on OBJECT | INTERFACE")
+            @GraphQLDirectiveDefinition("directive @audited on FIELD_DEFINITION")
+            class Api {
+                @Query
+                @GraphQLDirective("@audited")
+                Product product() { return null; }
+            }
+            ''')
+
+        then: "the definitions come first, in the order of their names, and the schema is valid"
+        sdl.contains('''directive @audited on FIELD_DEFINITION
+
+directive @key(fields: String!) repeatable on OBJECT | INTERFACE
+''')
+        sdl.indexOf("directive @audited") < sdl.indexOf("type Query")
+        sdl.contains('type Product @key(fields: "id") {')
+        sdl.contains('  product: Product @audited\n')
+        buildSchema(sdl).getObjectType("Product").getAppliedDirective("key") != null
+    }
+
+    void "a directive that is applied but not declared fails the build"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLDirective("@key(fields: \\"id\\")")
+            @Introspected
+            record Product(@GraphQLId String id) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Product product() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("key")
+    }
+
+    void "a directive definition is checked"() {
+        when:
+        withDependency('''
+            directive @key(fields: String!) on OBJECT
+            ''', []) {
+            generate("""
+                package test;
+
+                import io.micronaut.graphql.annotation.*;
+
+                @GraphQLApi
+                @GraphQLDirectiveDefinition(${literal(definition)})
+                class Api {
+                    @Query
+                    String version() { return ""; }
+                }
+                """)
+        }
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        definition                                       | message
+        "type Book { title: String }"                    | "is not a directive definition"
+        "directive @a on OBJECT directive @b on OBJECT"  | "is not a directive definition"
+        "directive @a on"                                | "is not a directive definition"
+        "directive @key(fields: String!) on OBJECT"      | "The directive @key is already defined by a dependency"
+    }
+
+    void "root fields are listed in the order of their names, whatever the order the classes are visited in"() {
+        when:
+        String sdl = generate(source)
+
+        then:
+        sdl.contains('''type Query {
+  alpha: String
+  beta: String
+  book: Book
+  delta: String
+  gamma: String
+}''')
+        sdl.contains('''type Book {
+  title: String
+  isbn: String
+  pages: Int!
+}''')
+
+        where:
+        source << [ZULU_API + ALPHA_API, ALPHA_API + ZULU_API].collect { "package test;\nimport io.micronaut.graphql.annotation.*;\n" + BOOK + it }
+    }
+
+    static final String BOOK = '''
+        @io.micronaut.core.annotation.Introspected
+        record Book(String title) {}
+        '''
+
+    static final String ZULU_API = '''
+        @GraphQLApi
+        class ZuluApi {
+            @Query String gamma() { return ""; }
+            @Query String beta() { return ""; }
+            @Field int pages(@Source Book book) { return 1; }
+        }
+        '''
+
+    static final String ALPHA_API = '''
+        @GraphQLApi
+        class AlphaApi {
+            @Query String delta() { return ""; }
+            @Query String alpha() { return ""; }
+            @Query Book book() { return null; }
+            @Field String isbn(@Source Book book) { return ""; }
+        }
+        '''
+
+    void "a sealed interface whose implementations are records has the fields of its accessors"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.annotation.NonNull;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+
+            @Introspected
+            sealed interface Media permits Book, Podcast {
+                @NonNull String title();
+                int length();
+            }
+
+            @Introspected
+            record Book(@NonNull String title, int length, String isbn) implements Media {}
+
+            @Introspected
+            record Podcast(@NonNull String title, int length, @GraphQLName("host") String presenter) implements Media {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                List<Media> media() { return List.of(); }
+            }
+            ''')
+
+        then: "the interface has the accessors' fields, which the records implement with their components"
+        sdl.contains('''interface Media {
+  title: String!
+  length: Int!
+}''')
+        sdl.contains('''type Book implements Media {
+  title: String!
+  length: Int!
+  isbn: String
+}''')
+        sdl.contains('''type Podcast implements Media {
+  title: String!
+  length: Int!
+  host: String
+}''')
+        buildSchema(sdl) != null
     }
 
     void "a @GraphQLDirective whose text has definitions after its directives fails the build: #text"() {
@@ -1515,31 +1742,73 @@ enum Genre {
 
     /**
      * Compiles with a dependency on the classpath that has the given SDL and resolver bindings,
-     * as a library built with the processor has.
+     * as a library built with the processor has: the class that describes its module.
      */
     private <T> T withDependency(String sdl, List<String> bindings, Closure<T> build) {
         return withDependency(sdl, bindings, "graphql/library.graphqls", build)
     }
 
     private <T> T withDependency(String sdl, List<String> bindings, String sdlPath, Closure<T> build) {
-        Path library = Files.createTempDirectory("graphql-library")
-        Files.createDirectories(library.resolve("META-INF/micronaut/graphql"))
-        // the SDL is written, and indexed, at exactly the classpath path given
-        Files.createDirectories(library.resolve(sdlPath).parent)
-        Files.writeString(library.resolve(sdlPath), sdl)
-        Files.writeString(library.resolve("META-INF/micronaut/graphql/schema-files"), sdlPath + "\n")
-        Files.writeString(library.resolve("META-INF/micronaut/graphql/bindings"), bindings.join("\n") + "\n")
-        String classPath = System.getProperty("java.class.path")
-        // the test compiler has no -classpath option, so javac reads this property
-        System.setProperty("java.class.path", classPath + File.pathSeparator + library)
+        Path library = Files.createTempDirectory(libraryDir, "graphql-library")
+        Path source = library.resolve("GraphQLModule_dependency.java")
+        Files.writeString(source, """
+            package io.micronaut.graphql.generated;
+
+            import io.micronaut.graphql.annotation.GraphQLModule;
+
+            @GraphQLModule(name = "the dependency", files = ${literal(sdlPath)}, chunks = 1, schema = ${literal(sdl)},
+                    bindings = {${bindings.collect { literal(it) }.join(", ")}})
+            public final class GraphQLModule_dependency {}
+            """)
+        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-d", library.toString(),
+                "-classpath", System.getProperty("java.class.path"), source.toString())
+        assert result == 0
+        Files.delete(source)
+        classpath << library
         try {
             return build.call()
         } finally {
-            System.setProperty("java.class.path", classPath)
+            classpath.remove(library)
         }
     }
 
+    private static graphql.schema.GraphQLSchema buildSchema(String sdl) {
+        return new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(sdl), RuntimeWiring.MOCKED_WIRING)
+    }
+
+    private static String literal(String text) {
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    }
+
+    /**
+     * @return the schema that the compilation of the source generated, or null if it generated none
+     */
     private String generate(String source) {
-        return buildAndReadResourceAsString(GENERATED, source)
+        def publicType = source =~ /public\s+(?:final\s+|abstract\s+)*(?:class|record|interface|enum)\s+(\w+)/
+        def anyType = source =~ /(?:class|record|interface|enum)\s+(\w+)/
+        def packageName = source =~ /package\s+([\w.]+)\s*;/
+        String simpleName = publicType.find() ? publicType.group(1) : (anyType.find() ? anyType.group(1) : "Api")
+        String className = (packageName.find() ? packageName.group(1) + "." : "") + simpleName
+        JavaFileObject file = newJavaParser().generate(className, source)
+                .find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/generated/[^/]+/schema\\.graphqls") }
+        return file?.getCharContent(true)?.toString()
+    }
+
+    @Override
+    protected JavaParser newJavaParser() {
+        Map<String, String> processorOptions = new LinkedHashMap<>(options)
+        List<Path> libraries = new ArrayList<>(classpath)
+        return new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                Set<String> compilerOptions = new LinkedHashSet<>(super.getCompilerOptions())
+                processorOptions.each { name, value -> compilerOptions << ("-A" + name + "=" + value).toString() }
+                if (libraries) {
+                    compilerOptions << "-classpath"
+                    compilerOptions << ([System.getProperty("java.class.path")] + libraries*.toString()).join(File.pathSeparator)
+                }
+                return compilerOptions
+            }
+        }
     }
 }

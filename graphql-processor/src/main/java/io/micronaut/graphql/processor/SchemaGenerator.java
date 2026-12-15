@@ -15,9 +15,11 @@
  */
 package io.micronaut.graphql.processor;
 
-import graphql.language.AstPrinter;
+import graphql.Directives;
+import graphql.language.Definition;
 import graphql.language.Description;
 import graphql.language.Directive;
+import graphql.language.DirectiveDefinition;
 import graphql.language.Document;
 import graphql.language.EnumTypeDefinition;
 import graphql.language.EnumValueDefinition;
@@ -37,15 +39,19 @@ import graphql.language.Type;
 import graphql.language.TypeName;
 import graphql.language.UnionTypeDefinition;
 import graphql.language.Value;
+import graphql.parser.InvalidSyntaxException;
 import graphql.parser.Parser;
 import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.errors.SchemaProblem;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.graphql.annotation.Argument;
+import io.micronaut.graphql.annotation.GraphQLDirectiveDefinition;
 import io.micronaut.graphql.annotation.GraphQLId;
 import io.micronaut.graphql.annotation.GraphQLScalar;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.MethodElement;
@@ -61,11 +67,11 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 import static java.util.Map.entry;
 
@@ -125,6 +131,8 @@ final class SchemaGenerator {
     private final VisitorContext context;
     private final List<ResolverBinding> bindings;
     private final Map<String, String> configuredScalars;
+    private final List<ClassElement> apis;
+    private final Set<String> externalDirectives = new HashSet<>();
     private final Element fallback;
     private final Set<String> externalTypes = new HashSet<>();
     /**
@@ -140,7 +148,7 @@ final class SchemaGenerator {
      */
     private final Set<String> addedOperations = new HashSet<>();
     private final Map<String, String> owners = new HashMap<>();
-    private final Map<String, Map<String, ResolverBinding>> fieldBindings = new LinkedHashMap<>();
+    private final Map<String, Map<String, ResolverBinding>> fieldBindings = new TreeMap<>();
     private final Map<String, SDLDefinition<?>> definitions = new TreeMap<>();
     private final Map<String, ObjectType> objects = new TreeMap<>();
     private final Map<String, List<Directive>> customScalars = new TreeMap<>();
@@ -151,29 +159,30 @@ final class SchemaGenerator {
      * @param context           the visitor context
      * @param bindings          the resolver methods of the module
      * @param files             the SDL files of the classpath, which the generated schema extends
-     * @param configuredScalars custom scalars configured through processor options
+     * @param configuredScalars custom scalar mappings from build options
+     * @param apis              the {@link io.micronaut.graphql.annotation.GraphQLApi} classes of the module,
+     *                          whose {@link GraphQLDirectiveDefinition} annotations define directives
      * @param fallback          the element to report errors on that no Java element causes
      */
-    SchemaGenerator(VisitorContext context,
-                    List<ResolverBinding> bindings,
-                    SchemaFiles files,
-                    Map<String, String> configuredScalars,
-                    Element fallback) {
+    SchemaGenerator(VisitorContext context, List<ResolverBinding> bindings, SchemaFiles files,
+                    Map<String, String> configuredScalars, List<ClassElement> apis, Element fallback) {
         this.context = context;
         this.bindings = bindings;
+        this.apis = apis;
         this.configuredScalars = configuredScalars;
         this.fallback = fallback;
         TypeDefinitionRegistry external = new TypeDefinitionRegistry();
         SchemaParser parser = new SchemaParser();
-        for (String sdl : files.externalFiles().values()) {
+        for (SchemaFiles.Fragment fragment : files.externalFiles()) {
             try {
-                external.merge(parser.parse(sdl));
+                external.merge(parser.parse(fragment.content()));
             } catch (SchemaProblem e) {
                 // reported by the schema validator
             }
         }
         externalTypes.addAll(external.types().keySet());
         externalTypes.addAll(external.scalars().keySet());
+        externalDirectives.addAll(external.getDirectiveDefinitions().keySet());
         external.types().values().forEach(type -> {
             if (type instanceof ObjectTypeDefinition object) {
                 object.getFieldDefinitions().forEach(field -> externalFields.computeIfAbsent(object.getName(), n -> new HashSet<>()).add(field.getName()));
@@ -202,9 +211,11 @@ final class SchemaGenerator {
     @Nullable String generate() {
         Map<ResolverBinding.Kind, Map<String, ResolverBinding>> roots = new EnumMap<>(ResolverBinding.Kind.class);
         for (ResolverBinding binding : bindings) {
+            // the fields of the resolvers in the order of their names, rather than the order the compiler
+            // visits the classes in, which can differ between builds, so that the schema is stable
             Map<String, ResolverBinding> fields = binding.kind() == ResolverBinding.Kind.FIELD
-                    ? fieldBindings.computeIfAbsent(binding.typeName(), name -> new LinkedHashMap<>())
-                    : roots.computeIfAbsent(binding.kind(), kind -> new LinkedHashMap<>());
+                    ? fieldBindings.computeIfAbsent(binding.typeName(), name -> new TreeMap<>())
+                    : roots.computeIfAbsent(binding.kind(), kind -> new TreeMap<>());
             // a field resolved twice is reported by the schema validator
             fields.putIfAbsent(binding.fieldName(), binding);
         }
@@ -213,7 +224,7 @@ final class SchemaGenerator {
                     + " or add SDL files under src/main/resources/graphql", fallback);
             return null;
         }
-        List<SDLDefinition<?>> document = new ArrayList<>();
+        List<SDLDefinition<?>> document = new ArrayList<>(directiveDefinitions().values());
         for (ResolverBinding.Kind kind : List.of(ResolverBinding.Kind.QUERY, ResolverBinding.Kind.MUTATION, ResolverBinding.Kind.SUBSCRIPTION)) {
             Map<String, ResolverBinding> fields = roots.get(kind);
             if (fields == null) {
@@ -289,61 +300,47 @@ final class SchemaGenerator {
         }
         Document.Builder printed = Document.newDocument();
         document.forEach(printed::definition);
-        return HEADER + print(printed.build()).stripTrailing() + "\n";
+        return HEADER + SchemaPrinter.print(printed.build()).stripTrailing() + "\n";
     }
 
     /**
-     * Prints the document. The printer of GraphQL Java writes the arguments of a field with a description
-     * one to a line without indenting them, closing the list on the last one's line, and a described argument
-     * of a field without one inside the field's line, so a field with a description or a described argument
-     * is printed again here: its arguments stay on its line, or, when one has a description of its own, are
-     * indented on lines of their own with the list closed on a line after them.
+     * @return the directives that the {@link GraphQLDirectiveDefinition} annotations of the
+     * module's classes define, by name
      */
-    private static String print(Document document) {
-        String sdl = AstPrinter.printAst(document);
-        Set<FieldDefinition> seen = new HashSet<>();
-        for (var definition : document.getDefinitions()) {
-            List<FieldDefinition> fields;
-            if (definition instanceof ObjectTypeDefinition object) {
-                fields = object.getFieldDefinitions();
-            } else if (definition instanceof InterfaceTypeDefinition anInterface) {
-                fields = anInterface.getFieldDefinitions();
-            } else {
-                continue;
-            }
-            for (FieldDefinition field : fields) {
-                if (!field.getInputValueDefinitions().isEmpty()
-                        && (field.getDescription() != null || hasDescribedArgument(field)) && seen.add(field)) {
-                    sdl = sdl.replace(indent(AstPrinter.printAst(field), "  "), printField(field));
+    private Map<String, DirectiveDefinition> directiveDefinitions() {
+        Map<String, DirectiveDefinition> definitions = new TreeMap<>();
+        Map<String, ClassElement> definers = new HashMap<>();
+        for (ClassElement api : apis) {
+            for (AnnotationValue<GraphQLDirectiveDefinition> annotation : api.getAnnotationValuesByType(GraphQLDirectiveDefinition.class)) {
+                String text = annotation.stringValue().orElse("").strip();
+                List<Definition> parsed;
+                try {
+                    parsed = Parser.parse(text).getDefinitions();
+                } catch (InvalidSyntaxException e) {
+                    parsed = List.of();
+                }
+                if (parsed.size() != 1 || !(parsed.get(0) instanceof DirectiveDefinition directive)) {
+                    fail("The @GraphQLDirectiveDefinition '" + text + "' of " + api.getName() + " is not a directive definition"
+                            + " of the GraphQL SDL, such as 'directive @audited on FIELD_DEFINITION'", api);
+                    continue;
+                }
+                String name = directive.getName();
+                if (Directives.isBuiltInDirective(name)) {
+                    fail("The directive @" + name + " that " + api.getName() + " defines is a directive of the GraphQL"
+                            + " specification, which every schema defines", api);
+                } else if (externalDirectives.contains(name)) {
+                    fail("The directive @" + name + " is already defined by a dependency, and " + api.getName()
+                            + " defines it again. Remove its @GraphQLDirectiveDefinition", api);
+                } else if (definers.containsKey(name)) {
+                    fail("The directive @" + name + " is defined by both " + definers.get(name).getName() + " and "
+                            + api.getName() + ". Define it once", api);
+                } else {
+                    definers.put(name, api);
+                    definitions.put(name, directive);
                 }
             }
         }
-        return sdl;
-    }
-
-    private static String printField(FieldDefinition field) {
-        FieldDefinition undescribed = field.transform(builder -> builder.description(null));
-        String description = AstPrinter.printAst(field.transform(builder -> builder.inputValueDefinitions(List.of())));
-        // the description's line, without the field that follows it
-        description = description.substring(0, description.lastIndexOf('\n') + 1);
-        if (!hasDescribedArgument(field)) {
-            return indent(description + AstPrinter.printAst(undescribed), "  ");
-        }
-        StringBuilder printed = new StringBuilder(description).append(field.getName()).append("(\n");
-        for (InputValueDefinition argument : field.getInputValueDefinitions()) {
-            printed.append(indent(AstPrinter.printAst(argument), "  ")).append('\n');
-        }
-        String rest = AstPrinter.printAst(undescribed.transform(builder -> builder.inputValueDefinitions(List.of())));
-        printed.append(')').append(rest.substring(field.getName().length()));
-        return indent(printed.toString(), "  ");
-    }
-
-    private static boolean hasDescribedArgument(FieldDefinition field) {
-        return field.getInputValueDefinitions().stream().anyMatch(argument -> argument.getDescription() != null);
-    }
-
-    private static String indent(String text, String indent) {
-        return indent + text.replace("\n", "\n" + indent);
+        return definitions;
     }
 
     private void extendExternal(String typeName, Iterable<ResolverBinding> fields) {
@@ -655,6 +652,7 @@ final class SchemaGenerator {
             return null;
         }
         List<FieldDefinition> fields = outputFields(name, type, false);
+        fields.addAll(recordAccessorFields(name, type, members));
         if (fieldBindings.containsKey(name)) {
             fail("The @Field methods of " + name + " resolve fields of an interface or union. Declare them for each of its"
                     + " object types instead", fieldBindings.get(name).values().iterator().next().method());
@@ -666,7 +664,7 @@ final class SchemaGenerator {
                 memberNames.add(memberGraphQLName);
                 owners.putIfAbsent(memberGraphQLName, "the class " + JavaTypes.describe(member));
                 if (!fields.isEmpty()) {
-                    externalInterfaces.computeIfAbsent(memberGraphQLName, ignored -> new LinkedHashSet<>()).add(name);
+                    externalInterfaces.computeIfAbsent(memberGraphQLName, ignored -> new TreeSet<>()).add(name);
                 }
                 continue;
             }
@@ -695,6 +693,43 @@ final class SchemaGenerator {
                     .build());
         }
         return name;
+    }
+
+    /**
+     * The fields of the accessors that a sealed interface declares in the style of a record, as
+     * {@code String title()}, which are no bean properties, when every class that implements it is
+     * a record whose component implements the accessor.
+     */
+    private List<FieldDefinition> recordAccessorFields(String typeName, ClassElement type, List<ClassElement> members) {
+        if (!type.isInterface() || members.stream().anyMatch(member -> !member.isRecord())) {
+            return List.of();
+        }
+        Set<String> properties = new HashSet<>();
+        type.getBeanProperties().forEach(property -> properties.add(property.getName()));
+        List<FieldDefinition> fields = new ArrayList<>();
+        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyAbstract().onlyInstance())) {
+            String accessor = method.getName();
+            if (method.getParameters().length > 0 || method.getReturnType().isVoid() || properties.contains(accessor)
+                    || JavaTypes.isIgnoredOutput(method)) {
+                continue;
+            }
+            boolean implemented = members.stream().allMatch(member -> member.getBeanProperties().stream()
+                    .anyMatch(property -> property.getName().equals(accessor)));
+            if (!implemented) {
+                continue;
+            }
+            properties.add(accessor);
+            String name = JavaTypes.graphQLName(method, accessor);
+            ClassElement returnType = method.getGenericReturnType();
+            boolean nonNull = !JavaTypes.isNullable(method, returnType)
+                    && (returnType.isPrimitive() && !returnType.isArray() || JavaTypes.isNonNull(method, returnType));
+            Type<?> ref = outputRef(returnType, nonNull, isId(method, returnType), customScalarName(method, returnType),
+                    method, "The field " + typeName + "." + name);
+            if (ref != null) {
+                fields.add(field(name, ref, method, context).build());
+            }
+        }
+        return fields;
     }
 
     private @Nullable List<ClassElement> collectConcreteSubtypes(ClassElement root, String what) {
@@ -1045,7 +1080,7 @@ final class SchemaGenerator {
         private final @Nullable Description description;
         private final List<Directive> directives;
         private final List<FieldDefinition> fields = new ArrayList<>();
-        private final Set<String> interfaces = new LinkedHashSet<>();
+        private final Set<String> interfaces = new TreeSet<>();
 
         private ObjectType(String name, @Nullable Description description, List<Directive> directives) {
             this.name = name;

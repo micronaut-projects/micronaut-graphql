@@ -16,10 +16,20 @@
 package io.micronaut.graphql.processor
 
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.annotation.processing.test.JavaParser
 import io.micronaut.graphql.annotation.Field
+import io.micronaut.graphql.annotation.GraphQLModule
 import io.micronaut.inject.BeanDefinition
 import spock.lang.TempDir
 
+import javax.annotation.processing.AbstractProcessor
+import javax.annotation.processing.Processor
+import javax.annotation.processing.RoundEnvironment
+import javax.annotation.processing.SupportedAnnotationTypes
+import javax.lang.model.SourceVersion
+import javax.lang.model.element.TypeElement
+import javax.tools.JavaFileObject
+import javax.tools.ToolProvider
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -100,12 +110,20 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
     @TempDir
     Path libraryDir
 
-    void setup() {
-        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, schemaDir.toString())
-    }
+    List<Processor> extraProcessors = []
 
-    void cleanup() {
-        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    /**
+     * The directories the compilations have on their classpath, besides that of the test.
+     */
+    List<Path> classpath = []
+
+    /**
+     * The annotation processor options of the compilation.
+     */
+    Map<String, String> options = [:]
+
+    void setup() {
+        options[GraphQLApiVisitor.SCHEMA_DIR_OPTION] = schemaDir.toString()
     }
 
     void "resolvers that match the schema compile, and a field method records its type"() {
@@ -128,7 +146,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             ''')
 
         when:
-        String index = buildAndReadResourceAsString("META-INF/micronaut/graphql/field-properties", '''
+        List<String> index = moduleIndex("field", '''
             package test;
 
             import io.micronaut.core.annotation.Introspected;
@@ -155,7 +173,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             ''')
 
         then:
-        index.readLines() == ["test.Paint#shade=color", "test.Paint#tone=tint", "test.OtherPaint#shade=shade", "test.OtherPaint#tone=tint"]
+        index == ["test.Paint#shade=color", "test.Paint#tone=tint", "test.OtherPaint#shade=shade", "test.OtherPaint#tone=tint"]
     }
 
     void "an input field bound only to a property that a constructor parameter of the same Java name sets fails the build"() {
@@ -168,7 +186,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             ''')
 
         when:
-        String index = buildAndReadResourceAsString("META-INF/micronaut/graphql/input-properties", '''
+        List<String> index = moduleIndex("input", '''
             package test;
 
             import io.micronaut.core.annotation.Introspected;
@@ -213,7 +231,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             ''')
 
         when:
-        String index = buildAndReadResourceAsString("META-INF/micronaut/graphql/input-properties", '''
+        List<String> index = moduleIndex("input", '''
             package test;
 
             import io.micronaut.core.annotation.Introspected;
@@ -234,7 +252,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             ''')
 
         then:
-        index.readLines() == ["PaintInput|test.Paint#shade=color", "PaintInput|test.Paint#finish=finish"]
+        index == ["PaintInput|test.Paint#shade=color", "PaintInput|test.Paint#finish=finish"]
     }
 
     void "one Java input class mapped to two GraphQL input types indexes each input type separately"() {
@@ -250,7 +268,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             ''')
 
         when:
-        String index = buildAndReadResourceAsString("META-INF/micronaut/graphql/input-properties", '''
+        List<String> index = moduleIndex("input", '''
             package test;
 
             import io.micronaut.core.annotation.Introspected;
@@ -273,7 +291,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             ''')
 
         then:
-        index.readLines() == ["FirstInput|test.Filter#shade=color", "SecondInput|test.Filter#shade=color"]
+        index == ["FirstInput|test.Filter#shade=color", "SecondInput|test.Filter#shade=color"]
     }
 
     void "#description fails the build"() {
@@ -317,7 +335,258 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
     }
 
+    void "a resolver that uses a type another processor generates is bound in the round the type exists"() {
+        given:
+        schema(SCHEMA + '''
+            extend type Query { shelf: Shelf }
+            type Shelf { name: String! }
+            ''')
+        extraProcessors << new ShelfGenerator()
+
+        when: "the resolver of Query.shelf is postponed to the round after the one that generates Shelf"
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class ShelfApi {
+                @io.micronaut.graphql.annotation.Query
+                Shelf shelf() { return null; }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+
+        then: "the module is checked and indexed with both classes"
+        module(files).bindings() as Set == ["@query.books", "@query.book", "@mutation.addBook", "Book.author", "@query.shelf"] as Set
+    }
+
+    void "a schema directory set as a system property, as by another compilation in the same JVM, is not read"() {
+        given: "a schema that the resolvers do not match, in a directory that only a system property names"
+        Path other = Files.createDirectory(libraryDir.resolve("other"))
+        Files.writeString(other.resolve("other.graphqls"), "type Query { other: String }")
+        options.remove(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, other.toString())
+
+        when:
+        newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+
+        then: "the compilation reads only its own options, and has none that locates its SDL files"
+        def e = thrown(RuntimeException)
+        e.message.contains("The GraphQL annotation processor cannot find the project directory")
+        !e.message.contains("The schema has no field")
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    static final String LIBRARY = '''
+        package library;
+
+        import io.micronaut.core.annotation.Introspected;
+        import io.micronaut.graphql.annotation.*;
+
+        @Introspected
+        record Book(String title) {}
+
+        @GraphQLApi
+        class LibraryApi {
+            @Query
+            java.util.List<Book> books() { return java.util.List.of(); }
+        }
+        '''
+
+    static final String APP = '''
+        package app;
+
+        import io.micronaut.graphql.annotation.*;
+
+        @GraphQLApi
+        class AppApi {
+            @Query
+            int count() { return 0; }
+        }
+        '''
+
+    void "a module is checked against the schema and the resolvers of a library it depends on, whose SDL file has the same name"() {
+        given: "a library compiled with its own graphql/schema.graphqls"
+        classpath << library('''
+            type Query { books: [Book!]! }
+            type Book { title: String! }
+            ''')
+
+        and: "an application whose graphql/schema.graphqls extends the library's query type"
+        schema("extend type Query { count: Int! }")
+
+        when:
+        GraphQLModule module = module(newJavaParser().generate('app.AppApi', APP))
+        Class<?> moduleClass = lastModuleClass
+
+        then: "the application's module describes its own file and resolvers only"
+        module.files() == ["graphql/schema.graphqls"] as String[]
+        module.bindings() == ["@query.count"] as String[]
+
+        and: "it refers to the library's module, so that Gradle compiles it again when the library's changes"
+        module.annotationType() != null
+        moduleClass.declaredFields*.type*.name.contains(Files.list(classpath[0].resolve("io/micronaut/graphql/generated")).toList().first()
+                .fileName.toString().replace(".class", "").with { "io.micronaut.graphql.generated." + it })
+    }
+
+    void "a module whose SDL #description that a library defines fails the build"() {
+        given:
+        classpath << library('''
+            type Query { books: [Book!]! }
+            type Book { title: String! }
+            ''')
+        schema(sdl)
+
+        when:
+        newJavaParser().generate('app.AppApi', APP)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description              | sdl                                                                | message
+        "defines a type"         | "extend type Query { count: Int! } type Book { isbn: String }"     | "The GraphQL type Book is defined both by the module of library.LibraryApi, in graphql/schema.graphqls and by this module, in graphql/schema.graphqls. Define each type in one module, and add to it in the others with 'extend type'"
+        "defines a field"        | "extend type Query { count: Int! books: [Book!]! }"                | "The GraphQL field Query.books is defined both by the module of library.LibraryApi, in graphql/schema.graphqls and by this module, in graphql/schema.graphqls"
+        "defines the query type" | "type Query { count: Int! }"                                       | "The GraphQL type Query is defined both by the module of library.LibraryApi"
+    }
+
+    void "a library's SDL larger than a class file constant is read whole"() {
+        given: "a library whose SDL is longer than 65535 bytes of UTF-8"
+        String description = "é" * 40_000
+        classpath << library('''
+            type Query { books: [Book!]! }
+            "''' + description + '''"
+            type Book { title: String! }
+            ''')
+        schema("extend type Query { count: Int! }")
+
+        when:
+        def files = newJavaParser().generate('app.AppApi', APP)
+
+        then:
+        module(files).bindings() == ["@query.count"] as String[]
+
+        when: "the library's class is read"
+        Path classFile = Files.list(classpath[0].resolve("io/micronaut/graphql/generated")).toList().first()
+        GraphQLModule library = (GraphQLModule) new URLClassLoader([classpath[0].toUri().toURL()] as URL[], GraphQLApiVisitorSpec.classLoader)
+                .loadClass("io.micronaut.graphql.generated." + (classFile.fileName.toString() - ".class"))
+                .getAnnotation(GraphQLModule)
+
+        then: "its SDL is held in several constants"
+        library.schema().length == 2
+        library.schema().join("").contains(description)
+    }
+
+    /**
+     * Compiles the library, with the given SDL, and returns the directory of its classes.
+     */
+    private Path library(String sdl) {
+        Path dir = Files.createTempDirectory(libraryDir, "schema")
+        Files.writeString(dir.resolve("schema.graphqls"), sdl)
+        String appDir = options[GraphQLApiVisitor.SCHEMA_DIR_OPTION]
+        options[GraphQLApiVisitor.SCHEMA_DIR_OPTION] = dir.toString()
+        try {
+            return compiledLibrary('library.LibraryApi', LIBRARY)
+        } finally {
+            options[GraphQLApiVisitor.SCHEMA_DIR_OPTION] = appDir
+        }
+    }
+
+    void "a module that the processor cannot locate the SDL files of fails to compile: #description"() {
+        given:
+        options.clear()
+        options.putAll(processorOptions.collectEntries { name, value -> [name, value == "SCHEMA_DIR" ? schemaDir.toString() : value] })
+
+        when:
+        build(RESOLVERS)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                            | processorOptions                                                          | message
+        "no option, and no project directory"  | [:]                                                                       | "The GraphQL annotation processor cannot find the project directory, so it cannot read the SDL files from src/main/resources/graphql. Set the annotation processor option micronaut.graphql.schema.dir to the absolute path of the directory of the module's SDL files, or micronaut.graphql.schema.mode to code-first if the module has none"
+        "a relative directory"                 | ["micronaut.graphql.schema.dir": "src/graphql"]                           | "Set the option to an absolute path"
+        "a directory with no SDL file"         | ["micronaut.graphql.schema.dir": "SCHEMA_DIR"]                            | "has no SDL file (.graphqls, .gqls, .graphql)"
+        "schema-first with no SDL file"        | ["micronaut.graphql.schema.dir": "SCHEMA_DIR", "micronaut.graphql.schema.mode": "schema-first"] | "has no SDL file"
+        "a directory that does not exist"      | ["micronaut.graphql.schema.dir": "/does/not/exist"]                       | "The directory of the GraphQL schema files, /does/not/exist, does not exist"
+        "an unknown mode"                      | ["micronaut.graphql.schema.mode": "sdl"]                                  | "The annotation processor option micronaut.graphql.schema.mode is sdl, which is none of schema-first and code-first"
+    }
+
+    void "the index of the module records its mode and the SDL files it was compiled with"() {
+        given:
+        schema(SCHEMA)
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+        def index = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/modules/[^/]+/index") }
+        List<String> lines = index.getCharContent(true).toString().readLines()
+
+        then:
+        lines.contains("mode schema-first")
+        lines.contains("file graphql/schema.graphqls " + ModuleWriter.sha256(SCHEMA))
+    }
+
+    void "a schema-first module cannot define a directive with @GraphQLDirectiveDefinition"() {
+        given:
+        schema(SCHEMA)
+
+        when:
+        newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            @io.micronaut.graphql.annotation.GraphQLDirectiveDefinition("directive @audited on FIELD_DEFINITION")
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@GraphQLDirectiveDefinition defines a directive of the schema that the processor generates for a code-first module, but this module has SDL files")
+    }
+
+    void "a code-first module reads no schema directory, and describes the schema it generates"() {
+        given: "no project directory, and no schema directory"
+        options.clear()
+        options["micronaut.graphql.schema.mode"] = "code-first"
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                String hello() { return "hi"; }
+            }
+            ''')
+        def index = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/modules/[^/]+/index") }
+
+        then:
+        index.getCharContent(true).toString().readLines().contains("mode code-first")
+        def generated = module(files).files()
+        generated.length == 1
+        generated[0].startsWith("META-INF/micronaut/graphql/generated/")
+    }
+
     void "#description is rejected without a schema"() {
+        given:
+        options.clear()
+        options["micronaut.graphql.schema.mode"] = "code-first"
+
         when:
         build(resolvers)
 
@@ -405,6 +674,146 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition != null
     }
 
+    void "an object type that a field reaches through #description is validated: #message"() {
+        given:
+        schema(sdl)
+
+        when:
+        buildBeanDefinition('test.Api', """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            ${java}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                java.util.List<${returnType}> search() { return java.util.List.of(); }
+            }
+            """)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                   | returnType     | message
+        "a sealed type's union"       | "SearchResult" | "No resolver method or property resolves the field Author.name: test.Author has no property name"
+        "a non-sealed interface"      | "Node"         | "No resolver method or property resolves the field Book.title: test.Book has no property title"
+        "a sealed interface"          | "Node"         | "No resolver method or property resolves the field Author.name: test.Author has no property name"
+        "a union, to a non-member"    | "SearchResult" | "The field Query.search element has the union type SearchResult, but test.Shelf, which its values can be, maps to the type Shelf, which is not a member of the union SearchResult"
+        "an interface, to a type that does not implement it" | "Node" | "The field Query.search element has the interface type Node, but test.Shelf, which its values can be, maps to the type Shelf, which does not implement the interface Node"
+        "a type named after none"     | "SearchResult" | "The field Query.search element has the union type SearchResult, but test.Magazine, which its values can be, maps to no object type of the schema"
+
+        sdl << [
+                '''
+                type Query { search: [SearchResult!]! }
+                union SearchResult = Book | Author
+                type Book { title: String! }
+                type Author { name: String! }
+                ''',
+                '''
+                type Query { search: [Node!]! }
+                interface Node { id: ID! }
+                type Book implements Node { id: ID! title: String! }
+                ''',
+                '''
+                type Query { search: [Node!]! }
+                interface Node { id: ID! }
+                type Book implements Node { id: ID! }
+                type Author implements Node { id: ID! name: String! }
+                ''',
+                '''
+                type Query { search: [SearchResult!]! }
+                union SearchResult = Book
+                type Book { title: String! }
+                type Shelf { size: Int! }
+                ''',
+                '''
+                type Query { search: [Node!]! }
+                interface Node { id: ID! }
+                type Book implements Node { id: ID! }
+                type Shelf { id: ID! }
+                ''',
+                '''
+                type Query { search: [SearchResult!]! }
+                union SearchResult = Book
+                type Book { title: String! }
+                '''
+        ]
+        java << [
+                """
+                sealed interface SearchResult permits Book, Author {}
+                @Introspected record Book(String title) implements SearchResult {}
+                @Introspected record Author(String fullName) implements SearchResult {}
+                """,
+                """
+                interface Node { String id(); }
+                @Introspected record Book(String id) implements Node {}
+                """,
+                """
+                sealed interface Node permits Book, Author { String id(); }
+                @Introspected record Book(String id) implements Node {}
+                @Introspected record Author(String id) implements Node {}
+                """,
+                """
+                sealed interface SearchResult permits Book, Shelf {}
+                @Introspected record Book(String title) implements SearchResult {}
+                @Introspected record Shelf(int size) implements SearchResult {}
+                """,
+                """
+                sealed interface Node permits Book, Shelf { String id(); }
+                @Introspected record Book(String id) implements Node {}
+                @Introspected record Shelf(String id) implements Node {}
+                """,
+                """
+                sealed interface SearchResult permits Book, Magazine {}
+                @Introspected record Book(String title) implements SearchResult {}
+                @Introspected record Magazine(String title) implements SearchResult {}
+                """
+        ]
+    }
+
+    void "an object type that a field reaches through an interface, which its Java types resolve, is valid"() {
+        given:
+        schema('''
+            type Query { search: [Node!]! }
+            interface Node { id: ID! }
+            type Book implements Node { id: ID! title: String! }
+            type Author implements Node { id: ID! name: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            interface Node { String id(); }
+
+            @Introspected
+            record Book(String id, String title) implements Node {}
+
+            @Introspected
+            record Author(String id) implements Node {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                java.util.List<Node> search() { return java.util.List.of(); }
+
+                @Field
+                String name(@Source Author author) { return author.id(); }
+            }
+            ''')
+
+        then: "the resolver of Author.name counts"
+        definition != null
+    }
+
     void "the GraphQLQuery alias binds to the query type"() {
         given:
         schema('type Query { greeting: String! }')
@@ -440,7 +849,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 .replace('@Source', '@io.micronaut.graphql.annotation.Source') + """
             }
             """)
-        def config = files.find { it.toUri().toString().endsWith("META-INF/" + GraphQLApiVisitor.INPUTS_REFLECT_CONFIG) }
+        def config = files.find { it.toUri().toString().contains("META-INF/" + GraphQLApiVisitor.INPUTS_REFLECT_CONFIG) }
 
         then: "only the constructors of a Kotlin input class are looked up by reflection"
         !files.isEmpty()
@@ -575,20 +984,81 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
      * Compiles with dependencies on the classpath, in order, whose Java enums bind the given values.
      */
     private <T> T withEnumLibraries(List<List<String>> libraries, Closure<T> build) {
-        List<Path> paths = libraries.collect { lines ->
-            Path library = Files.createTempDirectory(libraryDir, "graphql-library")
-            Files.createDirectories(library.resolve("META-INF/micronaut/graphql"))
-            Files.writeString(library.resolve("META-INF/micronaut/graphql/enum-values"), lines.join("\n") + "\n")
-            library
+        libraries.eachWithIndex { List<String> lines, int i ->
+            classpath << library("EnumLibrary" + i, "@GraphQLModule(name = \"enum library " + i + "\", enumValues = {"
+                    + lines.collect { '"' + it + '"' }.join(", ") + "})")
         }
-        String classPath = System.getProperty("java.class.path")
-        // the test compiler has no -classpath option, so javac reads this property
-        System.setProperty("java.class.path", ([classPath] + paths*.toString()).join(File.pathSeparator))
-        try {
-            return build.call()
-        } finally {
-            System.setProperty("java.class.path", classPath)
+        return build.call()
+    }
+
+    /**
+     * Compiles the class that the processor generates in a library, with the given annotation, to
+     * a directory that the compilations of the test then have on their classpath.
+     */
+    private Path library(String id, String annotation) {
+        Path library = Files.createTempDirectory(libraryDir, "graphql-library")
+        Path source = library.resolve("GraphQLModule_" + id + ".java")
+        Files.writeString(source, "package io.micronaut.graphql.generated;\n"
+                + "import io.micronaut.graphql.annotation.GraphQLModule;\n"
+                + annotation + "\npublic final class GraphQLModule_" + id + " {}\n")
+        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-d", library.toString(),
+                "-classpath", System.getProperty("java.class.path"), source.toString())
+        assert result == 0
+        Files.delete(source)
+        return library
+    }
+
+    /**
+     * Compiles a module, and writes the classes and resources it generates to a directory that the
+     * compilations of the test then have on their classpath, as a library's jar.
+     */
+    private Path compiledLibrary(String className, String source) {
+        Path library = Files.createTempDirectory(libraryDir, "graphql-library")
+        for (JavaFileObject file : newJavaParser().generate(className, source)) {
+            String path = file.toUri().toString()
+            if (path.startsWith("mem:///CLASS_OUTPUT/")) {
+                Path target = library.resolve(path.substring("mem:///CLASS_OUTPUT/".length()))
+                Files.createDirectories(target.parent)
+                file.openInputStream().withCloseable { Files.copy(it, target) }
+            }
         }
+        return library
+    }
+
+    /**
+     * @return the annotation of the class that the compilation generated for the module, defined
+     * with the classes of the libraries it compiled against, which its fields refer to
+     */
+    private GraphQLModule module(Iterable<? extends JavaFileObject> files) {
+        JavaFileObject file = files.find { it.toUri().toString().contains("/io/micronaut/graphql/generated/GraphQLModule_") }
+        assert file != null
+        byte[] bytes = file.openInputStream().withCloseable { it.readAllBytes() }
+        ClassLoader libraries = new URLClassLoader(classpath.collect { it.toUri().toURL() } as URL[], GraphQLApiVisitorSpec.classLoader)
+        Class<?> type = new ClassLoader(libraries) {
+            Class<?> define() {
+                return defineClass(null, bytes, 0, bytes.length)
+            }
+        }.define()
+        lastModuleClass = type
+        return type.getAnnotation(GraphQLModule)
+    }
+
+    /**
+     * The class that {@link #module} last defined.
+     */
+    private Class<?> lastModuleClass
+
+    /**
+     * @return the lines of a kind in the index of the module that the source compiles to,
+     * without the kind
+     */
+    private List<String> moduleIndex(String kind, String source) {
+        def files = newJavaParser().generate('test.Api', source)
+        def index = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/modules/[^/]+/index") }
+        assert index != null
+        return index.getCharContent(true).toString().readLines()
+                .findAll { it.startsWith(kind + " ") }
+                .collect { it.substring(kind.length() + 1) }
     }
 
     private void schema(String sdl) {
@@ -599,13 +1069,69 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         buildBeanDefinition('test.Api', TYPES + '''
             @io.micronaut.graphql.annotation.GraphQLApi
             class Api {
-            ''' + resolvers.replace('@Query', '@io.micronaut.graphql.annotation.Query')
+            ''' + annotated(resolvers) + '''
+            }
+            ''')
+    }
+
+    private static String annotated(String resolvers) {
+        resolvers.replace('@Query', '@io.micronaut.graphql.annotation.Query')
                 .replace('@Mutation', '@io.micronaut.graphql.annotation.Mutation')
                 .replace('@Subscription', '@io.micronaut.graphql.annotation.Subscription')
                 .replace('@Field', '@io.micronaut.graphql.annotation.Field')
                 .replace('@Source', '@io.micronaut.graphql.annotation.Source')
-                .replace('@Batched', '@io.micronaut.graphql.annotation.Batched') + '''
+                .replace('@Batched', '@io.micronaut.graphql.annotation.Batched')
+    }
+
+    @Override
+    protected JavaParser newJavaParser() {
+        List<Processor> extra = extraProcessors
+        Map<String, String> processorOptions = new LinkedHashMap<>(options)
+        List<Path> libraries = new ArrayList<>(classpath)
+        return new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                Set<String> compilerOptions = new LinkedHashSet<>(super.getCompilerOptions())
+                processorOptions.each { name, value -> compilerOptions << ("-A" + name + "=" + value).toString() }
+                if (libraries) {
+                    compilerOptions << "-classpath"
+                    compilerOptions << ([System.getProperty("java.class.path")] + libraries*.toString()).join(File.pathSeparator)
+                }
+                return compilerOptions
             }
-            ''')
+
+            @Override
+            protected List<Processor> getAnnotationProcessors() {
+                List<Processor> processors = super.getAnnotationProcessors()
+                processors.addAll(extra)
+                return processors
+            }
+        }
+    }
+
+    /**
+     * Generates the record test.Shelf in the first round, as a second annotation processor of the
+     * compilation would.
+     */
+    @SupportedAnnotationTypes("*")
+    static class ShelfGenerator extends AbstractProcessor {
+
+        private boolean generated
+
+        @Override
+        SourceVersion getSupportedSourceVersion() {
+            return SourceVersion.latestSupported()
+        }
+
+        @Override
+        boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+            if (!generated) {
+                generated = true
+                processingEnv.filer.createSourceFile("test.Shelf").openWriter().withCloseable {
+                    it.write("package test; @io.micronaut.core.annotation.Introspected public record Shelf(String name) {}")
+                }
+            }
+            return false
+        }
     }
 }
