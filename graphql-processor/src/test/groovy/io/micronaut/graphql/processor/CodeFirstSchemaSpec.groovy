@@ -1458,6 +1458,36 @@ directive @key(fields: String!) repeatable on OBJECT | INTERFACE
         buildSchema(sdl).getObjectType("Product").getAppliedDirective("key") != null
     }
 
+    void "the block strings that describe a directive definition and its arguments keep their text"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            @GraphQLDirectiveDefinition("\\"\\"\\"\\nAudits a field.\\n\\nOn every read.\\n\\"\\"\\"\\ndirective @audited(\\"\\"\\"\\nThe log,\\nby name\\n\\"\\"\\" log: String) on FIELD_DEFINITION")
+            class Api {
+                @Query
+                @GraphQLDirective("@audited(log: \\"reads\\")")
+                String hello() { return null; }
+            }
+            ''')
+
+        then: "the description of the definition is a block string on lines of its own, and that of the argument, which GraphQL Java prints after the name of the definition, an escaped string"
+        sdl.contains('''"""
+Audits a field.
+
+On every read.
+"""
+directive @audited("The log,\\nby name"
+log: String) on FIELD_DEFINITION
+''')
+        def directive = buildSchema(sdl).getDirective("audited")
+        directive.description == "Audits a field.\n\nOn every read."
+        directive.getArgument("log").description == "The log,\nby name"
+    }
+
     void "a directive that is applied but not declared fails the build"() {
         when:
         generate('''
