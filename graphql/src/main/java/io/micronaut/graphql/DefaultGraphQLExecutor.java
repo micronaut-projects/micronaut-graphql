@@ -623,11 +623,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             // evaluated after customization so customizers that populate auth context are honored
             boolean mayIntrospect = mayIntrospect(request, executionInput.getGraphQLContext());
             enforceLimits(executionInput, request, mayIntrospect);
-            if (propagatedContext != null) {
-                // put last, like the limits, so that a customizer that gives the input a context
-                // of its own keeps it; the resolver methods of @GraphQLApi beans run within it
-                executionInput.getGraphQLContext().put(PropagatedContext.class, propagatedContext);
-            }
+            // put last, like the limits, so that a customizer that gives the input a context of its
+            // own keeps it; the resolver methods of @GraphQLApi beans run within it, and not in the
+            // context of whatever else the thread that calls them runs
+            executionInput.getGraphQLContext().put(PropagatedContext.class, OperationPropagatedContext.start(propagatedContext));
             if (errorMapper.needsEnvironments()) {
                 // for the @GraphQLError methods that take the environment of the field that failed
                 executionInput.getGraphQLContext().put(FetchEnvironments.KEY, new FetchEnvironments());
