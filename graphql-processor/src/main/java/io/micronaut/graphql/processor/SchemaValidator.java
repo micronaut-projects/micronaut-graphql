@@ -23,14 +23,17 @@ import graphql.language.InputObjectTypeDefinition;
 import graphql.language.InputValueDefinition;
 import graphql.language.InterfaceTypeDefinition;
 import graphql.language.ListType;
+import graphql.language.Node;
 import graphql.language.NonNullType;
 import graphql.language.ObjectTypeDefinition;
 import graphql.language.OperationTypeDefinition;
 import graphql.language.ScalarTypeDefinition;
+import graphql.language.SourceLocation;
 import graphql.language.Type;
 import graphql.language.TypeDefinition;
 import graphql.language.TypeName;
 import graphql.language.UnionTypeDefinition;
+import graphql.parser.MultiSourceReader;
 import graphql.schema.idl.RuntimeWiring;
 import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
@@ -61,7 +64,9 @@ import java.util.TreeSet;
 
 /**
  * Checks resolver methods, and the Java types they return and take, against the schema.
- * Every mismatch fails the build, reported on the Java element that causes it.
+ * Every mismatch fails the build, reported on the Java element that causes it, if any. A message
+ * about an SDL definition starts with where it is defined, as {@code path:line:column: }, the path
+ * being the classpath path of the SDL file, such as {@code graphql/schema.graphqls}.
  *
  * @since 6.0.0
  */
@@ -80,7 +85,6 @@ final class SchemaValidator {
     private final VisitorContext context;
     private final SchemaFiles files;
     private final List<ResolverBinding> bindings;
-    private final Element fallback;
     private final Set<String> checkedOutputs = new HashSet<>();
     private final Set<String> checkedInputs = new HashSet<>();
     private final Set<String> checkedEnums = new HashSet<>();
@@ -108,13 +112,11 @@ final class SchemaValidator {
      * @param context  the visitor context
      * @param files    the SDL files
      * @param bindings the resolver methods of the compilation
-     * @param fallback the element to report errors on that no Java element causes
      */
-    SchemaValidator(VisitorContext context, SchemaFiles files, List<ResolverBinding> bindings, Element fallback) {
+    SchemaValidator(VisitorContext context, SchemaFiles files, List<ResolverBinding> bindings) {
         this.context = context;
         this.files = files;
         this.bindings = bindings;
-        this.fallback = fallback;
     }
 
     void validate() {
@@ -142,11 +144,13 @@ final class SchemaValidator {
             String coordinate = typeName + "." + binding.fieldName();
             ResolverBinding previous = bound.put(coordinate, binding);
             if (previous != null) {
-                fail("The field " + coordinate + " is already resolved by " + describe(previous.method()), binding.method());
+                fail("The field " + coordinate + " is already resolved by " + describe(previous.method()), binding.method(),
+                        fields(typeName).get(binding.fieldName()));
                 continue;
             }
             if (external.contains(coordinate)) {
-                fail("The field " + coordinate + " is already resolved by a resolver method of a dependency", binding.method());
+                fail("The field " + coordinate + " is already resolved by a resolver method of a dependency", binding.method(),
+                        fields(typeName).get(binding.fieldName()));
                 continue;
             }
             validate(binding);
@@ -165,6 +169,29 @@ final class SchemaValidator {
 
     private void fail(String message, @Nullable Element element) {
         problems.add(new Problem(message, element));
+    }
+
+    /**
+     * Records a mismatch that concerns an SDL definition, with where it is defined.
+     *
+     * @param message    the message
+     * @param element    the Java element that causes it, or {@code null} when only the SDL does
+     * @param definition the SDL definition
+     */
+    private void fail(String message, @Nullable Element element, @Nullable Node<?> definition) {
+        fail(location(definition != null ? definition.getSourceLocation() : null) + message, element);
+    }
+
+    /**
+     * @param location where an SDL definition or error is
+     * @return the location, as {@code path:line:column: }, or nothing when it is not known
+     */
+    static String location(@Nullable SourceLocation location) {
+        if (location == null || location.getLine() < 1) {
+            return "";
+        }
+        String source = location.getSourceName();
+        return (source != null ? source + ":" : "") + location.getLine() + ":" + location.getColumn() + ": ";
     }
 
     /**
@@ -205,10 +232,11 @@ final class SchemaValidator {
         List<TypeDefinitionRegistry> parsedFiles = new ArrayList<>();
         for (SchemaFiles.Fragment file : files.allFiles()) {
             try {
-                parsedFiles.add(parser.parse(file.content()));
+                // named after the file, so that the locations of its definitions and errors name it
+                parsedFiles.add(parser.parse(MultiSourceReader.newMultiSourceReader().string(file.content(), file.path()).build()));
             } catch (SchemaProblem e) {
-                fail("The GraphQL schema file " + file.path() + (file.module().equals(SchemaFiles.THIS_MODULE) ? "" : " of " + file.module())
-                        + " is invalid: " + messages(e.getErrors()), fallback);
+                fail(e.getErrors(), "The GraphQL schema file " + file.path()
+                        + (file.module().equals(SchemaFiles.THIS_MODULE) ? "" : " of " + file.module()) + " is invalid: ");
                 return null;
             }
         }
@@ -219,14 +247,14 @@ final class SchemaValidator {
             try {
                 parsed.merge(file);
             } catch (SchemaProblem e) {
-                fail("The GraphQL schema is invalid: " + messages(e.getErrors()), fallback);
+                fail(e.getErrors(), "The GraphQL schema is invalid: ");
                 return null;
             }
         }
         try {
             new SchemaGenerator().makeExecutableSchema(parsed, RuntimeWiring.MOCKED_WIRING);
         } catch (SchemaProblem e) {
-            fail("The GraphQL schema is invalid: " + messages(e.getErrors()), fallback);
+            fail(e.getErrors(), "The GraphQL schema is invalid: ");
             return null;
         }
         return parsed;
@@ -240,29 +268,31 @@ final class SchemaValidator {
      * @return whether the modules are compatible
      */
     private boolean checkModules(List<SchemaFiles.Fragment> fragments, List<TypeDefinitionRegistry> registries) {
-        Map<String, SchemaFiles.Fragment> types = new HashMap<>();
-        Map<String, SchemaFiles.Fragment> fields = new HashMap<>();
-        SchemaFiles.Fragment schemaDefinition = null;
+        Map<String, Definition> types = new HashMap<>();
+        Map<String, Definition> fields = new HashMap<>();
+        Definition schemaDefinition = null;
         boolean compatible = true;
         for (int i = 0; i < fragments.size(); i++) {
             SchemaFiles.Fragment fragment = fragments.get(i);
             TypeDefinitionRegistry file = registries.get(i);
             if (file.schemaDefinition().isPresent()) {
-                if (schemaDefinition != null && !schemaDefinition.module().equals(fragment.module())) {
-                    fail("The GraphQL schema definition is declared both by " + where(schemaDefinition) + " and by " + where(fragment)
-                            + ". Declare it in one module, and add operation types in the others with 'extend schema'", fallback);
+                Definition definition = new Definition(fragment, file.schemaDefinition().get());
+                if (schemaDefinition != null && !schemaDefinition.fragment().module().equals(fragment.module())) {
+                    fail("The GraphQL schema definition is declared both by " + where(schemaDefinition) + " and by " + where(definition)
+                            + ". Declare it in one module, and add operation types in the others with 'extend schema'", null,
+                            definition.node());
                     compatible = false;
                 }
-                schemaDefinition = fragment;
+                schemaDefinition = definition;
             }
             for (TypeDefinition<?> type : file.types().values()) {
-                compatible &= checkModule(types, type.getName(), fragment, "type " + type.getName(),
+                compatible &= checkModule(types, type.getName(), new Definition(fragment, type), "type " + type.getName(),
                         ". Define each type in one module, and add to it in the others with 'extend " + kind(type) + "'");
                 compatible &= checkFields(fields, type, fragment);
             }
             for (TypeDefinition<?> scalar : file.scalars().values()) {
                 if (!BUILT_IN_SCALARS.contains(scalar.getName()) && scalar.getSourceLocation() != null) {
-                    compatible &= checkModule(types, scalar.getName(), fragment, "scalar " + scalar.getName(),
+                    compatible &= checkModule(types, scalar.getName(), new Definition(fragment, scalar), "scalar " + scalar.getName(),
                             ". Declare each scalar in one module");
                 }
             }
@@ -277,29 +307,36 @@ final class SchemaValidator {
         return compatible;
     }
 
-    private boolean checkFields(Map<String, SchemaFiles.Fragment> fields, TypeDefinition<?> type, SchemaFiles.Fragment fragment) {
+    private boolean checkFields(Map<String, Definition> fields, TypeDefinition<?> type, SchemaFiles.Fragment fragment) {
         List<FieldDefinition> definitions = type instanceof ObjectTypeDefinition object ? object.getFieldDefinitions()
                 : type instanceof InterfaceTypeDefinition object ? object.getFieldDefinitions() : List.of();
         boolean compatible = true;
         for (FieldDefinition field : definitions) {
             String coordinate = type.getName() + "." + field.getName();
-            compatible &= checkModule(fields, coordinate, fragment, "field " + coordinate, ". Define each field in one module");
+            compatible &= checkModule(fields, coordinate, new Definition(fragment, field), "field " + coordinate,
+                    ". Define each field in one module");
         }
         return compatible;
     }
 
-    private boolean checkModule(Map<String, SchemaFiles.Fragment> defined, String name, SchemaFiles.Fragment fragment,
-                                String what, String advice) {
-        SchemaFiles.Fragment previous = defined.putIfAbsent(name, fragment);
-        if (previous != null && !previous.module().equals(fragment.module())) {
-            fail("The GraphQL " + what + " is defined both by " + where(previous) + " and by " + where(fragment) + advice, fallback);
+    private boolean checkModule(Map<String, Definition> defined, String name, Definition definition, String what, String advice) {
+        Definition previous = defined.putIfAbsent(name, definition);
+        if (previous != null && !previous.fragment().module().equals(definition.fragment().module())) {
+            fail("The GraphQL " + what + " is defined both by " + where(previous) + " and by " + where(definition) + advice, null,
+                    definition.node());
             return false;
         }
         return true;
     }
 
-    private static String where(SchemaFiles.Fragment fragment) {
-        return fragment.module() + ", in " + fragment.path();
+    /**
+     * @return the module that has the definition, and where it is, as {@code path:line:column}
+     */
+    private static String where(Definition definition) {
+        SourceLocation location = definition.node().getSourceLocation();
+        String path = definition.fragment().path();
+        return definition.fragment().module() + ", in " + path
+                + (location != null && location.getLine() > 0 ? ":" + location.getLine() + ":" + location.getColumn() : "");
     }
 
     private static String kind(TypeDefinition<?> type) {
@@ -312,12 +349,15 @@ final class SchemaValidator {
         };
     }
 
-    private static String messages(List<GraphQLError> errors) {
-        List<String> messages = new ArrayList<>(errors.size());
+    /**
+     * Records the errors that GraphQL Java finds in the SDL, each with where it is. They concern
+     * the SDL alone, so they are reported on no Java element.
+     */
+    private void fail(List<GraphQLError> errors, String prefix) {
         for (GraphQLError error : errors) {
-            messages.add(error.getMessage());
+            List<SourceLocation> locations = error.getLocations();
+            fail(location(locations == null || locations.isEmpty() ? null : locations.get(0)) + prefix + error.getMessage(), null);
         }
-        return String.join("; ", messages);
     }
 
     /**
@@ -369,16 +409,18 @@ final class SchemaValidator {
         String typeName = binding.schemaTypeName(rootTypes);
         String coordinate = typeName + "." + binding.fieldName();
         MethodElement method = binding.method();
-        if (!(registry.getTypeOrNull(typeName) instanceof ObjectTypeDefinition)) {
+        TypeDefinition<?> type = registry.getTypeOrNull(typeName);
+        if (!(type instanceof ObjectTypeDefinition)) {
+            // the type, if any, that has the name but is not an object type
             fail(binding.kind() == ResolverBinding.Kind.FIELD
                     ? "The schema has no object type " + typeName + " for the @Source type " + binding.sourceType().getName()
                     + ". Name the type with @GraphQLName, or set @Field(type = ...)"
-                    : "The schema has no " + binding.typeName() + " type for the field " + binding.fieldName(), method);
+                    : "The schema has no " + binding.typeName() + " type for the field " + binding.fieldName(), method, type);
             return;
         }
         FieldDefinition field = fields(typeName).get(binding.fieldName());
         if (field == null) {
-            fail("The schema has no field " + coordinate + " for " + describe(method) + " to resolve", method);
+            fail("The schema has no field " + coordinate + " for " + describe(method) + " to resolve", method, type);
             return;
         }
         Map<String, InputValueDefinition> arguments = new LinkedHashMap<>();
@@ -390,11 +432,11 @@ final class SchemaValidator {
             ParameterElement parameter = argument.parameter();
             if (definition == null) {
                 fail("The field " + coordinate + " has no argument " + argument.name()
-                        + (arguments.isEmpty() ? "" : ". Its arguments are " + String.join(", ", arguments.keySet())), parameter);
+                        + (arguments.isEmpty() ? "" : ". Its arguments are " + String.join(", ", arguments.keySet())), parameter, field);
                 continue;
             }
             checkInput(definition.getType(), parameter.getGenericType(),
-                    parameter, "The argument " + coordinate + "(" + argument.name() + ")");
+                    parameter, definition, "The argument " + coordinate + "(" + argument.name() + ")");
         }
         checkResult(binding, field, coordinate);
     }
@@ -437,10 +479,10 @@ final class SchemaValidator {
             nullable = true;
         }
         if (type.getName().equals("void") || type.getName().equals("java.lang.Void") || type.getName().equals("kotlin.Unit")) {
-            fail("The resolver of " + coordinate + " returns no value", method);
+            fail("The resolver of " + coordinate + " returns no value", method, field);
             return;
         }
-        checkOutput(field.getType(), type, nullable, method, "The field " + coordinate);
+        checkOutput(field.getType(), type, nullable, method, field, "The field " + coordinate);
     }
 
     private void checkRootFields() {
@@ -450,22 +492,27 @@ final class SchemaValidator {
                 continue;
             }
             String annotation = "@" + Character.toUpperCase(root.getKey().charAt(0)) + root.getKey().substring(1);
-            for (String fieldName : fields(typeName).keySet()) {
+            for (FieldDefinition field : fields(typeName).values()) {
+                String fieldName = field.getName();
                 if (!resolvedFields.contains(typeName + "." + fieldName)) {
+                    // only the SDL has the field, so no Java element causes the error
                     fail("No resolver method resolves the field " + typeName + "." + fieldName
-                            + ". Add a " + annotation + " method named " + fieldName + " to a @GraphQLApi bean", fallback);
+                            + ". Add a " + annotation + " method named " + fieldName + " to a @GraphQLApi bean", null, field);
                 }
             }
         }
     }
 
-    private void checkOutput(Type<?> schemaType, ClassElement type, boolean nullable, Element at, String what) {
+    /**
+     * @param definition the SDL definition of the field, for messages
+     */
+    private void checkOutput(Type<?> schemaType, ClassElement type, boolean nullable, Element at, Node<?> definition, String what) {
         if (schemaType instanceof NonNullType nonNull) {
             if (nullable) {
-                fail(what + " is non-null in the schema, but " + type.getName() + " is declared nullable", at);
+                fail(what + " is non-null in the schema, but " + type.getName() + " is declared nullable", at, definition);
                 return;
             }
-            checkOutput(nonNull.getType(), type, false, at, what);
+            checkOutput(nonNull.getType(), type, false, at, definition, what);
             return;
         }
         if (JavaTypes.isUntyped(type)) {
@@ -473,28 +520,28 @@ final class SchemaValidator {
         }
         if (schemaType instanceof ListType list) {
             if (!JavaTypes.isCollection(type) && !JavaTypes.isMulti(type)) {
-                fail(what + " is a list in the schema, but " + type.getName() + " is not a collection", at);
+                fail(what + " is a list in the schema, but " + type.getName() + " is not a collection", at, definition);
                 return;
             }
             ClassElement element = JavaTypes.elementType(type);
-            checkOutput(list.getType(), element, JavaTypes.isNullableType(element), at, what + " element");
+            checkOutput(list.getType(), element, JavaTypes.isNullableType(element), at, definition, what + " element");
             return;
         }
         String name = ((TypeName) schemaType).getName();
-        TypeDefinition<?> definition = registry.getTypeOrNull(name);
+        TypeDefinition<?> typeDefinition = registry.getTypeOrNull(name);
         if ((JavaTypes.isCollection(type) || JavaTypes.isMulti(type))
-                && (!(definition instanceof ScalarTypeDefinition) || BUILT_IN_SCALARS.contains(name))) {
-            fail(what + " is not a list in the schema, but " + type.getName() + " is a collection", at);
+                && (!(typeDefinition instanceof ScalarTypeDefinition) || BUILT_IN_SCALARS.contains(name))) {
+            fail(what + " is not a list in the schema, but " + type.getName() + " is a collection", at, definition);
             return;
         }
-        if (definition instanceof ScalarTypeDefinition) {
-            checkScalar(name, type, at, what);
-        } else if (definition instanceof EnumTypeDefinition enumType) {
-            checkEnum(enumType, type, at, what);
-        } else if (definition instanceof ObjectTypeDefinition) {
+        if (typeDefinition instanceof ScalarTypeDefinition) {
+            checkScalar(name, type, at, definition, what);
+        } else if (typeDefinition instanceof EnumTypeDefinition enumType) {
+            checkEnum(enumType, type, at, definition, what);
+        } else if (typeDefinition instanceof ObjectTypeDefinition) {
             checkObject(name, type);
-        } else if (definition instanceof UnionTypeDefinition || definition instanceof InterfaceTypeDefinition) {
-            checkAbstract(definition, type, at, what);
+        } else if (typeDefinition instanceof UnionTypeDefinition || typeDefinition instanceof InterfaceTypeDefinition) {
+            checkAbstract(typeDefinition, type, at, definition, what);
         }
     }
 
@@ -515,17 +562,17 @@ final class SchemaValidator {
                 if (property != null && JavaTypes.hasAccessAnnotation(property)) {
                     fail("The property " + property.getName() + " of " + type.getName() + " has an access annotation,"
                             + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
-                            + " method instead", property);
+                            + " method instead", property, field);
                 }
                 continue;
             }
             if (property == null) {
                 fail("No resolver method or property resolves the field " + coordinate + ": " + type.getName()
-                        + " has no property " + field.getName() + ", and no @Field method resolves it", type);
+                        + " has no property " + field.getName() + ", and no @Field method resolves it", type, field);
                 continue;
             }
             if (!introspected && JavaTypes.hasAccessAnnotation(property)) {
-                fail(accessNotChecked("The property " + property.getName() + " of " + type.getName(), type), property);
+                fail(accessNotChecked("The property " + property.getName() + " of " + type.getName(), type), property, field);
             }
             ClassElement propertyType = property.getGenericType();
             boolean nullable = JavaTypes.isNullable(property, propertyType);
@@ -542,7 +589,7 @@ final class SchemaValidator {
                 propertyType = ClassElement.of(double.class);
                 nullable = true;
             }
-            checkOutput(field.getType(), propertyType, nullable, property, "The field " + coordinate);
+            checkOutput(field.getType(), propertyType, nullable, property, field, "The field " + coordinate);
         }
     }
 
@@ -558,7 +605,7 @@ final class SchemaValidator {
      * itself if it is concrete, the permitted subtypes of a sealed type, and the classes of the
      * type's package named after its possible types.
      */
-    private void checkAbstract(TypeDefinition<?> abstractType, ClassElement type, Element at, String what) {
+    private void checkAbstract(TypeDefinition<?> abstractType, ClassElement type, Element at, Node<?> definition, String what) {
         if (JavaTypes.isMap(type) || !checkedOutputs.add(abstractType.getName() + "|" + type.getName())) {
             return;
         }
@@ -579,12 +626,12 @@ final class SchemaValidator {
                 fail(what + " has the " + kind + " type " + abstractType.getName() + ", but " + implementation.getName()
                         + ", which its values can be, maps to no object type of the schema, so GraphQL cannot tell the type of"
                         + " such a value. Name it after one of " + String.join(", ", new TreeSet<>(possibleTypes))
-                        + ", or with @GraphQLName", at);
+                        + ", or with @GraphQLName", at, definition);
             } else if (!possibleTypes.contains(objectType)) {
                 fail(what + " has the " + kind + " type " + abstractType.getName() + ", but " + implementation.getName()
                         + ", which its values can be, maps to the type " + objectType + ", which "
                         + (abstractType instanceof UnionTypeDefinition ? "is not a member of the union " : "does not implement the interface ")
-                        + abstractType.getName(), at);
+                        + abstractType.getName(), at, definition);
             } else {
                 checkObject(objectType, implementation);
             }
@@ -663,7 +710,10 @@ final class SchemaValidator {
         return types;
     }
 
-    private void checkInput(Type<?> schemaType, ClassElement type, Element at, String what) {
+    /**
+     * @param definition the SDL definition of the argument or input field, for messages
+     */
+    private void checkInput(Type<?> schemaType, ClassElement type, Element at, Node<?> definition, String what) {
         ClassElement javaType = type;
         if (javaType.getName().equals(JavaTypes.OPTIONAL) || javaType.getName().equals(JavaTypes.INPUT_VALUE)) {
             javaType = JavaTypes.elementType(javaType);
@@ -675,7 +725,7 @@ final class SchemaValidator {
             javaType = ClassElement.of(double.class);
         }
         if (schemaType instanceof NonNullType nonNull) {
-            checkInputValue(nonNull.getType(), javaType, at, what);
+            checkInputValue(nonNull.getType(), javaType, at, definition, what);
             return;
         }
         if (javaType.isPrimitive() && !javaType.isArray()
@@ -683,48 +733,48 @@ final class SchemaValidator {
                 && !type.getName().equals(JavaTypes.OPTIONAL_LONG)
                 && !type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
             fail(what + " is nullable in the schema, but bound to the primitive type " + javaType.getName()
-                    + ". Use " + boxed(javaType.getName()) + ", or make the argument non-null", at);
+                    + ". Use " + boxed(javaType.getName()) + ", or make the argument non-null", at, definition);
             return;
         }
-        checkInputValue(schemaType, javaType, at, what);
+        checkInputValue(schemaType, javaType, at, definition, what);
     }
 
-    private void checkInputValue(Type<?> schemaType, ClassElement javaType, Element at, String what) {
+    private void checkInputValue(Type<?> schemaType, ClassElement javaType, Element at, Node<?> definition, String what) {
         if (JavaTypes.isUntyped(javaType)) {
             return;
         }
         if (schemaType instanceof ListType list) {
             if (!JavaTypes.isCollection(javaType)) {
-                fail(what + " is a list in the schema, but " + javaType.getName() + " is not a collection", at);
+                fail(what + " is a list in the schema, but " + javaType.getName() + " is not a collection", at, definition);
                 return;
             }
-            checkInput(list.getType(), JavaTypes.elementType(javaType), at, what + " element");
+            checkInput(list.getType(), JavaTypes.elementType(javaType), at, definition, what + " element");
             return;
         }
         String name = ((TypeName) schemaType).getName();
-        TypeDefinition<?> definition = registry.getTypeOrNull(name);
+        TypeDefinition<?> typeDefinition = registry.getTypeOrNull(name);
         if (JavaTypes.isCollection(javaType)
-                && (!(definition instanceof ScalarTypeDefinition) || BUILT_IN_SCALARS.contains(name))) {
+                && (!(typeDefinition instanceof ScalarTypeDefinition) || BUILT_IN_SCALARS.contains(name))) {
             // a collection class bound to a custom scalar is one value, which its coercer builds
-            fail(what + " is not a list in the schema, but " + javaType.getName() + " is a collection", at);
+            fail(what + " is not a list in the schema, but " + javaType.getName() + " is a collection", at, definition);
             return;
         }
-        if (definition instanceof ScalarTypeDefinition) {
-            checkScalar(name, javaType, at, what);
-        } else if (definition instanceof EnumTypeDefinition enumType) {
-            checkEnum(enumType, javaType, at, what);
-        } else if (definition instanceof InputObjectTypeDefinition) {
-            checkInputObject(name, javaType, at, what);
+        if (typeDefinition instanceof ScalarTypeDefinition) {
+            checkScalar(name, javaType, at, definition, what);
+        } else if (typeDefinition instanceof EnumTypeDefinition enumType) {
+            checkEnum(enumType, javaType, at, definition, what);
+        } else if (typeDefinition instanceof InputObjectTypeDefinition) {
+            checkInputObject(name, javaType, at, definition, what);
         }
     }
 
-    private void checkInputObject(String typeName, ClassElement type, Element at, String what) {
+    private void checkInputObject(String typeName, ClassElement type, Element at, Node<?> definition, String what) {
         if (JavaTypes.isMap(type) || !checkedInputs.add(typeName + "|" + type.getName())) {
             return;
         }
         if (!type.hasStereotype(JavaTypes.INTROSPECTED)) {
             fail(what + " has the input type " + typeName + ", which is built through bean introspection, but "
-                    + type.getName() + " is not annotated with @Introspected or @Serdeable", at);
+                    + type.getName() + " is not annotated with @Introspected or @Serdeable", at, definition);
             return;
         }
         Map<String, InputValueDefinition> fields = inputFields(typeName);
@@ -744,7 +794,7 @@ final class SchemaValidator {
                     if (parameter.getType().isPrimitive() || !inputValue && JavaTypes.isNonNull(parameter, parameter.getGenericType())) {
                         fail("The constructor parameter " + parameter.getName() + " of " + type.getName() + " is ignored"
                                 + " with @GraphQLIgnore, but the input type cannot be built without it. Make it nullable, or do"
-                                + " not ignore it", parameter);
+                                + " not ignore it", parameter, registry.getTypeOrNull(typeName));
                     }
                     continue;
                 }
@@ -754,7 +804,7 @@ final class SchemaValidator {
                 targetTypes.put(name, parameter.getGenericType());
                 if (!fields.containsKey(name)) {
                     fail("The constructor parameter " + parameter.getName() + " of " + type.getName()
-                            + " has no field in the input type " + typeName, parameter);
+                            + " has no field in the input type " + typeName, parameter, registry.getTypeOrNull(typeName));
                 }
             }
         }
@@ -770,29 +820,30 @@ final class SchemaValidator {
             Element target = targets.get(field.getName());
             if (target == null) {
                 fail("The input type " + typeName + " has the field " + field.getName() + ", but " + type.getName()
-                        + " has no constructor parameter or writable property named " + field.getName(), type);
+                        + " has no constructor parameter or writable property named " + field.getName(), type, field);
                 continue;
             }
             ClassElement targetType = targetTypes.get(field.getName());
-            checkInput(field.getType(), targetType, target,
+            checkInput(field.getType(), targetType, target, field,
                     "The input field " + typeName + "." + field.getName());
         }
     }
 
-    private void checkEnum(EnumTypeDefinition enumType, ClassElement type, Element at, String what) {
+    private void checkEnum(EnumTypeDefinition enumType, ClassElement type, Element at, Node<?> definition, String what) {
         if (type.getName().equals("java.lang.String")) {
             return;
         }
         if (!type.isEnum()) {
-            fail(what + " is the enum " + enumType.getName() + " in the schema, but " + type.getName() + " is not an enum", at);
+            fail(what + " is the enum " + enumType.getName() + " in the schema, but " + type.getName() + " is not an enum", at,
+                    definition);
             return;
         }
         if (!(type instanceof EnumElement enumElement) || !checkedEnums.add(enumType.getName() + "|" + type.getName())) {
             return;
         }
-        Set<String> schemaValues = new LinkedHashSet<>();
+        Map<String, EnumValueDefinition> schemaValues = new LinkedHashMap<>();
         for (EnumValueDefinition value : enumValues(enumType.getName())) {
-            schemaValues.add(value.getName());
+            schemaValues.put(value.getName(), value);
         }
         Set<String> javaValues = new LinkedHashSet<>();
         for (EnumConstantElement constant : enumElement.elements()) {
@@ -807,7 +858,8 @@ final class SchemaValidator {
                     // the runtime converts an enum value to a single constant name for every Java enum
                     fail("The value " + name + " of the enum " + enumType.getName() + " is bound to " + previous.boundBy()
                             + " and to " + bound.boundBy() + ". Java enums bound to the same schema enum must use the same constant"
-                            + " name for each value, in this module and the modules it depends on", constant);
+                            + " name for each value, in this module and the modules it depends on", constant,
+                            schemaValues.containsKey(name) ? schemaValues.get(name) : enumType);
                     break;
                 }
             }
@@ -815,15 +867,15 @@ final class SchemaValidator {
                 bindings.add(bound);
             }
             enumValues.add(enumType.getName() + "." + name + "=" + constant.getName());
-            if (!schemaValues.contains(name)) {
+            if (!schemaValues.containsKey(name)) {
                 fail("The constant " + constant.getName() + " of " + type.getName() + " is not a value of the enum "
-                        + enumType.getName(), constant);
+                        + enumType.getName(), constant, enumType);
             }
         }
-        for (String value : schemaValues) {
-            if (!javaValues.contains(value)) {
-                fail("The enum " + enumType.getName() + " has the value " + value + ", which " + type.getName()
-                        + " has no constant for", type);
+        for (EnumValueDefinition value : schemaValues.values()) {
+            if (!javaValues.contains(value.getName())) {
+                fail("The enum " + enumType.getName() + " has the value " + value.getName() + ", which " + type.getName()
+                        + " has no constant for", type, value);
             }
         }
     }
@@ -851,7 +903,7 @@ final class SchemaValidator {
         });
     }
 
-    private void checkScalar(String scalar, ClassElement type, Element at, String what) {
+    private void checkScalar(String scalar, ClassElement type, Element at, Node<?> definition, String what) {
         String name = type.getName();
         boolean compatible = switch (scalar) {
             case "Int" -> INTEGRAL.contains(name);
@@ -861,7 +913,7 @@ final class SchemaValidator {
             default -> true;
         };
         if (!compatible) {
-            fail(what + " has the type " + scalar + " in the schema, which " + name + " does not map to", at);
+            fail(what + " has the type " + scalar + " in the schema, which " + name + " does not map to", at, definition);
         }
     }
 
@@ -926,6 +978,15 @@ final class SchemaValidator {
      * @param boundBy  what binds it, for messages
      */
     private record EnumBinding(String constant, String boundBy) {
+    }
+
+    /**
+     * An SDL definition of a module, for messages.
+     *
+     * @param fragment the SDL file that has it
+     * @param node     the definition
+     */
+    private record Definition(SchemaFiles.Fragment fragment, Node<?> node) {
     }
 
     /**

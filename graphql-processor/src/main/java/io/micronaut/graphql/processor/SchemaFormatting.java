@@ -17,12 +17,9 @@ package io.micronaut.graphql.processor;
 
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.graphql.annotation.GraphQLDeprecated;
-import io.micronaut.graphql.annotation.GraphQLDescription;
 import io.micronaut.graphql.annotation.GraphQLDirective;
-import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
-import io.micronaut.inject.ast.ParameterElement;
-import io.micronaut.inject.ast.PropertyElement;
+import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 
@@ -39,27 +36,33 @@ final class SchemaFormatting {
     private SchemaFormatting() {
     }
 
-    static String description(Element element, String indent) {
-        return element.stringValue(GraphQLDescription.class)
-                .map(text -> indent + "\"\"\"" + text.replace("\"\"\"", "\\\"\"\"") + "\"\"\"\n")
-                .orElse("");
+    /**
+     * @param description the description, if any
+     * @param indent      the indentation of the definition it describes
+     * @return the description as a block string on lines of its own, before the definition: on
+     * one line if it has one, and otherwise with each of its lines indented as the definition
+     */
+    static String description(@Nullable String description, String indent) {
+        if (description == null) {
+            return "";
+        }
+        String text = description.replace("\"\"\"", "\\\"\"\"");
+        // a description that ends with a quote would run into the closing quotes on its line
+        if (!text.contains("\n") && !text.endsWith("\"")) {
+            return indent + "\"\"\"" + text + "\"\"\"\n";
+        }
+        StringBuilder block = new StringBuilder(indent).append("\"\"\"\n");
+        text.lines().forEach(line -> block.append(line.isBlank() ? "" : indent + line).append('\n'));
+        return block.append(indent).append("\"\"\"\n").toString();
     }
 
-    static String inlineDescription(Element element) {
-        return element.stringValue(GraphQLDescription.class).map(text -> quote(text) + " ").orElse("");
-    }
-
-    static String inlineDescription(ParameterElement parameter, ClassElement type, String name) {
-        String description = inlineDescription(parameter);
-        if (!description.isEmpty()) {
-            return description;
-        }
-        for (PropertyElement property : type.getBeanProperties()) {
-            if (property.getName().equals(name)) {
-                return inlineDescription(property);
-            }
-        }
-        return "";
+    /**
+     * @param description the description, if any
+     * @return the description as a string before the definition of an argument or input field, on
+     * its line
+     */
+    static String inlineDescription(@Nullable String description) {
+        return description == null ? "" : quote(description) + " ";
     }
 
     static String quote(String text) {
