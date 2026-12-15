@@ -22,6 +22,7 @@ import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.graphql.InFlightFetches;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Source;
 import io.micronaut.http.HttpRequest;
@@ -125,22 +126,25 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         if (mapped) {
             MappedBatchLoaderWithContext<Object, Object> loader = (keys, environment) ->
                     (CompletionStage<Map<Object, Object>>) (CompletionStage<?>) load(
-                            sourceIsSet ? keys : new ArrayList<>(keys), environment, request, propagatedContext);
+                            sourceIsSet ? keys : new ArrayList<>(keys), environment, request, graphQLContext, propagatedContext);
             return DataLoaderFactory.newMappedDataLoader(name, loader, options);
         }
         BatchLoaderWithContext<Object, Object> loader = (keys, environment) ->
-                (CompletionStage<List<Object>>) (CompletionStage<?>) load(keys, environment, request, propagatedContext);
+                (CompletionStage<List<Object>>) (CompletionStage<?>) load(keys, environment, request, graphQLContext, propagatedContext);
         return DataLoaderFactory.newDataLoader(name, loader, options);
     }
 
     private CompletionStage<?> load(Object keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request,
-                                    @Nullable PropagatedContext propagatedContext) {
+                                    GraphQLContext graphQLContext, @Nullable PropagatedContext propagatedContext) {
         int size = keys instanceof List<?> list ? list.size() : ((Set<?>) keys).size();
         Object[] arguments = new Object[binders.length];
         for (int i = 0; i < binders.length; i++) {
             arguments[i] = binders[i].bind(keys, environment, request);
         }
         Object result = method.invoke(arguments, ResolverMethod.ResultAdapter.batch(method.singleValued()), propagatedContext);
+        // cancelling the values that the fields loaded does not reach the result, of which the
+        // data loader holds a dependent stage: it is cancelled when the operation is cancelled
+        InFlightFetches.register(graphQLContext, result);
         if (result instanceof CompletionStage<?> stage) {
             return mapped
                     ? stage.thenApply(v -> v == null ? Map.of() : v)
