@@ -106,6 +106,28 @@ class JavaIncrementalSpec extends AbstractSampleSpec {
         schemaClass().contains("app.CountApi")
     }
 
+    void "an SDL file and its resolver removed leave no output of the module as it was"() {
+        given:
+        addExtra("java")
+        build("compileJava")
+        String before = moduleId()
+
+        expect:
+        schemaClass().contains("graphql/extra.graphqls")
+        schemaClass().contains("app.ExtraApi")
+
+        when:
+        delete("src/main/resources/graphql/extra.graphqls")
+        delete("src/main/java/app/ExtraApi.java")
+        build("compileJava")
+
+        then:
+        assertExtraRemoved(before)
+        !schemaClass().contains("extra")
+        !schemaClass().contains("ExtraApi")
+        !moduleClass().contains("extra")
+    }
+
     /**
      * @return the constants of the class that the processor generated for the module
      */

@@ -10,7 +10,7 @@ Here is the input type for `addBook`:
 
 snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/code-first", tags="clazz"]
 
-The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the name that the `micronaut.graphql.module` annotation processor option gives the module, or else a hash of the names of its `@GraphQLApi` classes. The module's index lists the file as its SDL, and the class that the processor generates for the module builds its definitions, which the runtime merges like those of any other SDL file, without parsing it:
+The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the name that the `micronaut.graphql.module` annotation processor option gives the module, or else a hash of the names of its `@GraphQLApi` classes. The class that the processor generates for the module lists the file as its SDL and builds its definitions, which the runtime merges like those of any other SDL file, without parsing it:
 
 .META-INF/micronaut/graphql/generated/<module>/schema.graphqls
 [source,graphql]
