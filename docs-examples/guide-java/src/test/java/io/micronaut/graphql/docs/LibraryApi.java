@@ -28,6 +28,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 // end::imports[]
@@ -42,6 +43,7 @@ public class LibraryApi {
     private final Map<String, Book> books = new ConcurrentHashMap<>(Map.of(
             "1", new Book("1", "Excession", 451, "banks"),
             "2", new Book("2", "Ancillary Justice", 386, "leckie")));
+    private final AtomicInteger lastId = new AtomicInteger(2);
 
     @Query // <2>
     public List<Book> books(@Nullable Integer first) {
@@ -61,7 +63,7 @@ public class LibraryApi {
         if (!authors.containsKey(input.authorId())) {
             throw new IllegalArgumentException("No author has the id " + input.authorId());
         }
-        Book book = new Book(String.valueOf(books.size() + 1), input.title(), input.pages(), input.authorId());
+        Book book = new Book(String.valueOf(lastId.incrementAndGet()), input.title(), input.pages(), input.authorId());
         books.put(book.id(), book);
         return book;
     }
