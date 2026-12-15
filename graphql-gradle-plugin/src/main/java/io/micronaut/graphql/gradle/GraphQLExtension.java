@@ -89,7 +89,7 @@ public abstract class GraphQLExtension {
      * searches for the generated schema: the destination of {@code compileJava}, plus the one of
      * {@code compileGroovy} with the {@code groovy} plugin, the KSP resources with the
      * {@code com.google.devtools.ksp} plugin and the kapt classes with the {@code org.jetbrains.kotlin.kapt}
-     * plugin
+     * plugin, built by {@code kspKotlin} and {@code kaptKotlin} when the project has these tasks
      */
     public abstract ConfigurableFileCollection getClassesDirectories();
 

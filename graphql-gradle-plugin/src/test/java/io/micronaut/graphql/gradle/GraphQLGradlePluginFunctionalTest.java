@@ -428,6 +428,43 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void codeFirstDoesNotNeedTheMainKspTask() {
+        // stands in for the KSP plugin of a project whose processors are only in kspTest: there is no kspKotlin task
+        write("fake-ksp/settings.gradle", "rootProject.name = 'fake-ksp'\n");
+        write("fake-ksp/build.gradle", "plugins { id 'groovy-gradle-plugin' }\n");
+        write("fake-ksp/src/main/groovy/com.google.devtools.ksp.gradle", "tasks.register('kspTestKotlin')\n");
+        write("settings.gradle", "pluginManagement { includeBuild('fake-ksp') }\nrootProject.name = 'ksp-test'\n");
+        write("build.gradle", """
+            plugins {
+                id 'java'
+                id 'com.google.devtools.ksp'
+                id 'io.micronaut.graphql'
+            }
+
+            graphql {
+                codeFirst()
+            }
+
+            tasks.named('compileJava') {
+                def schema = destinationDirectory.file('%s')
+                doLast {
+                    def file = schema.get().asFile
+                    file.parentFile.mkdirs()
+                    file.text = 'type Query { hello: String }\\n'
+                }
+            }
+            """.formatted(CODE_FIRST_SCHEMA) + GENERATOR);
+        write("src/main/java/example/Api.java", "package example;\npublic class Api {}\n");
+        write("src/main/graphql/hello.graphql", "query Hello { hello }");
+
+        BuildResult result = run("--configuration-cache", "graphqlValidate");
+
+        assertEquals(TaskOutcome.SUCCESS, result.task(":compileJava").getOutcome());
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlValidate").getOutcome());
+        assertTrue(read("build/reports/graphql/validation.txt").contains("1 schema file(s), 1 operation file(s), 0 problem(s)"));
+    }
+
+    @Test
     void keepsTheDefaultGeneratorWhenOnlyGraphQLJavaIsDeclared() {
         write("build.gradle", PLUGINS + """
 

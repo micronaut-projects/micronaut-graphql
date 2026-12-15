@@ -89,6 +89,8 @@ graphql {
 * `kspKotlin` (`build/generated/ksp/main/resources`) with the `com.google.devtools.ksp` plugin
 * `kaptKotlin` (`build/tmp/kapt3/classes/main`) with the `org.jetbrains.kotlin.kapt` plugin
 
+The KSP and kapt tasks are only run when the project has them: KSP does not create `kspKotlin` when the processors are only in other configurations, such as `kspTest`.
+
 By default `codeFirst()` reads the schema of any module (the pattern `META-INF/micronaut/graphql/generated/*/schema.graphqls`). When `compileJava` passes `-Amicronaut.graphql.module=<id>`, the plugin reads that module id and only its schema; set `moduleId` when the option is given another way (such as through `kapt { arguments { ... } }` or `ksp { arg(...) }`), and `generatedSchemaPath` to use another pattern:
 
 [source,groovy]

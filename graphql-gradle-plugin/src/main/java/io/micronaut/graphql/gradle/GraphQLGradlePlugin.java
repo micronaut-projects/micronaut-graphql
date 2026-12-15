@@ -186,11 +186,12 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
         });
         project.getPlugins().withType(GroovyPlugin.class, ignored -> extension.getClassesDirectories()
             .from(tasks.named("compileGroovy", GroovyCompile.class).flatMap(GroovyCompile::getDestinationDirectory)));
-        // the KSP and kapt plugins are not on the class path of this plugin: their outputs are wired by path
+        // the KSP and kapt plugins are not on the class path of this plugin: their outputs are wired by path, and
+        // through their task only when it exists (KSP does not create kspKotlin without processors in the ksp configuration)
         project.getPluginManager().withPlugin("com.google.devtools.ksp", ignored -> extension.getClassesDirectories()
-            .from(project.files(layout.getBuildDirectory().dir("generated/ksp/main/resources")).builtBy("kspKotlin")));
+            .from(project.files(layout.getBuildDirectory().dir("generated/ksp/main/resources")).builtBy(tasks.named("kspKotlin"::equals))));
         project.getPluginManager().withPlugin("org.jetbrains.kotlin.kapt", ignored -> extension.getClassesDirectories()
-            .from(project.files(layout.getBuildDirectory().dir("tmp/kapt3/classes/main")).builtBy("kaptKotlin")));
+            .from(project.files(layout.getBuildDirectory().dir("tmp/kapt3/classes/main")).builtBy(tasks.named("kaptKotlin"::equals))));
     }
 
     /**
