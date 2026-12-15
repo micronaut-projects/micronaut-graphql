@@ -1088,6 +1088,47 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "declared after"         | 'public Boolean getTitle() { return true; } public String getDisplayTitle() { return displayTitle; }'
     }
 
+    void "two properties that @GraphQLName names for the same field fail the compilation, whichever comes first: #order"() {
+        given:
+        schema("type Query { book: Book } type Book { title: String }")
+
+        when:
+        build('''
+            @Query @Nullable Book book() { return null; }
+            @io.micronaut.core.annotation.Introspected
+            public static class Book {
+            ''' + getters + '''
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("are both named title with @GraphQLName: name only one of them for the field")
+
+        where:
+        order            | getters
+        "title first"    | '@io.micronaut.graphql.annotation.GraphQLName("title") public Boolean getTitle() { return true; } @io.micronaut.graphql.annotation.GraphQLName("title") public String getDisplayTitle() { return ""; }'
+        "title after"    | '@io.micronaut.graphql.annotation.GraphQLName("title") public String getDisplayTitle() { return ""; } @io.micronaut.graphql.annotation.GraphQLName("title") public Boolean getTitle() { return true; }'
+    }
+
+    void "a property that @GraphQLName names by its own name is the one checked against its field, as the fetcher reads it"() {
+        given:
+        schema("type Query { book: Book } type Book { title: Boolean }")
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query @Nullable Book book() { return null; }
+            @io.micronaut.core.annotation.Introspected
+            public static class Book {
+                public String getDisplayTitle() { return ""; }
+                @io.micronaut.graphql.annotation.GraphQLName("title") public Boolean getTitle() { return true; }
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods()*.methodName == ["book"]
+    }
+
     void "an introspected type with access annotations compiles, also with a field that a @Field method resolves"() {
         given:
         schema("type Query { secret: Secret } type Secret { code: String note: String }")

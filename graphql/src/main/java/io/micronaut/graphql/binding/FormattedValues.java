@@ -190,11 +190,15 @@ public final class FormattedValues {
         return pattern.isEmpty() ? NumberFormat.getInstance(locale) : new DecimalFormat(pattern, DecimalFormatSymbols.getInstance(locale));
     }
 
-    private static Locale locale(AnnotationMetadata annotationMetadata) {
+    /**
+     * @return the locale that {@link GraphQLFormatLocale} sets, or {@code null} for the default
+     * one, which is looked up whenever a value is formatted, as it can change
+     */
+    private static @Nullable Locale locale(AnnotationMetadata annotationMetadata) {
         return annotationMetadata.stringValue(GraphQLFormatLocale.class)
             .filter(tag -> !tag.isEmpty())
             .map(Locale::forLanguageTag)
-            .orElseGet(Locale::getDefault);
+            .orElse(null);
     }
 
     /**
@@ -202,9 +206,18 @@ public final class FormattedValues {
      *
      * @param annotationMetadata the annotation metadata of the element, with {@link Format}
      * @param pattern            the pattern of the format
-     * @param locale             the locale of the format
+     * @param configuredLocale   the locale that {@link GraphQLFormatLocale} sets, or
+     *                           {@code null} for the default one
      */
-    public record Formatting(AnnotationMetadata annotationMetadata, String pattern, Locale locale) {
+    public record Formatting(AnnotationMetadata annotationMetadata, String pattern, @Nullable Locale configuredLocale) {
+
+        /**
+         * @return the locale of the format: the one {@link GraphQLFormatLocale} sets, or else the
+         * default locale as it is now
+         */
+        public Locale locale() {
+            return configuredLocale != null ? configuredLocale : Locale.getDefault();
+        }
 
         /**
          * @param annotationMetadata the annotation metadata of a method, a property or a parameter,

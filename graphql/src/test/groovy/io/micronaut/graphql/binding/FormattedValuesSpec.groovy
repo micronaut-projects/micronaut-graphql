@@ -102,6 +102,30 @@ class FormattedValuesSpec extends Specification {
         result.getData() == [invoice: [price: "1.234,50", total: "1234.50", due: "1.234,5"]]
     }
 
+    void "a property and a field method formatted in the default locale use the default locale as it is when they are read"() {
+        given:
+        Locale initial = Locale.getDefault()
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+        def read = { ->
+            ExecutionResult result = executor.execute(GraphQLRequest.builder("{ invoice { local } localTotal }").build()).toCompletableFuture().join()
+            assert result.errors.empty
+            return result.getData()
+        }
+
+        when:
+        Locale.setDefault(Locale.US)
+        def before = read()
+        Locale.setDefault(Locale.GERMANY)
+        def after = read()
+
+        then:
+        before == [invoice: [local: "1,234.50"], localTotal: "1,234.50"]
+        after == [invoice: [local: "1.234,50"], localTotal: "1.234,50"]
+
+        cleanup:
+        Locale.setDefault(initial)
+    }
+
     void "a value that does not match the format of its argument is the client's error, with the message of the parse error: #query"() {
         when:
         ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(query).build()).toCompletableFuture().join()
@@ -140,11 +164,13 @@ class FormattedValuesSpec extends Specification {
                     prices: [String]
                     pay(amount: String): String
                     invoice: Invoice
+                    localTotal: String
                 }
                 type Invoice {
                     price: String
                     total: String
                     due: String
+                    local: String
                 }
                 type Event {
                     day: String
@@ -203,6 +229,11 @@ class FormattedValuesSpec extends Specification {
         BigDecimal getDue() {
             return due
         }
+
+        @Format("#,##0.00")
+        BigDecimal getLocal() {
+            return price
+        }
     }
 
     @GraphQLApi
@@ -252,6 +283,12 @@ class FormattedValuesSpec extends Specification {
         @GraphQLFormatLocale("de-DE")
         List<BigDecimal> prices() {
             return [new BigDecimal("1234.5"), new BigDecimal("0.1")]
+        }
+
+        @Query
+        @Format("#,##0.00")
+        BigDecimal localTotal() {
+            return new BigDecimal("1234.5")
         }
 
         @Query
