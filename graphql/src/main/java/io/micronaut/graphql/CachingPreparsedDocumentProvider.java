@@ -59,9 +59,11 @@ import java.util.function.Function;
  *
  * <p>GraphQL Java validates a document against the schema that the request executes against,
  * which an {@link Instrumentation#instrumentSchema instrumentation} may select for each request.
- * The {@link #schemas() schemas} instrumentation, chained after the others, records that schema
- * when it is not the schema of the {@link graphql.GraphQL} bean, and it is then part of the cache
- * key too, held weakly so that the cache does not keep a schema alive.</p>
+ * The {@link #schemas() schemas} instrumentation, chained after the others, records that schema,
+ * which is part of the cache key, compared by identity and held weakly so that the cache does not
+ * keep a schema alive. A {@link graphql.GraphQL} derived from the bean for another schema thus does
+ * not share its documents, and a request whose schema is not recorded, such as one of a
+ * {@link graphql.GraphQL} that kept this provider without the instrumentation, is not cached.</p>
  *
  * @author Graeme Rocher
  * @since 6.0.0
@@ -70,15 +72,14 @@ import java.util.function.Function;
 final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvider {
 
     /**
+     * The {@link GraphQLContext} key of the schema that a request executes against.
+     */
+    static final String SCHEMA_KEY = CachingPreparsedDocumentProvider.class.getName() + ".schema";
+
+    /**
      * The {@link GraphQLContext} key of a document that is cached once a request executes it.
      */
     private static final String PENDING_KEY = CachingPreparsedDocumentProvider.class.getName() + ".pending";
-
-    /**
-     * The {@link GraphQLContext} key of the schema that a request executes against, when an
-     * instrumentation selects another than that of the {@link graphql.GraphQL} bean.
-     */
-    private static final String SCHEMA_KEY = CachingPreparsedDocumentProvider.class.getName() + ".schema";
 
     private final ConcurrentLinkedHashMap<Key, PreparsedDocumentEntry> cache;
     private final int maximumSize;
@@ -133,14 +134,15 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
                                                                       Function<ExecutionInput, PreparsedDocumentEntry> parseAndValidateFunction) {
         GraphQLContext context = executionInput.getGraphQLContext();
         String query = executionInput.getQuery();
-        if (query.length() > maximumDocumentLength || context.hasKey(ParseAndValidate.INTERNAL_VALIDATION_PREDICATE_HINT)) {
-            // rules chosen for this request cannot be compared with those of a cached entry, and
-            // overly large documents are not held in memory
+        GraphQLSchema schema = context.get(SCHEMA_KEY);
+        if (schema == null || query.length() > maximumDocumentLength
+                || context.hasKey(ParseAndValidate.INTERNAL_VALIDATION_PREDICATE_HINT)) {
+            // a document validated against an unknown schema, or under rules chosen for this request,
+            // cannot be compared with a cached entry, and overly large documents are not held in memory
             return CompletableFuture.completedFuture(parseAndValidateFunction.apply(executionInput));
         }
-        GraphQLSchema schema = context.get(SCHEMA_KEY);
         Key key = new Key(query, context.get(ParserOptions.class), context.get(QueryComplexityLimits.KEY),
-                schema == null ? null : new SchemaReference(schema));
+                new SchemaReference(schema));
         PreparsedDocumentEntry entry = cache.get(key);
         if (entry == null) {
             entry = parseAndValidateFunction.apply(executionInput);
@@ -231,10 +233,10 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      * @param document the document
      * @param parserOptions the parser options of the request, if any
      * @param limits the validation limits of the request, if any
-     * @param schema the schema it was validated against, if not that of the {@link graphql.GraphQL} bean
+     * @param schema the schema it was validated against
      */
     private record Key(String document, @Nullable Object parserOptions, @Nullable Object limits,
-                       @Nullable SchemaReference schema) {
+                       SchemaReference schema) {
 
         @Override
         public boolean equals(Object o) {
@@ -242,13 +244,13 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
                     && document.equals(other.document)
                     && settingsEqual(parserOptions, other.parserOptions)
                     && settingsEqual(limits, other.limits)
-                    && Objects.equals(schema, other.schema);
+                    && schema.equals(other.schema);
         }
 
         @Override
         public int hashCode() {
             return ((document.hashCode() * 31 + settingsHash(parserOptions)) * 17 + settingsHash(limits)) * 13
-                    + Objects.hashCode(schema);
+                    + schema.hashCode();
         }
     }
 
@@ -284,20 +286,16 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
     }
 
     /**
-     * Records the schema that a request executes against, when an instrumentation selected another
-     * than that of the {@link graphql.GraphQL} bean.
+     * Records the schema that a request executes against: that of the {@link graphql.GraphQL} that
+     * executes it, which may be derived from the bean for another schema, or the one another
+     * instrumentation selected.
      */
     private static final class SchemaRecording extends SimplePerformantInstrumentation {
 
         @Override
         public GraphQLSchema instrumentSchema(GraphQLSchema schema, InstrumentationExecutionParameters parameters,
                                               @Nullable InstrumentationState state) {
-            GraphQLContext context = parameters.getGraphQLContext();
-            if (schema != parameters.getSchema()) {
-                context.put(SCHEMA_KEY, schema);
-            } else if (context.hasKey(SCHEMA_KEY)) {
-                context.delete(SCHEMA_KEY);
-            }
+            parameters.getGraphQLContext().put(SCHEMA_KEY, schema);
             return schema;
         }
     }
