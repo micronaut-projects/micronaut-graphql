@@ -34,7 +34,7 @@ The plugin adds these tasks:
 |Validates the schema and the client operations. `check` depends on it. Skipped (`NO-SOURCE`) when the project has no schema files.
 
 |`graphqlDiff`
-|Compares the schema with the baseline, writes `build/reports/graphql/diff/schema-diff.txt` and `schema-diff.json`, and fails on breaking changes. `check` depends on it, and it is skipped while the baseline does not exist.
+|Compares the schema with the baseline, writes `build/reports/graphql/diff/schema-diff.txt` and `schema-diff.json`, and fails on breaking changes. `check` depends on it, and it is skipped while the baseline does not exist. Once the baseline exists, a schema without files is reported as the removal of every type: delete the baseline when the API is removed on purpose.
 
 |`graphqlUpdateBaseline`
 |Writes the baseline from the current schema, to create it or to accept changes.
@@ -180,7 +180,7 @@ Add the plugin to the `pom.xml` and bind the goals you need:
 
 |`diff`
 |`verify`
-|Compares the schema with the baseline, writes `target/graphql/diff/schema-diff.txt` and `schema-diff.json`, and fails on breaking changes. Does nothing while the baseline does not exist.
+|Compares the schema with the baseline, writes `target/graphql/diff/schema-diff.txt` and `schema-diff.json`, and fails on breaking changes. Does nothing while the baseline does not exist; once it exists, a schema without files is reported as the removal of every type.
 
 |`update-baseline`
 |none

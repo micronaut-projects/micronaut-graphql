@@ -30,7 +30,8 @@ import java.util.List;
 
 /**
  * Compares the schema with the baseline and fails on breaking changes, writing a text and a JSON report. The
- * goal does nothing while there is no baseline.
+ * goal does nothing while there is no baseline; once there is one, a schema without SDL files is reported as
+ * the removal of every type of the baseline.
  *
  * @since 6.0.0
  */
@@ -71,10 +72,6 @@ public class DiffMojo extends AbstractGraphQLMojo {
             getLog().info("No GraphQL schema baseline " + baselineFile + ", skipping the diff. Run the update-baseline goal to create it.");
             return;
         }
-        if (!hasSchemaFiles(schema)) {
-            getLog().info("No GraphQL schema files in " + schema + ", skipping the diff");
-            return;
-        }
         SchemaDiffReport report;
         try {
             report = SchemaDiffer.diff(baselineFile.toPath(), schema, baseDirectory());
@@ -86,8 +83,9 @@ public class DiffMojo extends AbstractGraphQLMojo {
             if (allowBreakingChanges) {
                 getLog().warn(report.toText());
             } else {
-                throw new MojoFailureException(report.toText() + System.lineSeparator()
-                    + "If the breaking changes are intended, run the update-baseline goal to accept them, or set allowBreakingChanges.");
+                throw new MojoFailureException(report.toText() + System.lineSeparator() + (hasSchemaFiles(schema)
+                    ? "If the breaking changes are intended, run the update-baseline goal to accept them, or set allowBreakingChanges."
+                    : "If the API was removed on purpose, delete the baseline " + report.baseline() + "."));
             }
         } else {
             getLog().info(report.toText());

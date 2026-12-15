@@ -19,6 +19,7 @@ import io.micronaut.graphql.generator.GraphQLSourceException;
 import io.micronaut.graphql.generator.GraphQLValidator;
 import io.micronaut.graphql.generator.GeneratorMain;
 import io.micronaut.graphql.generator.SchemaLoader;
+import io.micronaut.graphql.generator.SourceFiles;
 import io.micronaut.graphql.generator.client.ClientGenerator;
 import io.micronaut.graphql.generator.client.ClientGeneratorConfig;
 import io.micronaut.graphql.generator.diff.SchemaBaseline;
@@ -70,9 +71,10 @@ final class GeneratorRunner {
 
     static void diff(GraphQLWorkParameters parameters) {
         Path baseline = parameters.getBaselineFile().get().getAsFile().toPath();
+        List<Path> schema = paths(parameters.getSchemaFiles());
         SchemaDiffReport report;
         try {
-            report = SchemaDiffer.diff(baseline, paths(parameters.getSchemaFiles()), baseDirectory(parameters));
+            report = SchemaDiffer.diff(baseline, schema, baseDirectory(parameters));
         } catch (GraphQLSourceException e) {
             throw new GradleException(e.getMessage());
         }
@@ -81,9 +83,10 @@ final class GeneratorRunner {
             if (parameters.getAllowBreakingChanges().get()) {
                 LOG.warn(report.toText());
             } else {
-                throw new GradleException(report.toText()
-                    + System.lineSeparator() + "If the breaking changes are intended, run the graphqlUpdateBaseline task to accept them, "
-                    + "or set graphql.allowBreakingChanges = true.");
+                throw new GradleException(report.toText() + System.lineSeparator() + (SourceFiles.expand(schema, SourceFiles.SCHEMA_EXTENSIONS).isEmpty()
+                    ? "If the API was removed on purpose, delete the baseline " + report.baseline() + "."
+                    : "If the breaking changes are intended, run the graphqlUpdateBaseline task to accept them, "
+                        + "or set graphql.allowBreakingChanges = true."));
             }
         } else if (!report.changes().isEmpty()) {
             LOG.lifecycle(report.toText());

@@ -16,24 +16,22 @@
 package io.micronaut.graphql.gradle;
 
 import io.micronaut.graphql.gradle.worker.DiffAction;
-import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.DirectoryProperty;
 import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.provider.Property;
 import org.gradle.api.tasks.CacheableTask;
-import org.gradle.api.tasks.IgnoreEmptyDirectories;
 import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.InputFiles;
 import org.gradle.api.tasks.OutputDirectory;
 import org.gradle.api.tasks.PathSensitive;
 import org.gradle.api.tasks.PathSensitivity;
-import org.gradle.api.tasks.SkipWhenEmpty;
 import org.gradle.api.tasks.TaskAction;
 
 
 /**
  * Compares the schema with the baseline and fails on breaking changes, writing a text and a JSON report.
- * The task is skipped while there is no baseline.
+ * The task is skipped while there is no baseline; once there is one, a schema without SDL files is reported
+ * as the removal of every type of the baseline.
  *
  * @since 6.0.0
  */
@@ -46,16 +44,6 @@ public abstract class GraphQLDiffTask extends AbstractGraphQLTask {
     public GraphQLDiffTask() {
         onlyIf("the schema baseline exists", task -> ((GraphQLDiffTask) task).getBaselineFile().get().getAsFile().isFile());
     }
-
-    /**
-     * @return the SDL files of the schema; the task is skipped when there are none
-     */
-    @Override
-    @InputFiles
-    @SkipWhenEmpty
-    @PathSensitive(PathSensitivity.RELATIVE)
-    @IgnoreEmptyDirectories
-    public abstract ConfigurableFileCollection getSchemaFiles();
 
     /**
      * @return the schema baseline (a file that may not exist yet)

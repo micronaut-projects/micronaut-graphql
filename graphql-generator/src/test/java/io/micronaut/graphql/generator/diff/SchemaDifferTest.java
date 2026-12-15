@@ -98,6 +98,20 @@ class SchemaDifferTest {
     }
 
     @Test
+    void removingEverySchemaFileRemovesTheWholeApi() {
+        Path baselineFile = Fixtures.write(dir, "baseline.graphqls", BASE);
+        Path empty = dir.resolve("current");
+
+        SchemaDiffReport report = SchemaDiffer.diff(baselineFile, List.of(empty), dir);
+
+        assertTrue(report.hasBreakingChanges(), report.toText());
+        assertEquals(List.of("Book", "BookInput", "Genre", "Mutation", "Query"),
+            report.changes(ChangeSeverity.BREAKING).stream().map(SchemaChange::coordinate).toList(), report.toText());
+        assertTrue(report.toText().contains("5 breaking, 0 dangerous, 0 safe"), report.toText());
+        assertTrue(report.toText().contains("[MISSING] Query: The new API has no schema files, so it is missing the type 'Query'"), report.toText());
+    }
+
+    @Test
     void baselineIsSortedAndRoundTrips() {
         Path schema = Fixtures.write(dir, "a.graphqls", "type Query { b: B, a: String }\ntype B { z: Int, y: Int }\n");
         GraphQLSchema loaded = SchemaLoader.loadOrFail(List.of(schema), dir);

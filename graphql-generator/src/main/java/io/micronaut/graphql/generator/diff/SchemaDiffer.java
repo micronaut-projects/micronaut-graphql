@@ -18,6 +18,7 @@ package io.micronaut.graphql.generator.diff;
 import graphql.schema.GraphQLArgument;
 import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.GraphQLFieldsContainer;
+import graphql.schema.GraphQLNamedType;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLType;
 import graphql.schema.diff.DiffCategory;
@@ -26,6 +27,7 @@ import graphql.schema.diff.DiffLevel;
 import graphql.schema.diff.SchemaDiff;
 import graphql.schema.diff.SchemaDiffSet;
 import graphql.schema.diff.reporting.DifferenceReporter;
+import graphql.schema.idl.ScalarInfo;
 import io.micronaut.graphql.generator.SchemaLoader;
 import io.micronaut.graphql.generator.SourceFiles;
 import org.jspecify.annotations.Nullable;
@@ -71,8 +73,26 @@ public final class SchemaDiffer {
      */
     public static SchemaDiffReport diff(Path baselineFile, Collection<Path> schemaSources, @Nullable Path baseDir) {
         GraphQLSchema baseline = SchemaLoader.loadOrFail(List.of(baselineFile), baseDir);
+        String baselineName = SourceFiles.displayName(baselineFile, baseDir);
+        if (SourceFiles.expand(schemaSources, SourceFiles.SCHEMA_EXTENSIONS).isEmpty()) {
+            return removed(baselineName, baseline);
+        }
         GraphQLSchema current = SchemaLoader.loadOrFail(schemaSources, baseDir);
-        return diff(SourceFiles.displayName(baselineFile, baseDir), baseline, current);
+        return diff(baselineName, baseline, current);
+    }
+
+    /**
+     * Reports the removal of every type of the baseline, when there is no schema file left.
+     */
+    private static SchemaDiffReport removed(String baselineName, GraphQLSchema baseline) {
+        List<SchemaChange> changes = baseline.getAllTypesAsList().stream()
+            .map(GraphQLNamedType::getName)
+            .filter(name -> !name.startsWith("__") && !ScalarInfo.isGraphqlSpecifiedScalar(name))
+            .map(name -> new SchemaChange(ChangeSeverity.BREAKING, DiffCategory.MISSING.name(), name, null,
+                "The new API has no schema files, so it is missing the type '" + name + "'"))
+            .sorted(ORDER)
+            .toList();
+        return new SchemaDiffReport(baselineName, changes);
     }
 
     /**

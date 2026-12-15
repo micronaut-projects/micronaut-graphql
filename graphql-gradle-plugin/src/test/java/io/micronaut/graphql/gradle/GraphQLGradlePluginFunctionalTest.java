@@ -150,6 +150,22 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void diffReportsTheRemovalOfTheWholeSchema() {
+        write("build.gradle", BUILD);
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        run("graphqlUpdateBaseline");
+        assertEquals(TaskOutcome.SUCCESS, run("check").task(":graphqlDiff").getOutcome());
+
+        delete("src/main/resources/graphql/schema.graphqls");
+        BuildResult result = runAndFail("check");
+
+        assertEquals(TaskOutcome.FAILED, result.task(":graphqlDiff").getOutcome());
+        assertTrue(result.getOutput().contains("[MISSING] Query: The new API has no schema files, so it is missing the type 'Query'"), result.getOutput());
+        assertTrue(result.getOutput().contains("If the API was removed on purpose, delete the baseline graphql/schema-baseline.graphqls."), result.getOutput());
+        assertTrue(read("build/reports/graphql/diff/schema-diff.json").contains("\"breaking\": 6"));
+    }
+
+    @Test
     void generatedClientRecordsCompileWithTheProject() {
         write("build.gradle", BUILD + """
 
@@ -390,6 +406,14 @@ class GraphQLGradlePluginFunctionalTest {
             Path file = projectDir.resolve(path);
             Files.createDirectories(file.getParent());
             Files.writeString(file, content);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private void delete(String path) {
+        try {
+            Files.delete(projectDir.resolve(path));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

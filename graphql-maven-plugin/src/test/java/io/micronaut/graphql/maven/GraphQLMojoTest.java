@@ -125,6 +125,25 @@ class GraphQLMojoTest {
     }
 
     @Test
+    void diffReportsTheRemovalOfTheWholeSchema() throws Exception {
+        DiffMojo diff = new DiffMojo();
+        configure(diff);
+        diff.baselineFile = dir.resolve("graphql/schema-baseline.graphqls").toFile();
+        diff.reportDirectory = dir.resolve("target/graphql/diff").toFile();
+        UpdateBaselineMojo update = new UpdateBaselineMojo();
+        configure(update);
+        update.baselineFile = diff.baselineFile;
+        update.execute();
+
+        Files.delete(dir.resolve("src/main/resources/graphql/schema.graphqls"));
+        MojoFailureException e = assertThrows(MojoFailureException.class, diff::execute);
+
+        assertTrue(e.getMessage().contains("[MISSING] Query: The new API has no schema files, so it is missing the type 'Query'"), e.getMessage());
+        assertTrue(e.getMessage().contains("If the API was removed on purpose, delete the baseline graphql/schema-baseline.graphqls."), e.getMessage());
+        assertTrue(Files.readString(dir.resolve("target/graphql/diff/schema-diff.json")).contains("\"breaking\": 4"));
+    }
+
+    @Test
     void generateClientAddsTheCompileSourceRoot() throws Exception {
         GenerateClientMojo mojo = new GenerateClientMojo();
         configure(mojo);
