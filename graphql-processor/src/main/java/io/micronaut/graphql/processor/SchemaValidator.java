@@ -562,7 +562,7 @@ final class SchemaValidator {
                 if (property != null && JavaTypes.hasAccessAnnotation(property)) {
                     fail("The property " + property.getName() + " of " + type.getName() + " has an access annotation,"
                             + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
-                            + " method instead", property);
+                            + " method instead", property, field);
                 }
                 continue;
             }
@@ -572,7 +572,7 @@ final class SchemaValidator {
                 continue;
             }
             if (!introspected && JavaTypes.hasAccessAnnotation(property)) {
-                fail(accessNotChecked("The property " + property.getName() + " of " + type.getName(), type), property);
+                fail(accessNotChecked("The property " + property.getName() + " of " + type.getName(), type), property, field);
             }
             ClassElement propertyType = property.getGenericType();
             boolean nullable = JavaTypes.isNullable(property, propertyType);
