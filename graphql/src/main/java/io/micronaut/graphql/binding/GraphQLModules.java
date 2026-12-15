@@ -94,7 +94,9 @@ record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues
                 } else if (line.startsWith(ENUM)) {
                     enumValues.add(line.substring(ENUM.length()));
                 } else if (line.startsWith(ROOT) && line.length() > ROOT.length()) {
-                    root = line.substring(ROOT.length());
+                    // "/" is the root of the classpath
+                    String value = line.substring(ROOT.length());
+                    root = "/".equals(value) ? "" : value;
                 }
             }
             modules.add(new GraphQLModules(id, files, enumValues, root));
