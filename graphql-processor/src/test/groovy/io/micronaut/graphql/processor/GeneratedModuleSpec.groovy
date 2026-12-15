@@ -26,6 +26,7 @@ import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.SchemaPrinter
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.graphql.binding.GeneratedGraphQLModule
+import io.micronaut.inject.visitor.VisitorContext
 import spock.lang.Specification
 
 import java.nio.file.Files
@@ -227,7 +228,7 @@ class GeneratedModuleSpec extends Specification {
         String schema = sdl.toString()
 
         when:
-        Map<String, byte[]> classes = GeneratedModuleWriter.generate(null, "large", ["graphql/schema.graphqls": schema],
+        Map<String, byte[]> classes = GeneratedModuleWriter.generate(null, "large", null, ["graphql/schema.graphqls": schema],
                 ["graphql/schema.graphqls": ModuleWriter.sha256(schema)], [], [], [], [], [])
         GeneratedGraphQLModule module = load(classes)
 
@@ -249,13 +250,53 @@ class GeneratedModuleSpec extends Specification {
         String schema = sdl.toString()
 
         when:
-        Map<String, byte[]> classes = GeneratedModuleWriter.generate(null, "huge", ["graphql/schema.graphqls": schema],
+        Map<String, byte[]> classes = GeneratedModuleWriter.generate(null, "huge", null, ["graphql/schema.graphqls": schema],
                 ["graphql/schema.graphqls": ModuleWriter.sha256(schema)], [], [], [], [], [])
         GeneratedGraphQLModule module = load(classes)
 
         then:
         classes.size() > 1
         sameDefinitions(module.definitions()[0], schema)
+
+        and: "the other classes are named so that no module's class can have their names, whatever its id"
+        classes.keySet().drop(1).every { it.startsWith(GeneratedModuleWriter.className("huge") + '$') }
+    }
+
+    void "a module of 10,000 SDL files, more than the code of one method can list, compiles in classes that the JVM loads"() {
+        given:
+        Map<String, String> files = [:]
+        files["graphql/schema.graphqls"] = "type Query { a: Int }"
+        9999.times { files["graphql/types/type" + it + ".graphqls"] = "type Type" + it + " { field" + it + ": String }" }
+        Map<String, String> hashes = files.collectEntries { path, content -> [path, ModuleWriter.sha256(content)] }
+
+        when:
+        GeneratedGraphQLModule module = load(GeneratedModuleWriter.generate(null, "many", "graphql", files, hashes, [], [], []))
+
+        then:
+        module.files().length == 10_000
+        module.definitions().length == 10_000
+        module.definitions()[9999][0].name == "Type9998"
+    }
+
+    void "a module whose class cannot be generated fails the compilation, and one whose SDL file does not parse is left to the validation"() {
+        given:
+        VisitorContext context = Mock(VisitorContext)
+
+        when: "the digest of a file is missing"
+        boolean written = GeneratedModuleWriter.write(context, "broken", null, ["graphql/schema.graphqls": "type Query { a: Int }"], [:],
+                [], [], [])
+
+        then:
+        !written
+        1 * context.fail({ it.startsWith("The GraphQL schema of the module cannot be generated as code: ") }, _)
+
+        when: "a file does not parse"
+        written = GeneratedModuleWriter.write(context, "unparsed", null, ["graphql/schema.graphqls": "type Query {"],
+                ["graphql/schema.graphqls": "x"], [], [], [])
+
+        then:
+        !written
+        0 * context.fail(*_)
     }
 
     void "a description longer than a constant of a class file is built from several constants"() {
@@ -273,9 +314,9 @@ class GeneratedModuleSpec extends Specification {
 
     void "the generated classes do not depend on the order of anything but the module"() {
         expect:
-        GeneratedModuleWriter.generate(null, "rich", ["graphql/schema.graphqls": RICH], ["graphql/schema.graphqls": "x"], [], ["A.B=C"], [], [], ["a.Api"])
+        GeneratedModuleWriter.generate(null, "rich", null, ["graphql/schema.graphqls": RICH], ["graphql/schema.graphqls": "x"], [], ["A.B=C"], [], [], ["a.Api"])
                 .collectEntries { name, bytes -> [name, bytes.encodeHex().toString()] } ==
-                GeneratedModuleWriter.generate(null, "rich", ["graphql/schema.graphqls": RICH], ["graphql/schema.graphqls": "x"], [], ["A.B=C"], [], [], ["a.Api"])
+                GeneratedModuleWriter.generate(null, "rich", null, ["graphql/schema.graphqls": RICH], ["graphql/schema.graphqls": "x"], [], ["A.B=C"], [], [], ["a.Api"])
                         .collectEntries { name, bytes -> [name, bytes.encodeHex().toString()] }
     }
 
@@ -295,7 +336,7 @@ class GeneratedModuleSpec extends Specification {
 
     void "the module lists its files, enum values, bound properties, classes and resolver methods"() {
         when:
-        GeneratedGraphQLModule module = load(GeneratedModuleWriter.generate(null, "listed",
+        GeneratedGraphQLModule module = load(GeneratedModuleWriter.generate(null, "listed", "graphql",
                 ["a.graphqls": "type Query { a: Int }", "b.graphqls": "extend type Query { b: Int }"],
                 ["a.graphqls": "1", "b.graphqls": "2"],
                 [new GeneratedModuleWriter.Resolver("app.Api", "a", ["java.lang.String", "int[]"], "query", null, "a", false, false),
@@ -304,6 +345,7 @@ class GeneratedModuleSpec extends Specification {
 
         then:
         module.files() == ["a.graphqls", "b.graphqls"] as String[]
+        module.root() == "graphql"
         module.hashes() == ["1", "2"] as String[]
         module.definitions().length == 2
         module.definitions()[1][0].name == "Query"
@@ -330,7 +372,7 @@ class GeneratedModuleSpec extends Specification {
 
     private static GeneratedGraphQLModule module(String id, Map<String, String> files) {
         Map<String, String> hashes = files.collectEntries { path, content -> [path, ModuleWriter.sha256(content)] }
-        return load(GeneratedModuleWriter.generate(null, id, files, hashes, [], [], [], [], []))
+        return load(GeneratedModuleWriter.generate(null, id, null, files, hashes, [], [], [], [], []))
     }
 
     private static GeneratedGraphQLModule load(Map<String, byte[]> classes) {

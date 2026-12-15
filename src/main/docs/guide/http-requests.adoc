@@ -131,7 +131,7 @@ include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpCon
 
 A `POST` request with `Content-Type: application/json` and an `Accept` header preferring `text/event-stream` over JSON media types streams results via the distinct-connections mode of https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md[GraphQL over SSE]. Subscriptions run over HTTP this way, and queries or mutations emit a single `next` event before `complete`.
 
-A request that accepts `text/event-stream` exactly as much as the better JSON media type, such as `Accept: application/graphql-response+json, application/json, text/event-stream`, gets a stream for a subscription only, which a JSON response cannot carry, and a JSON response for a query or a mutation. The operation type is told from the body's `query` and `operationName`: a body without a document, such as one for a persisted document, gets a JSON response, so a client that sends one for a subscription should prefer `text/event-stream`.
+A request that accepts `text/event-stream` exactly as much as the better JSON media type, such as `Accept: application/graphql-response+json, application/json, text/event-stream`, gets a stream for a subscription only, which a JSON response cannot carry, and a JSON response for a query or a mutation. The operation type is told from the body's `query` and `operationName`, and a body without a document gets a JSON response. A request for a stream must include the document of its operation in `query`: one that prefers `text/event-stream` and has no `query` is refused with `422 Unprocessable Entity`.
 
 [source]
 ----

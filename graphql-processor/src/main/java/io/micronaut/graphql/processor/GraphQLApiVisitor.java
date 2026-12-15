@@ -260,7 +260,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         Map<String, String> hashes = new LinkedHashMap<>();
         schema.ownFiles().forEach((path, content) -> hashes.put(path, ModuleWriter.sha256(content)));
-        GeneratedModuleWriter.write(context, id, schema.ownFiles(), hashes, resolvers(bindings, beanTypes),
+        GeneratedModuleWriter.write(context, id, schema.ownFiles().isEmpty() ? null : schema.root(), schema.ownFiles(), hashes,
+                resolvers(bindings, beanTypes),
                 validator != null ? validator.enumValues() : Set.of(), validator != null ? validator.fieldProperties() : Set.of(),
                 validator != null ? validator.inputProperties() : Set.of(), new TreeSet<>(apis), originating);
     }

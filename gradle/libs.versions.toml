@@ -10,6 +10,8 @@ graal-svm = "25.0.5"
 sample-kotlin = "2.3.21"
 sample-ksp = "2.3.13"
 shadow = '9.6.1'
+# the Spock of test-suite-incremental, built for the Groovy 4 that the Gradle TestKit runs with
+spock-groovy4 = "2.4-groovy-4.0"
 
 # MicroProfile GraphQL TCK, run by test-suite-microprofile-tck
 arquillian = "1.10.2.Final"
@@ -53,6 +55,7 @@ micronaut-micrometer = { module = "io.micronaut.micrometer:micronaut-micrometer-
 micronaut-tracing = { module = "io.micronaut.tracing:micronaut-tracing-bom", version.ref = "micronaut-tracing" }
 
 # Other
+spock-core-groovy4 = { module = "org.spockframework:spock-core", version.ref = "spock-groovy4" }
 graal-svm = { module = "org.graalvm.nativeimage:svm", version.ref = "graal-svm" }
 opentelemetry-api = { module = "io.opentelemetry:opentelemetry-api" }
 opentelemetry-sdk = { module = "io.opentelemetry:opentelemetry-sdk" }

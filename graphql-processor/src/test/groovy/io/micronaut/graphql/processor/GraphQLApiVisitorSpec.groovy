@@ -338,6 +338,20 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
     }
 
+    void "a field that the resolver methods of two dependencies resolve fails the compilation that supplies its SDL, naming both"() {
+        given: "two libraries that both resolve Query.shelf, one as a root field"
+        schema(SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n shelf: Book"))
+        classpath << library("ShelfA", '@GraphQLModule(name = "the module shelf-a", bindings = {"@query.shelf"})')
+        classpath << library("ShelfB", '@GraphQLModule(name = "the module shelf-b", bindings = {"@query.shelf"})')
+
+        when:
+        build(RESOLVERS)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.shelf is resolved by resolver methods of the module shelf-a and of the module shelf-b")
+    }
+
     void "an error about #description names the SDL file, line and column of the definition"() {
         given: "the SDL file, whose path relative to the classpath root is graphql/schema.graphqls"
         schema(sdl)
@@ -619,6 +633,9 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         generated.hashes() == [ModuleWriter.sha256(SCHEMA)] as String[]
         module(files).files() == ["graphql/schema.graphqls"] as String[]
         files.every { !it.toUri().toString().contains("/META-INF/micronaut/graphql/modules/") }
+
+        and: "the schema directory, in which the runtime looks for files added since"
+        generated.root() == "graphql"
     }
 
     void "a schema-first module cannot define a directive with @GraphQLDirectiveDefinition"() {
@@ -785,6 +802,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a union, to a non-member"    | "SearchResult" | "The field Query.search element has the union type SearchResult, but test.Shelf, which its values can be, maps to the type Shelf, which is not a member of the union SearchResult"
         "an interface, to a type that does not implement it" | "Node" | "The field Query.search element has the interface type Node, but test.Shelf, which its values can be, maps to the type Shelf, which does not implement the interface Node"
         "a type named after none"     | "SearchResult" | "The field Query.search element has the union type SearchResult, but test.Magazine, which its values can be, maps to no object type of the schema"
+        "a record whose superclass is named after a member" | "SearchResult" | "The field Query.search element has the union type SearchResult, but test.Receipt, which its values can be, maps to no object type of the schema"
 
         sdl << [
                 '''
@@ -820,6 +838,12 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 type Query { search: [SearchResult!]! }
                 union SearchResult = Book
                 type Book { title: String! }
+                ''',
+                '''
+                type Query { search: [SearchResult!]! }
+                union SearchResult = Book | Record
+                type Book { title: String! }
+                type Record { id: ID! }
                 '''
         ]
         java << [
@@ -851,6 +875,11 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 sealed interface SearchResult permits Book, Magazine {}
                 @Introspected record Book(String title) implements SearchResult {}
                 @Introspected record Magazine(String title) implements SearchResult {}
+                """,
+                """
+                sealed interface SearchResult permits Book, Receipt {}
+                @Introspected record Book(String title) implements SearchResult {}
+                @Introspected record Receipt(String id) implements SearchResult {}
                 """
         ]
     }
@@ -1008,6 +1037,34 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a property of a plain type"          | ""                                                         | 'public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }'                               | 'The property code of test.Api$Secret has an access annotation, which is checked only for a type whose properties are read through bean introspection'
         "a plain type"                        | ""                                                         | '@io.micronaut.security.annotation.Secured("isAuthenticated()") public static class Secret { public String getCode() { return ""; } public String getNote() { return ""; } }'                  | 'test.Api$Secret has an access annotation, which is checked only for a type whose properties are read through bean introspection'
         "a property a @Field method resolves" | '@Field(type = "Secret") String code(@Source Secret secret) { return ""; }' | '@io.micronaut.core.annotation.Introspected public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which has no effect, as a @Field method resolves the field Secret.code'
+        "an introspection without metadata"   | ""                                                         | '@io.micronaut.core.annotation.Introspected(annotationMetadata = false) public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which cannot be checked, as the introspection of test.Api$Secret is generated without annotation metadata'
+        "a type, without metadata"            | ""                                                         | '@io.micronaut.core.annotation.Introspected(annotationMetadata = false) @io.micronaut.security.annotation.Secured("isAuthenticated()") public static class Secret { public String getCode() { return ""; } public String getNote() { return ""; } }' | 'test.Api$Secret has an access annotation, which cannot be checked, as the introspection of test.Api$Secret is generated without annotation metadata'
+        "an excluded property"                | ""                                                         | '@io.micronaut.core.annotation.Introspected(excludes = "code") public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which cannot be checked, as the introspection of test.Api$Secret does not include the property'
+        "a property not included"             | ""                                                         | '@io.micronaut.core.annotation.Introspected(includes = "note") public static class Secret { @jakarta.annotation.security.RolesAllowed("ADMIN") public String getCode() { return ""; } public String getNote() { return ""; } }' | 'The property code of test.Api$Secret has an access annotation, which cannot be checked, as the introspection of test.Api$Secret does not include the property'
+    }
+
+    void "a property that a constructor parameter names for a field is checked against it, rather than the property of the field's Java name, #order"() {
+        given:
+        schema("type Query { book: Book } type Book { title: String }")
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query @Nullable Book book() { return null; }
+            @io.micronaut.core.annotation.Introspected
+            public static class Book {
+                private final String displayTitle;
+                public Book(@io.micronaut.graphql.annotation.GraphQLName("title") String displayTitle) { this.displayTitle = displayTitle; }
+            ''' + getters + '''
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods()*.methodName == ["book"]
+
+        where:
+        order                    | getters
+        "declared first"         | 'public String getDisplayTitle() { return displayTitle; } public Boolean getTitle() { return true; }'
+        "declared after"         | 'public Boolean getTitle() { return true; } public String getDisplayTitle() { return displayTitle; }'
     }
 
     void "an introspected type with access annotations compiles, also with a field that a @Field method resolves"() {

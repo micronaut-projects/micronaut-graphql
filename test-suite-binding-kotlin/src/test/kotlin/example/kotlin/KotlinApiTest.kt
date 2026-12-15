@@ -197,6 +197,18 @@ class KotlinApiTest {
     }
 
     @Test
+    fun theFormatOfAConstructorPropertyFormatsItsValue() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ price { amount } }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        // the pattern and the locale of the val's annotations, which Kotlin puts on the parameter
+        assertEquals(mapOf("price" to mapOf("amount" to "1.234,50")), response["data"])
+    }
+
+    @Test
     fun kotlinDefaultParametersConstructorAnnotationsAndSuspendValidationWork() {
         val defaultsResponse = client.toBlocking().retrieve(
             HttpRequest.POST("/graphql", mapOf("query" to "{ search(filter: {}) { id label } }")),

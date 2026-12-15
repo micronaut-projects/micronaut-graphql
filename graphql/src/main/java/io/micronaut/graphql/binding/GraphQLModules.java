@@ -17,6 +17,7 @@ package io.micronaut.graphql.binding;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.service.SoftServiceLoader;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -38,11 +39,12 @@ import java.util.TreeMap;
  * @param inputProperties the constructor parameter or property that each field of an input type
  *                   sets, as {@code inputType|class#field=property}
  * @param generated  the generated class of the module
+ * @param root       the classpath path of the module's schema directory, if it has SDL files
  * @since 6.0.0
  */
 @Internal
 record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues, List<String> fieldProperties,
-                      List<String> inputProperties, GeneratedGraphQLModule generated) {
+                      List<String> inputProperties, GeneratedGraphQLModule generated, @Nullable String root) {
 
     /**
      * @param module the generated class of a module
@@ -56,7 +58,7 @@ record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues
             files.add(new SchemaFile(paths[i], hashes[i]));
         }
         return new GraphQLModules(module.id(), files, List.of(module.enumValues()), List.of(module.fieldProperties()),
-                List.of(module.inputProperties()), module);
+                List.of(module.inputProperties()), module, module.root());
     }
 
     /**

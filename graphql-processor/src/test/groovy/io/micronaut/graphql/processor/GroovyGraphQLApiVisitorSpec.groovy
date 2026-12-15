@@ -384,4 +384,51 @@ type Book {
         then:
         definition != null
     }
+
+    void "the access annotation of a component of a precompiled generic record is checked as that of a property: #description"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { page: BookPage! }
+            type BookPage { items: [Book!]! total: Int! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        Throwable failure = null
+        BeanDefinition<?> definition = null
+        try {
+            definition = buildBeanDefinition('test.GroovyApi', """
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.processor.SecuredPages
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                SecuredPages.${page}<Book> page() { null }
+                ${resolver}
+            }
+            """)
+        } catch (Throwable e) {
+            failure = e
+        }
+
+        then:
+        message == null ? failure == null && definition != null : failure?.message?.contains(message)
+
+        where:
+        description                         | page              | resolver                                                                      | message
+        "introspected"                      | "Checked"         | ""                                                                            | null
+        "introspected without metadata"     | "WithoutMetadata" | ""                                                                            | 'The component total of io.micronaut.graphql.processor.SecuredPages$WithoutMetadata has an access annotation, which cannot be checked, as the introspection of io.micronaut.graphql.processor.SecuredPages$WithoutMetadata is generated without annotation metadata'
+        "introspected without it"           | "Excluding"       | ""                                                                            | 'The component total of io.micronaut.graphql.processor.SecuredPages$Excluding has an access annotation, which cannot be checked, as the introspection of io.micronaut.graphql.processor.SecuredPages$Excluding does not include the property'
+        "not introspected"                  | "Plain"           | ""                                                                            | 'The component total of io.micronaut.graphql.processor.SecuredPages$Plain has an access annotation, which is checked only for a type whose properties are read through bean introspection'
+        "resolved by a @Field method"       | "Checked"         | '@Field(type = "BookPage") int total(@Source SecuredPages.Checked<Book> page) { 0 }' | 'The component total of io.micronaut.graphql.processor.SecuredPages$Checked has an access annotation, which has no effect, as a @Field method resolves the field BookPage.total'
+    }
 }

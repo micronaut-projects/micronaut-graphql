@@ -126,6 +126,11 @@ final class GeneratedModuleWriter {
      */
     private static final int CLASS_CONSTANTS = 40_000;
 
+    /**
+     * The estimated size of the code that calls a static method of no arguments.
+     */
+    private static final int CALL_BYTES = 4;
+
     private static final TypeDef STRING = TypeDef.STRING;
     private static final TypeDef STRING_ARRAY = TypeDef.array(STRING);
     private static final TypeDef OBJECT_ARRAY = TypeDef.array(TypeDef.OBJECT);
@@ -163,6 +168,7 @@ final class GeneratedModuleWriter {
      *
      * @param context     the visitor context
      * @param id          the module's id
+     * @param root        the classpath path of the module's schema directory, if it has SDL files
      * @param files       the module's own SDL files, by classpath path
      * @param hashes      the hex SHA-256 digest of each file, by classpath path
      * @param resolvers   the resolver methods of the module
@@ -176,18 +182,23 @@ final class GeneratedModuleWriter {
      * @return whether the class was written: it is not when an SDL file does not parse, which the
      * validation of the schema reports
      */
-    static boolean write(VisitorContext context, String id, Map<String, String> files, Map<String, String> hashes,
+    static boolean write(VisitorContext context, String id, @Nullable String root, Map<String, String> files, Map<String, String> hashes,
                          List<Resolver> resolvers, Iterable<String> enumValues, Iterable<String> fieldProperties,
                          Iterable<String> inputProperties, Iterable<String> apis, Element... originating) {
         Map<String, byte[]> classes;
         try {
-            classes = generate(context, id, files, hashes, resolvers, enumValues, fieldProperties, inputProperties, apis);
+            classes = generate(context, id, root, files, hashes, resolvers, enumValues, fieldProperties, inputProperties, apis);
+        } catch (UnparsedFileException e) {
+            // an SDL file that does not parse, which the validation of the schema reports
+            return false;
         } catch (UnsupportedNodeException e) {
             context.fail("The GraphQL schema of the module cannot be generated as code: " + e.getMessage(),
                     originating.length > 0 ? originating[0] : null);
             return false;
         } catch (RuntimeException e) {
-            // an SDL file that does not parse, which the validation of the schema reports
+            // without the class, the runtime would build the schema without the module
+            context.fail("The GraphQL schema of the module cannot be generated as code: " + e,
+                    originating.length > 0 ? originating[0] : null);
             return false;
         }
         for (Map.Entry<String, byte[]> entry : classes.entrySet()) {
@@ -208,6 +219,7 @@ final class GeneratedModuleWriter {
      *
      * @param context    the visitor context, or {@code null} outside a compilation
      * @param id         the module's id
+     * @param root       the classpath path of the module's schema directory, if it has SDL files
      * @param files      the module's own SDL files, by classpath path
      * @param hashes     the hex SHA-256 digest of each file, by classpath path
      * @param resolvers  the resolver methods of the module
@@ -219,14 +231,20 @@ final class GeneratedModuleWriter {
      * @param apis       the names of the module's {@code @GraphQLApi} classes
      * @return the bytecode of each class, by class name, the class of the module first
      */
-    static Map<String, byte[]> generate(@Nullable VisitorContext context, String id, Map<String, String> files, Map<String, String> hashes,
-                                        List<Resolver> resolvers, Iterable<String> enumValues, Iterable<String> fieldProperties,
-                                        Iterable<String> inputProperties, Iterable<String> apis) {
+    static Map<String, byte[]> generate(@Nullable VisitorContext context, String id, @Nullable String root, Map<String, String> files,
+                                        Map<String, String> hashes, List<Resolver> resolvers, Iterable<String> enumValues,
+                                        Iterable<String> fieldProperties, Iterable<String> inputProperties, Iterable<String> apis) {
         Map<String, List<SDLDefinition<?>>> definitions = new LinkedHashMap<>();
-        files.forEach((path, content) -> definitions.put(path, parse(content)));
+        files.forEach((path, content) -> {
+            try {
+                definitions.put(path, parse(content));
+            } catch (RuntimeException e) {
+                throw new UnparsedFileException(path, e);
+            }
+        });
         GeneratedModuleWriter writer = new GeneratedModuleWriter(className(id));
         Map<String, byte[]> classes = new LinkedHashMap<>();
-        for (ClassDef classDef : writer.classes(id, definitions, hashes, resolvers, enumValues, fieldProperties, inputProperties, apis)) {
+        for (ClassDef classDef : writer.classes(id, root, definitions, hashes, resolvers, enumValues, fieldProperties, inputProperties, apis)) {
             classes.put(classDef.getName(), ByteCodeWriterUtils.writeByteCode(classDef, context));
         }
         return classes;
@@ -272,7 +290,7 @@ final class GeneratedModuleWriter {
         return types;
     }
 
-    private List<ClassDef> classes(String id, Map<String, List<SDLDefinition<?>>> definitions, Map<String, String> hashes,
+    private List<ClassDef> classes(String id, @Nullable String root, Map<String, List<SDLDefinition<?>>> definitions, Map<String, String> hashes,
                                    List<Resolver> resolvers, Iterable<String> enumValues, Iterable<String> fieldProperties,
                                    Iterable<String> inputProperties, Iterable<String> apis) {
         List<String> paths = new ArrayList<>(definitions.keySet());
@@ -286,10 +304,16 @@ final class GeneratedModuleWriter {
         }
         Part main = parts.get(0);
         main.methods.add(publicMethod("id", STRING, constant(id)));
+        if (root != null && !root.isEmpty()) {
+            // the directory in which the runtime looks for SDL files added since the compilation
+            main.methods.add(publicMethod("root", STRING, constant(root)));
+        }
         main.methods.add(publicMethod("files", STRING_ARRAY, strings(paths)));
         main.methods.add(publicMethod("hashes", STRING_ARRAY, strings(fileHashes)));
-        main.methods.add(publicMethod("definitions", TypeDef.array(ClassTypeDef.of(SDLDefinition.class), 2),
-                TypeDef.array(ClassTypeDef.of(SDLDefinition.class), 2).instantiate(files)));
+        // the calls of the methods of the files, in methods of their own when there are many files
+        TypeDef definitionsArray = TypeDef.array(ClassTypeDef.of(SDLDefinition.class), 2);
+        main.methods.add(publicMethod("definitions", definitionsArray,
+                array(definitionsArray, files, call -> CALL_BYTES, call -> call, false)));
         main.methods.add(publicMethod("enumValues", STRING_ARRAY, strings(enumValues)));
         main.methods.add(publicMethod("fieldProperties", STRING_ARRAY, strings(fieldProperties)));
         main.methods.add(publicMethod("inputProperties", STRING_ARRAY, strings(inputProperties)));
@@ -333,7 +357,8 @@ final class GeneratedModuleWriter {
     private ExpressionDef method(TypeDef returns, Supplier<ExpressionDef> body) {
         Part outer = current;
         if (current.constants() > CLASS_CONSTANTS) {
-            current = new Part(className + "_" + parts.size());
+            // a name that no module's class can have, as an id has no '$'
+            current = new Part(className + "$Part" + parts.size());
             parts.add(current);
         }
         Part owner = current;
@@ -691,6 +716,20 @@ final class GeneratedModuleWriter {
         int constants() {
             // a string is an entry and its UTF-8 another; a method its name, descriptor, name and type, and reference
             return 2 * strings.size() + 4 * methodCount + 400;
+        }
+    }
+
+    /**
+     * Thrown for an SDL file that does not parse.
+     */
+    private static final class UnparsedFileException extends RuntimeException {
+
+        /**
+         * @param path  the classpath path of the file
+         * @param cause why it does not parse
+         */
+        UnparsedFileException(String path, RuntimeException cause) {
+            super(path + " does not parse", cause);
         }
     }
 

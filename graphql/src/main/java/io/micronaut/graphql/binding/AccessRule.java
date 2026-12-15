@@ -65,7 +65,7 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
     static final String MIXED_ANNOTATIONS = "A resolver method, or its bean, has both @RolesAllowed and @Secured with rules"
             + " of its own. Use one of them";
 
-    private static final AccessRule DENY = new AccessRule(false, true, false, Set.of());
+    static final AccessRule DENY = new AccessRule(false, true, false, Set.of());
 
     /**
      * @param method the annotation metadata of a resolver method, which includes its bean's
