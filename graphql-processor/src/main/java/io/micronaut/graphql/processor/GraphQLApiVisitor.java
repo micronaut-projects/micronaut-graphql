@@ -117,7 +117,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
 
     @Override
     public Set<String> getSupportedOptions() {
-        return Set.of(SCHEMA_DIR_OPTION, SchemaFiles.MODE_OPTION, ModuleWriter.MODULE_OPTION, SCALARS_OPTION);
+        return Set.of(SCHEMA_DIR_OPTION, SchemaFiles.MODE_OPTION, ModuleWriter.MODULE_OPTION, SCALARS_OPTION, Descriptions.OPTION);
     }
 
     @Override
@@ -195,7 +195,15 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             if (schema.mode() == SchemaFiles.Mode.CODE_FIRST) {
                 // the schema is derived from the resolver methods and the types they reach
                 Map<String, String> scalars = configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, classes.get(0));
-                generated = new SchemaGenerator(context, bindings, schema, scalars, classes, classes.get(0)).generate();
+                String descriptionsOption = ProcessorOptions.get(context, Descriptions.OPTION);
+                Descriptions descriptions = Descriptions.of(context, descriptionsOption);
+                if (descriptions == null) {
+                    written = true;
+                    context.fail("The annotation processor option " + Descriptions.OPTION + " is " + descriptionsOption + ", which is none of "
+                            + Descriptions.JAVADOC + " and " + Descriptions.NONE, classes.get(0));
+                    return;
+                }
+                generated = new SchemaGenerator(context, bindings, schema, scalars, classes, descriptions, classes.get(0)).generate();
                 if (generated == null) {
                     // a type could not be mapped, which was reported
                     written = true;
@@ -205,7 +213,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     schema = schema.withOwnFile(ModuleWriter.generatedSchema(id), generated);
                 }
             }
-            validator = schema.isEmpty() ? null : new SchemaValidator(context, schema, bindings, classes.get(0));
+            validator = schema.isEmpty() ? null : new SchemaValidator(context, schema, bindings);
             if (validator != null) {
                 validator.validate();
             }

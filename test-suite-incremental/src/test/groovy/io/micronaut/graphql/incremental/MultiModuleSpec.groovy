@@ -154,8 +154,9 @@ class MultiModuleSpec extends AbstractSampleSpec {
         report(result)
 
         then: "the application compiles again, though the class that describes the library may keep its name"
-        result.output.contains("The GraphQL field Query.count is defined both by " + (named ? "the module library" : "the module of library.LibraryApi")
-                + ", in graphql/schema.graphqls and by this module, in graphql/schema.graphqls")
+        result.output.contains("graphql/schema.graphqls:2:21: The GraphQL field Query.count is defined both by "
+                + (named ? "the module library" : "the module of library.LibraryApi")
+                + ", in graphql/schema.graphqls:4:21 and by this module, in graphql/schema.graphqls:2:21")
 
         where:
         named << [false, true]
@@ -222,6 +223,7 @@ class MultiModuleSpec extends AbstractSampleSpec {
         def result = fail(":app:compileJava")
 
         then:
-        result.output.contains("The GraphQL type Book is defined both by the module of library.LibraryApi, in graphql/schema.graphqls and by this module, in graphql/schema.graphqls")
+        result.output.contains("graphql/schema.graphqls:3:1: The GraphQL type Book is defined both by the module of library.LibraryApi,"
+                + " in graphql/schema.graphqls:3:1 and by this module, in graphql/schema.graphqls:3:1")
     }
 }
