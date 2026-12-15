@@ -185,8 +185,8 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         report(result)
         printLogs()
 
-        then: "the resolvers of the files that did not change count"
-        result.output.contains("No resolver method resolves the field Query.count")
+        then: "the resolvers of the files that did not change count, and the error names where the SDL defines the field"
+        result.output.contains("graphql/schema.graphqls:2:30: No resolver method resolves the field Query.count")
         !result.output.contains("Query.books")
 
         where:
@@ -206,8 +206,8 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         def result = fail("compileKotlin", "--info")
         report(result)
 
-        then:
-        result.output.contains("The schema has no field Query.count")
+        then: "the error names where the SDL defines the type, with KSP as with kapt"
+        result.output.contains("graphql/schema.graphqls:2:1: The schema has no field Query.count for CountApi.count to resolve")
 
         where:
         tool << ["ksp", "kapt"]
@@ -237,6 +237,55 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         generatedSchema() == first
         moduleClass().contains("@query.count")
         moduleClass().contains("@query.books")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
+    void "with #tool, the KDoc of a code-first module describes its generated schema"() {
+        given: "a code-first module whose classes and functions have KDoc"
+        sample(tool)
+        Files.delete(projectDir.resolve("src/main/resources/graphql/schema.graphqls"))
+        Path buildFile = projectDir.resolve("build.gradle")
+        Files.writeString(buildFile, Files.readString(buildFile) + (tool == "ksp"
+                ? "\nksp { arg('micronaut.graphql.schema.mode', 'code-first') }\n"
+                : "\nkapt { arguments { arg('micronaut.graphql.schema.mode', 'code-first') } }\n"))
+        file("src/main/kotlin/app/Book.kt", """
+            package app
+
+            /**
+             * A published book.
+             *
+             * @property title the title of the book
+             */
+            @io.micronaut.core.annotation.Introspected
+            data class Book(val title: String)
+            """)
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            open class BookApi {
+                /**
+                 * Lists the [Book]s, with `code`.
+                 *
+                 * @param first at most this many
+                 */
+                @Query
+                open fun books(first: Int?): List<Book> = listOf()
+            }
+            """)
+
+        when:
+        def result = build("compileKotlin", "--info")
+        report(result)
+        String schema = generatedSchema()
+
+        then: "the main description of the KDoc describes a type or field, its @property tags the constructor properties, and its @param tags the arguments"
+        schema.contains('"A published book."\ntype Book {\n  "the title of the book"\n  title: String!\n}')
+        schema.contains('  "Lists the Books, with `code`."\n  books(\n    "at most this many"\n    first: Int\n  ): [Book]!\n')
 
         where:
         tool << ["ksp", "kapt"]
