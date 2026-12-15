@@ -110,9 +110,10 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
                     return Mono.error(incremental());
                 }
                 // a client that does not raise an error for an error status gives the response
-                // here: its body is held to what the body of an error response must be
+                // here: its body is held to what the body of an error response must be. The
+                // numeric code, as a status that HttpStatus does not name, such as 599, has none
                 boolean graphQL = body != null
-                    && (response.getStatus().getCode() >= 400 ? isGraphQLResponse(body) : isResult(body));
+                    && (response.code() >= 400 ? isGraphQLResponse(body) : isResult(body));
                 return graphQL ? Mono.just(body) : Mono.error(notGraphQL(response, null));
             })
             .onErrorResume(HttpClientResponseException.class, e -> e.getResponse().getBody(RESPONSE)
@@ -189,7 +190,7 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
         }
         ByteBody body = bodyResponse.byteBody();
         boolean stream = response.getContentType().map(MediaType.TEXT_EVENT_STREAM_TYPE::matches).orElse(false);
-        if (stream && response.getStatus().getCode() < 300) {
+        if (stream && response.code() < 300) {
             ServerSentEventParser parser = new ServerSentEventParser();
             return Flux.from(body.toByteArrayPublisher())
                 .concatMapIterable(parser::feed)
@@ -261,7 +262,7 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
     }
 
     private static IllegalStateException notGraphQL(HttpResponse<?> response, @Nullable Throwable cause) {
-        return new IllegalStateException("The response is not a GraphQL response: " + response.getStatus().getCode()
+        return new IllegalStateException("The response is not a GraphQL response: " + response.code()
             + " " + response.reason(), cause);
     }
 

@@ -182,7 +182,10 @@ public interface GraphQLTester {
         /**
          * Runs the request and waits for its response. A subscription, whose responses are a
          * stream, is run with {@link #executeSubscription()}: this method throws an
-         * {@link IllegalStateException} for one.
+         * {@link IllegalStateException} for one whose document the request has. A request that
+         * names its document only by its hash, as a persisted document, has no document to tell
+         * a subscription by: the server refuses to execute one, and its response has a GraphQL
+         * error, which {@link Response#errors()} gives.
          *
          * @return the response
          */
