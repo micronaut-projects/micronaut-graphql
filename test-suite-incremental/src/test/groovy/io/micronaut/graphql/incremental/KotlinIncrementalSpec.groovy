@@ -303,10 +303,12 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
 
         then: "the main description of the KDoc describes a type or field, its @property tags the constructor properties, and its @param tags the arguments"
         schema.contains('"A published book."\ntype Book {\n  "the title of the book"\n  title: String!\n}')
-        schema.contains('  "Lists the Books, with `code`."\n  books(\n    "at most this many"\n    first: Int\n  ): [Book]!\n')
+        schema.contains("  \"Lists the Books, with `code`.\"\n  books(\n    \"at most this many\"\n    first: Int\n  ): [${element}]!\n")
 
-        where:
-        tool << ["ksp", "kapt"]
+        where: "KSP gives the nullability of a type argument, and kapt none"
+        tool   | element
+        "ksp"  | "Book!"
+        "kapt" | "Book"
     }
 
     /**
