@@ -455,11 +455,20 @@ final class Descriptions {
     }
 
     private static String entity(String name, String text) {
-        if (name.startsWith("#x") || name.startsWith("#X")) {
-            return new String(Character.toChars(Integer.parseInt(name.substring(2), 16)));
-        }
         if (name.startsWith("#")) {
-            return new String(Character.toChars(Integer.parseInt(name.substring(1))));
+            boolean hex = name.startsWith("#x") || name.startsWith("#X");
+            int codePoint;
+            try {
+                codePoint = Integer.parseInt(name.substring(hex ? 2 : 1), hex ? 16 : 10);
+            } catch (NumberFormatException e) {
+                // beyond the range of an int
+                return text;
+            }
+            // a reference to no character is kept as it is written
+            if (!Character.isValidCodePoint(codePoint) || Character.getType(codePoint) == Character.SURROGATE) {
+                return text;
+            }
+            return new String(Character.toChars(codePoint));
         }
         return ENTITIES.getOrDefault(name, text);
     }
