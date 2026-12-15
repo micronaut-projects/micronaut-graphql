@@ -149,7 +149,9 @@ final class ExecutorGraphQLTransport implements GraphQLTransport {
             }
             try {
                 response.complete(result.toSpecification());
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {
+                // an error too, such as an AssertionError, which would otherwise be recorded only
+                // on the stage that whenComplete returns, and the tester would wait for nothing
                 response.completeExceptionally(e);
             }
         });
