@@ -28,4 +28,7 @@ dependencies {
 tasks.named("compileJava") {
     inputs.dir("src/main/resources/graphql")
     options.compilerArgs += '-parameters'
+    // a fixed id, which names the classes the processor generates for the module: the benchmarks
+    // hide those of the other API module
+    options.compilerArgs += '-Amicronaut.graphql.module=schemafirst'
 }

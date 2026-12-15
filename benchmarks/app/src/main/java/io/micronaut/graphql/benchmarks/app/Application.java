@@ -40,10 +40,12 @@ public final class Application {
         String api = System.getProperty(API_PROPERTY, System.getenv().getOrDefault("BENCHMARK_API", "schema-first"));
         Map<String, Object> properties = new HashMap<>();
         properties.put(API_PROPERTY, api);
-        // both API modules index their SDL: load only this one's
+        // both API modules are on the classpath, and the runtime would merge their schemas: the
+        // application parses only this one's SDL, which a native image, whose services are found at
+        // build time, could not otherwise choose
         switch (api) {
             case "schema-first" -> properties.put("graphql.schema.locations", "classpath:graphql/library.graphqls");
-            case "code-first" -> properties.put("graphql.schema.locations", "classpath:META-INF/graphql/schema.graphqls");
+            case "code-first" -> properties.put("graphql.schema.locations", "classpath:META-INF/micronaut/graphql/generated/codefirst/schema.graphqls");
             case "hand-written" -> { }
             default -> throw new IllegalArgumentException("Unknown API " + api);
         }

@@ -4,7 +4,8 @@ plugins {
 }
 
 // The same API as benchmarks/schema-first, code first: the module has no SDL file, so the annotation
-// processor generates META-INF/graphql/schema.graphqls from the resolver methods and their types.
+// processor generates META-INF/micronaut/graphql/generated/codefirst/schema.graphqls, and the class
+// that the runtime builds the schema from, from the resolver methods and their types.
 description = "Micronaut GraphQL benchmarks: the code-first API"
 
 micronaut {
@@ -25,4 +26,7 @@ dependencies {
 
 tasks.named("compileJava") {
     options.compilerArgs += '-parameters'
+    // a fixed id, which names the classes the processor generates for the module: the benchmarks
+    // hide those of the other API module
+    options.compilerArgs += '-Amicronaut.graphql.module=codefirst'
 }

@@ -22,6 +22,7 @@ import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -34,6 +35,16 @@ final class Apps {
      * The annotated API, schema first.
      */
     static final String SCHEMA_FIRST = "schema-first";
+
+    /**
+     * The id of the schema-first module, which names the classes the processor generates for it.
+     */
+    static final String SCHEMA_FIRST_MODULE = "schemafirst";
+
+    /**
+     * The id of the code-first module.
+     */
+    static final String CODE_FIRST_MODULE = "codefirst";
 
     /**
      * The annotated API, code first.
@@ -59,13 +70,6 @@ final class Apps {
         Map<String, Object> configuration = new HashMap<>();
         configuration.put("benchmark.api", api);
         configuration.put("graphql.schema.offload-blocking", false);
-        // both API modules index their SDL: each context loads only its own
-        switch (api) {
-            case SCHEMA_FIRST -> configuration.put("graphql.schema.locations", "classpath:graphql/library.graphqls");
-            case CODE_FIRST -> configuration.put("graphql.schema.locations", "classpath:META-INF/graphql/schema.graphqls");
-            case HAND_WRITTEN -> { }
-            default -> throw new IllegalArgumentException("Unknown API " + api);
-        }
         configuration.putAll(extra);
         return configuration;
     }
@@ -73,10 +77,21 @@ final class Apps {
     /**
      * @param api   the API
      * @param extra more configuration
-     * @return a started context with that API
+     * @return a started context with that API, which builds the schema of the API's module from the
+     * class that the processor generated for it, without parsing SDL: the class of the other
+     * module is hidden
      */
     static ApplicationContext start(String api, Map<String, Object> extra) {
-        return ApplicationContext.run(configuration(api, extra));
+        List<String> hidden = switch (api) {
+            case SCHEMA_FIRST -> List.of(CODE_FIRST_MODULE);
+            case CODE_FIRST -> List.of(SCHEMA_FIRST_MODULE);
+            case HAND_WRITTEN -> List.of(SCHEMA_FIRST_MODULE, CODE_FIRST_MODULE);
+            default -> throw new IllegalArgumentException("Unknown API " + api);
+        };
+        return ApplicationContext.builder()
+                .classLoader(new ApiClassLoader(Apps.class.getClassLoader(), hidden))
+                .properties(configuration(api, extra))
+                .start();
     }
 
     /**
@@ -119,6 +134,19 @@ final class Apps {
         Object data = result.getData();
         if (!Objects.equals(data, expected)) {
             throw new IllegalStateException(what + " returned " + data + ", expected " + expected);
+        }
+    }
+
+    /**
+     * Checks that a context of an annotated API built its schema from the class that the processor
+     * generated for its module: a definition that the parser builds knows where it is in its file.
+     *
+     * @param api     the API
+     * @param graphQL the GraphQL instance of the context
+     */
+    static void checkGenerated(String api, GraphQL graphQL) {
+        if (!api.equals(HAND_WRITTEN) && graphQL.getGraphQLSchema().getQueryType().getDefinition().getSourceLocation() != null) {
+            throw new IllegalStateException("The " + api + " context parsed its SDL, rather than building it from the generated class");
         }
     }
 

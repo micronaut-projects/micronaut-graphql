@@ -16,6 +16,7 @@
 package io.micronaut.graphql.benchmarks;
 
 import graphql.ExecutionResult;
+import graphql.GraphQL;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
@@ -44,7 +45,8 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>The score ends when the first result arrives. There is no {@code @Setup} check, which would
  * warm the JVM up: the {@code @TearDown} of each invocation, which is not timed, checks the result
- * against the expected data, failing the run if it differs, and closes the context.</p>
+ * against the expected data, failing the run if it differs, checks that an annotated API built its
+ * schema from the class that the processor generated for its module, and closes the context.</p>
  */
 @State(Scope.Thread)
 @BenchmarkMode(Mode.SingleShotTime)
@@ -77,6 +79,7 @@ public class StartupBenchmark {
                 throw new IllegalStateException("The invocation returned no result");
             }
             Apps.check(style, Apps.ok(result), Queries.resolversData());
+            Apps.checkGenerated(style, context.getBean(GraphQL.class));
         } finally {
             result = null;
             if (context != null) {

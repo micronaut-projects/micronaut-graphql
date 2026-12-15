@@ -11,7 +11,7 @@ benchmark. The 5.x build in `benchmarks/v5` is not part of the repository's buil
 |---|---|---|
 | `benchmarks/` | `:benchmarks` | The JMH benchmarks, in `src/jmh/java`, and in `src/portable/java` the classes that use no Micronaut GraphQL type, so that `benchmarks/v5` compiles them against 5.x: `HttpEndToEndBenchmark`, its `GraphQL` bean `PortableGraphQLFactory`, and `Queries`, the documents and their expected data. |
 | `benchmarks/schema-first/` | `:benchmarks-schema-first` | The API schema first: the SDL in `src/main/resources/graphql/library.graphqls`, the annotated `LibraryApi`, and `HandWrittenWiring`, which wires the same SDL with `DataFetcher`s and `DataLoader`s. |
-| `benchmarks/code-first/` | `:benchmarks-code-first` | The same API code first. The annotation processor generates `META-INF/graphql/schema.graphqls`, which is the same schema as `library.graphqls`. |
+| `benchmarks/code-first/` | `:benchmarks-code-first` | The same API code first. The annotation processor generates `META-INF/micronaut/graphql/generated/codefirst/schema.graphqls`, which is the same schema as `library.graphqls`. |
 | `benchmarks/app/` | `:benchmarks-app` | The application of the startup harness, which runs on the JVM or as a native image, and the harness, `StartupHarness`, in `src/harness/java`. See [Startup and memory](#startup-and-memory). |
 | `benchmarks/v5/` | none: a build of its own | The HTTP benchmark on Micronaut GraphQL 5.x: `src/portable/java` compiled against the published 5.x artifacts. See [Comparing with 5.x](#comparing-with-5x). |
 | `benchmarks/scripts/` | | `record.sh`, which runs a part of the suite and records its results. See [Recording results](#recording-results). |
@@ -19,9 +19,13 @@ benchmark. The 5.x build in `benchmarks/v5` is not part of the repository's buil
 
 The two styles have to be separate modules, because the annotation processor decides between
 schema first and code first for each module, by whether it has SDL files. Each benchmark starts an
-application context with one API, chosen by `benchmark.api`, and sets `graphql.schema.locations`
-to that API's SDL: both modules index their SDL, and the benchmark jar keeps only one of the two
-index files.
+application context with one API, chosen by `benchmark.api`. The modules are compiled with the ids
+`schemafirst` and `codefirst` (the `micronaut.graphql.module` processor option), and the class
+loader of each context hides the class that the processor generated for the other module, so the
+context builds the schema of its own module from its generated class, without parsing SDL, as an
+application with one module does. The startup application instead sets `graphql.schema.locations`
+to its API's SDL, which it parses: a native image finds its services at build time, so it cannot
+hide one.
 
 The data is 100 authors with 3 books each. A book has 10 scalar properties (`id`, `title`, `pages`, `isbn`, `year`, `price`, `rating`, `language`, `available`, `publisher`). The methods that load related data stand for calls to
 a backend. Each call is counted and costs a configurable amount of CPU.
@@ -153,7 +157,7 @@ response of a JVM depends on the free cores, and the RSS on the memory.
   offloading, each naive call would also hop threads. So the `10000` case shows the direction and
   rough size of the saving, not a database's.
 - **Schema first versus code first.** Code first, the schema is generated when the module
-  compiles, and the runtime then parses it like a written one. So the build time that the
+  compiles, and the runtime then builds it from the generated class like a written one. So the build time that the
   processor adds is not measured here. The two styles do the same work at runtime, and any
   difference is expected to be within the noise.
 - **Startup.** `StartupBenchmark` includes the start of the application context, which is the same
