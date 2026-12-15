@@ -106,17 +106,20 @@ final class GeneratorRunner {
     static void generateClient(GraphQLWorkParameters parameters) {
         Path outputDirectory = parameters.getOutputDirectory().get().getAsFile().toPath();
         List<Path> schema = paths(parameters.getSchemaFiles());
-        if (SourceFiles.expand(schema, SourceFiles.SCHEMA_EXTENSIONS).isEmpty()) {
-            // the schema was removed: the sources generated from it must not stay in the source set
+        List<Path> operations = paths(parameters.getOperationFiles());
+        if (SourceFiles.expand(schema, SourceFiles.SCHEMA_EXTENSIONS).isEmpty()
+            || SourceFiles.expand(operations, SourceFiles.OPERATION_EXTENSIONS).isEmpty()) {
+            // the schema or the operations were removed: the sources generated from them must not stay in the
+            // source set, while the files of the output directory that the generator did not write are kept
             List<Path> deleted = ClientGenerator.clean(outputDirectory);
-            LOG.info("No GraphQL client schema files: deleted {} previously generated source file(s)", deleted.size());
+            LOG.info("No GraphQL client schema or operation files: deleted {} previously generated source file(s)", deleted.size());
             return;
         }
         ClientGenerator.Result result;
         try {
             result = ClientGenerator.generate(new ClientGeneratorConfig(
                 schema,
-                paths(parameters.getOperationFiles()),
+                operations,
                 outputDirectory,
                 parameters.getPackageName().get(),
                 parameters.getSerdeable().get(),
@@ -126,6 +129,8 @@ final class GeneratorRunner {
         } catch (GraphQLSourceException e) {
             throw new GradleException(e.getMessage());
         }
+        // the output directory is the task's own: the sources of another package generated before go too
+        ClientGenerator.clean(outputDirectory, result.files());
         result.warnings().forEach(warning -> LOG.warn("warning: {}", warning));
         LOG.info("Generated {} GraphQL client source file(s)", result.files().size());
     }

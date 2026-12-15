@@ -1,7 +1,9 @@
 package io.micronaut.graphql.maven;
 
 import org.apache.maven.model.Build;
+import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoFailureException;
+import org.apache.maven.plugin.descriptor.MojoDescriptor;
 import org.apache.maven.project.MavenProject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -162,6 +164,50 @@ class GraphQLMojoTest {
         assertFalse(Files.exists(generated));
         assertFalse(Files.exists(dir.resolve("target/generated-sources/graphql/example/client/Genre.java")));
         assertTrue(Files.exists(dir.resolve("target/generated-sources/graphql/example/client/Helper.java")), "not generated, kept");
+    }
+
+    @Test
+    void executionsThatShareTheOutputDirectoryDeleteOnlyTheirOwnSources() throws Exception {
+        GenerateClientMojo books = clientExecution("books", "src/main/graphql/books", "example.books");
+        GenerateClientMojo authors = clientExecution("authors", "src/main/graphql/authors", "example.authors");
+        write("src/main/graphql/books/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id genre } }");
+        write("src/main/graphql/authors/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        books.execute();
+        authors.execute();
+        Path book = dir.resolve("target/generated-sources/graphql/example/books/GetBookQuery.java");
+        Path genre = dir.resolve("target/generated-sources/graphql/example/books/Genre.java");
+        Path author = dir.resolve("target/generated-sources/graphql/example/authors/GetBookQuery.java");
+        assertTrue(Files.isRegularFile(book));
+        assertTrue(Files.isRegularFile(genre));
+        assertTrue(Files.isRegularFile(author));
+
+        // the second execution has no operations left: the first one's client is still compiled
+        Files.delete(dir.resolve("src/main/graphql/authors/book.graphql"));
+        books.execute();
+        authors.execute();
+        assertTrue(Files.isRegularFile(book));
+        assertTrue(Files.isRegularFile(genre));
+        assertFalse(Files.exists(author));
+
+        // an execution that moves to another package deletes what it generated in the old one, only
+        books.packageName = "example.library";
+        write("src/main/graphql/authors/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        authors.execute();
+        books.execute();
+        assertFalse(Files.exists(book));
+        assertFalse(Files.exists(genre));
+        assertTrue(Files.isRegularFile(dir.resolve("target/generated-sources/graphql/example/library/GetBookQuery.java")));
+        assertTrue(Files.isRegularFile(author));
+    }
+
+    private GenerateClientMojo clientExecution(String id, String operations, String packageName) {
+        GenerateClientMojo mojo = new GenerateClientMojo();
+        configure(mojo);
+        mojo.operationsDirectory = dir.resolve(operations).toFile();
+        mojo.outputDirectory = dir.resolve("target/generated-sources/graphql").toFile();
+        mojo.packageName = packageName;
+        mojo.mojoExecution = new MojoExecution(new MojoDescriptor(), id);
+        return mojo;
     }
 
     @Test

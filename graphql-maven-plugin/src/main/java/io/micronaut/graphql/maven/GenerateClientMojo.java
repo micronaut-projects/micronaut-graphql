@@ -19,12 +19,16 @@ import io.micronaut.graphql.generator.GraphQLSourceException;
 import io.micronaut.graphql.generator.SourceFiles;
 import io.micronaut.graphql.generator.client.ClientGenerator;
 import io.micronaut.graphql.generator.client.ClientGeneratorConfig;
+import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.LifecyclePhase;
 import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +38,10 @@ import java.util.Map;
  * operation with nested records for its selections, plus the enums and input objects the operations use. It
  * reads the schema of {@code schemaDirectory} (or {@code schemaFiles}) even in code-first projects, because
  * it runs before the compilation.
+ *
+ * <p>Executions may share an output directory when each generates its own package. An execution deletes
+ * only the sources it generated before, which it lists in a file of the output directory named after the
+ * execution.</p>
  *
  * @since 6.0.0
  */
@@ -73,6 +81,12 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
     File outputDirectory;
 
     /**
+     * The execution, whose id names the list of the sources it generated.
+     */
+    @Parameter(defaultValue = "${mojoExecution}", readonly = true)
+    MojoExecution mojoExecution;
+
+    /**
      * Generates the sources.
      *
      * @throws MojoFailureException if the schema or the operations are invalid
@@ -83,9 +97,13 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
             getLog().info("Skipping the GraphQL client generation");
             return;
         }
+        Path generatedList = outputDirectory.toPath().resolve(".micronaut-graphql-client-" + executionId() + ".files");
+        List<Path> previous = readGenerated(generatedList);
         if (SourceFiles.expand(List.of(operationsDirectory.toPath()), SourceFiles.OPERATION_EXTENSIONS).isEmpty()) {
-            // the operations were removed: the sources generated from them must not be compiled
-            List<Path> deleted = ClientGenerator.clean(outputDirectory.toPath());
+            // the operations were removed: the sources generated from them must not be compiled, while those
+            // of another execution that shares the output directory stay
+            List<Path> deleted = ClientGenerator.clean(previous, List.of());
+            deleteGeneratedList(generatedList);
             getLog().info("No GraphQL operations in " + operationsDirectory + ", skipping the client generation"
                 + (deleted.isEmpty() ? "" : " and deleting the " + deleted.size() + " source file(s) generated before"));
             return;
@@ -100,9 +118,54 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
         } catch (GraphQLSourceException e) {
             throw new MojoFailureException(e.getMessage(), e);
         }
+        // the sources this execution generated before in another package, which the generation did not replace
+        ClientGenerator.clean(previous, result.files());
+        writeGenerated(generatedList, result.files());
         result.warnings().forEach(warning -> getLog().warn(warning));
         project.addCompileSourceRoot(outputDirectory.getAbsolutePath());
         getLog().info("Generated " + result.files().size() + " GraphQL client source file(s) in " + outputDirectory);
+    }
+
+    private String executionId() {
+        String id = mojoExecution == null ? null : mojoExecution.getExecutionId();
+        return id == null || id.isBlank() ? "default" : id.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    private List<Path> readGenerated(Path generatedList) {
+        if (!Files.isRegularFile(generatedList)) {
+            return List.of();
+        }
+        try {
+            Path directory = outputDirectory.toPath().toAbsolutePath().normalize();
+            return Files.readAllLines(generatedList).stream()
+                .filter(line -> !line.isBlank())
+                .map(directory::resolve)
+                .map(Path::normalize)
+                .filter(file -> file.startsWith(directory))
+                .toList();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to read " + generatedList + ": " + e.getMessage(), e);
+        }
+    }
+
+    private void writeGenerated(Path generatedList, List<Path> files) {
+        Path directory = outputDirectory.toPath().toAbsolutePath().normalize();
+        try {
+            Files.write(generatedList, files.stream()
+                .map(file -> directory.relativize(file.toAbsolutePath().normalize()).toString().replace('\\', '/'))
+                .sorted()
+                .toList());
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to write " + generatedList + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static void deleteGeneratedList(Path generatedList) {
+        try {
+            Files.deleteIfExists(generatedList);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to delete " + generatedList + ": " + e.getMessage(), e);
+        }
     }
 
     /**

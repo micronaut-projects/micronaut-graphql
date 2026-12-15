@@ -27,13 +27,13 @@ import org.gradle.api.tasks.InputFiles;
 import org.gradle.api.tasks.OutputDirectory;
 import org.gradle.api.tasks.PathSensitive;
 import org.gradle.api.tasks.PathSensitivity;
-import org.gradle.api.tasks.SkipWhenEmpty;
 import org.gradle.api.tasks.TaskAction;
 
 /**
  * Generates Java records for the client operations: a record per operation with nested records for its
- * selections, plus the enums and input objects the operations use. The task is skipped when there are no
- * operations; without schema files it generates nothing and deletes the sources it generated before.
+ * selections, plus the enums and input objects the operations use. Without operations or without schema
+ * files it generates nothing and deletes the sources it generated before, the files that start with the
+ * generator's marker, keeping any other file of the output directory.
  *
  * @since 6.0.0
  */
@@ -41,10 +41,11 @@ import org.gradle.api.tasks.TaskAction;
 public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
 
     /**
-     * @return the client operation documents; the task is skipped when there are none
+     * @return the client operation documents; without any, the task deletes the sources it generated before.
+     * Not {@code @SkipWhenEmpty}: Gradle would delete every output of the task itself, files the generator did
+     * not write included
      */
     @InputFiles
-    @SkipWhenEmpty
     @PathSensitive(PathSensitivity.RELATIVE)
     @IgnoreEmptyDirectories
     public abstract ConfigurableFileCollection getOperationFiles();

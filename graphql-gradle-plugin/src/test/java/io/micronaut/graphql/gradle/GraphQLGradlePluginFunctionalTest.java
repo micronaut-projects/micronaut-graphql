@@ -108,7 +108,12 @@ class GraphQLGradlePluginFunctionalTest {
         assertEquals(TaskOutcome.NO_SOURCE, result.task(":graphqlValidate").getOutcome());
         // the onlyIf condition (no baseline) applies before the empty sources
         assertEquals(TaskOutcome.SKIPPED, result.task(":graphqlDiff").getOutcome());
-        assertEquals(TaskOutcome.NO_SOURCE, result.task(":graphqlGenerateClient").getOutcome());
+        // runs without operations, to delete what it generated before: with nothing to delete, it generates nothing
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
+        assertFalse(Files.exists(projectDir.resolve("build/generated/sources/graphql-client/example")));
+
+        result = run("check");
+        assertEquals(TaskOutcome.UP_TO_DATE, result.task(":graphqlGenerateClient").getOutcome());
     }
 
     @Test
@@ -245,9 +250,26 @@ class GraphQLGradlePluginFunctionalTest {
         run("compileJava");
         assertTrue(Files.isRegularFile(generated));
         delete("src/main/graphql/book.graphql");
-        // Gradle deletes the outputs of a task whose sources become empty, reporting it as executed
-        run("compileJava");
+        result = run("compileJava");
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
         assertFalse(Files.exists(generated));
+
+        // a source that replaces a generated file is the developer's: removing the last operation and the
+        // schema deletes only what the generator wrote
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!, $genre: Genre) { book(id: $id) { id title } books(genre: $genre) { id } }");
+        run("compileJava");
+        assertTrue(Files.isRegularFile(generated));
+        Path other = generated.resolveSibling("Genre.java");
+        assertTrue(Files.isRegularFile(other));
+        write("build/generated/sources/graphql-client/example/client/GetBookQuery.java",
+            "package example.client;\n\npublic record GetBookQuery(String id) {\n}\n");
+        delete("src/main/graphql/book.graphql");
+        delete("src/main/resources/graphql/schema.graphqls");
+        result = run("compileJava");
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
+        assertTrue(Files.isRegularFile(generated));
+        assertTrue(read("build/generated/sources/graphql-client/example/client/GetBookQuery.java").startsWith("package example.client;"));
+        assertFalse(Files.exists(other));
     }
 
     @Test

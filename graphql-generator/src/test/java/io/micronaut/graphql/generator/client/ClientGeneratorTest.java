@@ -216,6 +216,49 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void typesNamedLikeTheFirstIdentifierOfAQualifiedNameGetOtherJavaNames() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              item(kind: java, origin: example): Item
+            }
+            type Item {
+              count: Int
+              kind: java
+              level: Integer
+              source: io
+              vendor: com
+              origin: example
+              published: Date
+            }
+            enum java { JDK }
+            enum Integer { ONE }
+            enum io { STREAM }
+            enum com { VENDOR }
+            enum example { SAMPLE }
+            scalar Date
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query GetItem($kind: java, $origin: example) {
+              item(kind: $kind, origin: $origin) { count kind level source vendor origin published }
+            }
+            """);
+
+        ClientGenerator.Result result = ClientGenerator.generate(config(true, Map.of("Date", "java.time.LocalDate")));
+
+        assertEquals(List.of("GetItemQuery.java", "Integer.java", "com_.java", "example_.java", "io_.java", "java_.java"),
+            result.files().stream().map(f -> f.getFileName().toString()).toList());
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            Class<?> item = loader.loadClass("example.client.GetItemQuery$Item");
+            assertEquals(List.of("java.lang.Integer", "example.client.java_", "example.client.Integer", "example.client.io_",
+                    "example.client.com_", "example.client.example_", "java.time.LocalDate"),
+                Arrays.stream(item.getRecordComponents()).map(c -> c.getType().getName()).toList());
+            assertTrue(item.isAnnotationPresent(io.micronaut.serde.annotation.Serdeable.class));
+        }
+    }
+
+    @Test
     void qualifiesTheTypesThatGeneratedTypesShadow() throws Exception {
         Fixtures.write(dir, "schema.graphqls", """
             type Query {
