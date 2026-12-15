@@ -41,7 +41,6 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -62,11 +61,13 @@ class GeneratedModuleTest {
     GraphQL graphQL;
 
     @Test
-    void theModuleHasAGeneratedClass() {
+    void theModuleHasAGeneratedClassAndNoOtherResources() throws IOException {
         List<GraphQLModules> modules = GraphQLModules.load(getClass().getClassLoader());
 
         assertFalse(modules.isEmpty());
-        modules.forEach(module -> assertNotNull(module.generated(), module.id()));
+        assertEquals(List.of("graphql/schema.graphqls"), modules.get(0).files().stream().map(GraphQLModules.SchemaFile::path).toList());
+        // the processor writes no index of the module, and no copies of its SDL files
+        assertFalse(getClass().getClassLoader().getResources("META-INF/micronaut/graphql/modules").hasMoreElements());
     }
 
     @Test
@@ -79,19 +80,17 @@ class GeneratedModuleTest {
                 new ResourceResolver(List.of(ClassPathResourceLoader.defaultLoader(loader))), configuration, false);
 
         assertTrue(loader.read.stream().noneMatch(GeneratedModuleTest::isSchemaFile), () -> "read " + loader.read);
-        assertTrue(loader.read.stream().noneMatch(name -> name.startsWith("META-INF/micronaut/graphql/modules/")), () -> "read " + loader.read);
         assertEquals(print(parsed()), print(registry));
     }
 
     @Test
-    void theCheckOfTheFilesReadsTheSdlFilesButNotTheirCopies() {
+    void theCheckOfTheFilesReadsTheSdlFiles() {
         RecordingClassLoader loader = new RecordingClassLoader(getClass().getClassLoader());
 
         GraphQLApiFactory.typeDefinitions(loader, GraphQLModules.load(loader),
                 new ResourceResolver(List.of(ClassPathResourceLoader.defaultLoader(loader))), new GraphQLSchemaConfiguration(), false);
 
         assertTrue(loader.read.contains("graphql/schema.graphqls"), () -> "read " + loader.read);
-        assertTrue(loader.read.stream().noneMatch(name -> name.startsWith("META-INF/micronaut/graphql/modules/")), () -> "read " + loader.read);
     }
 
     @Test

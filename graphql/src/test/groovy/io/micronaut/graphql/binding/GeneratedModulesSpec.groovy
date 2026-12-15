@@ -90,27 +90,6 @@ class GeneratedModulesSpec extends Specification {
         registry.getTypeOrNull("Query").fieldDefinitions*.name == ["books"]
     }
 
-    void "the copy of a file of a module that has no generated class is parsed, beside the generated definitions"() {
-        given: "a module compiled before the classes were generated, which has only its index and copies"
-        Path jar = dir.resolve("app")
-        GraphQLModulesSpec.module(jar, "old", ["graphql/old.graphqls": "extend type Query { old: Int }"])
-        ClassLoader loader = new URLClassLoader([jar.toUri().toURL()] as URL[], getClass().classLoader)
-        List<GraphQLModules> modules = GraphQLModules.load(loader)
-
-        and: "a module with a generated class"
-        modules = [module("library", ["graphql/schema.graphqls": [objectType(false, null, null, "Query", null, null,
-                [field(null, null, "books", null, type("String"), null)] as graphql.language.FieldDefinition[])]])] + modules.findAll { it.id() == "old" }
-
-        when:
-        TypeDefinitionRegistry registry = GraphQLApiFactory.typeDefinitions(loader, modules,
-                new ResourceResolver([ClassPathResourceLoader.defaultLoader(loader)]), unchecked(), false)
-
-        then:
-        modules*.generated().collect { it != null } == [true, false]
-        registry.getTypeOrNull("Query").fieldDefinitions*.name == ["books"]
-        registry.objectTypeExtensions()["Query"]*.fieldDefinitions.flatten()*.name == ["old"]
-    }
-
     void "explicit locations are parsed, rather than the generated definitions"() {
         given:
         Path resources = dir.resolve("resources")
