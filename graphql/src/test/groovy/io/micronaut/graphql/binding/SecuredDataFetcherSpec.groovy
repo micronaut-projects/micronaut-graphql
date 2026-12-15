@@ -34,6 +34,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class SecuredDataFetcherSpec extends Specification {
 
@@ -158,6 +159,28 @@ class SecuredDataFetcherSpec extends Specification {
         events.size() == 1
         events[0].data == [ticks: null]
         events[0].errors*.errorType == [GraphQLErrorType.UNAUTHORIZED]
+    }
+
+    void "cancelling the stage of a subscribed field whose stream is given later cancels the stage its fetcher returned"() {
+        given:
+        CompletableFuture<Publisher<Object>> source = new CompletableFuture<>()
+        AtomicReference<CompletableFuture<?>> checked = new AtomicReference<>()
+        GraphQL graphQL = graphQL({ request, context -> ["ADMIN"] } as GraphQLRolesResolver, [
+                Subscription: [ticks: { env -> source } as DataFetcher]
+        ], { DataFetcher<?> secured ->
+            { env ->
+                CompletableFuture<?> stage = secured.get(env) as CompletableFuture<?>
+                checked.set(stage)
+                stage
+            } as DataFetcher
+        }, true)
+
+        when: "the operation is cancelled while the stream is not yet given"
+        graphQL.executeAsync(input("subscription { ticks { n } }"))
+        checked.get().cancel(false)
+
+        then:
+        source.cancelled
     }
 
     /**

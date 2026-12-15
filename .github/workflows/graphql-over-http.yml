@@ -3,6 +3,9 @@ name: GraphQL over HTTP
 # the minimal application of test-suite-http-conformance, on the branches the Java CI covers and
 # once a week, so that a change of the endpoint, or a new audit, that breaks a MUST of the
 # specification fails the build.
+# Pushes and pull requests run the version of graphql-http that package-lock.json pins, so that a
+# new release of the audits cannot fail an unrelated change; the weekly run, and a manual run that
+# asks for it, run the latest release instead, so that a new audit that fails is noticed.
 # SHOULD and MAY audits that fail are listed in the job summary without failing it.
 on:
   push:
@@ -21,9 +24,14 @@ on:
       - 'stack/**'
     types: [opened, synchronize, reopened, ready_for_review]
   schedule:
-    # Mondays at 05:00 UTC, which also picks up new releases of the audits
+    # Mondays at 05:00 UTC, with the latest release of the audits
     - cron: '0 5 * * 1'
   workflow_dispatch:
+    inputs:
+      latest-audits:
+        description: 'Run the latest release of graphql-http rather than the pinned one'
+        type: boolean
+        default: false
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -60,6 +68,18 @@ jobs:
       - name: "📦 Install the audits"
         working-directory: .github/graphql-over-http
         run: npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: "📦 Install the latest audits"
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.latest-audits)
+        working-directory: .github/graphql-over-http
+        run: npm install --no-save --no-audit --no-fund --ignore-scripts graphql-http@latest
+
+      - name: "🏷 Report the version of the audits"
+        working-directory: .github/graphql-over-http
+        run: |
+          version=$(node -p "JSON.parse(require('fs').readFileSync('node_modules/graphql-http/package.json', 'utf8')).version")
+          echo "graphql-http ${version}"
+          echo "Audits of graphql-http ${version}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: "🛠 Build the application"
         run: ./gradlew :test-suite-http-conformance:shadowJar --no-daemon
