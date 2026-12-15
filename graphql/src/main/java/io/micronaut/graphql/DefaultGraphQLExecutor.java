@@ -628,8 +628,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                         ? errorMapper.failed(GraphQLErrorMapper.unwrap(e))
                         : errorMapper.mapErrors(executionResult, executionInput.getGraphQLContext().get(FetchEnvironments.KEY));
                 if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
+                    // cancelling a pending fetch completes it, and GraphQL Java may then give
+                    // an event as the subscription is cancelled, which is not delivered
                     Flux<?> cancellable = Flux.from(events)
                             .doOnCancel(cancel)
+                            .filter(event -> !fetches.isCancelled())
                             .doFinally(signal -> release.run());
                     mapped = mapped.transform(builder -> builder.data(cancellable));
                 }
