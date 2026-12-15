@@ -54,5 +54,10 @@ tasks.register('jmh', JavaExec) {
     classpath = sourceSets.main.runtimeClasspath
     mainClass = 'org.openjdk.jmh.Main'
     def jmhArgs = providers.gradleProperty('jmh.args').orElse(defaultArgs)
-    argumentProviders.add({ jmhArgs.get().trim().split(/\s+/) as List } as CommandLineArgumentProvider)
+    // the JSON result file, as one argument, so that its path may contain spaces
+    def resultFile = providers.gradleProperty('jmh.resultFile')
+    argumentProviders.add({
+        List<String> args = jmhArgs.get().trim().split(/\s+/) as List
+        resultFile.present ? args + ['-rff', resultFile.get()] : args
+    } as CommandLineArgumentProvider)
 }

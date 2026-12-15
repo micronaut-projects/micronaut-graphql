@@ -132,6 +132,8 @@ def mergeJmhServices = tasks.register("mergeJmhServices") {
 }
 
 tasks.named("jmhJar", Jar) {
+    // a fixed name, so that scripts/record.sh runs the archive this build wrote, not an older version's
+    archiveFileName = "benchmarks-jmh.jar"
     zip64 = true
     manifest.attributes("Multi-Release": "true")
     dependsOn(mergeJmhServices)

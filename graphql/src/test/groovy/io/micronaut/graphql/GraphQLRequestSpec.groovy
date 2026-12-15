@@ -18,9 +18,13 @@ package io.micronaut.graphql
 import graphql.ExecutionInput
 import spock.lang.Specification
 
-import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.function.Consumer
+import java.util.function.Supplier
 
 class GraphQLRequestSpec extends Specification {
 
@@ -79,20 +83,22 @@ class GraphQLRequestSpec extends Specification {
         Consumer<ExecutionInput.Builder> configurer = { it.operationName("added") }
         int rounds = 2000
         int missed = 0
+        ExecutorService executor = Executors.newFixedThreadPool(2)
 
         when: "in each round, two threads read the view of a new request at once, then one configurer is added"
         rounds.times {
             GraphQLRequest request = GraphQLRequest.builder("{ hello }").build()
             CyclicBarrier start = new CyclicBarrier(2)
-            List<List<Consumer<ExecutionInput.Builder>>> views = new CopyOnWriteArrayList<>()
-            List<Thread> readers = (1..2).collect {
-                Thread.start {
-                    start.await()
-                    views << request.executionInputConfigurers
-                }
+            // futures, so that a reader that fails fails the spec
+            List<CompletableFuture<List<Consumer<ExecutionInput.Builder>>>> readers = (1..2).collect {
+                CompletableFuture.supplyAsync({
+                    start.await(10, TimeUnit.SECONDS)
+                    request.executionInputConfigurers
+                } as Supplier, executor)
             }
-            readers*.join()
+            List<List<Consumer<ExecutionInput.Builder>>> views = readers*.get(10, TimeUnit.SECONDS)
             request.configureExecutionInput(configurer)
+            assert views.size() == 2
             if (!views.every { it == [configurer] }) {
                 missed++
             }
@@ -100,6 +106,9 @@ class GraphQLRequestSpec extends Specification {
 
         then:
         missed == 0
+
+        cleanup:
+        executor?.shutdownNow()
     }
 
     void "the configurers are applied to the execution input in the order they were added"() {

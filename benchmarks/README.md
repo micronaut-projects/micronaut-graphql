@@ -78,9 +78,9 @@ The benchmark jar takes JMH's own options, which is quicker when you run benchma
 
 ```
 ./gradlew :benchmarks:jmhJar
-java -jar benchmarks/build/libs/benchmarks-*-jmh.jar ExecutorOverhead -prof gc -f 5 -wi 5 -i 10
-java -jar benchmarks/build/libs/benchmarks-*-jmh.jar StartupBenchmark -f 30
-java -jar benchmarks/build/libs/benchmarks-*-jmh.jar HttpEndToEnd -t 4
+java -jar benchmarks/build/libs/benchmarks-jmh.jar ExecutorOverhead -prof gc -f 5 -wi 5 -i 10
+java -jar benchmarks/build/libs/benchmarks-jmh.jar StartupBenchmark -f 30
+java -jar benchmarks/build/libs/benchmarks-jmh.jar HttpEndToEnd -t 4
 ```
 
 Some guidance:

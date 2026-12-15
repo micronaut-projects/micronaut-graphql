@@ -32,6 +32,8 @@ shift 2
 root=$(cd "$(dirname "$0")/../.." && pwd)
 results=${RESULTS_DIR:-$root/benchmarks/results}
 mkdir -p "$results"
+# absolute, so that the 6.0 run and the 5.x JavaExec, which runs in benchmarks/v5, write to the same place
+results=$(cd "$results" && pwd)
 prefix="$results/$(date +%Y-%m-%d)-$label-$what"
 gradle=("$root/gradlew" -q -p "$root")
 jmh_smoke=()
@@ -59,15 +61,15 @@ environment() {
 JSON
 }
 
-jmh_jar() {
-    "${gradle[@]}" :benchmarks:jmhJar >&2
-    ls "$root"/benchmarks/build/libs/benchmarks-*-jmh.jar | head -1
-}
+# the archive that :benchmarks:jmhJar writes, with the fixed name that benchmarks/build.gradle gives it
+jmh_jar="$root/benchmarks/build/libs/benchmarks-jmh.jar"
 
 run_jmh() {
     local out=$1
     shift
-    java -jar "$(jmh_jar)" -foe true -rf json -rff "$out" ${jmh_smoke[@]+"${jmh_smoke[@]}"} "$@"
+    # a step of its own, so that a failed build stops the script before it runs an older archive
+    "${gradle[@]}" :benchmarks:jmhJar
+    java -jar "$jmh_jar" -foe true -rf json -rff "$out" ${jmh_smoke[@]+"${jmh_smoke[@]}"} "$@"
     environment "${out%.json}.env.json"
     echo "Wrote $out"
 }
@@ -89,10 +91,11 @@ case $what in
         ;;
     compare-5x)
         run_jmh "$prefix-6.0.json" HttpEndToEnd -p api=graphql-bean -p accept=application/json "$@"
-        # one property, split on spaces by benchmarks/v5/build.gradle: no spaces in the paths
-        v5_args="HttpEndToEnd -p api=graphql-bean -p accept=application/json -foe true -rf json -rff $prefix-5.x.json"
+        # jmh.args is split on spaces by benchmarks/v5/build.gradle; the result file is passed on its
+        # own, as one argument, so that a path with spaces works
+        v5_args="HttpEndToEnd -p api=graphql-bean -p accept=application/json -foe true -rf json"
         v5_args="$v5_args ${jmh_smoke[*]:-} $*"
-        "$root/gradlew" -q -p "$root/benchmarks/v5" jmh -Pjmh.args="$v5_args"
+        "$root/gradlew" -q -p "$root/benchmarks/v5" jmh -Pjmh.args="$v5_args" -Pjmh.resultFile="$prefix-5.x.json"
         environment "$prefix-5.x.env.json"
         echo "Wrote $prefix-5.x.json"
         ;;

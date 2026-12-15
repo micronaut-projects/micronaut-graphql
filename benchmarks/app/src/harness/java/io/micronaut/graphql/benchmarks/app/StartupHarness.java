@@ -52,6 +52,8 @@ public final class StartupHarness {
 
     private static final String QUERY = "{\"query\":\"{ books(first: 100) { id title pages isbn year price rating language available publisher } }\"}";
     private static final Duration START_TIMEOUT = Duration.ofSeconds(120);
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
+    private static final int BOOKS = 100;
 
     private StartupHarness() {
     }
@@ -128,34 +130,35 @@ public final class StartupHarness {
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(1))
                 .build();
-        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/graphql"))
-                .header("Content-Type", "application/json")
-                .header("Accept", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(QUERY))
-                .build();
+        URI uri = URI.create("http://localhost:" + port + "/graphql");
+        HttpRequest request = request(uri, REQUEST_TIMEOUT);
         long start = System.nanoTime();
         Process process = builder.start();
+        long arrived = 0;
         try {
             Instant deadline = Instant.now().plus(START_TIMEOUT);
             while (true) {
                 if (!process.isAlive()) {
                     throw new IllegalStateException("The application exited with " + process.exitValue() + ":\n" + Files.readString(log));
                 }
-                if (Instant.now().isAfter(deadline)) {
+                Duration remaining = Duration.between(Instant.now(), deadline);
+                if (remaining.isNegative() || remaining.isZero()) {
                     throw new IllegalStateException("No response within " + START_TIMEOUT + ":\n" + Files.readString(log));
                 }
                 try {
-                    HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+                    // bounded by the deadline, since an application that accepts the connection may not answer
+                    HttpResponse<String> response = client.send(request(uri, remaining), HttpResponse.BodyHandlers.ofString());
                     if (response.statusCode() == 200) {
+                        arrived = System.nanoTime();
                         check(response.body());
                         break;
                     }
                 } catch (IOException e) {
-                    // not listening yet
+                    // not listening yet, or no answer before the deadline, which the next iteration reports
                 }
                 Thread.sleep(1);
             }
-            double ttfrMs = (System.nanoTime() - start) / 1_000_000.0;
+            double ttfrMs = (arrived - start) / 1_000_000.0;
             long rss = rssKb(process.pid());
             for (int i = 0; i < load; i++) {
                 check(client.send(request, HttpResponse.BodyHandlers.ofString()).body());
@@ -171,9 +174,36 @@ public final class StartupHarness {
         }
     }
 
-    private static void check(String body) {
+    private static HttpRequest request(URI uri, Duration timeout) {
+        return HttpRequest.newBuilder(uri)
+                .timeout(timeout)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(QUERY))
+                .build();
+    }
+
+    /**
+     * Checks that a response has the books of the fixture: books {@code b0} to {@code b99}, which
+     * both APIs of the application compute from their numbers.
+     *
+     * @param body the body of a response
+     */
+    static void check(String body) {
         if (!body.startsWith("{\"data\":{\"books\":[") || body.contains("\"errors\"")) {
             throw new IllegalStateException("Unexpected response: " + body);
+        }
+        int books = 0;
+        for (int i = body.indexOf("\"id\":"); i >= 0; i = body.indexOf("\"id\":", i + 1)) {
+            books++;
+        }
+        if (books != BOOKS) {
+            throw new IllegalStateException("Expected " + BOOKS + " books, got " + books + ": " + body);
+        }
+        for (int number = 0; number < BOOKS; number++) {
+            if (!body.contains("{\"id\":\"b" + number + "\",\"title\":\"Book " + number + "\",")) {
+                throw new IllegalStateException("Book b" + number + " is missing: " + body);
+            }
         }
     }
 
