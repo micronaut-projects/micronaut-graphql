@@ -445,7 +445,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "an unknown mode"                      | ["micronaut.graphql.schema.mode": "sdl"]                                  | "The annotation processor option micronaut.graphql.schema.mode is sdl, which is none of schema-first and code-first"
     }
 
-    void "the index of the module records its mode and the SDL files it was compiled with"() {
+    void "the generated class of the module lists the SDL files it was compiled with, and no index or copy is written"() {
         given:
         schema(SCHEMA)
 
@@ -456,12 +456,13 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
             ''' + annotated(RESOLVERS) + '''
             }
             ''')
-        def index = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/modules/[^/]+/index") }
-        List<String> lines = index.getCharContent(true).toString().readLines()
+        GeneratedGraphQLModule generated = GeneratedModules.load(files)
 
         then:
-        lines.contains("mode schema-first")
-        lines.contains("file graphql/schema.graphqls " + ModuleWriter.sha256(SCHEMA))
+        generated.files() == ["graphql/schema.graphqls"] as String[]
+        generated.hashes() == [ModuleWriter.sha256(SCHEMA)] as String[]
+        module(files).files() == ["graphql/schema.graphqls"] as String[]
+        files.every { !it.toUri().toString().contains("/META-INF/micronaut/graphql/modules/") }
     }
 
     void "a schema-first module cannot define a directive with @GraphQLDirectiveDefinition"() {
@@ -495,13 +496,13 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 String hello() { return "hi"; }
             }
             ''')
-        def index = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/modules/[^/]+/index") }
+        def generated = module(files).files()
 
         then:
-        index.getCharContent(true).toString().readLines().contains("mode code-first")
-        def generated = module(files).files()
         generated.length == 1
         generated[0].startsWith("META-INF/micronaut/graphql/generated/")
+        GeneratedModules.load(files).files() == generated
+        files.any { it.toUri().toString().endsWith("/" + generated[0]) }
     }
 
     void "#description is rejected without a schema"() {

@@ -48,11 +48,6 @@ public @interface GraphQLModule {
     String CLASS_PREFIX = "GraphQLModule_";
 
     /**
-     * The classpath directory of the resources of each module, followed by the module's id.
-     */
-    String RESOURCES = "META-INF/micronaut/graphql/modules/";
-
-    /**
      * @return a description of the module, for messages
      */
     String name();
