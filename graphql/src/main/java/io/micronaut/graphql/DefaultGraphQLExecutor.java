@@ -401,10 +401,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 release.run();
             }
         });
-        // cancelling the result cancels the execution
+        // cancelling the result cancels the execution, and releases the registry: the action above
+        // is skipped once the result it would complete is cancelled
         released.whenComplete((result, error) -> {
             if (released.isCancelled()) {
                 execution.cancel(false);
+                release.run();
             }
         });
         return released;
