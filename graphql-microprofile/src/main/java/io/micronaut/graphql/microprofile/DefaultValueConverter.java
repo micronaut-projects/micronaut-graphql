@@ -387,11 +387,7 @@ final class DefaultValueConverter {
                         case 'r' -> sb.append('\r');
                         case 't' -> sb.append('\t');
                         case 'u' -> {
-                            if (pos + 4 > input.length()) {
-                                throw new IllegalArgumentException("invalid unicode escape");
-                            }
-                            sb.append((char) Integer.parseInt(input.substring(pos, pos + 4), 16));
-                            pos += 4;
+                            sb.append(unicodeEscape());
                         }
                         default -> throw new IllegalArgumentException("invalid escape \\" + esc);
                     }
@@ -403,6 +399,28 @@ final class DefaultValueConverter {
                 }
             }
             throw new IllegalArgumentException("unterminated string");
+        }
+
+        /**
+         * @return the character of the four hexadecimal digits of a unicode escape, which JSON
+         * requires: no sign, as {@link Integer#parseInt} would accept
+         */
+        private char unicodeEscape() {
+            if (pos + 4 > input.length()) {
+                throw new IllegalArgumentException("invalid unicode escape");
+            }
+            int code = 0;
+            for (int i = 0; i < 4; i++) {
+                char c = input.charAt(pos + i);
+                // ASCII only: Character.digit would take other scripts' digits too
+                int digit = c < 0x80 ? Character.digit(c, 16) : -1;
+                if (digit < 0) {
+                    throw new IllegalArgumentException("invalid unicode escape \\u" + input.substring(pos, pos + 4));
+                }
+                code = code * 16 + digit;
+            }
+            pos += 4;
+            return (char) code;
         }
 
         private RawNumber parseNumber() {
