@@ -392,22 +392,32 @@ final class SchemaValidator {
     }
 
     /**
+     * Fails for a field that the resolver methods of two dependencies resolve, which the runtime
+     * would reject.
+     *
      * @return the fields the resolver methods of the classpath's dependencies resolve
      */
     private Set<String> externalCoordinates() {
-        Set<String> resolved = new HashSet<>();
-        for (String coordinate : files.externalBindings()) {
+        Map<String, Set<String>> resolved = new LinkedHashMap<>();
+        files.externalBindings().forEach((coordinate, modules) -> {
+            String field = coordinate;
             if (coordinate.startsWith("@")) {
                 int dot = coordinate.indexOf('.');
                 String root = rootTypes.get(coordinate.substring(1, dot));
-                if (root != null) {
-                    resolved.add(root + coordinate.substring(dot));
-                }
-            } else {
-                resolved.add(coordinate);
+                field = root == null ? null : root + coordinate.substring(dot);
             }
-        }
-        return resolved;
+            if (field != null) {
+                resolved.computeIfAbsent(field, f -> new TreeSet<>()).addAll(modules);
+            }
+        });
+        resolved.forEach((coordinate, modules) -> {
+            if (modules.size() > 1) {
+                int dot = coordinate.indexOf('.');
+                fail("The field " + coordinate + " is resolved by resolver methods of " + String.join(" and of ", modules)
+                        + ": resolve it in one module", null, fields(coordinate.substring(0, dot)).get(coordinate.substring(dot + 1)));
+            }
+        });
+        return resolved.keySet();
     }
 
     private void validate(ResolverBinding binding) {

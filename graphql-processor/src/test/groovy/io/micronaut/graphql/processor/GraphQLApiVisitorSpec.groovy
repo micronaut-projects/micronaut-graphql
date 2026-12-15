@@ -156,6 +156,20 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
     }
 
+    void "a field that the resolver methods of two dependencies resolve fails the compilation that supplies its SDL, naming both"() {
+        given: "two libraries that both resolve Query.shelf, one as a root field"
+        schema(SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n shelf: Book"))
+        classpath << library("ShelfA", '@GraphQLModule(name = "the module shelf-a", bindings = {"@query.shelf"})')
+        classpath << library("ShelfB", '@GraphQLModule(name = "the module shelf-b", bindings = {"@query.shelf"})')
+
+        when:
+        build(RESOLVERS)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.shelf is resolved by resolver methods of the module shelf-a and of the module shelf-b")
+    }
+
     void "an error about #description names the SDL file, line and column of the definition"() {
         given: "the SDL file, whose path relative to the classpath root is graphql/schema.graphqls"
         schema(sdl)

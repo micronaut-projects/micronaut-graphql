@@ -44,14 +44,15 @@ import java.util.stream.Stream;
  * @param mode               how the module defines its schema
  * @param ownFiles           the module's SDL files, by classpath path
  * @param externalFiles      the SDL files of the dependencies
- * @param externalBindings   the fields resolved by the dependencies' resolver methods
+ * @param externalBindings   the fields resolved by the dependencies' resolver methods, with the
+ *                           names of the modules that resolve each
  * @param externalModules    the classes that describe the modules on the classpath
  * @param externalEnumValues the Java constants that the dependencies' Java enums bind schema enum
  *                           values to, as {@code Enum.VALUE=CONSTANT}
  * @param root               the classpath path of the module's schema directory, if it has SDL files
  * @since 6.0.0
  */
-record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> externalFiles, Set<String> externalBindings,
+record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> externalFiles, Map<String, Set<String>> externalBindings,
                    Set<String> externalEnumValues, List<String> externalModules, @Nullable String root) {
 
     /**
@@ -102,7 +103,7 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
         }
         String root = own.isEmpty() ? null : resourcePrefix(schemaDir(context));
         List<Fragment> external = new ArrayList<>();
-        Set<String> bindings = new LinkedHashSet<>();
+        Map<String, Set<String>> bindings = new LinkedHashMap<>();
         Set<String> enumValues = new LinkedHashSet<>();
         List<String> moduleClasses = new ArrayList<>();
         List<ClassElement> modules = new ArrayList<>(List.of(context.getClassElements(GraphQLModule.PACKAGE, GraphQLModule.class.getName())));
@@ -131,7 +132,9 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
                 }
                 external.add(new Fragment(name, path, text));
             }
-            bindings.addAll(List.of(module.stringValues(GraphQLModule.class, "bindings")));
+            for (String binding : module.stringValues(GraphQLModule.class, "bindings")) {
+                bindings.computeIfAbsent(binding, coordinate -> new LinkedHashSet<>()).add(name);
+            }
             enumValues.addAll(List.of(module.stringValues(GraphQLModule.class, "enumValues")));
         }
         return new SchemaFiles(mode, own, external, bindings, enumValues, moduleClasses, own.isEmpty() ? null : root);
