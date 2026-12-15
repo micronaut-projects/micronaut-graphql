@@ -168,6 +168,8 @@ graphql:
 <1> Enables or disables server-sent event streams. When disabled, a request that accepts only `text/event-stream` receives `406 Not Acceptable`. Default `true`.
 <2> Optional keep-alive comment interval to prevent proxies from closing idle streams. Default none.
 
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration$SseConfiguration.adoc[]
+
 [[http-incremental-delivery]]
 === Incremental delivery with @defer
 
@@ -182,6 +184,8 @@ graphql:
       enabled: true # <1>
 ----
 <1> Streams deferred fragments after the initial result. Default `false`. GraphQL Java declares `@defer` in every schema; when `enabled` is `false`, deferred fragments resolve eagerly with the initial response.
+
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLExecutionConfiguration$IncrementalConfiguration.adoc[]
 
 [source,graphql]
 ----
@@ -230,7 +234,3 @@ snippet::io.micronaut.graphql.docs.DeferTest[project-base="docs-examples/guide",
 <3> Reads the subsequent incremental payload containing `author`.
 
 When invoking api:graphql.GraphQLExecutor[] directly, enable incremental delivery per request via `GraphQLRequest.builder(...).incrementalDelivery(true).build()` and subscribe to `IncrementalExecutionResult.getIncrementalItemPublisher()`. Requests without `incrementalDelivery(true)` fail with `INCREMENTAL_DELIVERY_NOT_ACCEPTED` when `@defer` is active.
-
-include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration$SseConfiguration.adoc[]
-
-include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration$MultipartConfiguration.adoc[]

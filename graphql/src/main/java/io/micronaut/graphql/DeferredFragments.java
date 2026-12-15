@@ -25,9 +25,12 @@ import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The deferred fragments of an execution that GraphQL Java has yet to deliver, each at its path,
@@ -51,7 +54,7 @@ final class DeferredFragments {
     // guarded by this, in the order they were found: the deferred executions of each fragment,
     // by identity, as GraphQL Java keeps one for each @defer, and those of two unlabeled @defer
     // are equal
-    private final Map<Fragment, List<DeferredExecution>> pending = new LinkedHashMap<>();
+    private final Map<Fragment, Set<Identity>> pending = new LinkedHashMap<>();
 
     /**
      * Records the deferred fragments of an object that GraphQL Java executes: those of the fields
@@ -60,30 +63,25 @@ final class DeferredFragments {
      * @param parameters the parameters of the execution of the object
      */
     void found(ExecutionStrategyParameters parameters) {
-        List<DeferredExecution> found = null;
+        // in the order they were found, as a fragment of several fields is one deferred execution
+        Set<Identity> found = null;
         for (MergedField field : parameters.getFields().getSubFieldsList()) {
             List<DeferredExecution> executions = field.getDeferredExecutions();
             if (!executions.isEmpty() && field.getFieldsCount() <= executions.size()) {
                 if (found == null) {
-                    found = new ArrayList<>(executions.size());
+                    found = new LinkedHashSet<>(executions.size());
                 }
                 for (DeferredExecution execution : executions) {
-                    // a fragment of several fields is one deferred execution
-                    if (!containsSame(found, execution)) {
-                        found.add(execution);
-                    }
+                    found.add(new Identity(execution));
                 }
             }
         }
         if (found != null) {
             List<Object> path = parameters.getPath().toList();
             synchronized (this) {
-                for (DeferredExecution execution : found) {
-                    List<DeferredExecution> executions = pending.computeIfAbsent(new Fragment(path, execution.getLabel()),
-                            fragment -> new ArrayList<>(1));
-                    if (!containsSame(executions, execution)) {
-                        executions.add(execution);
-                    }
+                for (Identity execution : found) {
+                    pending.computeIfAbsent(new Fragment(path, execution.execution().getLabel()), fragment -> new LinkedHashSet<>(1))
+                            .add(execution);
                 }
             }
         }
@@ -104,9 +102,11 @@ final class DeferredFragments {
                 if (item instanceof DeferPayload) {
                     // one of the fragments of its path and label, which are alike to a timeout
                     Fragment fragment = new Fragment(item.getPath(), item.getLabel());
-                    List<DeferredExecution> executions = pending.get(fragment);
+                    Set<Identity> executions = pending.get(fragment);
                     if (executions != null) {
-                        executions.remove(executions.size() - 1);
+                        Iterator<Identity> remaining = executions.iterator();
+                        remaining.next();
+                        remaining.remove();
                         if (executions.isEmpty()) {
                             pending.remove(fragment);
                         }
@@ -129,13 +129,21 @@ final class DeferredFragments {
         return fragments;
     }
 
-    private static boolean containsSame(List<DeferredExecution> executions, DeferredExecution execution) {
-        for (DeferredExecution known : executions) {
-            if (known == execution) {
-                return true;
-            }
+    /**
+     * A deferred execution compared by identity.
+     *
+     * @param execution the deferred execution
+     */
+    private record Identity(DeferredExecution execution) {
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof Identity identity && identity.execution == execution;
         }
-        return false;
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(execution);
+        }
     }
 
     /**
