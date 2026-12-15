@@ -7,7 +7,7 @@ This guide walks through upgrading an application from Micronaut GraphQL 5.x to 
 +
 dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 . Add optional 6.0 modules as needed:
-** `micronaut-graphql-processor` (annotation processor) for compile-time <<annotated-resolvers, annotated resolvers>>, <<code-first, code-first schemas>>, and validation of resolvers against the SDL;
+** `micronaut-graphql-processor` (annotation processor) for compile-time <<annotated-resolvers, annotated resolvers>>, <<code-first, code-first schemas>>, and validation of resolvers against the SDL. The processor also compiles the schema into generated classes, which the application builds the schema from at startup without parsing the SDL files, so a change to an SDL file needs the module recompiled (<<annotated-resolvers, How the schema is loaded>>);
 ** `micronaut-graphql-test` for the in-process/HTTP test helper covered in <<testing, Testing>>;
 ** `micronaut-graphql-microprofile` alongside `micronaut-graphql-processor` for <<microprofile, MicroProfile GraphQL annotations>>.
 
