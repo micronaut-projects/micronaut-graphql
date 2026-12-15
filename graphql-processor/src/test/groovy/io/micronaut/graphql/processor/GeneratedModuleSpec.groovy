@@ -270,7 +270,7 @@ class GeneratedModuleSpec extends Specification {
         Map<String, String> hashes = files.collectEntries { path, content -> [path, ModuleWriter.sha256(content)] }
 
         when:
-        GeneratedGraphQLModule module = load(GeneratedModuleWriter.generate(null, "many", "graphql", files, hashes, [], [], []))
+        GeneratedGraphQLModule module = load(GeneratedModuleWriter.generate(null, "many", "graphql", files, hashes, [], [], [], [], []))
 
         then:
         module.files().length == 10_000
@@ -284,7 +284,7 @@ class GeneratedModuleSpec extends Specification {
 
         when: "the digest of a file is missing"
         boolean written = GeneratedModuleWriter.write(context, "broken", null, ["graphql/schema.graphqls": "type Query { a: Int }"], [:],
-                [], [], [])
+                [], [], [], [], [])
 
         then:
         !written
@@ -292,7 +292,7 @@ class GeneratedModuleSpec extends Specification {
 
         when: "a file does not parse"
         written = GeneratedModuleWriter.write(context, "unparsed", null, ["graphql/schema.graphqls": "type Query {"],
-                ["graphql/schema.graphqls": "x"], [], [], [])
+                ["graphql/schema.graphqls": "x"], [], [], [], [], [])
 
         then:
         !written
