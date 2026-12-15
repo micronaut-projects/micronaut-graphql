@@ -570,6 +570,13 @@ final class SchemaValidator {
         if (!introspected && JavaTypes.hasAccessAnnotation(type)) {
             fail(accessNotChecked(type.getName(), type), type);
         }
+        // an introspection generated without annotation metadata carries no access annotation
+        boolean metadata = type.booleanValue(JavaTypes.INTROSPECTED, "annotationMetadata").orElse(true);
+        if (introspected && !metadata && JavaTypes.hasAccessAnnotation(type)) {
+            fail(accessNotCarried(type.getName(), type, "is generated without annotation metadata"), type);
+        }
+        Set<String> includes = Set.of(type.stringValues(JavaTypes.INTROSPECTED, "includes"));
+        Set<String> excludes = Set.of(type.stringValues(JavaTypes.INTROSPECTED, "excludes"));
         for (FieldDefinition field : fields(typeName).values()) {
             String coordinate = typeName + "." + field.getName();
             PropertyElement property = properties.get(field.getName());
@@ -588,6 +595,13 @@ final class SchemaValidator {
             }
             if (!introspected && JavaTypes.hasAccessAnnotation(property)) {
                 fail(accessNotChecked("The property " + property.getName() + " of " + type.getName(), type), property, field);
+            } else if (introspected && JavaTypes.hasAccessAnnotation(property)) {
+                String what = "The property " + property.getName() + " of " + type.getName();
+                if (!metadata) {
+                    fail(accessNotCarried(what, type, "is generated without annotation metadata"), property, field);
+                } else if (excludes.contains(property.getName()) || !includes.isEmpty() && !includes.contains(property.getName())) {
+                    fail(accessNotCarried(what, type, "does not include the property"), property, field);
+                }
             }
             ClassElement propertyType = property.getGenericType();
             boolean nullable = JavaTypes.isNullable(property, propertyType);
@@ -606,6 +620,12 @@ final class SchemaValidator {
             }
             checkOutput(field.getType(), propertyType, nullable, property, field, "The field " + coordinate);
         }
+    }
+
+    private static String accessNotCarried(String what, ClassElement type, String reason) {
+        return what + " has an access annotation, which cannot be checked, as the introspection of " + type.getName() + " "
+                + reason + ": the property would be denied to every user. Introspect the type with its annotation metadata and"
+                + " the property";
     }
 
     private static String accessNotChecked(String what, ClassElement type) {
