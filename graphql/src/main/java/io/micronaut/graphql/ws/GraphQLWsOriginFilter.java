@@ -55,6 +55,8 @@ final class GraphQLWsOriginFilter implements Ordered {
 
     private static final int HTTPS_PORT = 443;
 
+    private static final String X_FORWARDED_PROTO = "X-Forwarded-Proto";
+
     private final boolean anyOrigin;
 
     private final Set<String> allowedOrigins;
@@ -90,7 +92,7 @@ final class GraphQLWsOriginFilter implements Ordered {
         }
         String origin = request.getHeaders().get(HttpHeaders.ORIGIN);
         if (origin == null || allowedOrigins.contains(normalize(origin))
-                || sameOrigin(origin, request.getHeaders().get(HttpHeaders.HOST))) {
+                || sameOrigin(origin, request.getHeaders().get(HttpHeaders.HOST), isSecure(request))) {
             return null;
         }
         if (LOG.isDebugEnabled()) {
@@ -106,15 +108,51 @@ final class GraphQLWsOriginFilter implements Ordered {
     }
 
     /**
+     * Whether the request reached the application over TLS: the connection is secure, or a proxy
+     * that ends TLS says so in a {@code Forwarded} or {@code X-Forwarded-Proto} header, which a
+     * page cannot set on a WebSocket upgrade request.
+     *
+     * @param request the request
+     * @return whether the request is known to have been sent over TLS
+     */
+    static boolean isSecure(HttpRequest<?> request) {
+        if (request.isSecure()) {
+            return true;
+        }
+        String forwardedProto = request.getHeaders().get(X_FORWARDED_PROTO);
+        if (forwardedProto != null) {
+            return firstValue(forwardedProto).equalsIgnoreCase("https") || firstValue(forwardedProto).equalsIgnoreCase("wss");
+        }
+        String forwarded = request.getHeaders().get(HttpHeaders.FORWARDED);
+        if (forwarded != null) {
+            for (String pair : firstValue(forwarded).split(";")) {
+                int equals = pair.indexOf('=');
+                if (equals > 0 && pair.substring(0, equals).trim().equalsIgnoreCase("proto")) {
+                    String proto = pair.substring(equals + 1).trim().replace("\"", "");
+                    return proto.equalsIgnoreCase("https") || proto.equalsIgnoreCase("wss");
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String firstValue(String header) {
+        int comma = header.indexOf(',');
+        return (comma < 0 ? header : header.substring(0, comma)).trim();
+    }
+
+    /**
      * Whether an origin is that of the server: its host and port are those of the {@code Host}
-     * header. A {@code Host} header without a port names the default port of the origin's
-     * scheme, as a request through a proxy that ends TLS does.
+     * header, and, for a request sent over TLS, its scheme is secure. A {@code Host} header
+     * without a port names the default port of the origin's scheme, as a request through a proxy
+     * that ends TLS does.
      *
      * @param origin the {@code Origin} header
      * @param host   the {@code Host} header
+     * @param secure whether the request is known to have been sent over TLS
      * @return whether the origin is that of the server
      */
-    static boolean sameOrigin(String origin, @Nullable String host) {
+    static boolean sameOrigin(String origin, @Nullable String host, boolean secure) {
         if (host == null || host.isBlank()) {
             return false;
         }
@@ -129,7 +167,8 @@ final class GraphQLWsOriginFilter implements Ordered {
                 case "https", "wss" -> HTTPS_PORT;
                 default -> -1;
             };
-            if (defaultPort < 0) {
+            // a page that was not sent over TLS is not of the origin of a server that is
+            if (defaultPort < 0 || secure && defaultPort != HTTPS_PORT) {
                 return false;
             }
             URI hostUri = new URI(scheme, host.trim(), null, null, null);

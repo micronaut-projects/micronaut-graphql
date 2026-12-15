@@ -63,8 +63,8 @@ class GraphQLWsOriginSpec extends Specification {
         }
     }
 
-    private String upgrade(String origin, String host = "localhost:${embeddedServer.port}", String path = "/graphql-ws") {
-        Map<String, String> headers = [
+    private String upgrade(String origin, String host = "localhost:${embeddedServer.port}", String path = "/graphql-ws", Map<String, String> extra = [:]) {
+        Map<String, String> headers = extra + [
                 "Host"                  : host,
                 "Upgrade"               : "websocket",
                 "Connection"            : "Upgrade",
@@ -105,6 +105,19 @@ class GraphQLWsOriginSpec extends Specification {
         expect:
         upgrade("https://app.example", "app.example").startsWith("HTTP/1.1 101")
         upgrade("https://app.example", "app.example:8443").startsWith("HTTP/1.1 403")
+    }
+
+    void "behind a proxy that says it ended TLS, only a secure origin is the server's: #proxyHeader"() {
+        given:
+        start([:])
+
+        expect:
+        upgrade("https://app.example", "app.example", "/graphql-ws", proxyHeader).startsWith("HTTP/1.1 101")
+        upgrade("http://app.example", "app.example", "/graphql-ws", proxyHeader).startsWith("HTTP/1.1 403")
+        upgrade("ws://app.example", "app.example", "/graphql-ws", proxyHeader).startsWith("HTTP/1.1 403")
+
+        where:
+        proxyHeader << [["X-Forwarded-Proto": "https"], ["Forwarded": 'for=192.0.2.1;proto="https";host=app.example']]
     }
 
     void "a listed origin is allowed besides the server's"() {

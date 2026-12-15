@@ -444,9 +444,8 @@ final class GraphQLApiFactory {
             if (candidates == null) {
                 return null;
             }
-            if (candidates.size() == 1) {
-                return candidates.get(0);
-            }
+            // the parameters are compared even when the bean has one method of the name: they may
+            // have changed since the module compiled
             for (ExecutableMethod<?, ?> candidate : candidates) {
                 Class<?>[] types = candidate.getArgumentTypes();
                 if (types.length != parameterTypes.length) {
