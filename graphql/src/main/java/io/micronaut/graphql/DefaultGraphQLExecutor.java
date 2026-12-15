@@ -151,10 +151,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * @return the parser options that its limits set, or {@code null} for GraphQL Java's defaults
      */
     static @Nullable ParserOptions parserOptions(GraphQLExecutionConfiguration configuration) {
-        Integer maxTokens = configuration.getLimits().getMaxTokens();
-        int tokens = maxTokens == null ? Integer.MAX_VALUE : maxTokens;
-        ParserOptions defaults = ParserOptions.getDefaultOperationParserOptions();
-        return tokens == defaults.getMaxTokens() ? null : defaults.transform(b -> b.maxTokens(tokens));
+        ParserOptions options = ExecutionParserOptions.of(configuration);
+        return options == ParserOptions.getDefaultOperationParserOptions() ? null : options;
     }
 
     /**

@@ -374,7 +374,25 @@ class PersistedDocumentsSpec extends Specification {
         maxTokens | starts | invalid
         null      | false  | "large"
         20_000    | true   | null
+        0         | true   | null
         2         | false  | "hello"
+    }
+
+    void "with no token limit, a document of more tokens than the parser allows by default is registered, then sent by its hash alone"() {
+        given:
+        String large = "{ " + "hello " * 16_000 + "}"
+        start(["graphql.execution.limits.max-tokens"                     : 0,
+               "graphql.execution.limits.max-complexity"                 : 20_000,
+               "graphql.persisted-documents.automatic.max-document-length": 200_000])
+
+        when:
+        def registered = post([query: large, extensions: apq(large)])
+        def found = post([extensions: apq(large)])
+
+        then:
+        registered.body.data == [hello: "world"]
+        found.status == 200
+        found.body == [data: [hello: "world"]]
     }
 
     void "a manifest document that validates is still held to the #limit limit when it executes"() {
