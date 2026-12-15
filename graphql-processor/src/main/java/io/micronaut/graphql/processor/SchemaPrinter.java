@@ -17,12 +17,22 @@ package io.micronaut.graphql.processor;
 
 import graphql.language.AstPrinter;
 import graphql.language.AstTransformer;
+import graphql.language.Description;
+import graphql.language.DescribedNode;
+import graphql.language.DirectiveDefinition;
 import graphql.language.Document;
+import graphql.language.EnumTypeDefinition;
+import graphql.language.EnumValueDefinition;
 import graphql.language.FieldDefinition;
+import graphql.language.InputObjectTypeDefinition;
 import graphql.language.InputValueDefinition;
+import graphql.language.InterfaceTypeDefinition;
 import graphql.language.Node;
 import graphql.language.NodeVisitorStub;
+import graphql.language.ObjectTypeDefinition;
+import graphql.language.ScalarTypeDefinition;
 import graphql.language.TypeName;
+import graphql.language.UnionTypeDefinition;
 import graphql.util.TraversalControl;
 import graphql.util.TraverserContext;
 import graphql.util.TreeTransformerUtil;
@@ -49,6 +59,10 @@ import java.util.Map;
  * ): Book
  * </pre>
  *
+ * <p>A description of several lines is printed as a block string, on lines of its own indented as
+ * the definition it describes, with its quotes escaped. GraphQL Java's printer writes the text of
+ * a block string as it is, and indents only its first line.</p>
+ *
  * @since 6.0.0
  */
 final class SchemaPrinter {
@@ -63,6 +77,87 @@ final class SchemaPrinter {
      * @return the SDL of the schema
      */
     static String print(Document document) {
+        String descriptionPrefix = unique(AstPrinter.printAst(document), "__description");
+        Map<String, String> blocks = new HashMap<>();
+        // the descriptions to print as block strings are replaced by placeholders, which their lines then replace
+        Node<?> withPlaceholders = new AstTransformer().transform(document, new NodeVisitorStub() {
+            @Override
+            protected TraversalControl visitNode(Node node, TraverserContext<Node> context) {
+                if (node instanceof DescribedNode<?> described && described.getDescription() != null
+                        && described.getDescription().isMultiLine()) {
+                    String placeholder = descriptionPrefix + blocks.size();
+                    Node<?> replaced = describe(node, new Description(placeholder, null, false));
+                    if (replaced != node) {
+                        blocks.put('"' + placeholder + '"', described.getDescription().getContent());
+                        return TreeTransformerUtil.changeNode(context, replaced);
+                    }
+                }
+                return TraversalControl.CONTINUE;
+            }
+        });
+        String sdl = printFields((Document) withPlaceholders);
+        if (blocks.isEmpty()) {
+            return sdl;
+        }
+        StringBuilder expanded = new StringBuilder();
+        for (String line : sdl.split("\n", -1)) {
+            String block = blocks.get(line.strip());
+            if (block == null) {
+                expanded.append(line).append('\n');
+                continue;
+            }
+            String indent = line.substring(0, line.length() - line.stripLeading().length());
+            expanded.append(indent).append("\"\"\"\n");
+            block.replace("\"\"\"", "\\\"\"\"").lines()
+                    .forEach(text -> expanded.append(text.isBlank() ? "" : indent + text).append('\n'));
+            expanded.append(indent).append("\"\"\"\n");
+        }
+        return expanded.substring(0, expanded.length() - 1);
+    }
+
+    /**
+     * @return a prefix of placeholders that the text does not contain
+     */
+    private static String unique(String text, String prefix) {
+        String unique = prefix;
+        while (text.contains(unique)) {
+            unique += "_";
+        }
+        return unique;
+    }
+
+    /**
+     * @return the definition with the description, or the definition itself if it is of a kind
+     * that the generated schema does not describe
+     */
+    private static Node<?> describe(Node<?> node, Description description) {
+        return switch (node) {
+            case FieldDefinition field -> field.transform(builder -> builder.description(description));
+            case InputValueDefinition input -> input.transform(builder -> builder.description(description));
+            case EnumValueDefinition value -> value.transform(builder -> builder.description(description));
+            case ObjectTypeDefinition type when type.getClass() == ObjectTypeDefinition.class ->
+                    type.transform(builder -> builder.description(description));
+            case InterfaceTypeDefinition type when type.getClass() == InterfaceTypeDefinition.class ->
+                    type.transform(builder -> builder.description(description));
+            case UnionTypeDefinition type when type.getClass() == UnionTypeDefinition.class ->
+                    type.transform(builder -> builder.description(description));
+            case EnumTypeDefinition type when type.getClass() == EnumTypeDefinition.class ->
+                    type.transform(builder -> builder.description(description));
+            case InputObjectTypeDefinition type when type.getClass() == InputObjectTypeDefinition.class ->
+                    type.transform(builder -> builder.description(description));
+            case ScalarTypeDefinition type when type.getClass() == ScalarTypeDefinition.class ->
+                    type.transform(builder -> builder.description(description));
+            case DirectiveDefinition directive -> directive.transform(builder -> builder.description(description));
+            default -> node;
+        };
+    }
+
+    /**
+     * @param document the schema
+     * @return the SDL of the schema, with the fields that GraphQL Java does not print as wanted
+     * printed here
+     */
+    private static String printFields(Document document) {
         String prefix = "__field";
         String plain = AstPrinter.printAst(document);
         while (plain.contains(prefix)) {

@@ -1,0 +1,484 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor;
+
+import io.micronaut.graphql.annotation.GraphQLDescription;
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.MemberElement;
+import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.visitor.VisitorContext;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The descriptions of the generated schema: that of {@link GraphQLDescription}, or else, unless
+ * the {@value #OPTION} option is {@value #NONE}, the documentation comment of the element, with
+ * its markup turned into plain text.
+ *
+ * <ul>
+ *     <li>A type, field or enum value is described by the main description of its comment, without
+ *     its block tags. A field of a method with no main description is described by its
+ *     {@code @return} tag.</li>
+ *     <li>A field of a property is described by the comment of the property, of its field, of its
+ *     getter or of its setter, or else by the {@code @param} or {@code @property} tag of its class,
+ *     which documents a record component or a Kotlin constructor property.</li>
+ *     <li>An argument is described by the {@code @param} tag of its method, and an input field
+ *     built through a constructor by that of the constructor, or else as a property.</li>
+ * </ul>
+ *
+ * <p>Javadoc inline tags become text: {@code {@code x}} becomes {@code `x`}, and
+ * {@code {@link X label}} the label, or else the reference. HTML tags are removed, paragraphs are
+ * kept, and the lines of a paragraph are joined. In Kotlin, a KDoc link {@code [X]} becomes
+ * {@code X}.</p>
+ *
+ * @since 6.0.0
+ */
+final class Descriptions {
+
+    /**
+     * The annotation processor option that sets where the descriptions of a generated schema come
+     * from besides {@link GraphQLDescription}: {@value #JAVADOC}, the default, or {@value #NONE}.
+     */
+    static final String OPTION = "micronaut.graphql.schema.descriptions";
+
+    /**
+     * The value of {@link #OPTION} that describes the schema with documentation comments.
+     */
+    static final String JAVADOC = "javadoc";
+
+    /**
+     * The value of {@link #OPTION} that describes the schema with {@link GraphQLDescription} alone.
+     */
+    static final String NONE = "none";
+
+    private static final Pattern HTML_TAG = Pattern.compile("</?([a-zA-Z][a-zA-Z0-9]*)\\b[^<>]*>");
+    private static final Pattern ENTITY = Pattern.compile("&(#[0-9]+|#x[0-9a-fA-F]+|[a-zA-Z]+);");
+    private static final Pattern KDOC_LINK = Pattern.compile("\\[([A-Za-z_][\\w.]*)](?![(\\[])");
+    private static final Pattern BLOCK_TAG = Pattern.compile("^@([a-zA-Z]+)\\b\\s*(.*)$", Pattern.DOTALL);
+    private static final Pattern DECORATION = Pattern.compile("^\\s*\\*");
+    /**
+     * Stands for a line break of the text, which the lines of a paragraph that are joined keep.
+     */
+    private static final char LINE_BREAK = '\uE000';
+    private static final Map<String, String> ENTITIES = Map.of(
+            "lt", "<", "gt", ">", "amp", "&", "quot", "\"", "apos", "'", "nbsp", " ");
+
+    private final VisitorContext context;
+    private final boolean javadoc;
+
+    /**
+     * @param context the visitor context
+     * @param javadoc whether documentation comments describe the elements that have no
+     *                {@link GraphQLDescription}
+     */
+    Descriptions(VisitorContext context, boolean javadoc) {
+        this.context = context;
+        this.javadoc = javadoc;
+    }
+
+    /**
+     * @param context the visitor context
+     * @param value   the value of the option, if any
+     * @return the descriptions that the option sets, or {@code null} when it is no value of the
+     * option
+     */
+    static @Nullable Descriptions of(VisitorContext context, @Nullable String value) {
+        if (value == null || value.isBlank() || value.trim().equals(JAVADOC)) {
+            return new Descriptions(context, true);
+        }
+        return value.trim().equals(NONE) ? new Descriptions(context, false) : null;
+    }
+
+    /**
+     * @param element a type, a method or an enum constant
+     * @return its description, if any
+     */
+    @Nullable String of(Element element) {
+        String explicit = explicit(element);
+        if (explicit != null || !javadoc) {
+            return explicit;
+        }
+        Doc doc = doc(element);
+        if (doc == null) {
+            return null;
+        }
+        return element instanceof MethodElement && doc.main() == null ? doc.tag("return") : doc.main();
+    }
+
+    /**
+     * @param property a property of a class
+     * @param owner    the class whose field it is
+     * @return the description of the property's field, if any
+     */
+    @Nullable String ofProperty(PropertyElement property, ClassElement owner) {
+        String explicit = explicit(property);
+        if (explicit != null || !javadoc) {
+            return explicit;
+        }
+        return documented(property, owner);
+    }
+
+    /**
+     * @param parameter a parameter of a resolver method
+     * @param method    the method
+     * @return the description of the argument it binds, if any
+     */
+    @Nullable String ofArgument(ParameterElement parameter, MethodElement method) {
+        String explicit = explicit(parameter);
+        if (explicit != null || !javadoc) {
+            return explicit;
+        }
+        Doc doc = doc(method);
+        return doc == null ? null : doc.tag("param", parameter.getName());
+    }
+
+    /**
+     * @param parameter   a parameter of the constructor that builds an input type
+     * @param constructor the constructor
+     * @param type        the class of the input type
+     * @return the description of the input field, if any
+     */
+    @Nullable String ofConstructorParameter(ParameterElement parameter, MethodElement constructor, ClassElement type) {
+        String explicit = explicit(parameter);
+        PropertyElement property = null;
+        for (PropertyElement candidate : type.getBeanProperties()) {
+            if (candidate.getName().equals(parameter.getName())) {
+                property = candidate;
+            }
+        }
+        if (explicit == null && property != null) {
+            explicit = explicit(property);
+        }
+        if (explicit != null || !javadoc) {
+            return explicit;
+        }
+        Doc doc = doc(constructor);
+        String described = doc == null ? null : doc.tag("param", parameter.getName());
+        if (described != null) {
+            return described;
+        }
+        return property != null ? documented(property, type) : classTag(type, parameter.getName());
+    }
+
+    private static @Nullable String explicit(Element element) {
+        return element.stringValue(GraphQLDescription.class).orElse(null);
+    }
+
+    /**
+     * The comment of the property, of its field, getter or setter, or the tag of its class.
+     */
+    private @Nullable String documented(PropertyElement property, ClassElement owner) {
+        List<Element> candidates = new ArrayList<>();
+        candidates.add(property);
+        property.getField().ifPresent(candidates::add);
+        property.getReadMethod().ifPresent(candidates::add);
+        property.getWriteMethod().ifPresent(candidates::add);
+        for (Element candidate : candidates) {
+            Doc doc = doc(candidate);
+            if (doc != null) {
+                String text = doc.main() != null || !(candidate instanceof MethodElement) ? doc.main() : doc.tag("return");
+                if (text != null) {
+                    return text;
+                }
+            }
+        }
+        return classTag(owner, property.getName());
+    }
+
+    /**
+     * @return the {@code @param} tag of a record component, or the {@code @property} or
+     * {@code @param} tag of a Kotlin constructor property, in the comment of the class
+     */
+    private @Nullable String classTag(ClassElement owner, String name) {
+        Doc doc = doc(owner);
+        if (doc == null) {
+            return null;
+        }
+        String property = doc.tag("property", name);
+        return property != null ? property : doc.tag("param", name);
+    }
+
+    private @Nullable Doc doc(Element element) {
+        String raw = documentation(element);
+        if (raw == null && element instanceof ClassElement type) {
+            // a use of a class, such as a type argument, may not have the comment of its declaration,
+            // as in Groovy
+            raw = context.getClassElement(type.getName()).map(Descriptions::documentation).orElse(null);
+        }
+        return raw == null ? null : parse(raw, isKotlin(element));
+    }
+
+    private static @Nullable String documentation(Element element) {
+        try {
+            String raw = element.getDocumentation(false).orElse(null);
+            return raw == null || raw.isBlank() ? null : raw;
+        } catch (RuntimeException e) {
+            // a compiler that cannot give the comment of an element, such as one of a library
+            return null;
+        }
+    }
+
+    private boolean isKotlin(Element element) {
+        if (context.getLanguage() == VisitorContext.Language.KOTLIN) {
+            return true;
+        }
+        if (context.getLanguage() != VisitorContext.Language.JAVA) {
+            return false;
+        }
+        ClassElement type = element instanceof ClassElement classElement ? classElement
+                : element instanceof MemberElement member ? member.getOwningType() : null;
+        // a kapt stub keeps the KDoc of the Kotlin class
+        return type != null && KaptStubs.isKotlin(type.getNativeType());
+    }
+
+    /**
+     * Parses a documentation comment, as the compiler gives it: with or without its delimiters
+     * and the leading {@code *} of its lines.
+     *
+     * @param raw    the comment
+     * @param kotlin whether it is KDoc
+     * @return its main description and block tags, as plain text
+     */
+    static Doc parse(String raw, boolean kotlin) {
+        String text = raw.strip();
+        if (text.startsWith("/**")) {
+            text = text.substring(3);
+        }
+        if (text.endsWith("*/")) {
+            text = text.substring(0, text.length() - 2);
+        }
+        List<String> lines = new ArrayList<>(text.lines().toList());
+        // the lines keep their leading '*' when every line but the first has one
+        boolean decorated = lines.stream().skip(1).filter(line -> !line.isBlank()).allMatch(line -> DECORATION.matcher(line).find())
+                && lines.stream().skip(1).anyMatch(line -> !line.isBlank());
+        StringBuilder main = new StringBuilder();
+        Map<String, String> tags = new LinkedHashMap<>();
+        StringBuilder current = main;
+        String currentTag = null;
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+            if (decorated || i == 0) {
+                line = DECORATION.matcher(line).replaceFirst("");
+            }
+            Matcher tag = BLOCK_TAG.matcher(line.strip());
+            if (tag.matches()) {
+                if (currentTag != null) {
+                    tags.putIfAbsent(currentTag, current.toString());
+                }
+                String name = tag.group(1);
+                String rest = tag.group(2);
+                if (name.equals("param") || name.equals("property")) {
+                    String[] parts = rest.split("\\s+", 2);
+                    currentTag = name + ":" + parts[0];
+                    rest = parts.length > 1 ? parts[1] : "";
+                } else {
+                    currentTag = name;
+                }
+                current = new StringBuilder(rest).append('\n');
+                continue;
+            }
+            current.append(line).append('\n');
+        }
+        if (currentTag != null) {
+            tags.putIfAbsent(currentTag, current.toString());
+        }
+        Map<String, String> rendered = new LinkedHashMap<>();
+        tags.forEach((name, value) -> {
+            String plain = plain(value, kotlin);
+            if (plain != null) {
+                rendered.put(name, plain);
+            }
+        });
+        return new Doc(plain(main.toString(), kotlin), rendered);
+    }
+
+    /**
+     * @return the text with its inline tags and HTML turned into plain text, its paragraphs
+     * separated by a blank line, or {@code null} if it is empty
+     */
+    private static @Nullable String plain(String text, boolean kotlin) {
+        StringBuilder out = new StringBuilder();
+        int i = 0;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (c == '{' && text.startsWith("{@", i)) {
+                int end = closingBrace(text, i);
+                if (end > 0) {
+                    out.append(inlineTag(text.substring(i + 2, end)));
+                    i = end + 1;
+                    continue;
+                }
+            } else if (c == '<') {
+                Matcher tag = HTML_TAG.matcher(text).region(i, text.length());
+                if (tag.lookingAt()) {
+                    out.append(htmlTag(tag.group(0), tag.group(1).toLowerCase(Locale.ROOT)));
+                    i = tag.end();
+                    continue;
+                }
+            } else if (c == '&') {
+                Matcher entity = ENTITY.matcher(text).region(i, text.length());
+                if (entity.lookingAt()) {
+                    out.append(entity(entity.group(1), entity.group(0)));
+                    i = entity.end();
+                    continue;
+                }
+            } else if (c == '[' && kotlin) {
+                Matcher link = KDOC_LINK.matcher(text).region(i, text.length());
+                if (link.lookingAt()) {
+                    out.append(link.group(1));
+                    i = link.end();
+                    continue;
+                }
+            }
+            out.append(c);
+            i++;
+        }
+        List<String> paragraphs = new ArrayList<>();
+        for (String paragraph : out.toString().split("\\n\\s*\\n")) {
+            String joined = paragraph.strip().replaceAll("\\s+", " ")
+                    .replaceAll(" ?" + LINE_BREAK + " ?", "\n").strip();
+            if (!joined.isEmpty()) {
+                paragraphs.add(joined);
+            }
+        }
+        return paragraphs.isEmpty() ? null : String.join("\n\n", paragraphs);
+    }
+
+    /**
+     * @return the index of the brace that closes the inline tag that starts at the index, or -1
+     */
+    private static int closingBrace(String text, int start) {
+        int depth = 0;
+        for (int i = start; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '{') {
+                depth++;
+            } else if (c == '}' && --depth == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static String inlineTag(String tag) {
+        String[] parts = tag.split("\\s+", 2);
+        String name = parts[0];
+        String content = parts.length > 1 ? parts[1].strip() : "";
+        return switch (name) {
+            case "code" -> content.isEmpty() ? "" : "`" + content + "`";
+            case "link", "linkplain" -> {
+                int end = referenceEnd(content);
+                String label = content.substring(end).strip();
+                yield label.isEmpty() ? reference(content.substring(0, end)) : label;
+            }
+            case "value" -> reference(content);
+            case "inheritDoc", "docRoot" -> "";
+            default -> content;
+        };
+    }
+
+    /**
+     * @return the end of the reference that a link starts with: the first space that is not in its
+     * parameter list
+     */
+    private static int referenceEnd(String content) {
+        int depth = 0;
+        for (int i = 0; i < content.length(); i++) {
+            char c = content.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+            } else if (depth <= 0 && Character.isWhitespace(c)) {
+                return i;
+            }
+        }
+        return content.length();
+    }
+
+    /**
+     * @return a reference of a Javadoc link as text: {@code Book#title()} as {@code Book.title}
+     */
+    private static String reference(String reference) {
+        String text = reference;
+        int parameters = text.indexOf('(');
+        if (parameters >= 0) {
+            text = text.substring(0, parameters);
+        }
+        if (text.startsWith("#")) {
+            text = text.substring(1);
+        }
+        return text.replace('#', '.');
+    }
+
+    private static String htmlTag(String tag, String name) {
+        boolean closing = tag.startsWith("</");
+        return switch (name) {
+            case "p", "pre", "ul", "ol", "dl", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "table" -> "\n\n";
+            case "li", "dt" -> closing ? "" : "\n\n- ";
+            case "br" -> String.valueOf(LINE_BREAK);
+            case "code", "tt" -> "`";
+            default -> "";
+        };
+    }
+
+    private static String entity(String name, String text) {
+        if (name.startsWith("#x") || name.startsWith("#X")) {
+            return new String(Character.toChars(Integer.parseInt(name.substring(2), 16)));
+        }
+        if (name.startsWith("#")) {
+            return new String(Character.toChars(Integer.parseInt(name.substring(1))));
+        }
+        return ENTITIES.getOrDefault(name, text);
+    }
+
+    /**
+     * A parsed documentation comment.
+     *
+     * @param main the main description, if any
+     * @param tags the text of each block tag, by name, and by {@code param:name} or
+     *             {@code property:name} for those that document a parameter or a property
+     */
+    record Doc(@Nullable String main, Map<String, String> tags) {
+
+        /**
+         * @param name the name of the tag, such as {@code return}
+         * @return the text of the tag, if any
+         */
+        @Nullable String tag(String name) {
+            return tags.get(name);
+        }
+
+        /**
+         * @param name      the name of the tag, {@code param} or {@code property}
+         * @param parameter the name of the parameter or property that it documents
+         * @return the text of the tag, if any
+         */
+        @Nullable String tag(String name, String parameter) {
+            return tags.get(name + ":" + parameter);
+        }
+    }
+}
