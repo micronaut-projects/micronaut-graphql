@@ -242,6 +242,55 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, the KDoc of a code-first module describes its generated schema"() {
+        given: "a code-first module whose classes and functions have KDoc"
+        sample(tool)
+        Files.delete(projectDir.resolve("src/main/resources/graphql/schema.graphqls"))
+        Path buildFile = projectDir.resolve("build.gradle")
+        Files.writeString(buildFile, Files.readString(buildFile) + (tool == "ksp"
+                ? "\nksp { arg('micronaut.graphql.schema.mode', 'code-first') }\n"
+                : "\nkapt { arguments { arg('micronaut.graphql.schema.mode', 'code-first') } }\n"))
+        file("src/main/kotlin/app/Book.kt", """
+            package app
+
+            /**
+             * A published book.
+             *
+             * @property title the title of the book
+             */
+            @io.micronaut.core.annotation.Introspected
+            data class Book(val title: String)
+            """)
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            open class BookApi {
+                /**
+                 * Lists the [Book]s, with `code`.
+                 *
+                 * @param first at most this many
+                 */
+                @Query
+                open fun books(first: Int?): List<Book> = listOf()
+            }
+            """)
+
+        when:
+        def result = build("compileKotlin", "--info")
+        report(result)
+        String schema = generatedSchema()
+
+        then: "the main description of the KDoc describes a type or field, its @property tags the constructor properties, and its @param tags the arguments"
+        schema.contains('"""A published book."""\ntype Book {\n  """the title of the book"""\n  title: String!\n}')
+        schema.contains('  """Lists the Books, with `code`."""\n  books("at most this many" first: Int): [Book]!\n')
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
     /**
      * @return the schema that the processor generated for the module
      */
