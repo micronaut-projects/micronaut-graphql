@@ -63,13 +63,13 @@ import java.util.function.Predicate;
 @Internal
 final class DefaultGraphQLTester implements GraphQLTester {
 
+    static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
+
     /**
      * The operation types of a request that has a single response.
      */
     private static final Set<OperationDefinition.Operation> SINGLE_RESPONSE =
         Collections.unmodifiableSet(EnumSet.of(OperationDefinition.Operation.QUERY, OperationDefinition.Operation.MUTATION));
-
-    static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
 
     private static final Object MISSING = new Object();
     private static final Object CANCELLED = new Object();
