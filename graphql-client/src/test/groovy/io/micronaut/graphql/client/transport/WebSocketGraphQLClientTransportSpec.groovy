@@ -23,6 +23,7 @@ import org.reactivestreams.Publisher
 import org.reactivestreams.Subscription
 import reactor.core.Disposable
 import reactor.core.publisher.Mono
+import reactor.core.publisher.Sinks
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
@@ -32,6 +33,8 @@ import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Supplier
 
@@ -358,6 +361,144 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
         transport.close()
     }
 
+    void "the subscriptions of a dropped connection resolve their own headers again, though a connection was opened with their former ones meanwhile"() {
+        given:
+        def generation = new AtomicInteger()
+        def transport = new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10),
+                { Mono.empty() }, null, 1, Duration.ofMillis(10))
+        Supplier<Publisher<Map<String, String>>> refreshed = { Mono.just([Authorization: "Bearer " + generation.get()]) }
+        Supplier<Publisher<Map<String, String>>> failing = {
+            generation.get() == 0 ? Mono.just([Authorization: "Bearer 0"]) : Mono.error(new IllegalStateException("no headers"))
+        }
+        def failingErrors = new CopyOnWriteArrayList<Throwable>()
+        subscriptions << transport.executeSubscription(request("refreshed"), refreshed).subscribe()
+        subscriptions << transport.executeSubscription(request("failing"), failing).subscribe({ }, { failingErrors << it })
+        endpoints[0].acknowledge()
+        // while the connection closes, another subscription opens a connection with the former headers
+        endpoints[0].onClose = {
+            subscriptions << transport.executeSubscription(request("other"), ["Authorization": "Bearer 0"]).subscribe()
+        }
+
+        when: "the headers change, then the connection drops"
+        generation.set(1)
+        endpoints[0].listener.onClose(CloseReason.GOING_AWAY)
+        new PollingConditions(timeout: 5).eventually { assert endpoints.size() == 3 }
+        endpoints[1..2]*.acknowledge()
+
+        then: "the connection opened with the former headers carries only the subscription that opened it"
+        upgradeHeaders*.get("Authorization") == ["Bearer 0", "Bearer 0", "Bearer 1"]
+        endpoints[1].subscribed().collect { it.payload.query } == ["subscription { other }"]
+
+        and: "the subscription whose headers changed goes on a connection opened with its current ones"
+        endpoints[2].subscribed().collect { it.payload.query } == ["subscription { refreshed }"]
+
+        and: "the subscription whose headers cannot be resolved fails alone"
+        failingErrors*.message == ["no headers"]
+        transport.operations.size() == 2
+        transport.connections.size() == 2
+
+        cleanup:
+        transport.close()
+    }
+
+    void "each subscription reconnects once its own headers are resolved, though those of another are still pending, and are cancelled"() {
+        given:
+        def transport = new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10),
+                { Mono.empty() }, null, 1, Duration.ofMillis(10))
+        def pending = new CountDownLatch(1)
+        def pendingCancelled = new CountDownLatch(1)
+        Sinks.One<Map<String, String>> gate = Sinks.one()
+        // the headers of the slow subscription are resolved at once, then never again
+        def slowCalls = new AtomicInteger()
+        Supplier<Publisher<Map<String, String>>> slow = {
+            slowCalls.incrementAndGet() == 1 ? Mono.just([Authorization: "Bearer 0"]) : Mono.<Map<String, String>> never()
+                    .doOnSubscribe { pending.countDown() }
+                    .doOnCancel { pendingCancelled.countDown() }
+        }
+        Supplier<Publisher<Map<String, String>>> fast = { Mono.just([Authorization: "Bearer 0"]) }
+        // the headers of the gated subscription are resolved again once the gate opens
+        def gatedCalls = new AtomicInteger()
+        Supplier<Publisher<Map<String, String>>> gated = {
+            gatedCalls.incrementAndGet() == 1 ? Mono.just([Authorization: "Bearer 0"]) : gate.asMono()
+        }
+        def slowSubscription = transport.executeSubscription(request("slow"), slow).subscribe()
+        subscriptions << transport.executeSubscription(request("fast"), fast).subscribe()
+        subscriptions << transport.executeSubscription(request("gated"), gated).subscribe()
+        endpoints[0].acknowledge()
+
+        when: "the connection drops"
+        endpoints[0].listener.onClose(CloseReason.GOING_AWAY)
+        pending.await(5, TimeUnit.SECONDS)
+        new PollingConditions(timeout: 5).eventually { assert endpoints.size() == 2 }
+        endpoints[1].acknowledge()
+
+        then: "the subscription whose headers are resolved reconnects, while the headers of the others are pending"
+        endpoints[1].subscribed().collect { it.payload.query } == ["subscription { fast }"]
+
+        when: "the slow subscription is cancelled while its headers are pending, then the headers of the gated one are resolved"
+        slowSubscription.dispose()
+        gate.tryEmitValue([Authorization: "Bearer 0"])
+        // the reconnection resolves the headers of the gated subscription on its own thread
+        new PollingConditions(timeout: 5).eventually { assert endpoints[1].subscribed().size() == 2 }
+
+        then: "the gated subscription reconnects too, on the connection of the same headers"
+        endpoints.size() == 2
+        endpoints[1].subscribed().collect { it.payload.query } == ["subscription { fast }", "subscription { gated }"]
+
+        and: "the pending resolution is cancelled, and nothing is left of the cancelled subscription"
+        pendingCancelled.await(5, TimeUnit.SECONDS)
+        transport.operations.size() == 2
+        transport.connections.size() == 1
+
+        cleanup:
+        transport.close()
+    }
+
+    void "a subscription cancelled while it is moved to the connection it reconnects on leaves nothing on that connection"() {
+        given:
+        def victim = new AtomicReference<Disposable>()
+        Thread canceller = null
+        // a value of the payload of the reconnection: looking up the connection of the payload, as the
+        // subscription is moved to it, cancels the subscription on another thread
+        Map<String, Object> value = new LinkedHashMap<String, Object>([n: 1]) {
+            @Override
+            int hashCode() {
+                if (canceller == null) {
+                    canceller = Thread.start { victim.get().dispose() }
+                    // until the cancellation completes, or waits for the move
+                    while (canceller.state != Thread.State.TERMINATED && canceller.state != Thread.State.BLOCKED
+                            && canceller.state != Thread.State.WAITING) {
+                        Thread.onSpinWait()
+                    }
+                }
+                return super.hashCode()
+            }
+        }
+        def payloads = new AtomicInteger()
+        def transport = new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10),
+                { Mono.just(payloads.incrementAndGet() == 1 ? [token: "a"] : [token: "a", value: value]) as Publisher<Map<String, Object>> },
+                null, 1, Duration.ofMillis(10))
+        victim.set(transport.executeSubscription(request("victim"), [:]).subscribe())
+        endpoints[0].acknowledge()
+
+        when: "the connection drops, and the subscription is cancelled as it is moved to the connection it reconnects on"
+        endpoints[0].listener.onClose(CloseReason.GOING_AWAY)
+        new PollingConditions(timeout: 5).eventually { assert canceller != null }
+        canceller.join(5000)
+
+        then: "the cancellation happened during the move"
+        !canceller.alive
+        payloads.get() == 2
+
+        and: "no connection is kept open for the cancelled subscription"
+        transport.operations.isEmpty()
+        transport.connections.isEmpty()
+        endpoints.size() == 1 || endpoints[1].closedWith == CloseReason.NORMAL
+
+        cleanup:
+        transport.close()
+    }
+
     /**
      * A value that the JSON mapper cannot write: it has no serialization introspection.
      */
@@ -393,10 +534,14 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
         }
 
         volatile CloseReason closedWith
+        volatile Runnable onClose
 
         @Override
         void close(CloseReason reason) {
             closedWith = reason
+            Runnable action = onClose
+            onClose = null
+            action?.run()
         }
 
         @Override
