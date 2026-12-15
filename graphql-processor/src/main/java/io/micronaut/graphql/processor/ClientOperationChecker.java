@@ -35,6 +35,7 @@ import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLType;
 import graphql.schema.GraphQLTypeUtil;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.EnumConstantElement;
@@ -294,7 +295,8 @@ final class ClientOperationChecker {
                 + " is not a class with properties");
             return;
         }
-        if (!checkedInputs.add(inputType.getName() + "|" + type.getName())) {
+        // the type with its type arguments, as the properties of Box<String> and of Box<Integer> differ
+        if (!checkedInputs.add(inputType.getName() + "|" + typeKey(type, 0))) {
             return;
         }
         if (!isSerializable(type)) {
@@ -314,7 +316,7 @@ final class ClientOperationChecker {
                     + inputType.getName() + ", which the service rejects. Its fields are " + inputFieldNames(inputType));
                 continue;
             }
-            ClassElement propertyType = property.getGenericType();
+            ClassElement propertyType = resolved(property.getGenericType(), type);
             boolean nullable = JavaTypes.isNullable(property, propertyType);
             checkInput(field.getType(), propertyType, nullable, "The input field " + inputType.getName() + "." + name,
                 "the property " + property.getName() + " of " + type.getSimpleName());
@@ -325,6 +327,45 @@ final class ClientOperationChecker {
                     + type.getName() + " has no property for");
             }
         }
+    }
+
+    /**
+     * @return the type of a property of {@code owner}, with the type arguments of {@code owner} in
+     * place of its type variables, so that the property {@code T value} of {@code Box<Integer>}
+     * is checked as an {@code Integer}
+     */
+    private static ClassElement resolved(ClassElement propertyType, ClassElement owner) {
+        Map<String, ClassElement> arguments = owner.getTypeArguments();
+        if (arguments.isEmpty()) {
+            return propertyType;
+        }
+        if (propertyType instanceof GenericPlaceholderElement placeholder) {
+            return arguments.getOrDefault(placeholder.getVariableName(), propertyType);
+        }
+        if (propertyType.getTypeArguments().isEmpty()) {
+            // not generic, such as an enum, which a copy would not keep as one
+            return propertyType;
+        }
+        return propertyType.foldBoundGenericTypes(t -> t instanceof GenericPlaceholderElement placeholder
+            && arguments.containsKey(placeholder.getVariableName()) ? arguments.get(placeholder.getVariableName()) : t);
+    }
+
+    /**
+     * @return the name of a type with those of its type arguments, as deep as is needed short of a
+     * type that refers to itself
+     */
+    private static String typeKey(ClassElement type, int depth) {
+        Map<String, ClassElement> arguments = type.getTypeArguments();
+        if (arguments.isEmpty() || depth > 8) {
+            return type.getName();
+        }
+        StringBuilder key = new StringBuilder(type.getName()).append('<');
+        String separator = "";
+        for (ClassElement argument : arguments.values()) {
+            key.append(separator).append(typeKey(argument, depth + 1));
+            separator = ",";
+        }
+        return key.append('>').toString();
     }
 
     private static String inputFieldNames(GraphQLInputObjectType type) {

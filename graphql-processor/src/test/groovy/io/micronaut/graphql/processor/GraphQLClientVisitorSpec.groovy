@@ -329,6 +329,42 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
     }
 
     @Unroll
+    void "two parameters of one operation, of one input type with different type arguments, are each checked: #order"() {
+        when:
+        build(TITLE_BOX + """@GraphQLOperation("mutation (\$a: BookInput!, \$b: BookInput!) { addBook(input: \$a) { title } other: addBook(input: \$b) { title } }")
+            @GraphQLPath("addBook") Title both(TitleBox<$first> a, TitleBox<$second> b);""")
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The input field BookInput.title has the type String in the schema")
+        e.message.contains("java.lang.Integer")
+
+        where:
+        order           | first     | second
+        "String first"  | "String"  | "Integer"
+        "Integer first" | "Integer" | "String"
+    }
+
+    void "a parameter of a generic input type is checked with its type argument"() {
+        when:
+        build(TITLE_BOX + '@GraphQLOperation("mutation ($input: BookInput!) { addBook(input: $input) { title } }") Title addInteger(TitleBox<Integer> input);')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The input field BookInput.title has the type String in the schema")
+    }
+
+    void "a parameter of a generic input type whose type argument fits the input field compiles"() {
+        when:
+        BeanDefinition<?> definition = build(TITLE_BOX + '@GraphQLOperation("mutation ($input: BookInput!) { addBook(input: $input) { title } }") Title addString(TitleBox<String> input);')
+
+        then:
+        prepared(definition, "addString")
+    }
+
+    static final String TITLE_BOX = '@io.micronaut.serde.annotation.Serdeable record TitleBox<T>(T title, Integer pages, Genre genre) {}\n'
+
+    @Unroll
     void "#description fails the build"() {
         when:
         build(methods)

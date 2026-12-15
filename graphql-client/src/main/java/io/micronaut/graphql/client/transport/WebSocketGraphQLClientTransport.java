@@ -213,6 +213,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
     private void attach(ActiveSubscription subscription, ConnectionKey key, @Nullable SessionConnection from) {
         SessionConnection connection;
         boolean needNew = false;
+        Throwable exhausted = null;
         synchronized (connectionLock) {
             if (from != null) {
                 if (subscription.connection != from) {
@@ -229,13 +230,29 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
             }
             subscription.key = key;
             connection = connections.get(key);
-            if (connection == null || connection.isClosed()) {
-                connection = new SessionConnection(key, from == null ? 0 : from.reconnects);
-                connections.put(key, connection);
-                needNew = true;
+            if ((connection == null || connection.isClosed()) && from != null && from.reconnects > reconnectAttempts) {
+                // a subscription of a connection that dropped joins one that is open, but opens no
+                // connection of its own once the reconnect attempts are spent
+                operations.remove(subscription.id, subscription);
+                subscription.connection = null;
+                Throwable dropped = from.dropped;
+                exhausted = dropped != null ? dropped
+                    : new IllegalStateException("The GraphQL WebSocket connection closed, and no reconnect attempt is left");
+            } else {
+                if (connection == null || connection.isClosed()) {
+                    connection = new SessionConnection(key, from == null ? 0 : from.reconnects);
+                    connections.put(key, connection);
+                    needNew = true;
+                }
+                subscription.connection = connection;
+                connection.operations.put(subscription.id, subscription);
             }
-            subscription.connection = connection;
-            connection.operations.put(subscription.id, subscription);
+        }
+        if (exhausted != null) {
+            if (subscription.done.compareAndSet(false, true)) {
+                subscription.sink.error(exhausted);
+            }
+            return;
         }
         if (needNew) {
             connection.connect();
@@ -326,7 +343,10 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 // a subscription opened another connection the same way, once this one was
                 // closing: the subscriptions resolve their own headers and payload again now, as
                 // they do to reconnect, and go on the connection those decide, which may be that one
-                resolving = new SessionConnection(failedConnection.key, failedConnection.reconnects);
+                // a reconnection, as a subscription whose headers changed opens a connection of its
+                // own, which it may only while reconnect attempts are left
+                resolving = new SessionConnection(failedConnection.key, failedConnection.reconnects + 1);
+                resolving.dropped = error;
                 resolving.connectionClosed.set(true);
                 for (ActiveSubscription subscription : failedConnection.operations.values()) {
                     subscription.connection = resolving;
@@ -460,6 +480,8 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         private final ConnectionKey key;
         // the reconnections that led to this connection since the last acknowledged one
         private volatile int reconnects;
+        // why the connection whose subscriptions this one carries dropped, for those that cannot reconnect
+        private volatile @Nullable Throwable dropped;
         private final ConcurrentHashMap<String, ActiveSubscription> operations = new ConcurrentHashMap<>();
         private final AtomicBoolean acknowledged = new AtomicBoolean();
         private final AtomicBoolean connectionClosed = new AtomicBoolean();

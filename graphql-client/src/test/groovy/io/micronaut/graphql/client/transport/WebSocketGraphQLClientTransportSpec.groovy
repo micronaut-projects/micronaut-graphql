@@ -401,6 +401,41 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
         transport.close()
     }
 
+    void "with no reconnect attempts, a subscription whose headers changed opens no connection, though one was opened with its former ones meanwhile"() {
+        given:
+        def generation = new AtomicInteger()
+        def transport = new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10),
+                { Mono.empty() }, null, 0, Duration.ofMillis(10))
+        Supplier<Publisher<Map<String, String>>> refreshed = { Mono.just([Authorization: "Bearer " + generation.get()]) }
+        def refreshedErrors = new CopyOnWriteArrayList<Throwable>()
+        subscriptions << transport.executeSubscription(request("refreshed"), refreshed).subscribe({ }, { refreshedErrors << it })
+        endpoints[0].acknowledge()
+        // while the connection closes, another subscription opens a connection with the former headers
+        endpoints[0].onClose = {
+            subscriptions << transport.executeSubscription(request("other"), ["Authorization": "Bearer 0"]).subscribe()
+        }
+
+        when: "the headers change, then the connection drops"
+        generation.set(1)
+        endpoints[0].listener.onClose(CloseReason.GOING_AWAY)
+
+        then: "the subscription whose headers changed fails, as no reconnect attempt is left"
+        new PollingConditions(timeout: 5).eventually { assert refreshedErrors.size() == 1 }
+
+        when:
+        endpoints[1].acknowledge()
+
+        then: "only the connection of the other subscription is open, and it carries only that one"
+        endpoints.size() == 2
+        upgradeHeaders*.get("Authorization") == ["Bearer 0", "Bearer 0"]
+        endpoints[1].subscribed().collect { it.payload.query } == ["subscription { other }"]
+        transport.operations.size() == 1
+        transport.connections.size() == 1
+
+        cleanup:
+        transport.close()
+    }
+
     void "each subscription reconnects once its own headers are resolved, though those of another are still pending, and are cancelled"() {
         given:
         def transport = new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10),
