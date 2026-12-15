@@ -80,6 +80,7 @@ class JavaIncrementalSpec extends AbstractSampleSpec {
         result.output.contains(message)
         !result.output.contains("resolves the field Query.books")
         expectFailure || moduleClass().contains("@query.books")
+        expectFailure || schemaClass().contains("app.BookApi") && schemaClass().contains("app.CountApi")
 
         where:
         description                               | incremental | expectFailure | outcome                         | message                                                                                    | edit
@@ -99,16 +100,30 @@ class JavaIncrementalSpec extends AbstractSampleSpec {
         addTotal()
         build("compileJava")
 
-        then:
+        then: "the module binds them, and its generated class builds the new field and lists the new resolver method"
         moduleClass().contains("@query.total")
+        schemaClass().contains("total")
+        schemaClass().contains("app.CountApi")
     }
 
     /**
      * @return the constants of the class that the processor generated for the module
      */
     String moduleClass() {
+        return generatedClass("GraphQLModule_")
+    }
+
+    /**
+     * @return the constants of the class that the processor generated for the definitions and
+     * the resolver methods of the module
+     */
+    String schemaClass() {
+        return generatedClass("GraphQLSchema_")
+    }
+
+    private String generatedClass(String prefix) {
         File dir = projectDir.resolve("build/classes/java/main/io/micronaut/graphql/generated").toFile()
-        File[] classes = dir.listFiles()
+        File[] classes = dir.listFiles({ File file -> file.name.startsWith(prefix) } as FileFilter)
         assert classes != null && classes.length == 1
         return new String(classes[0].bytes, "ISO-8859-1")
     }
