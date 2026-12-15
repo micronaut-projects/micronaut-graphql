@@ -136,7 +136,7 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
             return environment -> environment.getGraphQlContext().get(GraphQLRequest.class);
         }
         if (HttpRequest.class.isAssignableFrom(type)) {
-            return environment -> environment.getGraphQlContext().get(HttpRequest.class);
+            return environment -> PrincipalBinding.httpRequest(environment.getGraphQlContext());
         }
         if (type.getName().equals(KotlinSupport.CONTINUATION)) {
             return environment -> null;
