@@ -103,6 +103,7 @@ class SecuredPropertySpec extends Specification {
         "excludes the property"           | new ExcludedAccount("alice", 1)
         "does not exist"                  | new PlainAccount("alice", 1)
         "inherits it from an interface"   | new InheritingAccount("alice", 1)
+        "inherits it, and formats it"     | new FormattedInheritingAccount("alice", 1)
     }
 
     private static GraphQL graphQL(GraphQLRolesResolver resolver, List<Object> accounts) {
@@ -219,6 +220,23 @@ class SecuredPropertySpec extends Specification {
         }
 
         @Override
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    static class FormattedInheritingAccount implements HasBalance {
+        final String owner
+        private final Integer balance
+
+        FormattedInheritingAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Override
+        @io.micronaut.core.convert.format.Format("0")
         Integer getBalance() {
             return balance
         }
