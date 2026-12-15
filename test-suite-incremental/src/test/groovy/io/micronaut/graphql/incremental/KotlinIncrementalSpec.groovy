@@ -185,8 +185,8 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         report(result)
         printLogs()
 
-        then: "the resolvers of the files that did not change count"
-        result.output.contains("No resolver method resolves the field Query.count")
+        then: "the resolvers of the files that did not change count, and the error names where the SDL defines the field"
+        result.output.contains("graphql/schema.graphqls:2:30: No resolver method resolves the field Query.count")
         !result.output.contains("Query.books")
 
         where:
@@ -206,8 +206,8 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         def result = fail("compileKotlin", "--info")
         report(result)
 
-        then:
-        result.output.contains("The schema has no field Query.count")
+        then: "the error names where the SDL defines the type, with KSP as with kapt"
+        result.output.contains("graphql/schema.graphqls:2:1: The schema has no field Query.count for CountApi.count to resolve")
 
         where:
         tool << ["ksp", "kapt"]
