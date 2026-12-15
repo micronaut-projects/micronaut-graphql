@@ -668,7 +668,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             // put last, like the limits, so that a customizer that gives the input a context of its
             // own keeps it; the resolver methods of @GraphQLApi beans run within it, and not in the
             // context of whatever else the thread that calls them runs
-            executionInput.getGraphQLContext().put(PropagatedContext.class, OperationPropagatedContext.start(propagatedContext));
+            // a request with no context of its own, such as one executed programmatically, runs in
+            // the one that its input was given, if any
+            PropagatedContext started = propagatedContext != null
+                    ? propagatedContext
+                    : executionInput.getGraphQLContext().<PropagatedContext>get(PropagatedContext.class);
+            executionInput.getGraphQLContext().put(PropagatedContext.class, OperationPropagatedContext.start(started));
             if (errorMapper.needsEnvironments()) {
                 // for the @GraphQLError methods that take the environment of the field that failed
                 executionInput.getGraphQLContext().put(FetchEnvironments.KEY, new FetchEnvironments());
