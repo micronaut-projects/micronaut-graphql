@@ -159,6 +159,25 @@ class GraphQLErrorsSpec extends Specification {
         execute("{ bookError }").errors*.message == ["Raw: broken"]
     }
 
+    void "an error that a handler gives a path or locations is filled in with the other: #field"() {
+        given:
+        start(["spec.located": true])
+
+        when:
+        ExecutionResult result = execute("{\n  ${field}\n}")
+
+        then: "the error keeps what the handler set, and identifies the failed field with the rest"
+        result.errors.size() == 1
+        result.errors[0].message == message
+        result.errors[0].path == path
+        result.errors[0].locations.collect { [it.line, it.column] } == locations
+
+        where:
+        field       | message           | path            | locations
+        "notFound"  | "located only"    | ["notFound"]    | [[7, 9]]  // the handler's location, the field's path
+        "bookError" | "with path only"  | ["custom"]      | [[2, 3]]  // the handler's path, the field's location
+    }
+
     void "the distance of a type to its supertypes counts superclasses and interfaces"() {
         expect:
         GraphQLErrorMapper.distance(BookNotFoundException, BookNotFoundException) == 0
@@ -305,6 +324,22 @@ class GraphQLErrorsSpec extends Specification {
         @Override
         graphql.GraphQLError handle(RuntimeException exception, graphql.GraphQLError error) {
             return graphql.GraphQLError.newError().message("Fallback").build()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.located")
+    static class LocatedErrors {
+
+        @GraphQLError
+        graphql.GraphQLError notFound(BookNotFoundException exception) {
+            return graphql.GraphQLError.newError().message("located only")
+                    .location(new graphql.language.SourceLocation(7, 9)).build()
+        }
+
+        @GraphQLError
+        graphql.GraphQLError bookError(BookException exception) {
+            return graphql.GraphQLError.newError().message("with path only").path(["custom"]).build()
         }
     }
 
