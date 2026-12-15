@@ -42,6 +42,68 @@ class GroovyGraphQLApiVisitorSpec extends AbstractBeanDefinitionSpec {
 
     void cleanup() {
         System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+        System.clearProperty(SchemaFiles.MODE_OPTION)
+    }
+
+    void "the Groovydoc of a code-first module describes its schema only when the compiler keeps it: #groovydoc"() {
+        given:
+        System.setProperty(SchemaFiles.MODE_OPTION, SchemaFiles.CODE_FIRST)
+
+        when: "the resolver is compiled to a directory, where the generated schema is written"
+        Path classes = Files.createDirectory(schemaDir.resolve("classes"))
+        CompilerConfiguration configuration = new CompilerConfiguration()
+        configuration.targetDirectory = classes.toFile()
+        if (groovydoc) {
+            configuration.optimizationOptions.put(CompilerConfiguration.GROOVYDOC, true)
+        }
+        CompilationUnit unit = new CompilationUnit(configuration, null, new GroovyClassLoader(getClass().classLoader))
+        unit.addSource("GroovyApi.groovy", '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            /**
+             * A published book.
+             */
+            @Introspected
+            class Book {
+                /** The title of the book. */
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                /**
+                 * Lists the books, at most {@code first}.
+                 *
+                 * @param first the number of books
+                 */
+                @Query
+                List<Book> books(Integer first) { [] }
+            }
+            ''')
+        unit.compile()
+        Path file = Files.walk(classes).toList().find { it.toString().endsWith("schema.graphqls") && it.toString().contains("generated") }
+        String sdl = Files.readString(file)
+
+        then:
+        sdl.contains('''type Query {
+  "Lists the books, at most `first`."
+  books(
+    "the number of books"
+    first: Int
+  ): [Book]
+}''') == groovydoc
+        sdl.contains('''"A published book."
+type Book {
+  "The title of the book."
+  title: String
+}''') == groovydoc
+        !groovydoc == !sdl.contains('"')
+
+        where:
+        groovydoc << [false, true]
     }
 
     void "Groovy resolvers are bound to the schema"() {
