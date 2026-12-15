@@ -91,6 +91,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     private final GraphQLErrorMapper errorMapper;
     private final @Nullable ParserOptions parserOptions;
     private final Executor timeoutExecutor;
+    /**
+     * Starts the tasks of the requests that have a deadline.
+     */
+    private volatile Executor executionStarter = EXECUTION_STARTER;
     private final Object timeoutLock = new Object();
     private volatile @Nullable GraphQL graphQL;
     private volatile @Nullable Boolean refreshable;
@@ -274,7 +278,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             endWithShutdownError(result);
             return result;
         }
-        OwnThreads threads = new OwnThreads();
+        OwnThreads threads = new OwnThreads(executionStarter);
         // the request's threads are stopped and interrupted as soon as it times out, apart from
         // completing the result: a resolver blocked on a worker of the executor that completes
         // it, which it may hold the last of, is interrupted first, rather than waited for
@@ -305,12 +309,17 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                 threads.interrupt();
             }
         });
-        if (result.isDone()) {
-            // ended as it registered, because the executor closed meanwhile
+        if (result.isDone() || deadline.isEnded()) {
+            // ended as it registered, because the executor closed meanwhile: the sweeper claimed
+            // it, though its completer may not have completed the result yet
             return result;
         }
         try {
             threads.start(() -> {
+                if (result.isDone() || deadline.isEnded()) {
+                    // claimed, or cancelled, before its thread started
+                    return;
+                }
                 CompletionStage<ExecutionResult> stage;
                 try {
                     stage = chain(request, threads, observed);
@@ -744,6 +753,20 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
      * @return the sweeper that times out requests, created on first use, or {@code null} once
      * the executor is closed
      */
+    /**
+     * Sets what starts the tasks of the requests that have a deadline, so that a test controls
+     * when they start, and replaces the sweeper.
+     *
+     * @param starter what starts each task, on a new thread
+     * @param sweeper the sweeper
+     */
+    void startWith(Executor starter, TimeoutSweeper sweeper) {
+        executionStarter = starter;
+        synchronized (timeoutLock) {
+            timeoutSweeper = sweeper;
+        }
+    }
+
     @Nullable TimeoutSweeper timeoutSweeper() {
         TimeoutSweeper sweeper = timeoutSweeper;
         if (sweeper == null) {
@@ -884,6 +907,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
      * The threads that a request that has a deadline runs on, which are its own.
      */
     private static final class OwnThreads {
+        private final Executor starter;
         private final Set<Thread> running = ConcurrentHashMap.newKeySet();
         private final List<Runnable> onStop = new ArrayList<>(1);
         /**
@@ -893,12 +917,19 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         private volatile boolean stopped;
 
         /**
+         * @param starter what starts the request's tasks, each on a new thread
+         */
+        OwnThreads(Executor starter) {
+            this.starter = starter;
+        }
+
+        /**
          * Runs a task on a new thread, unless the request was stopped.
          *
          * @param task the task
          */
         void start(Runnable task) {
-            EXECUTION_STARTER.execute(PropagatedContext.wrapCurrent(() -> {
+            starter.execute(PropagatedContext.wrapCurrent(() -> {
                 Thread thread = Thread.currentThread();
                 running.add(thread);
                 try {

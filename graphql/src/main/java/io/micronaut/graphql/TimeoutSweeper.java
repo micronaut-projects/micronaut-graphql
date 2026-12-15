@@ -140,6 +140,7 @@ final class TimeoutSweeper implements AutoCloseable {
     private final long linger;
     private final long closeWait;
     private final Executor completer;
+    private final Executor stopper;
     private final ScheduledThreadPoolExecutor scheduler;
     private final Runnable sweep = this::sweep;
     /**
@@ -201,9 +202,20 @@ final class TimeoutSweeper implements AutoCloseable {
      * @param closeWait how long {@link #close()} waits for the sweeper to end the operations in flight
      */
     TimeoutSweeper(Duration linger, Executor completer, Duration closeWait) {
+        this(linger, completer, closeWait, STOPPER);
+    }
+
+    /**
+     * @param linger    how long the sweeper keeps ticking once the list is empty
+     * @param completer the executor that completes and cancels the operations that time out
+     * @param closeWait how long {@link #close()} waits for the sweeper to end the operations in flight
+     * @param stopper   the executor that stops the operations that time out, apart from the completer
+     */
+    TimeoutSweeper(Duration linger, Executor completer, Duration closeWait, Executor stopper) {
         this.linger = linger.toNanos();
         this.closeWait = closeWait.toNanos();
         this.completer = completer;
+        this.stopper = stopper;
         Entry stub = new Entry();
         this.head = stub;
         this.tail = new AtomicReference<>(stub);
@@ -650,7 +662,7 @@ final class TimeoutSweeper implements AutoCloseable {
         }
         if (stop != null) {
             try {
-                STOPPER.execute(stop);
+                stopper.execute(stop);
             } catch (RuntimeException | Error e) {
                 // such as a thread that could not be created: the completion stops it too
                 LOG.warn("An operation that timed out could not be stopped on a thread of its own", e);

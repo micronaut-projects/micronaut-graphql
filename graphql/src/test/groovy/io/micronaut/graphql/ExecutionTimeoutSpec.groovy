@@ -42,9 +42,12 @@ import spock.util.concurrent.PollingConditions
 
 import java.lang.ref.WeakReference
 import java.time.Duration
+import java.util.Queue
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -300,6 +303,69 @@ class ExecutionTimeoutSpec extends Specification {
         }
     }
 
+    void "an operation that registers as the executor closes is not started, though its completion has yet to run"() {
+        given: "a sweeper that closed once the executor handed it out, whose completer and stopper hold their tasks, and threads that start when told"
+        start("30s", [("spec.customizer"): "capture"])
+        DefaultGraphQLExecutor executor = executor()
+        Queue<Runnable> completions = new ConcurrentLinkedQueue<>()
+        Queue<Runnable> starts = new ConcurrentLinkedQueue<>()
+        TimeoutSweeper sweeper = holding(completions)
+        sweeper.close()
+        executor.startWith({ Runnable task -> starts.add(task) } as Executor, sweeper)
+
+        when:
+        CompletableFuture<ExecutionResult> stage = executor.execute(GraphQLRequest.builder("{ hello }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
+
+        then: "closing claimed it as it registered, and its completion waits for the completer"
+        completions.size() == 1
+        !stage.done
+
+        when: "whatever it started runs"
+        runAll(starts)
+
+        then: "neither the interceptors nor the customizer ran"
+        LAST_INPUT.get() == null
+
+        when:
+        runAll(completions)
+
+        then:
+        stage.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.UNAVAILABLE
+        LAST_INPUT.get() == null
+    }
+
+    void "an operation that the sweeper claims before its thread starts is not started"() {
+        given: "a sweeper whose completer and stopper hold their tasks, and threads that start when told"
+        start("100ms", [("spec.customizer"): "capture"])
+        DefaultGraphQLExecutor executor = executor()
+        Queue<Runnable> completions = new ConcurrentLinkedQueue<>()
+        Queue<Runnable> starts = new ConcurrentLinkedQueue<>()
+        executor.startWith({ Runnable task -> starts.add(task) } as Executor, holding(completions))
+
+        when:
+        CompletableFuture<ExecutionResult> stage = executor.execute(GraphQLRequest.builder("{ hello }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
+
+        then: "its thread waits to start, and the sweeper claims it at its deadline, handing its completion to the completer"
+        starts.size() == 1
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert completions.size() == 1
+        }
+        !stage.done
+
+        when: "its thread starts"
+        runAll(starts)
+
+        then: "neither the interceptors nor the customizer ran"
+        LAST_INPUT.get() == null
+
+        when:
+        runAll(completions)
+
+        then:
+        stage.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
+        LAST_INPUT.get() == null
+    }
+
     void "without a timeout the executor has no sweeper"() {
         given:
         context = ApplicationContext.run(["spec.name": ExecutionTimeoutSpec.simpleName])
@@ -519,6 +585,22 @@ class ExecutionTimeoutSpec extends Specification {
 
     private void start(String timeout, Map<String, Object> properties = [:]) {
         context = ApplicationContext.run(["spec.name": ExecutionTimeoutSpec.simpleName, "graphql.execution.timeout": timeout] + properties)
+    }
+
+    /**
+     * @return a sweeper whose completer holds its tasks, and that stops no operation itself, so
+     * that only what the test runs stops one
+     */
+    private static TimeoutSweeper holding(Queue<Runnable> completions) {
+        return new TimeoutSweeper(Duration.ofSeconds(1), { Runnable task -> completions.add(task) } as Executor,
+                Duration.ofSeconds(5), { Runnable task -> } as Executor)
+    }
+
+    private static void runAll(Queue<Runnable> tasks) {
+        Runnable task
+        while ((task = tasks.poll()) != null) {
+            task.run()
+        }
     }
 
     private DefaultGraphQLExecutor executor() {
