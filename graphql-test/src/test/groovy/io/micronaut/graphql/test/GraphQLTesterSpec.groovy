@@ -31,6 +31,7 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.propagation.PropagatedContextElement
 import io.micronaut.core.type.Argument
+import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLInterceptor
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.GraphQLRequestObserver
@@ -43,6 +44,7 @@ import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.RequestFilter
 import io.micronaut.http.annotation.ServerFilter
 import io.micronaut.http.context.ServerRequestContext
+import io.micronaut.http.client.DefaultHttpClientConfiguration
 import io.micronaut.http.client.HttpClient
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
@@ -426,6 +428,88 @@ class GraphQLTesterSpec extends Specification {
         "empty"   | '{"errors":[]}'
         "data"    | '{"data":"unavailable"}'
         "message" | '{"errors":[{"code":1}]}'
+    }
+
+    void "with a client that gives an error status as a response, an error response is still held to what its body must be: #kind"() {
+        given:
+        def configuration = new DefaultHttpClientConfiguration()
+        configuration.exceptionOnErrorStatus = false
+        def lenientClient = HttpClient.create(server.URL, configuration)
+        def broken = GraphQLTester.create(new HttpGraphQLTransport(lenientClient, "/broken/" + kind, jsonMapper), jsonMapper)
+
+        when:
+        Map<String, Object> answer = null
+        Exception failure = null
+        try {
+            answer = broken.document("{ books { title } }").execute().toMap()
+        } catch (IllegalStateException e) {
+            failure = e
+        }
+
+        then:
+        answer == response
+        failure?.message == message
+
+        cleanup:
+        lenientClient.close()
+
+        where:
+        kind      | response                              | message
+        "nodata"  | null                                  | "The request failed: The response is not a GraphQL response: 500 Internal Server Error"
+        "empty"   | null                                  | "The request failed: The response is not a GraphQL response: 500 Internal Server Error"
+        "graphql" | [errors: [[message: "down"]]]         | null
+    }
+
+    void "an executor whose stage does not support toCompletableFuture() still answers in process"() {
+        given:
+        def result = ExecutionResult.newExecutionResult().data([books: []]).build()
+        GraphQLExecutor executor = { GraphQLRequest request -> withoutFuture(CompletableFuture.completedFuture(result)) } as GraphQLExecutor
+        def tester = GraphQLTester.create(new ExecutorGraphQLTransport(executor), jsonMapper)
+
+        expect:
+        tester.document("{ books { title } }").execute().toMap() == [data: [books: []]]
+    }
+
+    void "a persisted subscription named by its hash alone is not executed for a single response"() {
+        given:
+        String subscription = "subscription { ticks }"
+        File manifest = File.createTempFile("manifest", ".json")
+        manifest.deleteOnExit()
+        manifest.text = jsonMapper.writeValueAsString([(sha256(subscription)): subscription])
+        def context = ApplicationContext.run(["spec.name"                            : "GraphQLTesterSpec",
+                                              "graphql.persisted-documents.enabled"  : true,
+                                              "graphql.persisted-documents.manifests": ["file:" + manifest.absolutePath]])
+        def tester = context.getBean(GraphQLTester)
+
+        when:
+        def response = tester.document("").extension("persistedQuery", [version: 1, sha256Hash: sha256(subscription)]).execute()
+
+        then:
+        response.errors().satisfy { errors ->
+            assert errors*.message() == ["This request cannot execute a subscription operation"]
+        }
+        !response.toMap().containsKey("data")
+
+        cleanup:
+        context?.close()
+    }
+
+    private static String sha256(String document) {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(document.getBytes("UTF-8")))
+    }
+
+    /**
+     * A stage, and the stages made from it, whose toCompletableFuture() is not supported.
+     */
+    private static CompletionStage withoutFuture(CompletionStage delegate) {
+        return (CompletionStage) java.lang.reflect.Proxy.newProxyInstance(CompletionStage.classLoader, [CompletionStage] as Class[],
+                { proxy, java.lang.reflect.Method method, Object[] args ->
+                    if (method.name == "toCompletableFuture") {
+                        throw new UnsupportedOperationException()
+                    }
+                    def value = method.invoke(delegate, args)
+                    return value instanceof CompletionStage ? withoutFuture(value) : value
+                } as java.lang.reflect.InvocationHandler)
     }
 
     void "a successful response whose body is not a GraphQL response fails the request"() {
@@ -943,7 +1027,8 @@ class GraphQLTesterSpec extends Specification {
     static class BrokenEndpoint {
         @Post(value = "/{kind}", consumes = MediaType.ALL, produces = MediaType.ALL)
         HttpResponse<String> broken(String kind) {
-            String body = [empty: '{"errors":[]}', data: '{"data":"unavailable"}', message: '{"errors":[{"code":1}]}'][kind]
+            String body = [empty: '{"errors":[]}', data: '{"data":"unavailable"}', message: '{"errors":[{"code":1}]}',
+                           nodata: '{"data":null}', graphql: '{"errors":[{"message":"down"}]}'][kind]
             return HttpResponse.serverError(body).contentType(MediaType.APPLICATION_JSON_TYPE)
         }
     }

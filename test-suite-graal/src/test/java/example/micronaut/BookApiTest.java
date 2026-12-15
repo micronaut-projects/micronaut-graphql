@@ -39,6 +39,11 @@ class BookApiTest {
     HttpClient client;
 
     @Test
+    void cursorsAndSizesThatNoPageHasAreRefused() {
+        BookPageQueries.refusesInvalidArguments(client);
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void graphQLApiResolvesIntrospectedRecordsAndConnection() {
         Map<String, Object> response = client.toBlocking().retrieve(

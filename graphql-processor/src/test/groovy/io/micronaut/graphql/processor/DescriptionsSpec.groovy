@@ -60,6 +60,9 @@ class DescriptionsSpec extends Specification {
         "Line<br>break."                               | "Line\nbreak."
         "Items:<ul><li>one</li><li>two</li></ul>"      | "Items:\n\n- one\n\n- two"
         "A &lt;tag&gt; &amp; &#64;annotation &quot;."  | "A <tag> & @annotation \"."
+        "Out of range &#99999999; and &#x110000;."     | "Out of range &#99999999; and &#x110000;."
+        "Beyond an int &#99999999999999;."             | "Beyond an int &#99999999999999;."
+        "A surrogate &#xD800; and &#x1F600;."          | "A surrogate &#xD800; and \uD83D\uDE00."
         "Indexes a[0] and [Book]."                     | "Indexes a[0] and [Book]."
         "  Lines\n   joined\n\tinto one.  "            | "Lines joined into one."
     }
@@ -78,6 +81,16 @@ class DescriptionsSpec extends Specification {
         doc.main() == "A book."
         doc.tag("property", "title") == "the title"
         doc.tag("param", "isbn") == "the ISBN"
+    }
+
+    void "a KDoc @param tag may name its parameter in brackets"() {
+        when:
+        Descriptions.Doc doc = Descriptions.parse("/**\n * Lists books.\n *\n * @param[first] page size\n * @param after the cursor\n * @property[title] the title\n */", true)
+
+        then:
+        doc.tag("param", "first") == "page size"
+        doc.tag("param", "after") == "the cursor"
+        doc.tag("property", "title") == "the title"
     }
 
     void "a comment of block tags alone has no main description"() {

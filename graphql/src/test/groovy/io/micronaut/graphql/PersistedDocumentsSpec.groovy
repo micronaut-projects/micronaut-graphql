@@ -50,6 +50,7 @@ import java.util.HexFormat
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class PersistedDocumentsSpec extends Specification {
@@ -374,7 +375,25 @@ class PersistedDocumentsSpec extends Specification {
         maxTokens | starts | invalid
         null      | false  | "large"
         20_000    | true   | null
+        0         | true   | null
         2         | false  | "hello"
+    }
+
+    void "with no token limit, a document of more tokens than the parser allows by default is registered, then sent by its hash alone"() {
+        given:
+        String large = "{ " + "hello " * 16_000 + "}"
+        start(["graphql.execution.limits.max-tokens"                     : 0,
+               "graphql.execution.limits.max-complexity"                 : 20_000,
+               "graphql.persisted-documents.automatic.max-document-length": 200_000])
+
+        when:
+        def registered = post([query: large, extensions: apq(large)])
+        def found = post([extensions: apq(large)])
+
+        then:
+        registered.body.data == [hello: "world"]
+        found.status == 200
+        found.body == [data: [hello: "world"]]
     }
 
     void "a manifest document that validates is still held to the #limit limit when it executes"() {
@@ -414,6 +433,25 @@ class PersistedDocumentsSpec extends Specification {
         !answer.body.containsKey("data")
         HangingStore.LOOKUPS.size() == 1
         HangingStore.LOOKUPS[0].isCancelled()
+    }
+
+    void "a store lookup and the execution of its document share the deadline of graphql.execution.timeout"() {
+        given: "a lookup of 300 ms, a field of 400 ms, and a timeout of 500 ms"
+        start(["spec.slow-store": true, "graphql.execution.timeout": "500ms"])
+
+        when: "the lookup and the execution together run past the timeout, though each is within it"
+        def late = post([documentId: "slow"])
+
+        then:
+        late.status == 503
+        late.body.errors*.extensions.classification == ["TIMEOUT"]
+
+        when: "the lookup and an execution that takes little time"
+        def early = post([documentId: "hello"])
+
+        then:
+        early.status == 200
+        early.body.data == [hello: "world"]
     }
 
     void "a configured manifest must exist"() {
@@ -499,14 +537,16 @@ class PersistedDocumentsSpec extends Specification {
         @Singleton
         GraphQL graphQL() {
             def registry = new SchemaParser().parse("""
-                type Query { hello: String echo(n: Int!): Int nested: Query }
+                type Query { hello: String echo(n: Int!): Int nested: Query slow: String }
                 type Mutation { bump: Int }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { "world" } as DataFetcher)
                             .dataFetcher("echo", { it.getArgument("n") } as DataFetcher)
-                            .dataFetcher("nested", { [:] } as DataFetcher))
+                            .dataFetcher("nested", { [:] } as DataFetcher)
+                            .dataFetcher("slow", { CompletableFuture.supplyAsync({ "late" },
+                                    CompletableFuture.delayedExecutor(400, TimeUnit.MILLISECONDS)) } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Mutation").dataFetcher("bump", { BUMPS.incrementAndGet() } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
@@ -530,6 +570,20 @@ class PersistedDocumentsSpec extends Specification {
             CompletableFuture<String> lookup = new CompletableFuture<>()
             LOOKUPS << lookup
             return lookup
+        }
+    }
+
+    /**
+     * A store whose lookups take 300 ms.
+     */
+    @Singleton
+    @Requires(property = "spec.name", value = "PersistedDocumentsSpec")
+    @Requires(property = "spec.slow-store")
+    static class SlowStore implements PersistedDocumentStore {
+        @Override
+        CompletionStage<String> find(String id) {
+            String document = [slow: "{ slow }", hello: HELLO][id]
+            return CompletableFuture.supplyAsync({ document }, CompletableFuture.delayedExecutor(300, TimeUnit.MILLISECONDS))
         }
     }
 

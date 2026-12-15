@@ -24,6 +24,11 @@ class TokenInterceptorTest:
         Assertions.assertThrows(IllegalArgumentException,
                                 lambda: Mono.from_(self.interceptor.onConnectionInit({"token": "nope"}, None)).block())
 
+    @Test
+    def test_a_known_token_is_acknowledged_without_touching_the_session(self) -> None:
+        # the session is None: the interceptor keeps nothing in it
+        Assertions.assertEqual({}, dict(Mono.from_(self.interceptor.onConnectionInit({"token": "token-alice"}, None)).block()))
+
 
 @Singleton
 @Requires(property="spec.name", value="TokenInterceptorTest")

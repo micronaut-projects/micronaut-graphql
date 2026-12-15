@@ -22,6 +22,7 @@ import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.graphql.HttpStatusMessages;
 import io.micronaut.graphql.IncrementalResults;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.order.OrderUtil;
@@ -319,8 +320,8 @@ public class GraphQLWsHandler {
         if (cause instanceof HttpStatusException statusException) {
             int status = statusException.getStatus().getCode();
             int code = status >= 400 && status < 500 ? 4000 + status : 4500;
-            String message = statusException.getMessage();
-            String reason = message == null || message.isBlank() ? statusException.getStatus().getReason() + "." : message;
+            String message = HttpStatusMessages.message(statusException);
+            String reason = message.isBlank() ? statusException.getStatus().getReason() + "." : message;
             return new CloseReason(code, truncateCloseReason(reason));
         }
         return new CloseReason(4403, "Forbidden.");
@@ -417,11 +418,17 @@ public class GraphQLWsHandler {
             GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY, initPayload)));
 
         AtomicBoolean failed = new AtomicBoolean();
+        // whether the execution has given its result: a failure after that, such as one of the
+        // events of a subscription, is no refusal
+        AtomicBoolean executed = new AtomicBoolean();
         // deferred, so that an exception thrown by execute itself ends the operation with an error;
         // disposing the operation cancels the execution
         Flux<Message> messages = Mono.fromCompletionStage(() -> executor.execute(graphQLRequest))
-            .flatMapMany(executionResult -> messages(id, executionResult))
-            .onErrorResume(e -> Mono.just(failed(id, session, e)))
+            .flatMapMany(executionResult -> {
+                executed.set(true);
+                return messages(id, executionResult);
+            })
+            .onErrorResume(e -> Mono.just(failed(id, session, e, !executed.get())))
             // an error message ends the operation, without a complete message
             .takeUntil(ErrorMessage.class::isInstance)
             .doOnNext(m -> {
@@ -450,21 +457,24 @@ public class GraphQLWsHandler {
 
     /**
      * The {@code error} message of an operation that failed. A refusal, an
-     * {@link HttpStatusException} that an interceptor throws, for example for an unauthenticated
-     * request, tells the client its message, as it does over HTTP, and is not an error of the
-     * server. Any other failure is logged, and the client is told the default message.
+     * {@link HttpStatusException} that an interceptor throws before the execution gives its
+     * result, for example for an unauthenticated request, tells the client the message that HTTP
+     * would, and is not an error of the server. Any other failure, including one of the events of
+     * a subscription, is logged, and the client is told the default message.
+     *
+     * @param refusable whether the failure happened before the execution gave its result
      */
-    private ErrorMessage failed(String id, WebSocketSession session, Throwable e) {
+    private ErrorMessage failed(String id, WebSocketSession session, Throwable e, boolean refusable) {
         Throwable cause = e;
         while (cause instanceof CompletionException && cause.getCause() != null) {
             cause = cause.getCause();
         }
-        if (cause instanceof HttpStatusException refusal) {
+        if (refusable && cause instanceof HttpStatusException refusal) {
+            String message = HttpStatusMessages.message(refusal);
             if (LOG.isDebugEnabled()) {
-                LOG.debug("Refused graphql-ws operation {} for session id {}: {}", id, session.getId(), refusal.getMessage());
+                LOG.debug("Refused graphql-ws operation {} for session id {}: {}", id, session.getId(), message);
             }
-            String message = refusal.getMessage();
-            return new ErrorMessage(id, List.of(Map.of("message", message != null ? message : defaultErrorMessage)));
+            return new ErrorMessage(id, List.of(Map.of("message", message)));
         }
         LOG.error("Error executing graphql-ws operation {} for session id {}: {}", id, session.getId(), cause.getMessage(), cause);
         return new ErrorMessage(id, List.of(Map.of("message", defaultErrorMessage)));

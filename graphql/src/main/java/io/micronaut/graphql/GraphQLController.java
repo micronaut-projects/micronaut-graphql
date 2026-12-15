@@ -20,6 +20,8 @@ import graphql.incremental.IncrementalExecutionResult;
 import graphql.language.OperationDefinition;
 import io.micronaut.core.value.OptionalValues;
 import graphql.parser.Parser;
+import graphql.parser.ParserEnvironment;
+import graphql.parser.ParserOptions;
 import io.micronaut.graphql.GraphQLStreamWriter.EventStreamPreference;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpMethod;
@@ -143,6 +145,8 @@ public class GraphQLController {
     private final GraphQLHttpStatusMapper statusMapper;
     private final GraphQLStreamWriter streamWriter;
     private final ExecutorService blockingExecutor;
+    private final ParserOptions parserOptions;
+    private final @Nullable Integer maxDocumentLength;
 
     /**
      * Default constructor.
@@ -167,6 +171,9 @@ public class GraphQLController {
         this.statusMapper = new GraphQLHttpStatusMapper(graphQLJsonSerializer, httpConfiguration, executionConfiguration);
         this.streamWriter = new GraphQLStreamWriter(graphQLJsonSerializer, executionConfiguration);
         this.blockingExecutor = blockingExecutor;
+        ParserOptions parserOptions = DefaultGraphQLExecutor.parserOptions(executionConfiguration);
+        this.parserOptions = parserOptions != null ? parserOptions : ParserOptions.getDefaultOperationParserOptions();
+        this.maxDocumentLength = executionConfiguration.getLimits().getMaxDocumentLength();
     }
 
     /**
@@ -263,14 +270,24 @@ public class GraphQLController {
 
     /**
      * Whether the body of a JSON request holds a subscription: the operation of its document that
-     * its operation name selects is one. A body that does not, or that is not valid, is answered
-     * as a request for a JSON response, which tells the client what is wrong with it.
+     * its operation name selects is one. The document is parsed under the limits of the execution,
+     * its maximum length and the parser options that its maximum number of tokens sets, so that it
+     * is parsed here only if the execution would parse it. A body that does not hold one, or that
+     * is not valid, is answered as a request for a JSON response, which tells the client what is
+     * wrong with it.
      */
     private boolean isSubscription(byte[] body) {
         try {
             if (graphQLJsonSerializer.deserialize(body, Object.class) instanceof Map<?, ?> map && map.get(QUERY) instanceof String document) {
                 String name = map.get(OPERATION_NAME) instanceof String operationName && !operationName.isEmpty() ? operationName : null;
-                List<OperationDefinition> operations = Parser.parse(document).getDefinitionsOfType(OperationDefinition.class);
+                if (maxDocumentLength != null && document.length() > maxDocumentLength) {
+                    return false;
+                }
+                List<OperationDefinition> operations = Parser.parse(ParserEnvironment.newParserEnvironment()
+                                .document(document)
+                                .parserOptions(parserOptions)
+                                .build())
+                        .getDefinitionsOfType(OperationDefinition.class);
                 OperationDefinition selected = null;
                 if (name == null) {
                     selected = operations.size() == 1 ? operations.getFirst() : null;

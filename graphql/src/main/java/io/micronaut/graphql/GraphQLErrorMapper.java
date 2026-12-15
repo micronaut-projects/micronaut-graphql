@@ -340,19 +340,21 @@ final class GraphQLErrorMapper {
     }
 
     /**
-     * @return the error, or, if it has neither a path nor locations, a copy of it with those of
-     * the error GraphQL Java made of the exception
+     * @return the error, or, if it lacks a path or locations, a copy of it with the path or the
+     * locations of the error GraphQL Java made of the exception, each filled in independently
      */
     private static GraphQLError located(GraphQLError handled, GraphQLError error) {
-        if (handled.getPath() != null || handled.getLocations() != null && !handled.getLocations().isEmpty()) {
+        boolean hasPath = handled.getPath() != null;
+        boolean hasLocations = handled.getLocations() != null && !handled.getLocations().isEmpty();
+        if (hasPath && hasLocations) {
             return handled;
         }
         return GraphqlErrorBuilder.newError()
                 .message(handled.getMessage())
                 .errorType(handled.getErrorType())
                 .extensions(handled.getExtensions())
-                .path(error.getPath())
-                .locations(error.getLocations())
+                .path(hasPath ? handled.getPath() : error.getPath())
+                .locations(hasLocations ? handled.getLocations() : error.getLocations())
                 .build();
     }
 

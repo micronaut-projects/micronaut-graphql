@@ -6,6 +6,11 @@ type Query {
     shelf: [Book!]!
     slowGreeting: String!
     search(filter: SearchFilter!): TaggedItem!
+    price: Price!
+}
+
+type Price {
+    amount: String!
 }
 
 input SearchFilter {
