@@ -97,7 +97,7 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
     SchemaFiles withOwnFile(String path, String content) {
         Map<String, String> own = new LinkedHashMap<>(ownFiles);
         own.put(path, content);
-        return new SchemaFiles(mode, own, externalFiles, externalBindings, externalEnumValues, externalModules);
+        return new SchemaFiles(mode, own, externalFiles, externalBindings, externalEnumValues, externalModules, root);
     }
 
     /**
