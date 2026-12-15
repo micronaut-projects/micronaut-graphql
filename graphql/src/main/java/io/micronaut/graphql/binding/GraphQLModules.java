@@ -17,6 +17,7 @@ package io.micronaut.graphql.binding;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.service.SoftServiceLoader;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -33,10 +34,12 @@ import java.util.TreeMap;
  * @param files      the SDL files the module was compiled with
  * @param enumValues the enum values its Java enums bind, as {@code Enum.VALUE=CONSTANT}
  * @param generated  the generated class of the module
+ * @param root       the classpath path of the module's schema directory, if it has SDL files
  * @since 6.0.0
  */
 @Internal
-record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues, GeneratedGraphQLModule generated) {
+record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues, GeneratedGraphQLModule generated,
+                      @Nullable String root) {
 
     /**
      * @param module the generated class of a module
@@ -49,7 +52,7 @@ record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues
         for (int i = 0; i < paths.length; i++) {
             files.add(new SchemaFile(paths[i], hashes[i]));
         }
-        return new GraphQLModules(module.id(), files, List.of(module.enumValues()), module);
+        return new GraphQLModules(module.id(), files, List.of(module.enumValues()), module, module.root());
     }
 
     /**

@@ -21,6 +21,7 @@ import org.slf4j.LoggerFactory
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
 class GraphQLErrorsSpec extends Specification {
@@ -131,6 +132,51 @@ class GraphQLErrorsSpec extends Specification {
         then:
         Exception e = thrown()
         (e.cause ?: e).message.contains("@GraphQLError method")
+    }
+
+    void "a @GraphQLError method that returns a collection of another type than errors fails the startup"() {
+        when:
+        start(["spec.strings": true])
+
+        then:
+        Exception e = thrown()
+        (e.cause ?: e).message.contains("InvalidListErrors.strings is invalid")
+        (e.cause ?: e).message.contains("not a collection of java.lang.String")
+    }
+
+    void "a @GraphQLError method that returns a raw collection holding something other than errors fails the field's error mapping"() {
+        given:
+        start(["spec.raw": true])
+
+        when:
+        execute("{ notFound }")
+
+        then: "the failure is reported, not silently dropped"
+        ExecutionException e = thrown()
+        e.cause instanceof IllegalStateException
+        e.cause.message.contains("RawListErrors.raw returned a java.lang.String among its errors")
+
+        and: "a raw collection of errors is accepted"
+        execute("{ bookError }").errors*.message == ["Raw: broken"]
+    }
+
+    void "an error that a handler gives a path or locations is filled in with the other: #field"() {
+        given:
+        start(["spec.located": true])
+
+        when:
+        ExecutionResult result = execute("{\n  ${field}\n}")
+
+        then: "the error keeps what the handler set, and identifies the failed field with the rest"
+        result.errors.size() == 1
+        result.errors[0].message == message
+        result.errors[0].path == path
+        result.errors[0].locations.collect { [it.line, it.column] } == locations
+
+        where:
+        field       | message           | path            | locations
+        "notFound"  | "located only"    | ["notFound"]    | [[7, 9]]  // the handler's location, the field's path
+        "bookError" | "with path only"  | ["custom"]      | [[2, 3]]  // the handler's path, the field's location
     }
 
     void "the distance of a type to its supertypes counts superclasses and interfaces"() {
@@ -279,6 +325,45 @@ class GraphQLErrorsSpec extends Specification {
         @Override
         graphql.GraphQLError handle(RuntimeException exception, graphql.GraphQLError error) {
             return graphql.GraphQLError.newError().message("Fallback").build()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.located")
+    static class LocatedErrors {
+
+        @GraphQLError
+        graphql.GraphQLError notFound(BookNotFoundException exception) {
+            return graphql.GraphQLError.newError().message("located only")
+                    .location(new graphql.language.SourceLocation(7, 9)).build()
+        }
+
+        @GraphQLError
+        graphql.GraphQLError bookError(BookException exception) {
+            return graphql.GraphQLError.newError().message("with path only").path(["custom"]).build()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.strings")
+    static class InvalidListErrors {
+
+        @GraphQLError
+        List<String> strings(BookException exception) {
+            return ["not an error"]
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.raw")
+    static class RawListErrors {
+
+        @GraphQLError
+        List raw(BookException exception) {
+            if (exception instanceof BookNotFoundException) {
+                return ["not an error"]
+            }
+            return [graphql.GraphQLError.newError().message("Raw: " + exception.message).build()]
         }
     }
 
