@@ -143,10 +143,18 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         this.errorMapper = new GraphQLErrorMapper(exceptionHandlers(beanContext),
                 beanContext.findBean(GraphQLErrorMethods.class).orElse(null), sorted(exceptionResolvers),
                 configuration.getErrors(), configuration.getLimits().getMaxErrors());
+        this.parserOptions = parserOptions(configuration);
+    }
+
+    /**
+     * @param configuration the execution configuration
+     * @return the parser options that its limits set, or {@code null} for GraphQL Java's defaults
+     */
+    static @Nullable ParserOptions parserOptions(GraphQLExecutionConfiguration configuration) {
         Integer maxTokens = configuration.getLimits().getMaxTokens();
         int tokens = maxTokens == null ? Integer.MAX_VALUE : maxTokens;
         ParserOptions defaults = ParserOptions.getDefaultOperationParserOptions();
-        this.parserOptions = tokens == defaults.getMaxTokens() ? null : defaults.transform(b -> b.maxTokens(tokens));
+        return tokens == defaults.getMaxTokens() ? null : defaults.transform(b -> b.maxTokens(tokens));
     }
 
     /**

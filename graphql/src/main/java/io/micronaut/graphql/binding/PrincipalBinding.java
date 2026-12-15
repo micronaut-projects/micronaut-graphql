@@ -71,12 +71,23 @@ final class PrincipalBinding {
      * @return the value of the parameter
      */
     @Nullable Object bind(GraphQLContext context) {
+        return bind(httpRequest(context));
+    }
+
+    /**
+     * The HTTP request of an operation, as every resolver method sees it: the one in its GraphQL
+     * context, which a customizer may have replaced, or else that of its {@link GraphQLRequest}.
+     *
+     * @param context the GraphQL context of the operation
+     * @return the HTTP request, if any
+     */
+    static @Nullable HttpRequest<?> httpRequest(GraphQLContext context) {
         HttpRequest<?> httpRequest = context.get(HttpRequest.class);
         if (httpRequest == null) {
             GraphQLRequest request = context.get(GraphQLRequest.class);
             httpRequest = request == null ? null : request.getHttpRequest();
         }
-        return bind(httpRequest);
+        return httpRequest;
     }
 
     /**
