@@ -103,6 +103,13 @@ final class InFlightFetches {
     }
 
     /**
+     * @return whether the execution was cancelled
+     */
+    boolean isCancelled() {
+        return cancelled;
+    }
+
+    /**
      * @return whether no value is pending
      */
     boolean isEmpty() {
