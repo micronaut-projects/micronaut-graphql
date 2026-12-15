@@ -259,6 +259,42 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void suffixedTypeNamesDoNotHideAPackageEither() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              item(filter: Variables): Item
+            }
+            type Item {
+              kind: java
+            }
+            enum java { JDK }
+            input Variables { kind: java }
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query GetItem($filter: Variables) {
+              item(filter: $filter) { kind }
+            }
+            """);
+
+        // java_ is the first identifier of java_.client.Variables, which the operation's own Variables refers to
+        ClientGenerator.Result result = ClientGenerator.generate(new ClientGeneratorConfig(List.of(dir.resolve("schema.graphqls")),
+            List.of(dir.resolve("ops")), dir.resolve("out"), "java_.client", false, Map.of(), dir));
+
+        assertEquals(List.of("GetItemQuery.java", "Variables.java", "java__.java"),
+            result.files().stream().map(f -> f.getFileName().toString()).toList());
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            Class<?> variables = loader.loadClass("java_.client.GetItemQuery$Variables");
+            assertEquals(List.of("java_.client.Variables"),
+                Arrays.stream(variables.getRecordComponents()).map(c -> c.getType().getName()).toList());
+            Class<?> item = loader.loadClass("java_.client.GetItemQuery$Item");
+            assertEquals(List.of("java_.client.java__"),
+                Arrays.stream(item.getRecordComponents()).map(c -> c.getType().getName()).toList());
+        }
+    }
+
+    @Test
     void qualifiesTheTypesThatGeneratedTypesShadow() throws Exception {
         Fixtures.write(dir, "schema.graphqls", """
             type Query {

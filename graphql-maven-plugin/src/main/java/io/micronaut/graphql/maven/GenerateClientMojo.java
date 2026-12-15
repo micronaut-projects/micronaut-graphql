@@ -29,9 +29,15 @@ import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * Generates Java records for the client operations and adds them to the compile source roots: a record per
@@ -41,12 +47,16 @@ import java.util.Map;
  *
  * <p>Executions may share an output directory when each generates its own package. An execution deletes
  * only the sources it generated before, which it lists in a file of the output directory named after the
- * execution.</p>
+ * execution, and keeps those that the list of another execution names, such as a package that another
+ * execution took over.</p>
  *
  * @since 6.0.0
  */
 @Mojo(name = "generate-client", defaultPhase = LifecyclePhase.GENERATE_SOURCES, threadSafe = true)
 public class GenerateClientMojo extends AbstractGraphQLMojo {
+
+    private static final String GENERATED_LIST_PREFIX = ".micronaut-graphql-client-";
+    private static final String GENERATED_LIST_SUFFIX = ".files";
 
     /**
      * The directory of the client operation documents ({@code .graphql} and {@code .gql}).
@@ -97,12 +107,13 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
             getLog().info("Skipping the GraphQL client generation");
             return;
         }
-        Path generatedList = outputDirectory.toPath().resolve(".micronaut-graphql-client-" + executionId() + ".files");
+        Path generatedList = outputDirectory.toPath().resolve(generatedListName(executionId()));
         List<Path> previous = readGenerated(generatedList);
+        List<Path> otherExecutions = generatedByOtherExecutions(generatedList);
         if (SourceFiles.expand(List.of(operationsDirectory.toPath()), SourceFiles.OPERATION_EXTENSIONS).isEmpty()) {
             // the operations were removed: the sources generated from them must not be compiled, while those
             // of another execution that shares the output directory stay
-            List<Path> deleted = ClientGenerator.clean(previous, List.of());
+            List<Path> deleted = ClientGenerator.clean(previous, otherExecutions);
             deleteGeneratedList(generatedList);
             getLog().info("No GraphQL operations in " + operationsDirectory + ", skipping the client generation"
                 + (deleted.isEmpty() ? "" : " and deleting the " + deleted.size() + " source file(s) generated before"));
@@ -118,8 +129,11 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
         } catch (GraphQLSourceException e) {
             throw new MojoFailureException(e.getMessage(), e);
         }
-        // the sources this execution generated before in another package, which the generation did not replace
-        ClientGenerator.clean(previous, result.files());
+        // the sources this execution generated before in another package, which the generation did not replace,
+        // unless another execution generates them now
+        List<Path> keep = new ArrayList<>(result.files());
+        keep.addAll(otherExecutions);
+        ClientGenerator.clean(previous, keep);
         writeGenerated(generatedList, result.files());
         result.warnings().forEach(warning -> getLog().warn(warning));
         project.addCompileSourceRoot(outputDirectory.getAbsolutePath());
@@ -128,7 +142,41 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
 
     private String executionId() {
         String id = mojoExecution == null ? null : mojoExecution.getExecutionId();
-        return id == null || id.isBlank() ? "default" : id.replaceAll("[^A-Za-z0-9._-]", "_");
+        return id == null || id.isBlank() ? "default" : id;
+    }
+
+    /**
+     * @param executionId the id of an execution
+     * @return the name of the file that lists the sources the execution generated: the readable part of the id
+     * and a digest of the whole id, lowercase, so that ids that differ only in case or in characters a file
+     * name cannot hold get files of their own, also on a case-insensitive file system
+     */
+    static String generatedListName(String executionId) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(executionId.getBytes(StandardCharsets.UTF_8));
+            return GENERATED_LIST_PREFIX + executionId.replaceAll("[^A-Za-z0-9._-]", "_") + "-"
+                + HexFormat.of().formatHex(digest, 0, 8) + GENERATED_LIST_SUFFIX;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    private List<Path> generatedByOtherExecutions(Path generatedList) {
+        Path directory = outputDirectory.toPath();
+        if (!Files.isDirectory(directory)) {
+            return List.of();
+        }
+        try (Stream<Path> files = Files.list(directory)) {
+            return files.filter(file -> {
+                    String name = file.getFileName().toString();
+                    return name.startsWith(GENERATED_LIST_PREFIX) && name.endsWith(GENERATED_LIST_SUFFIX)
+                        && !file.getFileName().equals(generatedList.getFileName());
+                })
+                .flatMap(file -> readGenerated(file).stream())
+                .toList();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to list " + directory + ": " + e.getMessage(), e);
+        }
     }
 
     private List<Path> readGenerated(Path generatedList) {

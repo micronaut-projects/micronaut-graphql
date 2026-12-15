@@ -174,7 +174,7 @@ public final class ClientGenerator {
 
     /**
      * Assigns a Java name to each GraphQL name: itself, or for a reserved word the name followed by as many
-     * {@code _} as needed to differ from the other names, which keep their own.
+     * {@code _} as needed to differ from the other names, which keep their own, and from the reserved words.
      */
     private static Map<String, String> escape(List<String> names, Predicate<String> reserved) {
         Set<String> taken = new HashSet<>();
@@ -184,7 +184,7 @@ public final class ClientGenerator {
             String javaName = name;
             if (reserved.test(name)) {
                 javaName = name + "_";
-                while (!taken.add(javaName)) {
+                while (reserved.test(javaName) || !taken.add(javaName)) {
                     javaName = javaName + "_";
                 }
             }

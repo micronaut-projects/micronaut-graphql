@@ -194,7 +194,7 @@ Add the plugin to the `pom.xml` and bind the goals you need:
 
 |`generate-client`
 |`generate-sources`
-|Generates Java records for the client operations into `target/generated-sources/graphql` and adds that directory to the compile source roots. Without operations, it only deletes the sources it generated before. Executions may share the output directory when each generates its own `packageName`: each deletes only the sources it generated, which it lists in `.micronaut-graphql-client-<execution id>.files` there.
+|Generates Java records for the client operations into `target/generated-sources/graphql` and adds that directory to the compile source roots. Without operations, it only deletes the sources it generated before. Executions may share the output directory when each generates its own `packageName`: each deletes only the sources it generated, which it lists in `.micronaut-graphql-client-<execution id>-<digest>.files` there, and keeps those that another execution generates now, such as a package that execution took over.
 |===
 
 The parameters mirror the Gradle extension, with Maven paths:

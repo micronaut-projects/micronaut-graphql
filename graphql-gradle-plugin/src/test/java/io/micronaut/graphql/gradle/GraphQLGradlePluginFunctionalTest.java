@@ -345,6 +345,50 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void theBuildCacheKeepsTheSourcesTheTaskDidNotWrite() {
+        write("settings.gradle", "rootProject.name = 'bc'\nbuildCache { local { directory = new File(rootDir, 'build-cache') } }\n");
+        write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client' } }\n");
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        String operation = "query GetBook($id: ID!) { book(id: $id) { id title } }";
+        Path generated = projectDir.resolve("build/generated/sources/graphql-client/example/client/GetBookQuery.java");
+        Path helper = projectDir.resolve("build/generated/sources/graphql-client/example/client/Helper.java");
+
+        // the outputs of a build without operations, and of one with, are in the build cache
+        run("--build-cache", "compileJava");
+        write("src/main/graphql/book.graphql", operation);
+        run("--build-cache", "compileJava");
+        assertTrue(Files.isRegularFile(generated));
+
+        // back to the inputs of the first build, with a source that replaces a generated file: Gradle does not
+        // restore the cached, empty, output directory over a file the task did not write, but runs the task
+        write("build/generated/sources/graphql-client/example/client/GetBookQuery.java",
+            "package example.client;\n\npublic record GetBookQuery(String id) {\n}\n");
+        delete("src/main/graphql/book.graphql");
+        BuildResult result = run("--build-cache", "compileJava");
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
+        assertTrue(read("build/generated/sources/graphql-client/example/client/GetBookQuery.java").startsWith("package example.client;"));
+
+        // the same with another source of the package, also in the builds after the one that found it
+        delete("build/generated/sources/graphql-client/example/client/GetBookQuery.java");
+        write("build/generated/sources/graphql-client/example/client/Helper.java", "package example.client;\n\npublic class Helper {\n}\n");
+        write("src/main/graphql/book.graphql", operation);
+        result = run("--build-cache", "compileJava");
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
+        assertTrue(Files.isRegularFile(generated));
+        delete("src/main/graphql/book.graphql");
+        result = run("--build-cache", "compileJava");
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
+        assertFalse(Files.exists(generated));
+        assertTrue(Files.isRegularFile(helper));
+        write("src/main/graphql/book.graphql", operation);
+        run("--build-cache", "compileJava");
+        delete("src/main/graphql/book.graphql");
+        result = run("--build-cache", "compileJava");
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
+        assertTrue(Files.isRegularFile(helper));
+    }
+
+    @Test
     void codeFirstReadsTheSchemaGeneratedByTheCompilation() {
         // stands in for the annotation processor, which writes the schema of the module next to the classes
         write("build.gradle", BUILD + """
