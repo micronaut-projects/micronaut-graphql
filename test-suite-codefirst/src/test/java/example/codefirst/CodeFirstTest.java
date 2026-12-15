@@ -65,6 +65,8 @@ class CodeFirstTest {
             assertTrue(sdl.contains("books(genre: Genre): [Book!]!"), sdl);
         assertTrue(sdl.contains("bookPage(first: Int, after: String): BookConnection!"), sdl);
             assertTrue(sdl.contains("union Media = Book | Podcast"), sdl);
+            // the Javadoc of the sealed interface describes the union
+            assertTrue(sdl.contains("\"\"\"A search result: the GraphQL union of its permitted subtypes.\"\"\"\nunion Media"), sdl);
         }
         String served = client.toBlocking().retrieve("/graphql/schema");
         assertTrue(served.contains("bookPage(after: String, first: Int): BookConnection!"), served);

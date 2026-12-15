@@ -24,7 +24,9 @@ import java.lang.annotation.Target;
 /**
  * Sets the description of a GraphQL type, field, argument or enum value.
  *
- * <p>Without it, the Javadoc comment is used where the compiler provides one.</p>
+ * <p>Without it, a schema that the processor generates takes the description from the documentation
+ * comment of the element, where the compiler provides one, unless the annotation processor option
+ * {@code micronaut.graphql.schema.descriptions} is {@code none}.</p>
  *
  * @since 6.0.0
  */
