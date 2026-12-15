@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.annotation.Nullable;
 import io.micronaut.core.io.service.SoftServiceLoader;
 import io.micronaut.graphql.annotation.GraphQLModule;
 
@@ -39,11 +40,13 @@ import java.util.TreeSet;
  * @param id    the module's id
  * @param files the SDL files the module was compiled with
  * @param enumValues the enum values its Java enums bind, as {@code Enum.VALUE=CONSTANT}
+ * @param root  the classpath path of the module's schema directory, if the index records it
  * @since 6.0.0
  */
 @Internal
-record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues) {
+record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues, @Nullable String root) {
 
+    private static final String ROOT = "root ";
     private static final String FILE = "file ";
     private static final String ENUM = "enum ";
 
@@ -83,15 +86,18 @@ record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues
             }
             List<SchemaFile> files = new ArrayList<>();
             List<String> enumValues = new ArrayList<>();
+            String root = null;
             for (String line : lines(url)) {
                 int hash = line.lastIndexOf(' ');
                 if (line.startsWith(FILE) && hash > FILE.length()) {
                     files.add(new SchemaFile(line.substring(FILE.length(), hash), line.substring(hash + 1)));
                 } else if (line.startsWith(ENUM)) {
                     enumValues.add(line.substring(ENUM.length()));
+                } else if (line.startsWith(ROOT) && line.length() > ROOT.length()) {
+                    root = line.substring(ROOT.length());
                 }
             }
-            modules.add(new GraphQLModules(id, files, enumValues));
+            modules.add(new GraphQLModules(id, files, enumValues, root));
         }
         return modules;
     }

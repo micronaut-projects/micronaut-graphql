@@ -24,14 +24,18 @@ import graphql.execution.instrumentation.InstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationState;
 import graphql.execution.instrumentation.SimplePerformantInstrumentation;
 import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperationParameters;
+import graphql.execution.instrumentation.parameters.InstrumentationExecutionParameters;
 import graphql.execution.preparsed.PreparsedDocumentEntry;
 import graphql.execution.preparsed.PreparsedDocumentProvider;
 import graphql.parser.ParserOptions;
+import graphql.schema.GraphQLSchema;
 import graphql.validation.QueryComplexityLimits;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.util.clhm.ConcurrentLinkedHashMap;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.ref.WeakReference;
+import java.util.Iterator;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
@@ -53,6 +57,12 @@ import java.util.function.Function;
  * that selects its own validation rules or exceeds the maximum document length is not cached at
  * all.</p>
  *
+ * <p>GraphQL Java validates a document against the schema that the request executes against,
+ * which an {@link Instrumentation#instrumentSchema instrumentation} may select for each request.
+ * The {@link #schemas() schemas} instrumentation, chained after the others, records that schema
+ * when it is not the schema of the {@link graphql.GraphQL} bean, and it is then part of the cache
+ * key too, held weakly so that the cache does not keep a schema alive.</p>
+ *
  * @author Graeme Rocher
  * @since 6.0.0
  */
@@ -64,10 +74,18 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      */
     private static final String PENDING_KEY = CachingPreparsedDocumentProvider.class.getName() + ".pending";
 
+    /**
+     * The {@link GraphQLContext} key of the schema that a request executes against, when an
+     * instrumentation selects another than that of the {@link graphql.GraphQL} bean.
+     */
+    private static final String SCHEMA_KEY = CachingPreparsedDocumentProvider.class.getName() + ".schema";
+
     private final ConcurrentLinkedHashMap<Key, PreparsedDocumentEntry> cache;
+    private final int maximumSize;
     private final int maximumDocumentLength;
     private final boolean admitOnExecution;
     private final Instrumentation admission = new Admission();
+    private final Instrumentation schemas = new SchemaRecording();
 
     /**
      * @param maximumSize           the maximum number of cached documents
@@ -77,15 +95,12 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      *                              see {@link #admission()}
      */
     CachingPreparsedDocumentProvider(int maximumSize, long maximumWeight, int maximumDocumentLength, boolean admitOnExecution) {
-        // each document weighs at least the share of one document of the maximum weight, rounded
-        // up, so that the number of documents does not exceed its maximum, nor their total length
-        // its own, but for the rounding
-        int minimumWeight = (int) Math.min(Integer.MAX_VALUE, (maximumWeight + maximumSize - 1) / maximumSize);
-        long capacity = minimumWeight == 1 ? maximumWeight : (long) minimumWeight * maximumSize;
+        // the map bounds the total length of the documents, and admit(...) their number
         this.cache = new ConcurrentLinkedHashMap.Builder<Key, PreparsedDocumentEntry>()
-                .maximumWeightedCapacity(capacity)
-                .weigher((Key key, PreparsedDocumentEntry entry) -> Math.max(key.document().length(), minimumWeight))
+                .maximumWeightedCapacity(maximumWeight)
+                .weigher((Key key, PreparsedDocumentEntry entry) -> Math.max(key.document().length(), 1))
                 .build();
+        this.maximumSize = maximumSize;
         // a document heavier than the whole cache would evict every other one, and then itself
         this.maximumDocumentLength = (int) Math.min(maximumDocumentLength, maximumWeight);
         this.admitOnExecution = admitOnExecution;
@@ -102,6 +117,17 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
         return admission;
     }
 
+    /**
+     * The instrumentation that records the schema that a request executes against, when another
+     * instrumentation selects one. It must be chained after every instrumentation that may select
+     * the schema.
+     *
+     * @return the instrumentation
+     */
+    Instrumentation schemas() {
+        return schemas;
+    }
+
     @Override
     public CompletableFuture<PreparsedDocumentEntry> getDocumentAsync(ExecutionInput executionInput,
                                                                       Function<ExecutionInput, PreparsedDocumentEntry> parseAndValidateFunction) {
@@ -112,7 +138,9 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
             // overly large documents are not held in memory
             return CompletableFuture.completedFuture(parseAndValidateFunction.apply(executionInput));
         }
-        Key key = new Key(query, context.get(ParserOptions.class), context.get(QueryComplexityLimits.KEY));
+        GraphQLSchema schema = context.get(SCHEMA_KEY);
+        Key key = new Key(query, context.get(ParserOptions.class), context.get(QueryComplexityLimits.KEY),
+                schema == null ? null : new SchemaReference(schema));
         PreparsedDocumentEntry entry = cache.get(key);
         if (entry == null) {
             entry = parseAndValidateFunction.apply(executionInput);
@@ -120,11 +148,30 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
                 if (admitOnExecution) {
                     context.put(PENDING_KEY, new Pending(key, entry));
                 } else {
-                    cache.put(key, entry);
+                    admit(key, entry);
                 }
             }
         }
         return CompletableFuture.completedFuture(entry);
+    }
+
+    /**
+     * Caches a document, then evicts the least recently used documents beyond the maximum number,
+     * the map itself evicting those beyond the maximum total length. Documents are cached only
+     * once they are parsed and validated, so serializing their admission costs little.
+     *
+     * @param key the key of the document
+     * @param entry the parsed and validated document
+     */
+    private synchronized void admit(Key key, PreparsedDocumentEntry entry) {
+        cache.put(key, entry);
+        while (cache.size() > maximumSize) {
+            Iterator<Key> eldest = cache.ascendingKeySetWithLimit(1).iterator();
+            if (!eldest.hasNext()) {
+                break;
+            }
+            cache.remove(eldest.next());
+        }
     }
 
     /**
@@ -184,20 +231,74 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      * @param document the document
      * @param parserOptions the parser options of the request, if any
      * @param limits the validation limits of the request, if any
+     * @param schema the schema it was validated against, if not that of the {@link graphql.GraphQL} bean
      */
-    private record Key(String document, @Nullable Object parserOptions, @Nullable Object limits) {
+    private record Key(String document, @Nullable Object parserOptions, @Nullable Object limits,
+                       @Nullable SchemaReference schema) {
 
         @Override
         public boolean equals(Object o) {
             return o instanceof Key other
                     && document.equals(other.document)
                     && settingsEqual(parserOptions, other.parserOptions)
-                    && settingsEqual(limits, other.limits);
+                    && settingsEqual(limits, other.limits)
+                    && Objects.equals(schema, other.schema);
         }
 
         @Override
         public int hashCode() {
-            return (document.hashCode() * 31 + settingsHash(parserOptions)) * 17 + settingsHash(limits);
+            return ((document.hashCode() * 31 + settingsHash(parserOptions)) * 17 + settingsHash(limits)) * 13
+                    + Objects.hashCode(schema);
+        }
+    }
+
+    /**
+     * A schema, compared by identity and held weakly: once the schema is collected, the key of a
+     * document validated against it equals no other, and the document is eventually evicted.
+     */
+    private static final class SchemaReference {
+        private final WeakReference<GraphQLSchema> schema;
+        private final int hash;
+
+        SchemaReference(GraphQLSchema schema) {
+            this.schema = new WeakReference<>(schema);
+            this.hash = System.identityHashCode(schema);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof SchemaReference other) || hash != other.hash) {
+                return false;
+            }
+            GraphQLSchema referent = schema.get();
+            return referent != null && referent == other.schema.get();
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+    }
+
+    /**
+     * Records the schema that a request executes against, when an instrumentation selected another
+     * than that of the {@link graphql.GraphQL} bean.
+     */
+    private static final class SchemaRecording extends SimplePerformantInstrumentation {
+
+        @Override
+        public GraphQLSchema instrumentSchema(GraphQLSchema schema, InstrumentationExecutionParameters parameters,
+                                              @Nullable InstrumentationState state) {
+            GraphQLContext context = parameters.getGraphQLContext();
+            if (schema != parameters.getSchema()) {
+                context.put(SCHEMA_KEY, schema);
+            } else if (context.hasKey(SCHEMA_KEY)) {
+                context.delete(SCHEMA_KEY);
+            }
+            return schema;
         }
     }
 
@@ -223,7 +324,7 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
             Pending pending = context.get(PENDING_KEY);
             if (pending != null) {
                 context.delete(PENDING_KEY);
-                cache.put(pending.key(), pending.entry());
+                admit(pending.key(), pending.entry());
             }
             return super.beginExecuteOperation(parameters, state);
         }

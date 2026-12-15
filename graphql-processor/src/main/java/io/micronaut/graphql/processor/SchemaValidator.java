@@ -81,6 +81,11 @@ final class SchemaValidator {
             "java.util.OptionalDouble");
     private static final Set<String> BOOLEAN = Set.of("boolean", "java.lang.Boolean");
     private static final Set<String> BUILT_IN_SCALARS = Set.of("String", "Int", "Float", "Boolean", "ID");
+    /**
+     * The packages of the platform and of the language runtimes, those of the runtime's
+     * {@code ClassNameTypeResolver}.
+     */
+    private static final List<String> PLATFORM_PACKAGES = List.of("java.", "javax.", "jdk.", "sun.", "kotlin.", "groovy.", "scala.");
 
     private final VisitorContext context;
     private final SchemaFiles files;
@@ -387,22 +392,32 @@ final class SchemaValidator {
     }
 
     /**
+     * Fails for a field that the resolver methods of two dependencies resolve, which the runtime
+     * would reject.
+     *
      * @return the fields the resolver methods of the classpath's dependencies resolve
      */
     private Set<String> externalCoordinates() {
-        Set<String> resolved = new HashSet<>();
-        for (String coordinate : files.externalBindings()) {
+        Map<String, Set<String>> resolved = new LinkedHashMap<>();
+        files.externalBindings().forEach((coordinate, modules) -> {
+            String field = coordinate;
             if (coordinate.startsWith("@")) {
                 int dot = coordinate.indexOf('.');
                 String root = rootTypes.get(coordinate.substring(1, dot));
-                if (root != null) {
-                    resolved.add(root + coordinate.substring(dot));
-                }
-            } else {
-                resolved.add(coordinate);
+                field = root == null ? null : root + coordinate.substring(dot);
             }
-        }
-        return resolved;
+            if (field != null) {
+                resolved.computeIfAbsent(field, f -> new TreeSet<>()).addAll(modules);
+            }
+        });
+        resolved.forEach((coordinate, modules) -> {
+            if (modules.size() > 1) {
+                int dot = coordinate.indexOf('.');
+                fail("The field " + coordinate + " is resolved by resolver methods of " + String.join(" and of ", modules)
+                        + ": resolve it in one module", null, fields(coordinate.substring(0, dot)).get(coordinate.substring(dot + 1)));
+            }
+        });
+        return resolved.keySet();
     }
 
     private void validate(ResolverBinding binding) {
@@ -636,13 +651,15 @@ final class SchemaValidator {
 
     /**
      * @return the object type that the runtime resolves a value of the type to: the first object
-     * type that the type, its superclasses or their interfaces are named after
+     * type that the type, its superclasses or their interfaces are named after, skipping, as the
+     * runtime's {@code ClassNameTypeResolver} does, the types of the platform and of the language
+     * runtimes, such as {@code java.lang.Record}
      */
     private @Nullable String objectType(ClassElement type) {
         for (ClassElement current = type; current != null && !current.getName().equals(Object.class.getName());
              current = current.getSuperType().orElse(null)) {
-            String name = JavaTypes.graphQLName(current);
-            if (registry.getTypeOrNull(name) instanceof ObjectTypeDefinition) {
+            String name = isPlatformType(current) ? null : JavaTypes.graphQLName(current);
+            if (name != null && registry.getTypeOrNull(name) instanceof ObjectTypeDefinition) {
                 return name;
             }
             String fromInterfaces = objectType(current.getInterfaces());
@@ -655,6 +672,9 @@ final class SchemaValidator {
 
     private @Nullable String objectType(Collection<ClassElement> interfaces) {
         for (ClassElement iface : interfaces) {
+            if (isPlatformType(iface)) {
+                continue;
+            }
             String name = JavaTypes.graphQLName(iface);
             if (registry.getTypeOrNull(name) instanceof ObjectTypeDefinition) {
                 return name;
@@ -665,6 +685,21 @@ final class SchemaValidator {
             }
         }
         return null;
+    }
+
+    /**
+     * @param type a class or interface
+     * @return whether it belongs to the platform or to a language runtime, which the runtime does
+     * not resolve object types by
+     */
+    private static boolean isPlatformType(ClassElement type) {
+        String name = type.getName();
+        for (String prefix : PLATFORM_PACKAGES) {
+            if (name.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

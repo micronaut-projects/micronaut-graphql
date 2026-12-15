@@ -229,7 +229,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         String option = ProcessorOptions.get(context, ModuleWriter.MODULE_OPTION);
         String name = option != null && !option.isBlank() ? "the module " + option : "the module of " + new TreeSet<>(apis).first();
-        ModuleWriter.write(context, id, name, schema.mode(), schema.ownFiles(), schema.externalModules(), bindingCoordinates(bindings),
+        ModuleWriter.write(context, id, name, schema.mode(), schema.root(), schema.ownFiles(), schema.externalModules(), bindingCoordinates(bindings),
                 validator != null ? validator.enumValues() : Set.of(), originating);
         if (generated != null && !generated.isEmpty()) {
             // the generated schema, at a path of the module's own, to read, diff or publish

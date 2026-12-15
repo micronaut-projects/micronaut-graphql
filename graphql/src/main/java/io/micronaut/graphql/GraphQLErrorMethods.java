@@ -61,6 +61,15 @@ final class GraphQLErrorMethods implements ExecutableMethodProcessor<GraphQLErro
         if (!graphql.GraphQLError.class.isAssignableFrom(returnType) && !Collection.class.isAssignableFrom(returnType)) {
             throw invalid(method, "it must return a graphql.GraphQLError or a list of them");
         }
+        if (Collection.class.isAssignableFrom(returnType)) {
+            Argument<?>[] elementTypes = method.getReturnType().asArgument().getTypeParameters();
+            Class<?> elementType = elementTypes.length == 1 ? elementTypes[0].getType() : Object.class;
+            // a raw collection, or one of Object, is checked as the method returns it
+            if (elementType != Object.class && !graphql.GraphQLError.class.isAssignableFrom(elementType)) {
+                throw invalid(method, "it must return a graphql.GraphQLError or a list of them, not a collection of "
+                        + elementType.getName());
+            }
+        }
         for (int i = 1; i < arguments.length; i++) {
             Class<?> type = arguments[i].getType();
             if (type == DataFetchingEnvironment.class) {
@@ -134,6 +143,11 @@ final class GraphQLErrorMethods implements ExecutableMethodProcessor<GraphQLErro
             for (Object item : (Collection<?>) result) {
                 if (item instanceof graphql.GraphQLError graphQLError) {
                     errors.add(graphQLError);
+                } else {
+                    // the failure of the field is not dropped for an element that is not an error
+                    throw new IllegalStateException("The @GraphQLError method " + method.getDeclaringType().getName() + "."
+                            + method.getMethodName() + " returned " + (item == null ? "null" : "a " + item.getClass().getName())
+                            + " among its errors: it must return a graphql.GraphQLError or a list of them");
                 }
             }
             return errors;
