@@ -100,14 +100,15 @@ class FormattedValuesSpec extends Specification {
         result.errors[0].errorType == GraphQLErrorType.BAD_REQUEST
         result.errors[0].message == message
         result.errors[0].path == [field]
+        result.errors[0].extensions.argument == message.substring("Invalid value for ".length(), message.indexOf(":"))
         result.getData() == [(field): null]
 
         where:
         query                                                         | field      | message
-        '{ parse(day: "2023-12-24", amount: "1") }'                   | "parse"    | "Text '2023-12-24' could not be parsed at index 2"
-        '{ parse(day: "24/12/2023", amount: "1x") }'                  | "parse"    | "'1x' does not match the number format '#0'"
-        '{ parseAll(days: ["01/02/2003", "tomorrow"]) }'              | "parseAll" | "Text 'tomorrow' could not be parsed at index 0"
-        '{ send(event: {day: "31/01/2020", price: "seven EUR"}) }'    | "send"     | "'seven EUR' does not match the number format '0 EUR'"
+        '{ parse(day: "2023-12-24", amount: "1") }'                   | "parse"    | "Invalid value for day: Text '2023-12-24' could not be parsed at index 2"
+        '{ parse(day: "24/12/2023", amount: "1x") }'                  | "parse"    | "Invalid value for amount: '1x' does not match the number format '#0'"
+        '{ parseAll(days: ["01/02/2003", "tomorrow"]) }'              | "parseAll" | "Invalid value for days[1]: Text 'tomorrow' could not be parsed at index 0"
+        '{ send(event: {day: "31/01/2020", price: "seven EUR"}) }'    | "send"     | "Invalid value for event.price: 'seven EUR' does not match the number format '0 EUR'"
     }
 
     @Singleton

@@ -301,10 +301,9 @@ final class InputConverter {
             // a date, a time or a number in the format of its @Format
             try {
                 return FormattedValues.parse(text, target, conversionService);
-            } catch (GraphqlErrorException e) {
-                throw e;
             } catch (RuntimeException e) {
-                throw new InvalidInputException(target, e);
+                // the message of the parse error tells the client what the format expects
+                throw new InvalidInputException(target, e, e.getMessage());
             }
         }
         return convertRequired(value, target);
@@ -639,11 +638,20 @@ final class InputConverter {
     private static final class InvalidInputException extends RuntimeException {
 
         private final Argument<?> target;
+        private final @Nullable String detail;
         private final Deque<String> path = new ArrayDeque<>();
 
         private InvalidInputException(Argument<?> target, RuntimeException cause) {
+            this(target, cause, null);
+        }
+
+        /**
+         * @param detail what the value fails, for the client, instead of the type expected
+         */
+        private InvalidInputException(Argument<?> target, RuntimeException cause, @Nullable String detail) {
             super(cause.getMessage(), cause, false, false);
             this.target = target;
+            this.detail = detail;
         }
 
         private InvalidInputException at(String segment) {
@@ -663,7 +671,7 @@ final class InputConverter {
                 LOG.debug("The value of {} cannot be converted to {}: {}", location, target.getTypeName(), getMessage());
             }
             return GraphqlErrorException.newErrorException()
-                    .message("Invalid value for " + location + ": expected " + expected)
+                    .message("Invalid value for " + location + ": " + (detail != null ? detail : "expected " + expected))
                     .errorClassification(GraphQLErrorType.BAD_REQUEST)
                     .extensions(Map.of("argument", location.toString(), "expectedType", expected))
                     .build();
