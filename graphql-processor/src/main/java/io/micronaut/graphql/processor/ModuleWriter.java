@@ -24,7 +24,6 @@ import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
-import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
 import java.io.IOException;

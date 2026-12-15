@@ -1972,7 +1972,7 @@ interface Titled {
         schema.queryType.getFieldDefinition("bye").description == 'Says "bye"'
     }
 
-    void "a one-line description that ends with a backslash keeps it, as a block string on lines of its own"() {
+    void "a one-line description that ends with a backslash keeps it, escaped"() {
         when:
         String sdl = generate('''
             package test;
@@ -1989,10 +1989,8 @@ interface Titled {
             }
             ''')
 
-        then: "the closing quotes are on a line of their own, which the backslash cannot escape"
-        sdl.contains('''  """
-  The root directory, C:\\
-  """
+        then: "the backslash is escaped, so that it cannot escape the closing quote"
+        sdl.contains('''  "The root directory, C:\\\\"
   root: String''')
 
         and: "the schema parses, and the description keeps its final backslash"
