@@ -67,4 +67,35 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         expect:
         query('{ tags }', api) == [tags: "2:a|b"]
     }
+
+    void "the default of a formatted argument is a string, which is parsed with the format of the argument"() {
+        when:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import java.util.List;
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public Integer code(@NumberFormat("000") @DefaultValue("007") Integer code) {
+                    return code;
+                }
+
+                @Query
+                public List<Integer> codes(@DefaultValue("[\\"001\\", \\"012\\"]") List<@NumberFormat("000") Integer> codes) {
+                    return codes;
+                }
+            }
+            ''')
+
+        then:
+        schema(api).contains('code: String = "007"): Int')
+        schema(api).contains('codes: [String] = ["001", "012"]): [Int]')
+
+        expect:
+        query('{ code codes }', api) == [code: 7, codes: [1, 12]]
+        query('{ code(code: "012") }', api) == [code: 12]
+    }
 }

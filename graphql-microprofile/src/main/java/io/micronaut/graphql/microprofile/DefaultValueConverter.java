@@ -16,6 +16,7 @@
 package io.micronaut.graphql.microprofile;
 
 import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.graphql.annotation.GraphQLScalar;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ParameterElement;
@@ -75,14 +76,17 @@ final class DefaultValueConverter {
     static @Nullable String toGraphQLLiteral(String raw, ParameterElement parameter, VisitorContext context) {
         ClassElement type = unwrapOptional(parameter.getGenericType());
         String stripped = raw.strip();
+        // a value that @DateFormat or @NumberFormat formats is a String in the schema, whatever
+        // its Java type, and its default is the formatted text, which the argument is parsed from
+        boolean formatted = "String".equals(parameter.stringValue(GraphQLScalar.class).orElse(null));
         if ("null".equals(stripped) && !type.isPrimitive() && !isStringScalar(type)) {
             return "null";
         }
         if (isListLike(type) && stripped.startsWith("[")) {
             // before the scalars: an array, such as a String[], is assignable to its component type
-            return convertJson(stripped, type, parameter, context);
+            return convertJson(stripped, type, formatted, parameter, context);
         }
-        if (isStringScalar(type)) {
+        if (formatted || isStringScalar(type)) {
             // the declared type picks the parsing: a string is the value itself, even one that
             // starts as JSON does
             return quoted(raw);
@@ -97,16 +101,20 @@ final class DefaultValueConverter {
             return stripped;
         }
         if (!type.isPrimitive() && !isScalar(type) && stripped.startsWith("{")) {
-            return convertJson(stripped, type, parameter, context);
+            return convertJson(stripped, type, false, parameter, context);
         }
         context.fail("@DefaultValue of MicroProfile GraphQL is not valid for parameter " + parameter.getName() + ": " + raw, parameter);
         return null;
     }
 
-    private static @Nullable String convertJson(String json, ClassElement targetType, ParameterElement parameter, VisitorContext context) {
+    /**
+     * @param strings whether the values of the list are formatted, so strings in the schema
+     */
+    private static @Nullable String convertJson(String json, ClassElement targetType, boolean strings, ParameterElement parameter,
+                                                VisitorContext context) {
         try {
             Object parsed = new JsonReader(json).parseRoot();
-            return formatJsonValue(parsed, targetType);
+            return formatJsonValue(parsed, targetType, strings);
         } catch (IllegalArgumentException e) {
             context.fail("@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter "
                 + parameter.getName() + ": " + e.getMessage(), parameter);
@@ -114,7 +122,7 @@ final class DefaultValueConverter {
         }
     }
 
-    private static String formatJsonValue(@Nullable Object value, ClassElement targetType) {
+    private static String formatJsonValue(@Nullable Object value, ClassElement targetType, boolean strings) {
         ClassElement type = unwrapOptional(targetType);
         if (value == null) {
             if (type.isPrimitive()) {
@@ -131,7 +139,7 @@ final class DefaultValueConverter {
                 : type.getFirstTypeArgument().orElse(ClassElement.of(Object.class));
             List<String> formatted = new ArrayList<>(list.size());
             for (Object item : list) {
-                formatted.add(formatJsonValue(item, elementType));
+                formatted.add(formatJsonValue(item, elementType, strings));
             }
             return "[" + String.join(", ", formatted) + "]";
         }
@@ -147,7 +155,7 @@ final class DefaultValueConverter {
                     throw new IllegalArgumentException("invalid GraphQL input field name: " + key);
                 }
                 ClassElement fieldType = fieldTypes.getOrDefault(key, ClassElement.of(Object.class));
-                fields.add(key + ": " + formatJsonValue(entry.getValue(), fieldType));
+                fields.add(key + ": " + formatJsonValue(entry.getValue(), fieldType, false));
             }
             return "{" + String.join(", ", fields) + "}";
         }
@@ -159,6 +167,9 @@ final class DefaultValueConverter {
         }
         if (value instanceof String str) {
             return quoted(str);
+        }
+        if (strings && value instanceof RawNumber raw) {
+            return quoted(raw.literal());
         }
         if (value instanceof Boolean) {
             return String.valueOf(value);
