@@ -31,6 +31,7 @@ import graphql.language.Node;
 import graphql.language.NodeVisitorStub;
 import graphql.language.ObjectTypeDefinition;
 import graphql.language.ScalarTypeDefinition;
+import graphql.language.StringValue;
 import graphql.language.TypeName;
 import graphql.language.UnionTypeDefinition;
 import graphql.util.TraversalControl;
@@ -103,6 +104,11 @@ final class SchemaPrinter {
         for (String line : sdl.split("\n", -1)) {
             String block = blocks.get(line.strip());
             if (block == null) {
+                // a description that GraphQL Java prints on the line of what it describes, such as
+                // that of an argument of a directive definition, is an escaped string there
+                for (Map.Entry<String, String> inline : blocks.entrySet()) {
+                    line = line.replace(inline.getKey(), AstPrinter.printAst(StringValue.of(inline.getValue())));
+                }
                 expanded.append(line).append('\n');
                 continue;
             }
