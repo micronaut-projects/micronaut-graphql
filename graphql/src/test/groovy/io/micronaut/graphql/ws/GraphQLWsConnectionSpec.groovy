@@ -187,6 +187,26 @@ class GraphQLWsConnectionSpec extends Specification {
         handlerLog.detachAppender(logged)
     }
 
+    void "an operation that an interceptor refuses with an HTTP status and #description tells the client what HTTP would"() {
+        given:
+        GraphQLWsClient client = start(["spec.interceptor": "refuse-with-body", "spec.body": body ?: ""])
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when:
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload("{ foo }")))
+        Message response = client.nextResponse()
+
+        then:
+        response instanceof ErrorMessage
+        ((ErrorMessage) response).payload == [[message: message]]
+
+        where:
+        description             | body                  | message
+        "a text body"           | "Refused by the body" | "Refused by the body"
+        "neither body nor text" | null                  | "Forbidden"
+    }
+
     void "a mutation is refused when mutations are disabled, and queries still run"() {
         given:
         GraphQLWsClient client = start(["graphql.graphql-ws.mutations-enabled": false])
@@ -378,6 +398,19 @@ class GraphQLWsConnectionSpec extends Specification {
         @Override
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
             return CompletableFuture.failedFuture(new HttpStatusException(HttpStatus.FORBIDDEN, "Not for you"))
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "refuse-with-body")
+    static class BodyRefusingOperationInterceptor implements GraphQLInterceptor {
+        @Value('${spec.body}')
+        String body
+
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            // made with a body, the exception has no message
+            return CompletableFuture.failedFuture(new HttpStatusException(HttpStatus.FORBIDDEN, (Object) (body ?: null)))
         }
     }
 

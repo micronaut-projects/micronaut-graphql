@@ -21,6 +21,7 @@ import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.graphql.HttpStatusMessages;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.util.StringUtils;
@@ -317,8 +318,8 @@ public class GraphQLWsHandler {
         if (cause instanceof HttpStatusException statusException) {
             int status = statusException.getStatus().getCode();
             int code = status >= 400 && status < 500 ? 4000 + status : 4500;
-            String message = statusException.getMessage();
-            String reason = message == null || message.isBlank() ? statusException.getStatus().getReason() + "." : message;
+            String message = HttpStatusMessages.message(statusException);
+            String reason = message.isBlank() ? statusException.getStatus().getReason() + "." : message;
             return new CloseReason(code, truncateCloseReason(reason));
         }
         return new CloseReason(4403, "Forbidden.");
@@ -428,8 +429,8 @@ public class GraphQLWsHandler {
     /**
      * The {@code error} message of an operation that failed. A refusal, an
      * {@link HttpStatusException} that an interceptor throws, for example for an unauthenticated
-     * request, tells the client its message, as it does over HTTP, and is not an error of the
-     * server. Any other failure is logged, and the client is told the default message.
+     * request, tells the client the message that HTTP would, and is not an error of the server.
+     * Any other failure is logged, and the client is told the default message.
      */
     private ErrorMessage failed(String id, WebSocketSession session, Throwable e) {
         Throwable cause = e;
@@ -437,11 +438,11 @@ public class GraphQLWsHandler {
             cause = cause.getCause();
         }
         if (cause instanceof HttpStatusException refusal) {
+            String message = HttpStatusMessages.message(refusal);
             if (LOG.isDebugEnabled()) {
-                LOG.debug("Refused graphql-ws operation {} for session id {}: {}", id, session.getId(), refusal.getMessage());
+                LOG.debug("Refused graphql-ws operation {} for session id {}: {}", id, session.getId(), message);
             }
-            String message = refusal.getMessage();
-            return new ErrorMessage(id, List.of(Map.of("message", message != null ? message : defaultErrorMessage)));
+            return new ErrorMessage(id, List.of(Map.of("message", message)));
         }
         LOG.error("Error executing graphql-ws operation {} for session id {}: {}", id, session.getId(), cause.getMessage(), cause);
         return new ErrorMessage(id, List.of(Map.of("message", defaultErrorMessage)));
