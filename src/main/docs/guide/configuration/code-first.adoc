@@ -155,6 +155,72 @@ Each of these fails the build, reported on the element that reaches the type:
 * `@Argument(defaultValue = ...)` gives an argument a default value, as one constant GraphQL value, such as `10`, `"fiction"`, `FICTION` or `[1, 2]`, which GraphQL Java gives the resolver when a request leaves the argument out. The build fails if the value is not one GraphQL value, or does not suit the argument's type. Defaults apply only to the fields a module generates: in a schema-first module, or for a field that the schema of a dependency declares, the SDL gives the defaults, and the build fails if a resolver method sets one.
 * A method with both `@Query`, or `@Mutation`, and `@Field` is bound twice: as a field of its `@Source` type, and as a root field that takes the source as an argument of its input type.
 
+Without `@GraphQLDescription`, the documentation comment of the element describes it:
+
+[cols="1,3"]
+|===
+| Schema element | Description
+
+| Object, input, interface, union or enum type | The main description of the comment of the class, record, sealed type or enum.
+| Field of a resolver method | The main description of the comment of the method, or else its `@return` tag.
+| Field of a property | The comment of the property, of its field, of its getter or of its setter, or else the `@param` tag of the record component in the comment of the record, or the `@property` or `@param` tag of the Kotlin constructor property in the comment of the class.
+| Argument | The `@param` tag of the parameter in the comment of the resolver method.
+| Input field | The `@param` tag of the parameter in the comment of the constructor, or else as a field of a property.
+| Enum value | The comment of the enum constant.
+|===
+
+The main description is the text before the block tags, such as `@param`, `@return` and `@since`, which are left out. The markup becomes plain text: `{@code x}` and `<code>x</code>` become `++`x`++`, `{@link Book#title() the title}` its label, or else the reference, as `Book.title`, `{@literal x}` and `{@value X}` their text, and HTML tags are removed, but paragraphs are kept, separated by a blank line. The lines of a paragraph are joined. In KDoc, a link such as `[Book]` becomes its name. A description of several lines is written as a block string on lines of its own:
+
+[source,java]
+----
+/**
+ * A published book.
+ *
+ * <p>Books are <em>immutable</em>.
+ *
+ * @param title the title, such as {@code "Dune"}
+ */
+@Introspected
+public record Book(@NonNull String title) { }
+----
+
+.The generated schema
+[source,graphql]
+----
+"""
+A published book.
+
+Books are immutable.
+"""
+type Book {
+  """the title, such as `"Dune"`"""
+  title: String!
+}
+----
+
+Which comments the processor sees depends on the compiler:
+
+[cols="1,3"]
+|===
+| Compiler | Documentation comments
+
+| javac | Javadoc.
+| KSP | KDoc.
+| kapt | KDoc, which kapt keeps in the Java stubs that javac compiles.
+| Groovy | Groovydoc, only when the compiler keeps it, with the `groovydoc` optimization option: with Gradle, `groovyOptions.optimizationOptions.groovydoc = true` in the `GroovyCompile` task. Without it, only `@GraphQLDescription` describes the schema.
+|===
+
+A comment written for the developers of a module is not always meant for the clients of its API. The `micronaut.graphql.schema.descriptions` annotation processor option sets where the descriptions come from: `javadoc`, the default, or `none`, which leaves the documentation comments out of the schema, so that only `@GraphQLDescription` describes it:
+
+[source,groovy]
+----
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs += "-Amicronaut.graphql.schema.descriptions=none"
+}
+----
+
+With KSP, pass `arg("micronaut.graphql.schema.descriptions", "none")` in the `ksp` block, and with kapt in its `arguments` block. Groovy reads the option from the system properties of its compiler, as described in <<annotated-resolvers, Annotated Resolvers>>.
+
 ==== Directives
 
 `@GraphQLDirective` applies a directive to a type, field, argument, input field or enum value, and `@GraphQLDirectiveDefinition` on a `@GraphQLApi` class defines the directive, with the SDL of its definition:

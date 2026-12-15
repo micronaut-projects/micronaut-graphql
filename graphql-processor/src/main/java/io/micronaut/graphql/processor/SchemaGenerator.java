@@ -156,10 +156,11 @@ final class SchemaGenerator {
     private final Map<String, String> definitions = new TreeMap<>();
     private final Map<String, ObjectType> objects = new TreeMap<>();
     private final Map<String, String> customScalars = new TreeMap<>();
+    private final Descriptions descriptions;
     private boolean failed;
 
     SchemaGenerator(VisitorContext context, List<ResolverBinding> bindings, SchemaFiles files, Element fallback) {
-        this(context, bindings, files, Map.of(), List.of(), fallback);
+        this(context, bindings, files, Map.of(), List.of(), new Descriptions(context, true), fallback);
     }
 
     /**
@@ -169,11 +170,13 @@ final class SchemaGenerator {
      * @param configuredScalars custom scalar mappings from build options
      * @param apis              the {@link io.micronaut.graphql.annotation.GraphQLApi} classes of the module,
      *                          whose {@link GraphQLDirectiveDefinition} annotations define directives
+     * @param descriptions      the descriptions of the types, fields, arguments and enum values
      * @param fallback          the element to report errors on that no Java element causes
      */
     SchemaGenerator(VisitorContext context, List<ResolverBinding> bindings, SchemaFiles files,
-                    Map<String, String> configuredScalars, List<ClassElement> apis, Element fallback) {
+                    Map<String, String> configuredScalars, List<ClassElement> apis, Descriptions descriptions, Element fallback) {
         this.context = context;
+        this.descriptions = descriptions;
         this.bindings = bindings;
         this.apis = apis;
         this.configuredScalars = configuredScalars;
@@ -441,7 +444,7 @@ final class SchemaGenerator {
         if (ref == null) {
             return null;
         }
-        return SchemaFormatting.description(method, "  ") + "  " + binding.fieldName() + arguments(typeName, binding) + ": " + ref
+        return SchemaFormatting.description(descriptions.of(method), "  ") + "  " + binding.fieldName() + arguments(typeName, binding) + ": " + ref
                 + SchemaFormatting.deprecated(method) + SchemaFormatting.directives(method);
     }
 
@@ -484,7 +487,8 @@ final class SchemaGenerator {
                     }
                     printed = " = " + parsed;
                 }
-                arguments.add(SchemaFormatting.inlineDescription(parameter) + argument.name() + ": " + ref + printed
+                arguments.add(SchemaFormatting.inlineDescription(descriptions.ofArgument(parameter, binding.method())) + argument.name()
+                        + ": " + ref + printed
                         + SchemaFormatting.deprecated(parameter) + SchemaFormatting.directives(parameter));
             }
         }
@@ -592,7 +596,7 @@ final class SchemaGenerator {
                     + " but it is not annotated with @Introspected or @Serdeable", at);
             return null;
         }
-        ObjectType object = new ObjectType(name, SchemaFormatting.description(type, ""), SchemaFormatting.directives(type));
+        ObjectType object = new ObjectType(name, SchemaFormatting.description(descriptions.of(type), ""), SchemaFormatting.directives(type));
         objects.put(name, object);
         object.fields.addAll(outputFields(name, type, true));
         if (object.fields.isEmpty()) {
@@ -620,7 +624,7 @@ final class SchemaGenerator {
             String ref = outputRef(propertyType, nonNull, isId(property, propertyType), customScalarName(property, propertyType),
                     property, "The field " + typeName + "." + name);
             if (ref != null) {
-                fields.add(SchemaFormatting.description(property, "  ") + "  " + name + ": " + ref
+                fields.add(SchemaFormatting.description(descriptions.ofProperty(property, type), "  ") + "  " + name + ": " + ref
                         + SchemaFormatting.deprecated(property) + SchemaFormatting.directives(property));
             }
         }
@@ -679,10 +683,10 @@ final class SchemaGenerator {
             }
         }
         if (fields.isEmpty()) {
-            definitions.put(name, SchemaFormatting.description(type, "") + "union " + name
+            definitions.put(name, SchemaFormatting.description(descriptions.of(type), "") + "union " + name
                     + SchemaFormatting.directives(type) + " = " + String.join(" | ", memberNames) + "\n");
         } else {
-            definitions.put(name, SchemaFormatting.description(type, "") + "interface " + name
+            definitions.put(name, SchemaFormatting.description(descriptions.of(type), "") + "interface " + name
                     + SchemaFormatting.directives(type) + " {\n" + String.join("\n", fields) + "\n}\n");
         }
         return name;
@@ -719,7 +723,7 @@ final class SchemaGenerator {
             String ref = outputRef(returnType, nonNull, isId(method, returnType), customScalarName(method, returnType),
                     method, "The field " + typeName + "." + name);
             if (ref != null) {
-                fields.add(SchemaFormatting.description(method, "  ") + "  " + name + ": " + ref
+                fields.add(SchemaFormatting.description(descriptions.of(method), "  ") + "  " + name + ": " + ref
                         + SchemaFormatting.deprecated(method) + SchemaFormatting.directives(method));
             }
         }
@@ -759,11 +763,11 @@ final class SchemaGenerator {
         if (claim != Claim.NEW) {
             return claim == Claim.EXISTING ? name : null;
         }
-        StringBuilder sdl = new StringBuilder(SchemaFormatting.description(type, ""))
+        StringBuilder sdl = new StringBuilder(SchemaFormatting.description(descriptions.of(type), ""))
                 .append("enum ").append(name).append(SchemaFormatting.directives(type)).append(" {\n");
         if (type instanceof EnumElement enumElement) {
             for (EnumConstantElement constant : enumElement.elements()) {
-                sdl.append(SchemaFormatting.description(constant, "  ")).append("  ")
+                sdl.append(SchemaFormatting.description(descriptions.of(constant), "  ")).append("  ")
                         .append(constant.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(constant.getName()))
                         .append(SchemaFormatting.deprecated(constant))
                         .append(SchemaFormatting.directives(constant)).append('\n');
@@ -904,7 +908,7 @@ final class SchemaGenerator {
                 String fieldName = JavaTypes.inputName(type, parameter);
                 String ref = inputRef(parameter.getGenericType(), parameter, "The input field " + name + "." + fieldName);
                 if (ref != null) {
-                    fields.put(fieldName, SchemaFormatting.inlineDescription(parameter, type, parameter.getName())
+                    fields.put(fieldName, SchemaFormatting.inlineDescription(descriptions.ofConstructorParameter(parameter, constructor, type))
                             + fieldName + ": " + ref + SchemaFormatting.deprecated(parameter) + SchemaFormatting.directives(parameter));
                 }
             }
@@ -917,7 +921,7 @@ final class SchemaGenerator {
             }
             String ref = inputRef(property.getGenericType(), property, "The input field " + name + "." + fieldName);
             if (ref != null) {
-                fields.put(fieldName, SchemaFormatting.inlineDescription(property) + fieldName + ": " + ref
+                fields.put(fieldName, SchemaFormatting.inlineDescription(descriptions.ofProperty(property, type)) + fieldName + ": " + ref
                         + SchemaFormatting.deprecated(property) + SchemaFormatting.directives(property));
             }
         }
@@ -926,7 +930,7 @@ final class SchemaGenerator {
                     + " would have no fields", at);
             return null;
         }
-        StringBuilder sdl = new StringBuilder(SchemaFormatting.description(type, ""))
+        StringBuilder sdl = new StringBuilder(SchemaFormatting.description(descriptions.of(type), ""))
                 .append("input ").append(name).append(SchemaFormatting.directives(type)).append(" {\n");
         fields.values().forEach(field -> sdl.append("  ").append(field).append('\n'));
         definitions.put(name, sdl.append("}\n").toString());
