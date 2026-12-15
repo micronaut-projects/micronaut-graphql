@@ -3,6 +3,10 @@ package io.micronaut.graphql
 import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.GraphQLContext
+import graphql.GraphqlErrorBuilder
+import graphql.execution.DataFetcherExceptionHandler
+import graphql.execution.DataFetcherExceptionHandlerParameters
+import graphql.execution.DataFetcherExceptionHandlerResult
 import graphql.schema.DataFetcher
 import graphql.schema.DataFetchingEnvironment
 import graphql.schema.idl.RuntimeWiring
@@ -12,6 +16,7 @@ import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Property
 import io.micronaut.context.annotation.Requires
 import io.micronaut.graphql.annotation.GraphQLError
 import jakarta.inject.Singleton
@@ -21,6 +26,7 @@ import spock.lang.AutoCleanup
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -59,6 +65,28 @@ class SubscriptionErrorEnvironmentsSpec extends Specification {
         environments().size() == 0
     }
 
+    void "a subscription whose data fetcher exception handler makes its own errors records no environments for them"() {
+        given:
+        context = ApplicationContext.run(["spec.name": SubscriptionErrorEnvironmentsSpec.simpleName,
+                                          "spec.plain-errors": "true"])
+
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor)
+                .execute(GraphQLRequest.builder("subscription { tick { a b c } }").build())
+                .toCompletableFuture().get(5, TimeUnit.SECONDS)
+        List<Integer> recorded = []
+        List<ExecutionResult> events = Flux.from(result.getData() as Publisher<ExecutionResult>)
+                .doOnNext { recorded << environments().size() }
+                .collectList()
+                .block(Duration.ofSeconds(5))
+
+        then: "each event reports the errors of the exception handler, and no environment is kept"
+        events.size() == 3
+        events.every { event -> event.errors*.message == ["Plain a", "Plain b", "Plain c"] }
+        recorded == [0, 0, 0]
+        environments().size() == 0
+    }
+
     private static FetchEnvironments environments() {
         return CONTEXT.get().get(FetchEnvironments.KEY) as FetchEnvironments
     }
@@ -69,7 +97,7 @@ class SubscriptionErrorEnvironmentsSpec extends Specification {
 
         @Bean
         @Singleton
-        GraphQL graphQL() {
+        GraphQL graphQL(@Property(name = "spec.plain-errors", defaultValue = "false") boolean plainErrors) {
             def registry = new SchemaParser().parse("""
                 type Query { hello: String }
                 type Subscription { tick: Tick }
@@ -89,7 +117,18 @@ class SubscriptionErrorEnvironmentsSpec extends Specification {
                             .dataFetcher("b", failing)
                             .dataFetcher("c", failing))
                     .build()
-            return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+            def builder = GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring))
+            if (plainErrors) {
+                // a handler that makes ordinary errors, rather than ExceptionWhileDataFetching ones
+                DataFetcherExceptionHandler handler = { DataFetcherExceptionHandlerParameters parameters ->
+                    CompletableFuture.completedFuture(DataFetcherExceptionHandlerResult.newResult(
+                            GraphqlErrorBuilder.newError(parameters.dataFetchingEnvironment)
+                                    .message("Plain " + parameters.dataFetchingEnvironment.field.name)
+                                    .build()).build())
+                } as DataFetcherExceptionHandler
+                builder.defaultDataFetcherExceptionHandler(handler)
+            }
+            return builder.build()
         }
     }
 

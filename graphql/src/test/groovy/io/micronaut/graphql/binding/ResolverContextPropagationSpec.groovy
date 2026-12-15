@@ -22,6 +22,8 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.annotation.NonBlocking
 import io.micronaut.core.type.Argument
+import io.micronaut.graphql.GraphQLExecutor
+import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
@@ -32,6 +34,7 @@ import io.micronaut.http.client.HttpClient
 import io.micronaut.http.context.ServerRequestContext
 import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Singleton
+import reactor.core.publisher.Mono
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
@@ -62,6 +65,27 @@ class ResolverContextPropagationSpec extends Specification {
         response.data == [parent: [offloaded: "/graphql", inline: "/graphql", batched: "/graphql"]]
     }
 
+    void "resolvers below a parent that another request's context completes do not see that request: #description"() {
+        given:
+        Api.ENTERED = new CompletableFuture<>()
+        Api.FOREIGN = new CompletableFuture<>()
+
+        when: "the parent is completed on a thread in the context of another request"
+        CompletableFuture<Map<String, Object>> result = execute()
+        Api.ENTERED.get(5, TimeUnit.SECONDS)
+        ServerRequestContext.with(HttpRequest.GET("/other"), { -> Api.FOREIGN.complete(new Parent("f")) } as Runnable)
+
+        then:
+        result.get(5, TimeUnit.SECONDS) == [foreign: [offloaded: path, inline: path, batched: path]]
+
+        where:
+        description           | path       | execute
+        "over HTTP"           | "/graphql" | { -> Mono.from(client.retrieve(HttpRequest.POST("/graphql", [query: QUERY]), Argument.mapOf(String, Object))).map { it.data as Map }.toFuture() }
+        "without any context" | "none"     | { -> server.applicationContext.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(QUERY).build()).toCompletableFuture().thenApply { it.data as Map } }
+    }
+
+    static final String QUERY = "{ foreign { offloaded inline batched } }"
+
     static String currentPath() {
         return ServerRequestContext.currentRequest().map { it.path }.orElse("none")
     }
@@ -76,7 +100,7 @@ class ResolverContextPropagationSpec extends Specification {
         @Override
         void configure(TypeDefinitionRegistry registry) {
             registry.merge(new SchemaParser().parse("""
-                type Query { parent: Parent }
+                type Query { parent: Parent foreign: Parent }
                 type Parent { id: ID, offloaded: String, inline: String, batched: String }
             """))
         }
@@ -85,6 +109,14 @@ class ResolverContextPropagationSpec extends Specification {
     @GraphQLApi
     @Requires(property = "spec.name", value = SPEC)
     static class Api {
+        static volatile CompletableFuture<Void> ENTERED = new CompletableFuture<>()
+        static volatile CompletableFuture<Parent> FOREIGN = new CompletableFuture<>()
+
+        @Query
+        CompletableFuture<Parent> foreign() {
+            ENTERED.complete(null)
+            return FOREIGN
+        }
 
         @Query
         CompletableFuture<Parent> parent() {
