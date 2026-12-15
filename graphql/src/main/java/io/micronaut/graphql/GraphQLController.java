@@ -42,6 +42,7 @@ import io.micronaut.scheduling.TaskExecutors;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
 
 import java.nio.channels.ClosedChannelException;
 import java.nio.charset.StandardCharsets;
@@ -179,7 +180,8 @@ public class GraphQLController {
      * header names {@code text/event-stream}, and prefers it to the JSON media types, is answered
      * with a stream of server-sent events, as {@link GraphQLHttpConfiguration.SseConfiguration}
      * describes. One that accepts it as much as the better of the JSON media types gets a stream
-     * for a subscription only, and a JSON response for a query or a mutation.
+     * for a subscription only, and a JSON response for a query or a mutation: the operation that
+     * executes decides, the one an interceptor selects included.
      *
      * @param query         the GraphQL document, for an {@code application/graphql} request
      * @param operationName the name of the operation to execute, for an {@code application/graphql} request
@@ -212,13 +214,8 @@ public class GraphQLController {
                 return cancelWhenAbandoned(httpRequest, postEventStream(httpRequest, readBody(httpRequest)));
             }
             if (preference == EventStreamPreference.EQUAL && json) {
-                // a stream for a subscription only, which the body tells
-                return cancelWhenAbandoned(httpRequest, composeCancellable(readBody(httpRequest), body -> {
-                    CompletableFuture<byte[]> read = CompletableFuture.completedFuture(body);
-                    return isSubscription(body)
-                            ? postEventStream(httpRequest, read)
-                            : (CompletionStage) postResponse(query, operationName, variables, extensions, httpRequest, () -> read);
-                }, null));
+                // a stream for a subscription only, which the operation that executes tells
+                return cancelWhenAbandoned(httpRequest, postStreamOrResponse(httpRequest));
             }
         }
         return (CompletionStage) cancelWhenAbandoned(httpRequest,
@@ -226,12 +223,65 @@ public class GraphQLController {
     }
 
     /**
+     * Answers a JSON {@code POST} request that accepts {@code text/event-stream} as much as the
+     * JSON media types: with a stream of server-sent events if the operation that executes is a
+     * subscription, which an interceptor may select, and otherwise as a request for a JSON
+     * response. The request is executed once, and may execute any type of operation.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private CompletionStage<MutableHttpResponse<?>> postStreamOrResponse(HttpRequest<?> httpRequest) {
+        MediaType responseType;
+        try {
+            responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest, httpConfiguration.isLegacyStatusCodes());
+        } catch (GraphQLRequestException e) {
+            return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
+        }
+        if (responseType == null) {
+            return CompletableFuture.completedFuture(statusMapper.notAcceptable());
+        }
+        // cancelling the response cancels the reading of the body, or the execution once it has started
+        return composeCancellable(readBody(httpRequest), body -> {
+            try {
+                Object json;
+                try {
+                    json = graphQLJsonSerializer.deserialize(body, Object.class);
+                } catch (RuntimeException e) {
+                    throw new GraphQLRequestException(BAD_REQUEST, "Invalid JSON in GraphQL request body");
+                }
+                if (!(json instanceof Map<?, ?> map)) {
+                    // a batch, or not a request at all: answered as a request for a JSON response
+                    return (CompletionStage) executeJson(body, httpRequest, responseType);
+                }
+                MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
+                // the transport is a guess, from the document, that an interceptor may prove wrong
+                GraphQLRequest request = fromJson(map, SSE_OPERATIONS,
+                        isSubscription(body) ? GraphQLRequest.Transport.SSE : GraphQLRequest.Transport.HTTP,
+                        httpRequest, httpResponse);
+                CompletionStage<ExecutionResult> execution = executeSafely(request);
+                CompletableFuture<MutableHttpResponse<?>> response = execution.<MutableHttpResponse<?>>handle((result, e) -> {
+                    if (e != null) {
+                        return statusMapper.failed(httpResponse, e);
+                    }
+                    if (result.getData() instanceof Publisher<?>) {
+                        return eventStream(httpResponse, result);
+                    }
+                    int status = statusMapper.status(result, request, responseType);
+                    return statusMapper.respond(httpResponse, status, responseType, result.toSpecification());
+                }).toCompletableFuture();
+                propagateCancellation(response, execution);
+                return response;
+            } catch (GraphQLRequestException e) {
+                return CompletableFuture.completedFuture(statusMapper.requestError(e, responseType));
+            }
+        }, null);
+    }
+
+    /**
      * Whether the body of a JSON request holds a subscription: the operation of its document that
      * its operation name selects is one. The document is parsed under the limits of the execution,
      * its maximum length and the parser options that its maximum number of tokens sets, so that it
-     * is parsed here only if the execution would parse it. A body that does not hold one, or that
-     * is not valid, is answered as a request for a JSON response, which tells the client what is
-     * wrong with it.
+     * is parsed here only if the execution would parse it. It only says which transport the
+     * request reports to interceptors: the operation that executes decides the response.
      */
     private boolean isSubscription(byte[] body) {
         try {
@@ -317,7 +367,6 @@ public class GraphQLController {
      * {@code POST} request that accepts {@code application/graphql-response+json} is.
      */
     private CompletionStage<MutableHttpResponse<?>> postEventStream(HttpRequest<?> httpRequest, CompletionStage<byte[]> readBody) {
-        GraphQLHttpConfiguration.SseConfiguration sse = httpConfiguration.getSse();
         // cancelling the response cancels the reading of the body, or the execution once it has started
         return composeCancellable(readBody, body -> {
             MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
@@ -352,14 +401,18 @@ public class GraphQLController {
                             statusMapper.status(result, request, GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE),
                             GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE, result.toSpecification());
                 }
-                return GraphQLMediaTypeNegotiator.varyByAccept(httpResponse)
-                        .contentType(MediaType.TEXT_EVENT_STREAM_TYPE)
-                        .header(HttpHeaders.CACHE_CONTROL, "no-cache")
-                        .body(streamWriter.events(result, sse.getKeepAlive()));
+                return eventStream(httpResponse, result);
             }).toCompletableFuture();
             propagateCancellation(response, execution);
             return response;
         }, null);
+    }
+
+    private MutableHttpResponse<?> eventStream(MutableHttpResponse<byte[]> httpResponse, ExecutionResult result) {
+        return GraphQLMediaTypeNegotiator.varyByAccept(httpResponse)
+                .contentType(MediaType.TEXT_EVENT_STREAM_TYPE)
+                .header(HttpHeaders.CACHE_CONTROL, "no-cache")
+                .body(streamWriter.events(result, httpConfiguration.getSse().getKeepAlive()));
     }
 
     private CompletionStage<byte[]> readBody(HttpRequest<?> httpRequest) {
@@ -746,12 +799,20 @@ public class GraphQLController {
     }
 
     private GraphQLRequest fromJson(Map<?, ?> json, HttpRequest<?> httpRequest, MutableHttpResponse<byte[]> httpResponse) {
+        return fromJson(json, POST_OPERATIONS, GraphQLRequest.Transport.HTTP, httpRequest, httpResponse);
+    }
+
+    private static GraphQLRequest fromJson(Map<?, ?> json,
+                                           Set<OperationDefinition.Operation> allowedOperations,
+                                           GraphQLRequest.Transport transport,
+                                           HttpRequest<?> httpRequest,
+                                           MutableHttpResponse<byte[]> httpResponse) {
         return graphQLRequest(
                 requiredQuery(json.get(QUERY)),
                 stringParameter(OPERATION_NAME, json.get(OPERATION_NAME)),
                 objectParameter(VARIABLES, json.get(VARIABLES)),
                 objectParameter(EXTENSIONS, json.get(EXTENSIONS)),
-                POST_OPERATIONS, httpRequest, httpResponse);
+                allowedOperations, transport, httpRequest, httpResponse);
     }
 
     private static GraphQLRequest graphQLRequest(String query,
