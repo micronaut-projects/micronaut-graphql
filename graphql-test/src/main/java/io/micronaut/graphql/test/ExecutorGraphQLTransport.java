@@ -139,7 +139,20 @@ final class ExecutorGraphQLTransport implements GraphQLTransport {
      * stage made with {@code thenApply} does not cancel the stage it was made from.
      */
     private static CompletionStage<Map<String, Object>> specification(CompletionStage<ExecutionResult> execution) {
-        CompletableFuture<Map<String, Object>> response = execution.thenApply(ExecutionResult::toSpecification).toCompletableFuture();
+        // a future of the tester's own, as the stage of an executor need not support
+        // toCompletableFuture(), nor give a stage that does
+        CompletableFuture<Map<String, Object>> response = new CompletableFuture<>();
+        execution.whenComplete((result, error) -> {
+            if (error != null) {
+                response.completeExceptionally(error);
+                return;
+            }
+            try {
+                response.complete(result.toSpecification());
+            } catch (RuntimeException e) {
+                response.completeExceptionally(e);
+            }
+        });
         response.whenComplete((result, error) -> {
             if (error instanceof CancellationException) {
                 try {

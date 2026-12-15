@@ -55,6 +55,33 @@ class DocumentCacheSpec extends Specification {
         small.size() == 1
     }
 
+    void "the document cache enforces both its maximum size and its maximum weight when the weight is not divisible by the size"() {
+        given: "a cache of 3 documents and 10 characters"
+        CachingPreparsedDocumentProvider longer = new CachingPreparsedDocumentProvider(3, 10, 65_536, false)
+
+        when: "three distinct documents of 4 characters are cached"
+        ["{ab}", "{cd}", "{ef}"].each { cache(longer, it) }
+
+        then: "only as many as 10 characters allow are kept"
+        longer.size() == 2
+        longer.weightedSize() == 8
+
+        when: "three documents of 3 characters are cached in a new cache"
+        CachingPreparsedDocumentProvider shorter = new CachingPreparsedDocumentProvider(3, 10, 65_536, false)
+        ["{a}", "{b}", "{c}"].each { cache(shorter, it) }
+
+        then: "all three fit both ceilings"
+        shorter.size() == 3
+        shorter.weightedSize() == 9
+
+        when: "a fourth is cached"
+        cache(shorter, "{d}")
+
+        then: "the least recently used is evicted to keep 3 documents"
+        shorter.size() == 3
+        shorter.weightedSize() == 9
+    }
+
     void "a document that the depth or complexity limits reject is not cached"() {
         given:
         context = ApplicationContext.run(["spec.name": DocumentCacheSpec.simpleName] + limit)

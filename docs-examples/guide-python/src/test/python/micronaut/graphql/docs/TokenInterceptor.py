@@ -22,11 +22,7 @@ class TokenInterceptor(GraphQLWsConnectionInterceptor):
         self._validator = validator
 
     def onConnectionInit(self, payload: dict[str, Any], session: WebSocketSession) -> Publisher[dict[str, Any]]:
-        def accept(user: str) -> dict[str, Any]:
-            session.put("user", user)
-            return {}
-
         return (Mono.from_(self._validator.validate(payload.get("token")))
                 .switchIfEmpty(Mono.error(IllegalArgumentException("Invalid token")))
-                .map(accept))
+                .thenReturn({}))  # the connection is acknowledged
 # end::clazz[]

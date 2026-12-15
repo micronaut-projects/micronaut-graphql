@@ -17,6 +17,7 @@ package io.micronaut.graphql.binding;
 
 import graphql.language.SDLDefinition;
 import io.micronaut.core.annotation.Internal;
+import org.jspecify.annotations.Nullable;
 
 /**
  * What a module compiled with the GraphQL annotation processor contributes to the schema and to
@@ -40,6 +41,14 @@ public interface GeneratedGraphQLModule {
      * @return the classpath paths of the SDL files the module was compiled with
      */
     String[] files();
+
+    /**
+     * @return the classpath path of the module's schema directory, in which an SDL file added
+     * since the module compiled is looked for, or {@code null} if the module has no SDL files
+     */
+    default @Nullable String root() {
+        return null;
+    }
 
     /**
      * @return the hex SHA-256 digest of the content of each SDL file, in the order of {@link #files()}

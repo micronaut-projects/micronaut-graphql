@@ -57,6 +57,11 @@ class GraphQLWsFactory {
                         .build())
                 .type(TypeRuntimeWiring.newTypeWiring("MutationRoot").dataFetcher("change", new Change()))
                 .type(TypeRuntimeWiring.newTypeWiring("SubscriptionRoot").dataFetcher("counter", new Counter()))
+                .type(TypeRuntimeWiring.newTypeWiring("SubscriptionRoot").dataFetcher("failing", { env ->
+                    // a source whose events fail with an HTTP status, as a client of another service may
+                    Flux.just(1).concatWith(Flux.error(new io.micronaut.http.exceptions.HttpStatusException(
+                            io.micronaut.http.HttpStatus.BAD_GATEWAY, "upstream detail")))
+                } as DataFetcher))
                 .build()
 
         return GraphQL
