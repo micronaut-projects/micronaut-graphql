@@ -27,6 +27,7 @@ import io.micronaut.context.event.StartupEvent;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.ResourceResolver;
+import io.micronaut.graphql.ExecutionParserOptions;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLJsonSerializer;
 import jakarta.inject.Singleton;
@@ -62,7 +63,7 @@ final class ManifestDocumentStore implements PersistedDocumentStore, Application
     private final Map<String, String> documents;
     private final PersistedDocumentsConfiguration configuration;
     private final BeanContext beanContext;
-    private final @Nullable Integer maxTokens;
+    private final ParserOptions parserOptions;
 
     ManifestDocumentStore(PersistedDocumentsConfiguration configuration,
                           GraphQLExecutionConfiguration executionConfiguration,
@@ -73,7 +74,7 @@ final class ManifestDocumentStore implements PersistedDocumentStore, Application
         configuration.requireEnabledIfTrustedOnly();
         this.configuration = configuration;
         this.beanContext = beanContext;
-        this.maxTokens = executionConfiguration.getLimits().getMaxTokens();
+        this.parserOptions = ExecutionParserOptions.of(executionConfiguration);
         Map<String, String> read = new LinkedHashMap<>();
         List<String> manifests = configuration.getManifests();
         if (manifests == null) {
@@ -113,8 +114,7 @@ final class ManifestDocumentStore implements PersistedDocumentStore, Application
             return;
         }
         // the documents are parsed with the limits that a request's document is parsed with
-        Map<Object, Object> context = maxTokens == null ? Map.of() : Map.of(ParserOptions.class,
-                ParserOptions.getDefaultOperationParserOptions().transform(builder -> builder.maxTokens(maxTokens)));
+        Map<Object, Object> context = Map.of(ParserOptions.class, parserOptions);
         Map<String, String> invalid = new LinkedHashMap<>();
         documents.forEach((id, document) -> {
             ParseAndValidateResult result = ParseAndValidate.parseAndValidate(graphQL.getGraphQLSchema(),

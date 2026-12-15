@@ -275,6 +275,14 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
                  */
                 @Query
                 open fun books(first: Int?): List<Book> = listOf()
+
+                /**
+                 * Finds a [Book].
+                 *
+                 * @param[title] the exact title
+                 */
+                @Query
+                open fun book(title: String): Book? = null
             }
             """)
 
@@ -286,6 +294,8 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         then: "the main description of the KDoc describes a type or field, its @property tags the constructor properties, and its @param tags the arguments"
         schema.contains('"""A published book."""\ntype Book {\n  """the title of the book"""\n  title: String!\n}')
         schema.contains('  """Lists the Books, with `code`."""\n  books("at most this many" first: Int): [Book]!\n')
+        // KDoc's @param[name] form
+        schema.contains('  """Finds a Book."""\n  book("the exact title" title: String!): Book\n')
 
         where:
         tool << ["ksp", "kapt"]
