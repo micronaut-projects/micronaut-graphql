@@ -166,6 +166,28 @@ class GeneratedModulesSpec extends Specification {
         context.close()
     }
 
+    void "a bean whose only method of a name has other parameters than its module compiled with is scanned"() {
+        given: "a module compiled when the method proxied took a String"
+        ApplicationContext context = ApplicationContext.run(["spec.name": SPEC])
+        RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring()
+        GraphQLModules module = module("app", [:], [
+                resolver(GeneratedApi, "books", ["java.lang.String"], "query", null, "books"),
+                resolver(GeneratedApi, "books", [], "query", null, "allBooks"),
+                resolver(ProxiedApi, "proxied", ["java.lang.String"], "query", null, "proxied")],
+                [GeneratedApi.name, ProxiedApi.name, UnlistedApi.name])
+
+        when:
+        List scanned = binder(context, wiring).bind([module])
+
+        then: "the method is bound as it is now, by the scan of its bean"
+        scanned.size() == 1
+        ProxiedApi.isAssignableFrom(scanned[0].beanType)
+        wiring.build().dataFetchers["Query"].keySet() == ["books", "allBooks", "proxied"] as Set
+
+        cleanup:
+        context.close()
+    }
+
     void "a field that the resolver methods of two modules resolve fails"() {
         given:
         ApplicationContext context = ApplicationContext.run(["spec.name": SPEC])
