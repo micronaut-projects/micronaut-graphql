@@ -51,6 +51,7 @@ import io.micronaut.graphql.generator.GraphQLSourceException;
 import io.micronaut.graphql.generator.OperationLoader;
 import io.micronaut.graphql.generator.Problem;
 import io.micronaut.graphql.generator.SchemaLoader;
+import io.micronaut.graphql.generator.SourceFiles;
 import org.jspecify.annotations.Nullable;
 
 import java.io.BufferedReader;
@@ -205,6 +206,19 @@ public final class ClientGenerator {
     private List<Path> write(Map<String, String> sources) {
         Path outputDirectory = config.outputDirectory();
         Path packageDirectory = outputDirectory.resolve(config.packageName().replace('.', '/'));
+        // a file the generator did not write, such as a hand-written class of the same package, is never replaced
+        List<Problem> conflicts = new ArrayList<>();
+        for (String name : sources.keySet()) {
+            Path file = packageDirectory.resolve(name + ".java");
+            if (Files.exists(file) && !isGenerated(file)) {
+                conflicts.add(new Problem(SourceFiles.displayName(file, config.baseDir()), 0, 0,
+                    "The generated type " + name + " would replace this file, which the client generator did not write:"
+                        + " rename the operation or type, move the file, or generate the client into another package"));
+            }
+        }
+        if (!conflicts.isEmpty()) {
+            throw new GraphQLSourceException("Unable to generate the GraphQL client:", conflicts);
+        }
         try {
             deleteGenerated(outputDirectory);
             Files.createDirectories(packageDirectory);

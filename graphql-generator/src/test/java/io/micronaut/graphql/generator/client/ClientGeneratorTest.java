@@ -127,6 +127,22 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void neverReplacesAFileItDidNotGenerate() {
+        String handWritten = "package example.client;\npublic class GetBookQuery {}\n";
+        Path getBook = Fixtures.write(dir, "out/example/client/GetBookQuery.java", handWritten);
+        Path stale = Fixtures.write(dir, "out/example/client/OldQuery.java", ClientGenerator.GENERATED_MARKER + "\nclass OldQuery {}\n");
+
+        GraphQLSourceException e = assertThrows(GraphQLSourceException.class, () -> generate(true, Map.of()));
+
+        assertEquals(1, e.getProblems().size(), e.getMessage());
+        assertTrue(e.getMessage().contains("out/example/client/GetBookQuery.java: The generated type GetBookQuery would replace this file"), e.getMessage());
+        // nothing was written or deleted
+        assertEquals(handWritten, Fixtures.read(getBook));
+        assertTrue(Files.exists(stale));
+        assertFalse(Files.exists(dir.resolve("out/example/client/SearchQuery.java")));
+    }
+
+    @Test
     void nestedNamesDoNotClash() {
         Fixtures.write(dir, "schema.graphqls", Fixtures.SCHEMA);
         Fixtures.write(dir, "ops/ops.graphql", """
