@@ -81,6 +81,23 @@ class TimeoutSweeperSpec extends Specification {
         !fast.entry.holdsResult()
     }
 
+    void "an operation past its deadline has the pending values of its data fetchers cancelled"() {
+        given:
+        Operation slow = new Operation()
+        slow.input.graphQLContext.put(InFlightFetches.KEY, new InFlightFetches())
+        CompletableFuture<String> pending = new CompletableFuture<>()
+        InFlightFetches.register(slow.input.graphQLContext, pending)
+
+        when:
+        slow.register(sweeper, Duration.ofMillis(50))
+
+        then:
+        slow.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert pending.cancelled
+        }
+    }
+
     void "operations registered from many threads at once are all either completed or timed out"() {
         given:
         int threads = 8

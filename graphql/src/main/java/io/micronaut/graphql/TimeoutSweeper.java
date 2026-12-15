@@ -636,9 +636,14 @@ final class TimeoutSweeper implements AutoCloseable {
             LOG.error("An operation could not be timed out", e);
         }
         try {
-            // the operation can no longer complete its result, so its execution is stopped
+            // the operation can no longer complete its result, so its execution is stopped, and
+            // the pending values of its data fetchers are cancelled
             if (input != null) {
                 input.cancel();
+                InFlightFetches fetches = input.getGraphQLContext().get(InFlightFetches.KEY);
+                if (fetches != null) {
+                    fetches.cancel();
+                }
             }
         } catch (RuntimeException e) {
             LOG.error("An operation could not be timed out", e);
