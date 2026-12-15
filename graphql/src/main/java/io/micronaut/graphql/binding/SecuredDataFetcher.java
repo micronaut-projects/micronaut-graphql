@@ -31,6 +31,7 @@ import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 
 import java.util.Collection;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
@@ -91,7 +92,15 @@ final class SecuredDataFetcher implements DataFetcher<Object> {
             return checkEachEvent(events, environment);
         }
         if (result instanceof CompletionStage<?> stage) {
-            return stage.thenApply(value -> checkingEachEvent(value, environment));
+            CompletableFuture<?> checked = stage.thenApply(value -> checkingEachEvent(value, environment))
+                    .toCompletableFuture();
+            // cancelling the stage, when the operation is cancelled, cancels the one the fetcher returned
+            checked.whenComplete((value, error) -> {
+                if (checked.isCancelled()) {
+                    stage.toCompletableFuture().cancel(true);
+                }
+            });
+            return checked;
         }
         if (result instanceof DataFetcherResult<?> fetched && fetched.getData() instanceof Publisher<?> events) {
             return DataFetcherResult.newResult()
