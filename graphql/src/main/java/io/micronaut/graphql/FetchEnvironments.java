@@ -65,4 +65,11 @@ final class FetchEnvironments implements InstrumentationState {
     @Nullable DataFetchingEnvironment remove(graphql.GraphQLError error) {
         return environments.remove(error);
     }
+
+    /**
+     * @return the number of environments that are recorded
+     */
+    int size() {
+        return environments.size();
+    }
 }
