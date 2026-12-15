@@ -188,9 +188,10 @@ final class ModuleWriter {
         String resources = resources(id);
         StringBuilder lines = new StringBuilder("# The GraphQL schema of a module, written by micronaut-graphql-processor\n");
         lines.append("mode ").append(mode.value()).append('\n');
-        if (root != null && !root.isEmpty() && !files.isEmpty()) {
-            // the directory in which the runtime looks for SDL files added since the compilation
-            lines.append("root ").append(root).append('\n');
+        if (root != null && !files.isEmpty()) {
+            // the directory in which the runtime looks for SDL files added since the compilation, "/"
+            // for the root of the classpath
+            lines.append("root ").append(root.isEmpty() ? "/" : root).append('\n');
         }
         Set<String> copies = new HashSet<>();
         files.forEach((path, content) -> {
