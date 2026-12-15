@@ -20,6 +20,7 @@ import graphql.GraphQL
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.context.ApplicationContext
 import io.micronaut.annotation.processing.test.JavaParser
+import io.micronaut.graphql.binding.GeneratedGraphQLModule
 
 import javax.tools.Diagnostic
 import javax.tools.JavaFileObject
@@ -195,12 +196,19 @@ abstract class CompilingSpec extends AbstractTypeElementSpec {
     }
 
     /**
-     * @return the lines of a kind in the index of the module named test, without the kind
+     * @return the bound properties of a kind, {@code field} or {@code input}, or the enum values,
+     * {@code enum}, that the class the processor generated for the module named test lists
      */
     protected static List<String> index(Path module, String kind) {
-        return Files.readAllLines(module.resolve("META-INF/micronaut/graphql/modules/test/index"))
-            .findAll { it.startsWith(kind + " ") }
-            .collect { it.substring(kind.length() + 1) }
+        URLClassLoader loader = new URLClassLoader([module.toUri().toURL()] as URL[], CompilingSpec.classLoader)
+        try {
+            GeneratedGraphQLModule generated = (GeneratedGraphQLModule) loader.loadClass("io.micronaut.graphql.generated.GraphQLSchema_test")
+                    .getDeclaredConstructor().newInstance()
+            String[] values = kind == "field" ? generated.fieldProperties() : kind == "input" ? generated.inputProperties() : generated.enumValues()
+            return values.toList()
+        } finally {
+            loader.close()
+        }
     }
 
     private static void write(Iterable<? extends JavaFileObject> files, Path output) {

@@ -655,7 +655,7 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
         then:
         query(model, resolvers, "{ paint { shade } otherPaint { shade } }") == [paint: [shade: "Brown"], otherPaint: [shade: "Umber"]]
 
-        and: "the index binds the field to a property of each class"
+        and: "the generated class of the module binds the field to a property of each class"
         index(resolvers, "field").containsAll(
             ['test.model.Paints$Paint#shade=color', 'test.model.Paints$OtherPaint#shade=shade'])
 
