@@ -207,6 +207,34 @@ class GraphQLWsConnectionSpec extends Specification {
         "neither body nor text" | null                  | "Forbidden"
     }
 
+    void "a subscription whose events fail with an HTTP status tells the client the default message, and logs the failure"() {
+        given:
+        Logger handlerLog = (Logger) LoggerFactory.getLogger(GraphQLWsHandler)
+        ListAppender<ILoggingEvent> logged = new ListAppender<>()
+        logged.start()
+        handlerLog.addAppender(logged)
+        GraphQLWsClient client = start([:])
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when:
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload("subscription { failing }")))
+        Message first = client.nextResponse()
+        Message second = client.nextResponse()
+
+        then: "the event before the failure is delivered"
+        first instanceof NextMessage
+
+        and: "the failure is no refusal: the client is told the default message, not that of the exception"
+        second instanceof ErrorMessage
+        second.id == "1"
+        ((ErrorMessage) second).payload == [[message: "Internal server error"]]
+        eventually { new ArrayList<>(logged.list).any { it.level == Level.ERROR } }
+
+        cleanup:
+        handlerLog.detachAppender(logged)
+    }
+
     void "a mutation is refused when mutations are disabled, and queries still run"() {
         given:
         GraphQLWsClient client = start(["graphql.graphql-ws.mutations-enabled": false])
