@@ -19,10 +19,10 @@ import io.micronaut.core.annotation.NonBlocking;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.propagation.PropagatedContext;
-import io.micronaut.core.propagation.PropagatedContextElement;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ReturnType;
 import io.micronaut.core.util.KotlinUtils;
+import io.micronaut.graphql.OperationPropagatedContext;
 import io.micronaut.inject.ExecutableMethod;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.FlowAdapters;
@@ -30,7 +30,6 @@ import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-import java.util.List;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
@@ -126,28 +125,6 @@ final class ResolverMethod {
     }
 
     /**
-     * The context that the operation started in, with the elements that the data fetcher added
-     * to the current one, such as the span of its field, which come last and so take precedence.
-     *
-     * @param propagatedContext the context the operation started in, or {@code null}
-     * @return the context to call the method in, or {@code null} to use the current one
-     */
-    static @Nullable PropagatedContext withCurrent(@Nullable PropagatedContext propagatedContext) {
-        if (propagatedContext == null) {
-            return null;
-        }
-        PropagatedContext current = PropagatedContext.getOrEmpty();
-        List<PropagatedContextElement> started = propagatedContext.getAllElements();
-        PropagatedContext context = propagatedContext;
-        for (PropagatedContextElement element : current.getAllElements()) {
-            if (!started.contains(element)) {
-                context = context.plus(element);
-            }
-        }
-        return context;
-    }
-
-    /**
      * Invokes the method, on the executor when it blocks, within the context the operation
      * started in: data fetchers run on whichever thread completed the value of the parent field,
      * which may have none, or another.
@@ -159,7 +136,7 @@ final class ResolverMethod {
      * @return the result, or a {@link CompletionStage} of it
      */
     @Nullable Object invoke(Object[] arguments, ResultAdapter adapter, @Nullable PropagatedContext propagatedContext) {
-        propagatedContext = withCurrent(propagatedContext);
+        propagatedContext = OperationPropagatedContext.withCurrent(propagatedContext);
         if (executor == null) {
             if (propagatedContext == null) {
                 return adaptInvocation(call(arguments), adapter);

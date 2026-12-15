@@ -38,6 +38,7 @@ import io.micronaut.core.propagation.ThreadPropagatedContextElement;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.GraphQLRequestObserver;
 import io.micronaut.graphql.GraphQLRequestOutcome;
+import io.micronaut.graphql.OperationPropagatedContext;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
@@ -203,7 +204,10 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
             // In the context of the operation, with its baggage, whatever the thread, and in the
             // propagated context, which carries it to a resolver method that runs on another
             // thread, such as a blocking method that is offloaded.
-            try (PropagatedContext.Scope ignored = PropagatedContext.getOrEmpty().plus(new ContextElement(field, operation)).propagate()) {
+            // On top of the propagated context of the operation, rather than that of whatever else
+            // the thread runs.
+            PropagatedContext context = OperationPropagatedContext.of(environment.getGraphQlContext());
+            try (PropagatedContext.Scope ignored = context.plus(new ContextElement(field, operation)).propagate()) {
                 return dataFetcher.get(environment);
             }
         };

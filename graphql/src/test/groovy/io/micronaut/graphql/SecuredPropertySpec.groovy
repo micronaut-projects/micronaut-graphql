@@ -51,7 +51,7 @@ class SecuredPropertySpec extends Specification {
         then:
         result.data == [accounts: [[owner: "alice", balance: balances[0]], [owner: "bob", balance: balances[1]]]]
         result.errors*.errorType == errors
-        result.errors*.path == errors.isEmpty() ? [] : [["accounts", 0, "balance"], ["accounts", 1, "balance"]]
+        result.errors*.path == (errors.isEmpty() ? [] : [["accounts", 0, "balance"], ["accounts", 1, "balance"]])
         calls.get() == 1
 
         where:
@@ -84,6 +84,25 @@ class SecuredPropertySpec extends Specification {
         then:
         result.data == [accounts: [[owner: "alice", balance: null]]]
         result.errors*.errorType == [GraphQLErrorType.UNAUTHORIZED]
+    }
+
+    void "a property with an access annotation whose introspection #description is denied to every user, rather than read unchecked"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> ["USER"] } as GraphQLRolesResolver, [account])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.FORBIDDEN]
+
+        where:
+        description                       | account
+        "has no annotation metadata"      | new BareAccount("alice", 1)
+        "excludes the property"           | new ExcludedAccount("alice", 1)
+        "does not exist"                  | new PlainAccount("alice", 1)
+        "inherits it from an interface"   | new InheritingAccount("alice", 1)
     }
 
     private static GraphQL graphQL(GraphQLRolesResolver resolver, List<Object> accounts) {
@@ -132,6 +151,74 @@ class SecuredPropertySpec extends Specification {
             return owner
         }
 
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected(annotationMetadata = false)
+    static class BareAccount {
+        final String owner
+        private final Integer balance
+
+        BareAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @RolesAllowed("ADMIN")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected(excludes = "balance")
+    static class ExcludedAccount {
+        final String owner
+        private final Integer balance
+
+        ExcludedAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @RolesAllowed("ADMIN")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    static class PlainAccount {
+        final String owner
+        private final Integer balance
+
+        PlainAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @RolesAllowed("ADMIN")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    interface HasBalance {
+        @RolesAllowed("ADMIN")
+        Integer getBalance()
+    }
+
+    @Introspected
+    static class InheritingAccount implements HasBalance {
+        final String owner
+        private final Integer balance
+
+        InheritingAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Override
         Integer getBalance() {
             return balance
         }
