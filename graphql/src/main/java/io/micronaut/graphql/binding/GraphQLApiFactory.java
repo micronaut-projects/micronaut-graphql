@@ -16,9 +16,11 @@
 package io.micronaut.graphql.binding;
 
 import graphql.GraphQL;
+import graphql.GraphQLError;
 import graphql.language.EnumTypeDefinition;
 import graphql.language.InterfaceTypeDefinition;
 import graphql.language.OperationTypeDefinition;
+import graphql.language.SDLDefinition;
 import graphql.language.TypeDefinition;
 import graphql.language.UnionTypeDefinition;
 import graphql.schema.DataFetcher;
@@ -29,6 +31,7 @@ import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.TypeRuntimeWiring;
+import graphql.schema.idl.errors.SchemaProblem;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Requires;
@@ -66,7 +69,7 @@ import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -127,7 +130,9 @@ final class GraphQLApiFactory {
                     @Nullable ExecutableSchemaFactory schemaFactory,
                     ConversionService conversionService,
                     @Nullable GraphQLRolesResolver rolesResolver) {
-        TypeDefinitionRegistry registry = typeDefinitions(beanContext.getClassLoader(), resourceResolver, configuration, !registryConfigurers.isEmpty());
+        ClassLoader classLoader = beanContext.getClassLoader();
+        List<GraphQLModules> modules = GraphQLModules.load(classLoader);
+        TypeDefinitionRegistry registry = typeDefinitions(classLoader, modules, resourceResolver, configuration, !registryConfigurers.isEmpty());
         if (!registryConfigurers.isEmpty()) {
             List<TypeDefinitionRegistryConfigurer> sortedRegistries = new ArrayList<>(registryConfigurers);
             OrderUtil.sort(sortedRegistries);
@@ -140,7 +145,8 @@ final class GraphQLApiFactory {
                     + " src/main/resources/graphql, or set " + GraphQLSchemaConfiguration.PREFIX + ".locations");
         }
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring();
-        bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), rolesResolver, wiring);
+        new ResolverBinder(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), rolesResolver, wiring)
+                .bind(modules);
         registry.scalars().forEach((name, scalar) -> {
             GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
             if (builtIn != null) {
@@ -148,7 +154,7 @@ final class GraphQLApiFactory {
                 wiring.scalar(builtIn);
             }
         });
-        wireRenamedEnumValues(beanContext.getClassLoader(), registry, wiring);
+        wireRenamedEnumValues(modules, registry, wiring);
         for (TypeDefinition<?> type : registry.types().values()) {
             if (type instanceof InterfaceTypeDefinition || type instanceof UnionTypeDefinition) {
                 wiring.type(TypeRuntimeWiring.newTypeWiring(type.getName()).typeResolver(ClassNameTypeResolver.INSTANCE));
@@ -180,145 +186,6 @@ final class GraphQLApiFactory {
         };
     }
 
-    private void bindResolvers(BeanContext beanContext,
-                               GraphQLSchemaConfiguration configuration,
-                               InputConverter converter,
-                               Map<String, String> rootTypes,
-                               @Nullable GraphQLRolesResolver rolesResolver,
-                               RuntimeWiring.Builder wiring) {
-        Map<String, ExecutableMethod<?, ?>> bound = new HashMap<>();
-        Collection<BeanDefinition<Object>> definitions = beanContext.getBeanDefinitions(Qualifiers.byStereotype(GraphQLApi.class));
-        Set<Class<?>> proxiedTargets = new java.util.HashSet<>();
-        for (BeanDefinition<?> definition : definitions) {
-            if (definition instanceof ProxyBeanDefinition<?> proxy) {
-                proxiedTargets.add(proxy.getTargetType());
-            }
-        }
-        for (BeanDefinition<?> definition : definitions) {
-            if (!definition.isProxy() && proxiedTargets.contains(definition.getBeanType())) {
-                continue;
-            }
-            Supplier<Object> bean = definition.isSingleton()
-                    ? SupplierUtil.memoized(() -> beanContext.getBean(definition))
-                    : () -> beanContext.getBean(definition);
-            for (ExecutableMethod<?, ?> executableMethod : definition.getExecutableMethods()) {
-                for (Class<? extends Annotation> annotation : bindings(executableMethod)) {
-                    bind(beanContext, configuration, converter, rootTypes, rolesResolver, wiring, bound, bean, executableMethod, annotation);
-                }
-            }
-        }
-    }
-
-    /**
-     * @return the annotations a method is bound by: none, one, or both an operation and
-     * {@code @Field}, for a root field that takes the source as an argument and the field of the
-     * source's type
-     */
-    private static List<Class<? extends Annotation>> bindings(ExecutableMethod<?, ?> method) {
-        List<Class<? extends Annotation>> annotations = new ArrayList<>(2);
-        for (Class<? extends Annotation> annotation : List.of(Query.class, Mutation.class, Subscription.class, Field.class)) {
-            if (method.hasStereotype(annotation)) {
-                annotations.add(annotation);
-            }
-        }
-        return annotations;
-    }
-
-    private void bind(BeanContext beanContext,
-                      GraphQLSchemaConfiguration configuration,
-                      InputConverter converter,
-                      Map<String, String> rootTypes,
-                      @Nullable GraphQLRolesResolver rolesResolver,
-                      RuntimeWiring.Builder wiring,
-                      Map<String, ExecutableMethod<?, ?>> bound,
-                      Supplier<Object> bean,
-                      ExecutableMethod<?, ?> executableMethod,
-                      Class<? extends Annotation> annotation) {
-        String typeName = typeName(executableMethod, annotation, rootTypes);
-        String fieldName = executableMethod.stringValue(annotation).filter(s -> !s.isEmpty()).orElse(executableMethod.getMethodName());
-        String coordinate = typeName + "." + fieldName;
-        ExecutableMethod<?, ?> previous = bound.put(coordinate, executableMethod);
-        if (previous != null) {
-            throw new ConfigurationException("The field " + coordinate + " is resolved by both "
-                    + previous.getDescription(true) + " and " + executableMethod.getDescription(true));
-        }
-        boolean subscription = annotation == Subscription.class;
-        // the root field of a method that is also a @Field takes the source as an argument
-        boolean sourceArgument = annotation != Field.class && executableMethod.hasStereotype(Field.class);
-        @SuppressWarnings("unchecked")
-        ResolverMethod method = new ResolverMethod((ExecutableMethod<Object, Object>) executableMethod, bean,
-                executor(beanContext, configuration, executableMethod, subscription));
-        DataFetcher<?> resolver = executableMethod.hasAnnotation(Batched.class) && !sourceArgument
-                ? new BatchedDataFetcher(coordinate, method)
-                : new ResolverDataFetcher(method, converter, subscription, sourceArgument);
-        DataFetcher<?> dataFetcher = secured(executableMethod, rolesResolver, resolver);
-        wiring.type(typeName, builder -> builder.dataFetcher(fieldName, dataFetcher));
-    }
-
-    /**
-     * Checks the access annotations of a resolver method, or of its bean, before it is called.
-     */
-    private static DataFetcher<?> secured(ExecutableMethod<?, ?> method,
-                                          @Nullable GraphQLRolesResolver rolesResolver,
-                                          DataFetcher<?> resolver) {
-        AccessRule rule = AccessRule.of(method.getAnnotationMetadata()).orElse(null);
-        if (rule == null || rule.permitAll()) {
-            return resolver;
-        }
-        if (rolesResolver == null && !rule.denyAll()) {
-            // the field would be open to anyone, unlike what the annotation says
-            throw new ConfigurationException(AccessAnnotationCheck.noRolesResolver(method));
-        }
-        return new SecuredDataFetcher(rule, rolesResolver, resolver);
-    }
-
-    private static String typeName(ExecutableMethod<?, ?> method, Class<? extends Annotation> annotation, Map<String, String> rootTypes) {
-        if (annotation == Query.class) {
-            return rootType(method, rootTypes, "query");
-        }
-        if (annotation == Mutation.class) {
-            return rootType(method, rootTypes, "mutation");
-        }
-        if (annotation == Subscription.class) {
-            return rootType(method, rootTypes, "subscription");
-        }
-        return method.stringValue(Field.class, "type").filter(s -> !s.isEmpty()).orElseGet(() -> sourceTypeName(method));
-    }
-
-    private static String rootType(ExecutableMethod<?, ?> method, Map<String, String> rootTypes, String operation) {
-        String typeName = rootTypes.get(operation);
-        if (typeName == null) {
-            throw new ConfigurationException("The schema has no " + operation + " type for " + method.getDescription(true) + " to resolve a field of");
-        }
-        return typeName;
-    }
-
-    private static String sourceTypeName(ExecutableMethod<?, ?> method) {
-        for (Argument<?> argument : method.getArguments()) {
-            if (argument.getAnnotationMetadata().hasAnnotation(Source.class)) {
-                Class<?> type = argument.getType();
-                if (Collection.class.isAssignableFrom(type)) {
-                    type = argument.getFirstTypeVariable().<Class<?>>map(Argument::getType).orElse(Object.class);
-                }
-                return ClassNameTypeResolver.typeName(type);
-            }
-        }
-        throw new ConfigurationException("The @Field method " + method.getDescription(true) + " has no @Source parameter");
-    }
-
-    private static @Nullable Executor executor(BeanContext beanContext, GraphQLSchemaConfiguration configuration,
-                                               ExecutableMethod<?, ?> method, boolean subscription) {
-        String name = method.stringValue(ExecuteOn.class).orElse(null);
-        if (name == null) {
-            // a subscription method returns a stream, so it is only offloaded when it asks to be
-            if (subscription || !configuration.isOffloadBlocking() || !ResolverMethod.blocks(method)) {
-                return null;
-            }
-            name = configuration.getBlockingExecutor();
-        }
-        return beanContext.getBean(ExecutorService.class, Qualifiers.byName(name));
-    }
-
     /**
      * The root type of each operation kind: those a schema definition and its extensions name,
      * or else the types with the conventional names.
@@ -346,16 +213,30 @@ final class GraphQLApiFactory {
     }
 
     static TypeDefinitionRegistry typeDefinitions(ClassLoader classLoader,
-                                                          ResourceResolver resourceResolver,
-                                                          GraphQLSchemaConfiguration configuration,
-                                                          boolean hasConfigurers) {
+                                                  ResourceResolver resourceResolver,
+                                                  GraphQLSchemaConfiguration configuration,
+                                                  boolean hasConfigurers) {
+        return typeDefinitions(classLoader, GraphQLModules.load(classLoader), resourceResolver, configuration, hasConfigurers);
+    }
+
+    /**
+     * The definitions of the schema: those of the SDL files that the modules were compiled with,
+     * built by the classes that the annotation processor generated, or else parsed from the
+     * locations that the configuration names or from the default SDL file.
+     */
+    static TypeDefinitionRegistry typeDefinitions(ClassLoader classLoader,
+                                                  List<GraphQLModules> modules,
+                                                  ResourceResolver resourceResolver,
+                                                  GraphQLSchemaConfiguration configuration,
+                                                  boolean hasConfigurers) {
         List<String> locations = configuration.getLocations();
         if (locations.isEmpty()) {
-            List<GraphQLModules> modules = GraphQLModules.load(classLoader);
             if (configuration.isCheckFiles()) {
                 SchemaFilesCheck.check(classLoader, modules);
             }
-            locations = indexedLocations(modules);
+            if (modules.stream().anyMatch(module -> !module.files().isEmpty())) {
+                return moduleDefinitions(modules);
+            }
         }
         if (locations.isEmpty() && resourceResolver.getResource(CLASSPATH + DEFAULT_SCHEMA).isPresent()) {
             locations = List.of(CLASSPATH + DEFAULT_SCHEMA);
@@ -367,33 +248,55 @@ final class GraphQLApiFactory {
         TypeDefinitionRegistry registry = new TypeDefinitionRegistry();
         SchemaParser parser = new SchemaParser();
         for (String location : locations) {
-            InputStream stream = resourceResolver.getResourceAsStream(location)
-                    .orElseThrow(() -> new ConfigurationException("The GraphQL schema file " + location + " does not exist"));
-            try (Reader reader = new InputStreamReader(stream, StandardCharsets.UTF_8)) {
-                registry.merge(parser.parse(reader));
-            } catch (IOException e) {
-                throw new UncheckedIOException("Unable to read the GraphQL schema file " + location, e);
+            registry.merge(parse(parser, resourceResolver, location));
+        }
+        return registry;
+    }
+
+    private static TypeDefinitionRegistry parse(SchemaParser parser, ResourceResolver resourceResolver, String location) {
+        InputStream stream = resourceResolver.getResourceAsStream(location)
+                .orElseThrow(() -> new ConfigurationException("The GraphQL schema file " + location + " does not exist"));
+        try (Reader reader = new InputStreamReader(stream, StandardCharsets.UTF_8)) {
+            return parser.parse(reader);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to read the GraphQL schema file " + location, e);
+        }
+    }
+
+    /**
+     * Merges the definitions of the SDL files that the modules were compiled with, which their
+     * generated classes build: a file that several modules were compiled with once.
+     */
+    private static TypeDefinitionRegistry moduleDefinitions(List<GraphQLModules> modules) {
+        TypeDefinitionRegistry registry = new TypeDefinitionRegistry();
+        Set<GraphQLModules.SchemaFile> merged = new HashSet<>();
+        for (GraphQLModules module : modules) {
+            SDLDefinition<?>[][] definitions = null;
+            for (int i = 0; i < module.files().size(); i++) {
+                if (merged.add(module.files().get(i))) {
+                    if (definitions == null) {
+                        definitions = module.generated().definitions();
+                    }
+                    registry.merge(registry(definitions[i]));
+                }
             }
         }
         return registry;
     }
 
     /**
-     * @return the copies of the SDL files that the modules on the classpath were compiled with, a
-     * file that several modules were compiled with once
+     * @return the registry of the definitions of an SDL file, as the parser of the file builds it
      */
-    static List<String> indexedLocations(ClassLoader classLoader) {
-        return indexedLocations(GraphQLModules.load(classLoader));
-    }
-
-    private static List<String> indexedLocations(List<GraphQLModules> modules) {
-        Map<GraphQLModules.SchemaFile, String> locations = new LinkedHashMap<>();
-        for (GraphQLModules module : modules) {
-            for (GraphQLModules.SchemaFile file : module.files()) {
-                locations.putIfAbsent(file, CLASSPATH + module.copy(file));
-            }
+    private static TypeDefinitionRegistry registry(SDLDefinition<?>[] definitions) {
+        TypeDefinitionRegistry registry = new TypeDefinitionRegistry();
+        List<GraphQLError> errors = new ArrayList<>();
+        for (SDLDefinition<?> definition : definitions) {
+            registry.add(definition).ifPresent(errors::add);
         }
-        return List.copyOf(locations.values());
+        if (!errors.isEmpty()) {
+            throw new SchemaProblem(errors);
+        }
+        return registry;
     }
 
     /**
@@ -401,10 +304,10 @@ final class GraphQLApiFactory {
      * GraphQL Java then converts a value of the enum to the constant's name, which arguments are
      * converted from, and serializes a constant by finding the value whose name it has.
      */
-    static void wireRenamedEnumValues(ClassLoader classLoader, TypeDefinitionRegistry registry, RuntimeWiring.Builder wiring) {
+    static void wireRenamedEnumValues(List<GraphQLModules> modules, TypeDefinitionRegistry registry, RuntimeWiring.Builder wiring) {
         Map<String, Map<String, String>> constants = new HashMap<>();
         List<String> lines = new ArrayList<>();
-        for (GraphQLModules module : GraphQLModules.load(classLoader)) {
+        for (GraphQLModules module : modules) {
             lines.addAll(module.enumValues());
         }
         for (String line : lines) {
@@ -429,5 +332,253 @@ final class GraphQLApiFactory {
                 wiring.type(TypeRuntimeWiring.newTypeWiring(enumName).enumValues(name -> values.getOrDefault(name, name)));
             }
         });
+    }
+
+    /**
+     * Binds the resolver methods of the {@link GraphQLApi} beans: those that the generated class of
+     * a module lists, and else those found by scanning the executable methods of a bean, such as
+     * one compiled without the annotation processor.
+     */
+    static final class ResolverBinder {
+
+        private final BeanContext beanContext;
+        private final GraphQLSchemaConfiguration configuration;
+        private final InputConverter converter;
+        private final Map<String, String> rootTypes;
+        private final @Nullable GraphQLRolesResolver rolesResolver;
+        private final RuntimeWiring.Builder wiring;
+        private final Map<String, ExecutableMethod<?, ?>> bound = new HashMap<>();
+
+        /**
+         * @param beanContext   the bean context
+         * @param configuration the schema configuration
+         * @param converter     converts arguments
+         * @param rootTypes     the root type of each operation kind
+         * @param rolesResolver finds the roles of a request's user, for access annotations
+         * @param wiring        the runtime wiring that the data fetchers are added to
+         */
+        ResolverBinder(BeanContext beanContext, GraphQLSchemaConfiguration configuration, InputConverter converter,
+                       Map<String, String> rootTypes, @Nullable GraphQLRolesResolver rolesResolver, RuntimeWiring.Builder wiring) {
+            this.beanContext = beanContext;
+            this.configuration = configuration;
+            this.converter = converter;
+            this.rootTypes = rootTypes;
+            this.rolesResolver = rolesResolver;
+            this.wiring = wiring;
+        }
+
+        /**
+         * @param modules the modules on the classpath
+         * @return the beans whose resolver methods were found by scanning them
+         */
+        List<BeanDefinition<?>> bind(List<GraphQLModules> modules) {
+            List<BeanDefinition<?>> scanned = new ArrayList<>();
+            // the resolver methods of each @GraphQLApi class that a module compiled
+            Map<String, List<GeneratedResolver>> generated = new HashMap<>();
+            for (GraphQLModules module : modules) {
+                GeneratedGraphQLModule definitions = module.generated();
+                for (String api : definitions.apis()) {
+                    generated.putIfAbsent(api, new ArrayList<>());
+                }
+                for (GeneratedResolver resolver : definitions.resolvers()) {
+                    generated.computeIfAbsent(resolver.beanType(), type -> new ArrayList<>()).add(resolver);
+                }
+            }
+            Collection<BeanDefinition<Object>> definitions = beanContext.getBeanDefinitions(Qualifiers.byStereotype(GraphQLApi.class));
+            Set<Class<?>> proxiedTargets = new HashSet<>();
+            for (BeanDefinition<?> definition : definitions) {
+                if (definition instanceof ProxyBeanDefinition<?> proxy) {
+                    proxiedTargets.add(proxy.getTargetType());
+                }
+            }
+            for (BeanDefinition<?> definition : definitions) {
+                if (!definition.isProxy() && proxiedTargets.contains(definition.getBeanType())) {
+                    continue;
+                }
+                Supplier<Object> bean = definition.isSingleton()
+                        ? SupplierUtil.memoized(() -> beanContext.getBean(definition))
+                        : () -> beanContext.getBean(definition);
+                Class<?> type = definition instanceof ProxyBeanDefinition<?> proxy ? proxy.getTargetType() : definition.getBeanType();
+                List<GeneratedResolver> resolvers = generated.get(type.getName());
+                if (resolvers == null || !bindGenerated(definition, bean, resolvers)) {
+                    scan(definition, bean);
+                    scanned.add(definition);
+                }
+            }
+            return scanned;
+        }
+
+        /**
+         * Binds the resolver methods of a bean that the generated class of its module lists.
+         *
+         * @return whether each of them is an executable method of the bean, which it is unless the
+         * class changed since the module compiled
+         */
+        private boolean bindGenerated(BeanDefinition<?> definition, Supplier<Object> bean, List<GeneratedResolver> resolvers) {
+            if (resolvers.isEmpty()) {
+                return true;
+            }
+            Map<String, List<ExecutableMethod<?, ?>>> methods = new HashMap<>();
+            for (ExecutableMethod<?, ?> method : definition.getExecutableMethods()) {
+                methods.computeIfAbsent(method.getMethodName(), name -> new ArrayList<>(1)).add(method);
+            }
+            List<ExecutableMethod<?, ?>> found = new ArrayList<>(resolvers.size());
+            for (GeneratedResolver resolver : resolvers) {
+                ExecutableMethod<?, ?> method = find(methods.get(resolver.method()), resolver.parameterTypes());
+                if (method == null) {
+                    return false;
+                }
+                found.add(method);
+            }
+            for (int i = 0; i < resolvers.size(); i++) {
+                GeneratedResolver resolver = resolvers.get(i);
+                ExecutableMethod<?, ?> method = found.get(i);
+                String operation = resolver.operation();
+                String typeName = operation != null ? rootType(method, rootTypes, operation) : resolver.typeName();
+                bind(bean, method, typeName, resolver.field(), "subscription".equals(operation), resolver.sourceArgument(), resolver.batched());
+            }
+            return true;
+        }
+
+        private static @Nullable ExecutableMethod<?, ?> find(@Nullable List<ExecutableMethod<?, ?>> candidates, String[] parameterTypes) {
+            if (candidates == null) {
+                return null;
+            }
+            if (candidates.size() == 1) {
+                return candidates.get(0);
+            }
+            for (ExecutableMethod<?, ?> candidate : candidates) {
+                Class<?>[] types = candidate.getArgumentTypes();
+                if (types.length != parameterTypes.length) {
+                    continue;
+                }
+                boolean matches = true;
+                for (int i = 0; i < types.length && matches; i++) {
+                    matches = types[i].getTypeName().equals(parameterTypes[i]);
+                }
+                if (matches) {
+                    return candidate;
+                }
+            }
+            return null;
+        }
+
+        /**
+         * Binds the resolver methods of a bean found by their annotations.
+         */
+        private void scan(BeanDefinition<?> definition, Supplier<Object> bean) {
+            for (ExecutableMethod<?, ?> method : definition.getExecutableMethods()) {
+                for (Class<? extends Annotation> annotation : bindings(method)) {
+                    String typeName = typeName(method, annotation, rootTypes);
+                    String fieldName = method.stringValue(annotation).filter(s -> !s.isEmpty()).orElse(method.getMethodName());
+                    // the root field of a method that is also a @Field takes the source as an argument
+                    boolean sourceArgument = annotation != Field.class && method.hasStereotype(Field.class);
+                    boolean batched = method.hasAnnotation(Batched.class) && !sourceArgument;
+                    bind(bean, method, typeName, fieldName, annotation == Subscription.class, sourceArgument, batched);
+                }
+            }
+        }
+
+        private void bind(Supplier<Object> bean,
+                          ExecutableMethod<?, ?> executableMethod,
+                          String typeName,
+                          String fieldName,
+                          boolean subscription,
+                          boolean sourceArgument,
+                          boolean batched) {
+            String coordinate = typeName + "." + fieldName;
+            ExecutableMethod<?, ?> previous = bound.put(coordinate, executableMethod);
+            if (previous != null) {
+                throw new ConfigurationException("The field " + coordinate + " is resolved by both "
+                        + previous.getDescription(true) + " and " + executableMethod.getDescription(true));
+            }
+            @SuppressWarnings("unchecked")
+            ResolverMethod method = new ResolverMethod((ExecutableMethod<Object, Object>) executableMethod, bean,
+                    executor(beanContext, configuration, executableMethod, subscription));
+            DataFetcher<?> resolver = batched
+                    ? new BatchedDataFetcher(coordinate, method)
+                    : new ResolverDataFetcher(method, converter, subscription, sourceArgument);
+            DataFetcher<?> dataFetcher = secured(executableMethod, rolesResolver, resolver);
+            wiring.type(typeName, builder -> builder.dataFetcher(fieldName, dataFetcher));
+        }
+
+        /**
+         * @return the annotations a method is bound by: none, one, or both an operation and
+         * {@code @Field}, for a root field that takes the source as an argument and the field of the
+         * source's type
+         */
+        private static List<Class<? extends Annotation>> bindings(ExecutableMethod<?, ?> method) {
+            List<Class<? extends Annotation>> annotations = new ArrayList<>(2);
+            for (Class<? extends Annotation> annotation : List.of(Query.class, Mutation.class, Subscription.class, Field.class)) {
+                if (method.hasStereotype(annotation)) {
+                    annotations.add(annotation);
+                }
+            }
+            return annotations;
+        }
+
+        /**
+         * Checks the access annotations of a resolver method, or of its bean, before it is called.
+         */
+        private static DataFetcher<?> secured(ExecutableMethod<?, ?> method,
+                                              @Nullable GraphQLRolesResolver rolesResolver,
+                                              DataFetcher<?> resolver) {
+            AccessRule rule = AccessRule.of(method.getAnnotationMetadata()).orElse(null);
+            if (rule == null || rule.permitAll()) {
+                return resolver;
+            }
+            if (rolesResolver == null && !rule.denyAll()) {
+                // the field would be open to anyone, unlike what the annotation says
+                throw new ConfigurationException(AccessAnnotationCheck.noRolesResolver(method));
+            }
+            return new SecuredDataFetcher(rule, rolesResolver, resolver);
+        }
+
+        private static String typeName(ExecutableMethod<?, ?> method, Class<? extends Annotation> annotation, Map<String, String> rootTypes) {
+            if (annotation == Query.class) {
+                return rootType(method, rootTypes, "query");
+            }
+            if (annotation == Mutation.class) {
+                return rootType(method, rootTypes, "mutation");
+            }
+            if (annotation == Subscription.class) {
+                return rootType(method, rootTypes, "subscription");
+            }
+            return method.stringValue(Field.class, "type").filter(s -> !s.isEmpty()).orElseGet(() -> sourceTypeName(method));
+        }
+
+        private static String rootType(ExecutableMethod<?, ?> method, Map<String, String> rootTypes, String operation) {
+            String typeName = rootTypes.get(operation);
+            if (typeName == null) {
+                throw new ConfigurationException("The schema has no " + operation + " type for " + method.getDescription(true) + " to resolve a field of");
+            }
+            return typeName;
+        }
+
+        private static String sourceTypeName(ExecutableMethod<?, ?> method) {
+            for (Argument<?> argument : method.getArguments()) {
+                if (argument.getAnnotationMetadata().hasAnnotation(Source.class)) {
+                    Class<?> type = argument.getType();
+                    if (Collection.class.isAssignableFrom(type)) {
+                        type = argument.getFirstTypeVariable().<Class<?>>map(Argument::getType).orElse(Object.class);
+                    }
+                    return ClassNameTypeResolver.typeName(type);
+                }
+            }
+            throw new ConfigurationException("The @Field method " + method.getDescription(true) + " has no @Source parameter");
+        }
+
+        private static @Nullable Executor executor(BeanContext beanContext, GraphQLSchemaConfiguration configuration,
+                                                   ExecutableMethod<?, ?> method, boolean subscription) {
+            String name = method.stringValue(ExecuteOn.class).orElse(null);
+            if (name == null) {
+                // a subscription method returns a stream, so it is only offloaded when it asks to be
+                if (subscription || !configuration.isOffloadBlocking() || !ResolverMethod.blocks(method)) {
+                    return null;
+                }
+                name = configuration.getBlockingExecutor();
+            }
+            return beanContext.getBean(ExecutorService.class, Qualifiers.byName(name));
+        }
     }
 }
