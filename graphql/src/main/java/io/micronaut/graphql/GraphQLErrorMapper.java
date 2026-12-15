@@ -139,6 +139,13 @@ final class GraphQLErrorMapper {
                     mappedErrors.add(error);
                 }
             }
+            if (environments != null && dropped > 0) {
+                // the environments of the errors that are dropped are forgotten without being
+                // used: a subscription records those of every event in the same environments
+                for (GraphQLError error : errors.subList(kept.size(), errors.size())) {
+                    environments.remove(error);
+                }
+            }
             if (mappedErrors != null) {
                 List<GraphQLError> finalErrors = limit(mappedErrors, dropped);
                 mapped = executionResult.transform(builder -> builder.errors(finalErrors));
