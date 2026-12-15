@@ -80,6 +80,16 @@ class DescriptionsSpec extends Specification {
         doc.tag("param", "isbn") == "the ISBN"
     }
 
+    void "a KDoc @param tag may name its parameter in brackets"() {
+        when:
+        Descriptions.Doc doc = Descriptions.parse("/**\n * Lists books.\n *\n * @param[first] page size\n * @param after the cursor\n * @property[title] the title\n */", true)
+
+        then:
+        doc.tag("param", "first") == "page size"
+        doc.tag("param", "after") == "the cursor"
+        doc.tag("property", "title") == "the title"
+    }
+
     void "a comment of block tags alone has no main description"() {
         expect:
         Descriptions.parse(" @return the age\n", false).main() == null

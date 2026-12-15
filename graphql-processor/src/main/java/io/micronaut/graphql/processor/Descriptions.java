@@ -291,9 +291,18 @@ final class Descriptions {
                 String name = tag.group(1);
                 String rest = tag.group(2);
                 if (name.equals("param") || name.equals("property")) {
-                    String[] parts = rest.split("\\s+", 2);
-                    currentTag = name + ":" + parts[0];
-                    rest = parts.length > 1 ? parts[1] : "";
+                    String documented;
+                    int close = rest.indexOf(']');
+                    if (rest.startsWith("[") && close > 0) {
+                        // KDoc's @param[name] form
+                        documented = rest.substring(1, close).strip();
+                        rest = rest.substring(close + 1).strip();
+                    } else {
+                        String[] parts = rest.split("\\s+", 2);
+                        documented = parts[0];
+                        rest = parts.length > 1 ? parts[1] : "";
+                    }
+                    currentTag = name + ":" + documented;
                 } else {
                     currentTag = name;
                 }
