@@ -587,6 +587,15 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         }
     }
 
+    /**
+     * @return whether the execution was cancelled, after which no event of a subscription is
+     * delivered
+     */
+    private static boolean isCancelled(ExecutionInput executionInput) {
+        InFlightFetches fetches = executionInput.getGraphQLContext().get(InFlightFetches.KEY);
+        return fetches != null && fetches.isCancelled();
+    }
+
     private static void cancelQuietly(CompletionStage<?> stage) {
         try {
             if (stage instanceof Future<?> future) {
@@ -775,8 +784,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                         && incremental.getIncrementalItemPublisher() != null) {
                     mapped = payloads(incremental, executionInput, environments, release, pending, threads);
                 } else if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
+                    // cancelling a pending fetch completes it, and GraphQL Java may then give
+                    // an event as the subscription is cancelled, which is not delivered
                     Flux<?> cancellable = Flux.from(events)
                             .doOnCancel(() -> cancel(executionInput))
+                            .filter(event -> !isCancelled(executionInput))
                             .doFinally(signal -> {
                                 inFlight.remove(executionInput);
                                 release.run();
@@ -816,10 +828,17 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             }
         };
         AtomicBoolean subscribed = new AtomicBoolean();
+        AtomicBoolean cancelled = new AtomicBoolean();
         payloads = payloads
                 .map(payload -> errorMapper.mapErrors(payload, environments))
                 .doOnSubscribe(subscription -> subscribed.set(true))
-                .doOnCancel(() -> cancel(executionInput))
+                .doOnCancel(() -> {
+                    cancelled.set(true);
+                    cancel(executionInput);
+                })
+                // a payload that cancelling a pending fetch completes, as the payloads are
+                // cancelled, is not delivered
+                .filter(payload -> !cancelled.get())
                 .doFinally(signal -> end.run());
         // payloads that no one subscribes to, because an interceptor replaced the result, are
         // discarded once the request completes
