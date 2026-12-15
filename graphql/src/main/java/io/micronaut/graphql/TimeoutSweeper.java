@@ -28,7 +28,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -99,15 +98,15 @@ final class TimeoutSweeper implements AutoCloseable {
     private static final AtomicInteger THREADS = new AtomicInteger();
     private static final AtomicInteger COMPLETERS = new AtomicInteger();
     /**
-     * Completes each operation that times out on a thread of its own, as {@link CompletableFuture}
-     * does for its async tasks when the common pool has a single worker, which a blocking
-     * completion callback would otherwise hold for every later timeout.
+     * Completes each operation that times out on a virtual thread of its own: apart from every
+     * pool whose workers the operation's resolvers may hold, such as the only worker of a bounded
+     * blocking pool that a resolver holds in a call that an interrupt does not end, behind which
+     * the timeout would wait; and apart from the other timeouts, whose completion callbacks may
+     * block.
      */
-    private static final Executor THREAD_PER_TASK = task -> {
-        Thread thread = new Thread(task, "graphql-timeout-completer-" + COMPLETERS.incrementAndGet());
-        thread.setDaemon(true);
-        thread.start();
-    };
+    private static final Executor COMPLETER = task -> Thread.ofVirtual()
+            .name("graphql-timeout-completer-" + COMPLETERS.incrementAndGet())
+            .start(task);
     /**
      * Completes each operation that closing ends on a virtual thread of its own: its callbacks may
      * wait for another operation's result, many of them must not each need a native thread, and
@@ -235,20 +234,11 @@ final class TimeoutSweeper implements AutoCloseable {
     }
 
     /**
-     * @return the executor that completes and cancels the operations that time out when none is
-     * given: the common pool, unless it has a single worker
+     * @return the executor that completes and cancels the operations that time out: a virtual
+     * thread for each, which no resolver can hold
      */
     static Executor defaultCompleter() {
-        return defaultCompleter(ForkJoinPool.getCommonPoolParallelism());
-    }
-
-    /**
-     * @param parallelism the parallelism of the common pool
-     * @return the common pool, or with a single worker, which an operation whose completion
-     * callback blocks would hold, an executor that runs each task on a thread of its own
-     */
-    static Executor defaultCompleter(int parallelism) {
-        return parallelism > 1 ? ForkJoinPool.commonPool() : THREAD_PER_TASK;
+        return COMPLETER;
     }
 
     /**

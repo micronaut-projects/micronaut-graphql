@@ -26,7 +26,6 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
-import java.util.concurrent.ForkJoinPool
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -199,9 +198,9 @@ class TimeoutSweeperSpec extends Specification {
         }
     }
 
-    void "an operation whose completion blocks does not hold up the timeout of another, with #completer"() {
+    void "an operation whose completion blocks does not hold up the timeout of another"() {
         given:
-        TimeoutSweeper sweeper = new TimeoutSweeper(Duration.ofMillis(50), executor)
+        TimeoutSweeper sweeper = new TimeoutSweeper(Duration.ofMillis(50), TimeoutSweeper.defaultCompleter())
         CountDownLatch release = new CountDownLatch(1)
         CountDownLatch blocking = new CountDownLatch(1)
         Operation blocked = new Operation()
@@ -223,17 +222,18 @@ class TimeoutSweeperSpec extends Specification {
         cleanup:
         release.countDown()
         sweeper.close()
-
-        where:
-        completer                                                   | executor
-        "the default completer"                                     | TimeoutSweeper.defaultCompleter()
-        "the default completer of a common pool with one worker"    | TimeoutSweeper.defaultCompleter(1)
     }
 
-    void "the default completer is the common pool, unless it has a single worker"() {
-        expect:
-        TimeoutSweeper.defaultCompleter(2).is(ForkJoinPool.commonPool())
-        !TimeoutSweeper.defaultCompleter(1).is(ForkJoinPool.commonPool())
+    void "the default completer runs each timeout on a virtual thread of its own, which no resolver can hold"() {
+        given:
+        CompletableFuture<Thread> ran = new CompletableFuture<>()
+
+        when:
+        TimeoutSweeper.defaultCompleter().execute { ran.complete(Thread.currentThread()) }
+
+        then:
+        ran.get(5, TimeUnit.SECONDS).virtual
+        !ran.get().is(Thread.currentThread())
     }
 
     void "an operation that registers after a walk read the tail keeps the short tick, though the walk finds no short operation"() {

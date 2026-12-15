@@ -39,6 +39,9 @@ import spock.lang.AutoCleanup
 import spock.lang.Specification
 import java.util.concurrent.atomic.AtomicInteger
 import spock.util.concurrent.PollingConditions
+import java.util.concurrent.ExecutorService
+import jakarta.inject.Named
+import io.micronaut.scheduling.TaskExecutors
 
 import java.lang.ref.WeakReference
 import java.time.Duration
@@ -69,6 +72,9 @@ class ExecutionTimeoutSpec extends Specification {
     static final AtomicReference<CountDownLatch> RESOLVED = new AtomicReference<>()
     static final AtomicReference<CountDownLatch> RELEASING = new AtomicReference<>()
     static final AtomicReference<CountDownLatch> RELEASED = new AtomicReference<>()
+    static final AtomicInteger RECORDED = new AtomicInteger()
+    static final AtomicReference<CountDownLatch> HOLDING = new AtomicReference<>()
+    static final AtomicReference<CountDownLatch> HELD = new AtomicReference<>()
 
     @AutoCleanup
     ApplicationContext context
@@ -84,6 +90,9 @@ class ExecutionTimeoutSpec extends Specification {
         RELEASING.set(new CountDownLatch(1))
         RELEASED.set(new CountDownLatch(1))
         REGISTRIES.clear()
+        RECORDED.set(0)
+        HOLDING.set(new CountDownLatch(1))
+        HELD.set(new CountDownLatch(1))
     }
 
     void "a slow operation times out within the timeout and one tick, is cancelled and releases its registry"() {
@@ -366,6 +375,57 @@ class ExecutionTimeoutSpec extends Specification {
         LAST_INPUT.get() == null
     }
 
+    void "an operation that the sweeper claims while its customizer runs is not started on the thread that resumes it"() {
+        given: "a sweeper whose completer and stopper hold their tasks, threads that start when told, and a customizer that resumes when told"
+        start("500ms", [("spec.customizer"): "pending"])
+        DefaultGraphQLExecutor executor = executor()
+        Queue<Runnable> completions = new ConcurrentLinkedQueue<>()
+        Queue<Runnable> starts = new ConcurrentLinkedQueue<>()
+        executor.startWith({ Runnable task -> starts.add(task) } as Executor, holding(completions))
+
+        when: "its first thread runs the interceptors and the customizer, which does not resume"
+        CompletableFuture<ExecutionResult> stage = executor.execute(GraphQLRequest.builder("mutation { record }").httpRequest(HTTP_REQUEST).build())
+                .toCompletableFuture()
+        runAll(starts)
+
+        then: "the sweeper claims it at its deadline, and hands its completion to the completer"
+        CUSTOMIZING.get() != null
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert completions.size() == 1
+        }
+        !stage.done
+
+        when: "the customizer resumes on a thread of its own, which hands the execution to another of the request's threads"
+        CUSTOMIZING.get().complete(LAST_INPUT.get())
+        runAll(starts)
+
+        then: "the mutation is not executed"
+        RECORDED.get() == 0
+
+        when:
+        runAll(completions)
+
+        then:
+        stage.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
+        RECORDED.get() == 0
+    }
+
+    void "an operation times out while its resolver holds the only worker of the blocking executor in a call that an interrupt does not end"() {
+        given:
+        start("200ms", ["micronaut.executors.blocking.type": "fixed", "micronaut.executors.blocking.number-of-threads": 1])
+
+        when:
+        CompletableFuture<ExecutionResult> stage = executor().execute(GraphQLRequest.builder("{ held }").build()).toCompletableFuture()
+
+        then: "the timeout arrives, though the resolver still holds the worker"
+        HOLDING.get().await(5, TimeUnit.SECONDS)
+        stage.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
+        HELD.get().count == 1
+
+        cleanup:
+        HELD.get().countDown()
+    }
+
     void "without a timeout the executor has no sweeper"() {
         given:
         context = ApplicationContext.run(["spec.name": ExecutionTimeoutSpec.simpleName])
@@ -633,13 +693,29 @@ class ExecutionTimeoutSpec extends Specification {
 
         @Bean
         @Singleton
-        GraphQL graphQL() {
-            def registry = new SchemaParser().parse("type Query { hello: String, pending: String, controlled: String }")
+        GraphQL graphQL(@Named(TaskExecutors.BLOCKING) ExecutorService blocking) {
+            def registry = new SchemaParser().parse("type Query { hello: String, pending: String, controlled: String, held: String }"
+                    + " type Mutation { record: String }")
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { "world" } as DataFetcher)
                             .dataFetcher("pending", { new CompletableFuture<String>() } as DataFetcher)
-                            .dataFetcher("controlled", { CONTROLLED.get() } as DataFetcher))
+                            .dataFetcher("controlled", { CONTROLLED.get() } as DataFetcher)
+                            // holds a worker of the blocking executor in a call that an interrupt does not end
+                            .dataFetcher("held", { CompletableFuture.supplyAsync({
+                                HOLDING.get().countDown()
+                                boolean released = false
+                                while (!released) {
+                                    try {
+                                        released = HELD.get().await(30, TimeUnit.SECONDS) || true
+                                    } catch (InterruptedException ignored) {
+                                        // the call goes on
+                                    }
+                                }
+                                return "late"
+                            }, blocking) } as DataFetcher))
+                    .type(TypeRuntimeWiring.newTypeWiring("Mutation")
+                            .dataFetcher("record", { RECORDED.incrementAndGet(); "recorded" } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         }

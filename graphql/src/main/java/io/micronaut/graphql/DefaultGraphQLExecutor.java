@@ -35,10 +35,8 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.context.ServerRequestContext;
 import io.micronaut.inject.BeanDefinition;
-import io.micronaut.scheduling.TaskExecutors;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
-import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import org.dataloader.DataLoaderRegistry;
 import org.jspecify.annotations.Nullable;
@@ -61,7 +59,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -121,7 +118,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                                   List<DataLoaderRegistrar> dataLoaderRegistrars,
                                   GraphQLExecutionConfiguration configuration) {
         this(beanContext, interceptors, exceptionResolvers, executionInputCustomizer, dataLoaderRegistry, dataLoaderRegistrars,
-                configuration, null, null);
+                configuration, null);
     }
 
     /**
@@ -133,30 +130,6 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
      * @param dataLoaderRegistrars     the registrars that add data loaders to each request's registry
      * @param configuration            the execution configuration
      * @param rolesResolver            finds the roles of a request's user, for introspection roles
-     * @since 6.0.0
-     */
-    public DefaultGraphQLExecutor(BeanContext beanContext,
-                                  List<GraphQLInterceptor> interceptors,
-                                  List<GraphQLExceptionResolver> exceptionResolvers,
-                                  GraphQLExecutionInputCustomizer executionInputCustomizer,
-                                  @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry,
-                                  List<DataLoaderRegistrar> dataLoaderRegistrars,
-                                  GraphQLExecutionConfiguration configuration,
-                                  @Nullable GraphQLRolesResolver rolesResolver) {
-        this(beanContext, interceptors, exceptionResolvers, executionInputCustomizer, dataLoaderRegistry, dataLoaderRegistrars,
-                configuration, rolesResolver, null);
-    }
-
-    /**
-     * @param beanContext              the bean context the {@link GraphQL} bean is resolved from
-     * @param interceptors             the interceptors
-     * @param exceptionResolvers       the exception resolvers
-     * @param executionInputCustomizer the legacy execution input customizer
-     * @param dataLoaderRegistry       the data loader registry, if any
-     * @param dataLoaderRegistrars     the registrars that add data loaders to each request's registry
-     * @param configuration            the execution configuration
-     * @param rolesResolver            finds the roles of a request's user, for introspection roles
-     * @param timeoutExecutor          the executor that completes and cancels requests on timeout
      * @since 6.0.0
      */
     @Inject
@@ -167,8 +140,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                                   @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry,
                                   List<DataLoaderRegistrar> dataLoaderRegistrars,
                                   GraphQLExecutionConfiguration configuration,
-                                  @Nullable GraphQLRolesResolver rolesResolver,
-                                  @Nullable @Named(TaskExecutors.BLOCKING) ExecutorService timeoutExecutor) {
+                                  @Nullable GraphQLRolesResolver rolesResolver) {
         GraphQLExecutionConfiguration.IntrospectionConfiguration introspection = configuration.getIntrospection();
         if (introspection.isEnabled() && !introspection.getRoles().isEmpty() && rolesResolver == null) {
             // introspection would be open to anyone, unlike what the configuration says
@@ -185,7 +157,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                 beanContext.findBean(GraphQLErrorMethods.class).orElse(null), sorted(exceptionResolvers),
                 configuration.getErrors(), configuration.getLimits().getMaxErrors());
         this.parserOptions = parserOptions(configuration);
-        this.timeoutExecutor = timeoutExecutor != null ? timeoutExecutor : TimeoutSweeper.defaultCompleter();
+        // a virtual thread for each timeout, apart from any pool that a resolver can hold
+        this.timeoutExecutor = TimeoutSweeper.defaultCompleter();
     }
 
     /**
@@ -700,8 +673,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             CompletableFuture<ExecutionResult> started = new CompletableFuture<>();
             try {
                 threads.start(() -> {
-                    if (result.isDone()) {
-                        // cancelled before it started
+                    if (result.isDone() || threads.isEnded()) {
+                        // cancelled, or claimed by the sweeper, whose completer may not have
+                        // completed the result yet, before its thread started
                         started.cancel(false);
                         return;
                     }
