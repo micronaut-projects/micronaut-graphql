@@ -535,17 +535,25 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request,
                                                        @Nullable OwnThreads threads, @Nullable PropagatedContext propagatedContext) {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
+        // the pending values of the data fetchers, which cancelling the execution cancels: GraphQL
+        // Java's own cancellation only stops it from starting further data fetchers
+        InFlightFetches fetches = new InFlightFetches();
+        executionInput.getGraphQLContext().put(InFlightFetches.KEY, fetches);
+        Runnable cancel = () -> {
+            executionInput.cancel();
+            fetches.cancel();
+        };
         // cancelling the result, for example because the client went away or the deadline passed,
         // cancels the execution
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
-                executionInput.cancel();
+                cancel.run();
             }
         });
         if (threads != null) {
             // the deadline may pass while a synchronous data fetcher runs, before the result is
             // returned: the execution is cancelled at once, and is not started if it already passed
-            threads.onStop(executionInput::cancel);
+            threads.onStop(cancel);
         }
         CompletableFuture<ExecutionResult> execution;
         Integer maxDocumentLength = configuration.getLimits().getMaxDocumentLength();
@@ -588,7 +596,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                         ? errorMapper.failed(GraphQLErrorMapper.unwrap(e))
                         : errorMapper.mapErrors(executionResult, executionInput.getGraphQLContext().get(FetchEnvironments.KEY));
                 if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
-                    Flux<?> cancellable = Flux.from(events).doOnCancel(executionInput::cancel);
+                    Flux<?> cancellable = Flux.from(events).doOnCancel(cancel);
                     mapped = mapped.transform(builder -> builder.data(cancellable));
                 }
                 result.complete(mapped);
