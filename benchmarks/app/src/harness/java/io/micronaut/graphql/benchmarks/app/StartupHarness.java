@@ -30,7 +30,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.ToDoubleFunction;
 
 /**
@@ -145,23 +148,23 @@ public final class StartupHarness {
                 if (remaining.isNegative() || remaining.isZero()) {
                     throw new IllegalStateException("No response within " + START_TIMEOUT + ":\n" + Files.readString(log));
                 }
-                try {
-                    // bounded by the deadline, since an application that accepts the connection may not answer
-                    HttpResponse<String> response = client.send(request(uri, remaining), HttpResponse.BodyHandlers.ofString());
-                    if (response.statusCode() == 200) {
-                        arrived = System.nanoTime();
-                        check(response.body());
-                        break;
-                    }
-                } catch (IOException e) {
-                    // not listening yet, or no answer before the deadline, which the next iteration reports
+                // bounded by the deadline, since an application that accepts the connection may not answer
+                HttpResponse<String> response = send(client, request(uri, remaining), remaining);
+                if (response != null && response.statusCode() == 200) {
+                    arrived = System.nanoTime();
+                    check(response.body());
+                    break;
                 }
                 Thread.sleep(1);
             }
             double ttfrMs = (arrived - start) / 1_000_000.0;
             long rss = rssKb(process.pid());
             for (int i = 0; i < load; i++) {
-                check(client.send(request, HttpResponse.BodyHandlers.ofString()).body());
+                HttpResponse<String> response = send(client, request, REQUEST_TIMEOUT);
+                if (response == null) {
+                    throw new IllegalStateException("No complete response within " + REQUEST_TIMEOUT + ":\n" + Files.readString(log));
+                }
+                check(response.body());
             }
             return new Run(ttfrMs, rss, rssKb(process.pid()));
         } finally {
@@ -171,6 +174,34 @@ public final class StartupHarness {
                 process.destroyForcibly().waitFor();
             }
             Files.deleteIfExists(log);
+        }
+    }
+
+    /**
+     * Sends a request and waits for its whole response, body included, at most the given time: the
+     * timeout of a request bounds the wait for its headers only, on JDK 25, so an application that
+     * sends them but not all of the body would otherwise hold the harness past its deadlines. The
+     * exchange is cancelled when the time is up, so that the application can then be stopped.
+     *
+     * @return the response, or {@code null} if it did not arrive in time or the connection failed,
+     * such as when the application is not listening yet
+     */
+    private static HttpResponse<String> send(HttpClient client, HttpRequest request, Duration timeout)
+            throws InterruptedException {
+        CompletableFuture<HttpResponse<String>> exchange = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        try {
+            return exchange.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            exchange.cancel(true);
+            return null;
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof IOException) {
+                return null;
+            }
+            throw new IllegalStateException("The request failed", e.getCause());
+        } catch (InterruptedException e) {
+            exchange.cancel(true);
+            throw e;
         }
     }
 

@@ -91,11 +91,14 @@ case $what in
         ;;
     compare-5x)
         run_jmh "$prefix-6.0.json" HttpEndToEnd -p api=graphql-bean -p accept=application/json "$@"
-        # jmh.args is split on spaces by benchmarks/v5/build.gradle; the result file is passed on its
-        # own, as one argument, so that a path with spaces works
-        v5_args="HttpEndToEnd -p api=graphql-bean -p accept=application/json -foe true -rf json"
-        v5_args="$v5_args ${jmh_smoke[*]:-} $*"
-        "$root/gradlew" -q -p "$root/benchmarks/v5" jmh -Pjmh.args="$v5_args" -Pjmh.resultFile="$prefix-5.x.json"
+        # the arguments one per line in a file, which benchmarks/v5/build.gradle reads, so that each
+        # keeps its boundaries, as one with spaces such as -jvmArgsAppend '-Xms512m -Xmx512m' must;
+        # the result file is passed on its own, so that a path with spaces works
+        v5_args_file=$(mktemp)
+        trap 'rm -f "$v5_args_file"' EXIT
+        printf '%s\n' HttpEndToEnd -p api=graphql-bean -p accept=application/json -foe true -rf json \
+            ${jmh_smoke[@]+"${jmh_smoke[@]}"} "$@" > "$v5_args_file"
+        "$root/gradlew" -q -p "$root/benchmarks/v5" jmh -Pjmh.argsFile="$v5_args_file" -Pjmh.resultFile="$prefix-5.x.json"
         environment "$prefix-5.x.env.json"
         echo "Wrote $prefix-5.x.json"
         ;;

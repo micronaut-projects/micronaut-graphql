@@ -214,9 +214,9 @@ Java and JMH. So all four HTTP cases run on both versions.
 
 `benchmarks/v5/` is a build of its own, outside the repository's build, which compiles
 `src/portable/java` and the SDL against the published Micronaut GraphQL 5.x artifacts. Its
-`gradle.properties` sets the 5.x release (`micronautGraphqlVersion`, 5.1.0) and the Micronaut core
-and serde versions, which are this repository's, so that only Micronaut GraphQL and GraphQL Java
-differ. `record.sh compare-5x` runs the cases on both versions, with the same JMH options:
+`gradle.properties` sets the 5.x release (`micronautGraphqlVersion`, 5.1.0), and its
+`settings.gradle` imports this repository's version catalog for the Micronaut core, serde and JMH
+versions, so that only Micronaut GraphQL and GraphQL Java differ. `record.sh compare-5x` runs the cases on both versions, with the same JMH options:
 
 ```
 benchmarks/scripts/record.sh compare-5x baseline       # writes <...>-compare-5x-6.0.json and <...>-compare-5x-5.x.json
