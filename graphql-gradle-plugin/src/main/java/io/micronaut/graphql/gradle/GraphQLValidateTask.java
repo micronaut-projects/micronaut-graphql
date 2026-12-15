@@ -29,8 +29,9 @@ import org.gradle.api.tasks.TaskAction;
 
 
 /**
- * Validates the SDL files of the schema and the client operations against the schema, failing with the
- * {@code file:line:column} of every problem.
+ * Validates the SDL files of the schema, and the client operations against the client schema (or the schema
+ * when the client schema has no file), failing with the {@code file:line:column} of every problem. The task is
+ * skipped when neither schema has a file.
  *
  * @since 6.0.0
  */
@@ -38,7 +39,7 @@ import org.gradle.api.tasks.TaskAction;
 public abstract class GraphQLValidateTask extends AbstractGraphQLTask {
 
     /**
-     * @return the SDL files of the schema; the task is skipped when there are none
+     * @return the SDL files of the schema
      */
     @Override
     @InputFiles
@@ -46,6 +47,16 @@ public abstract class GraphQLValidateTask extends AbstractGraphQLTask {
     @PathSensitive(PathSensitivity.RELATIVE)
     @IgnoreEmptyDirectories
     public abstract ConfigurableFileCollection getSchemaFiles();
+
+    /**
+     * @return the SDL files of the schema the client operations target, by default {@code client.schemaFiles}
+     * of the {@code graphql} extension
+     */
+    @InputFiles
+    @SkipWhenEmpty
+    @PathSensitive(PathSensitivity.RELATIVE)
+    @IgnoreEmptyDirectories
+    public abstract ConfigurableFileCollection getClientSchemaFiles();
 
     /**
      * @return the client operation documents to validate against the schema
@@ -68,6 +79,7 @@ public abstract class GraphQLValidateTask extends AbstractGraphQLTask {
     public void validate() {
         workQueue().submit(ValidateAction.class, parameters -> {
             parameters.getSchemaFiles().from(getSchemaFiles());
+            parameters.getClientSchemaFiles().from(getClientSchemaFiles());
             parameters.getOperationFiles().from(getOperationFiles());
             parameters.getBaseDirectory().set(getBaseDirectory());
             parameters.getReportFile().set(getReportFile());

@@ -29,6 +29,29 @@ class GraphQLValidatorTest {
     }
 
     @Test
+    void operationsAreValidatedAgainstTheClientSchema() {
+        Fixtures.write(dir, "schema/schema.graphqls", Fixtures.SCHEMA);
+        Fixtures.write(dir, "remote/weather.graphqls", "type Query { weather(city: String!): Weather }\ntype Weather { temperature: Float }");
+        Fixtures.write(dir, "ops/weather.graphql", "query Weather { weather(city: \"Paris\") { temperature } }");
+        List<Path> schema = List.of(dir.resolve("schema"));
+        List<Path> remote = List.of(dir.resolve("remote"));
+        List<Path> ops = List.of(dir.resolve("ops"));
+
+        GraphQLValidator.Result result = GraphQLValidator.validate(schema, remote, ops, dir);
+        assertTrue(result.isValid(), result.toReport());
+        assertEquals(2, result.schemaFiles().size());
+        assertEquals(1, result.operationFiles().size());
+
+        // without client schema files, or with the same ones, the operations target the schema
+        assertTrue(GraphQLValidator.validate(schema, List.of(), ops, dir).toReport().contains("ops/weather.graphql:1:17: Validation error (FieldUndefined@[weather])"));
+        assertFalse(GraphQLValidator.validate(schema, schema, ops, dir).isValid());
+        // the schema is still validated on its own, and may be missing
+        Fixtures.write(dir, "schema/schema.graphqls", "type Query { broken: Nope }");
+        assertTrue(GraphQLValidator.validate(schema, remote, ops, dir).toReport().contains("schema/schema.graphqls"));
+        assertTrue(GraphQLValidator.validate(List.of(dir.resolve("missing")), remote, ops, dir).isValid());
+    }
+
+    @Test
     void schemaSplitAcrossFilesWithExtensions() {
         Fixtures.write(dir, "schema/a.graphqls", "type Query { hello: String }");
         Fixtures.write(dir, "schema/b.graphqls", "extend type Query { bye: String }");

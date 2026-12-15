@@ -185,6 +185,44 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void validatesTheOperationsAgainstTheClientSchema() {
+        write("build.gradle", BUILD + """
+
+            graphql {
+                client {
+                    schemaFiles.setFrom(file('remote/weather.graphqls'))
+                }
+            }
+            """);
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("remote/weather.graphqls", "type Query { weather(city: String!): Weather }\ntype Weather { temperature: Float }\n");
+        write("src/main/graphql/weather.graphql", "query Weather($city: String!) { weather(city: $city) { temperature } }");
+
+        BuildResult result = run("check", "compileJava");
+
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlValidate").getOutcome());
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
+        assertTrue(read("build/reports/graphql/validation.txt").contains("2 schema file(s), 1 operation file(s), 0 problem(s)"));
+
+        // the operations are not valid against the schema of the server
+        write("src/main/graphql/weather.graphql", "query Weather { book(id: 1) { id } }");
+        result = runAndFail("graphqlValidate");
+        assertTrue(result.getOutput().contains("src/main/graphql/weather.graphql:1:17: Validation error (FieldUndefined@[book])"), result.getOutput());
+
+        // the schema of the server is still validated
+        write("src/main/graphql/weather.graphql", "query Weather($city: String!) { weather(city: $city) { temperature } }");
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA.replace("title: String!", "title String!"));
+        result = runAndFail("graphqlValidate");
+        assertTrue(result.getOutput().contains("src/main/resources/graphql/schema.graphqls:11:9:"), result.getOutput());
+
+        // a project without a schema of its own validates its operations against the client schema
+        delete("src/main/resources/graphql/schema.graphqls");
+        result = run("graphqlValidate");
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlValidate").getOutcome());
+        assertTrue(read("build/reports/graphql/validation.txt").contains("1 schema file(s), 1 operation file(s), 0 problem(s)"));
+    }
+
+    @Test
     void generatedClientRecordsCompileWithTheProject() {
         write("build.gradle", BUILD + """
 

@@ -31,7 +31,7 @@ The plugin adds these tasks:
 |Task |Purpose
 
 |`graphqlValidate`
-|Validates the schema and the client operations. `check` depends on it. Skipped (`NO-SOURCE`) when the project has no schema files.
+|Validates the schema, and the client operations against the schema the client calls (`client.schemaFiles`, or the schema when `client.schemaFiles` has no files). `check` depends on it. Skipped (`NO-SOURCE`) when neither schema has files.
 
 |`graphqlDiff`
 |Compares the schema with the baseline, writes `build/reports/graphql/diff/schema-diff.txt` and `schema-diff.json`, and fails on breaking changes. `check` depends on it, and it is skipped while the baseline does not exist. Once the baseline exists, a schema without files is reported as the removal of every type: delete the baseline when the API is removed on purpose.
@@ -100,7 +100,7 @@ graphql {
 }
 ----
 
-`codeFirst()` does not change `client.schemaFiles`, which keeps reading `src/main/resources/graphql`: the client sources are compiled by `compileJava`, so they cannot depend on the schema that the same compilation generates. Set `client.schemaFiles` to the schema of the API the client calls.
+`codeFirst()` does not change `client.schemaFiles`, which keeps reading `src/main/resources/graphql`: the client sources are compiled by `compileJava`, so they cannot depend on the schema that the same compilation generates. Set `client.schemaFiles` to the schema of the API the client calls; `graphqlValidate` validates the operations against it, or against the code-first schema while it has no files.
 
 [[build-plugins-generator-classpath]]
 === The generator class path

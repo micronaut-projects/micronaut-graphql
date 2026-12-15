@@ -51,7 +51,7 @@ final class GeneratorRunner {
 
     static void validate(GraphQLWorkParameters parameters) {
         GraphQLValidator.Result result = GraphQLValidator.validate(paths(parameters.getSchemaFiles()),
-            paths(parameters.getOperationFiles()), baseDirectory(parameters));
+            paths(parameters.getClientSchemaFiles()), paths(parameters.getOperationFiles()), baseDirectory(parameters));
         Path report = parameters.getReportFile().get().getAsFile().toPath();
         try {
             Files.createDirectories(report.getParent());

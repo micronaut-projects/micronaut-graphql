@@ -21,7 +21,9 @@ import org.jspecify.annotations.Nullable;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Validates SDL files and, optionally, client operation documents against the schema they define.
@@ -55,6 +57,37 @@ public final class GraphQLValidator {
             }
         }
         return new Result(schema.files(), operationFiles, problems);
+    }
+
+    /**
+     * Validates a schema, and operations against the schema of the API they call, which may be another one.
+     * Without client schema files, or with the same files as the schema, the operations are validated against
+     * the schema; without schema files, only the operations are validated.
+     *
+     * @param schemaSources       the SDL files and directories of the schema
+     * @param clientSchemaSources the SDL files and directories of the schema the operations target, possibly empty
+     * @param operationSources    the operation files and directories, possibly empty
+     * @param baseDir             the directory to show paths relative to, or {@code null} for absolute paths
+     * @return the result, with the files of both schemas
+     */
+    public static Result validate(Collection<Path> schemaSources, Collection<Path> clientSchemaSources,
+                                  Collection<Path> operationSources, @Nullable Path baseDir) {
+        List<Path> schemaFiles = SourceFiles.expand(schemaSources, SourceFiles.SCHEMA_EXTENSIONS);
+        List<Path> clientSchemaFiles = SourceFiles.expand(clientSchemaSources, SourceFiles.SCHEMA_EXTENSIONS);
+        if (clientSchemaFiles.isEmpty() || Set.copyOf(clientSchemaFiles).equals(Set.copyOf(schemaFiles))) {
+            return validate(schemaSources, operationSources, baseDir);
+        }
+        Set<Path> files = new LinkedHashSet<>();
+        List<Problem> problems = new ArrayList<>();
+        if (!schemaFiles.isEmpty()) {
+            SchemaLoader.Result schema = SchemaLoader.load(schemaSources, baseDir);
+            files.addAll(schema.files());
+            problems.addAll(schema.problems());
+        }
+        Result client = validate(clientSchemaSources, operationSources, baseDir);
+        files.addAll(client.schemaFiles());
+        problems.addAll(client.problems());
+        return new Result(List.copyOf(files), client.operationFiles(), problems);
     }
 
     /**

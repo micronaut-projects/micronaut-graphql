@@ -35,6 +35,11 @@ public interface GraphQLWorkParameters extends WorkParameters {
     ConfigurableFileCollection getSchemaFiles();
 
     /**
+     * @return the SDL files of the schema the client operations target
+     */
+    ConfigurableFileCollection getClientSchemaFiles();
+
+    /**
      * @return the client operation documents
      */
     ConfigurableFileCollection getOperationFiles();

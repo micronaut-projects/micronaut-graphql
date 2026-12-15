@@ -40,7 +40,8 @@ import java.util.Properties;
 /**
  * The {@code io.micronaut.graphql} Gradle plugin. It adds the {@code graphql} extension and the tasks:
  * <ul>
- *     <li>{@code graphqlValidate}: validates the schema and the client operations, run by {@code check}</li>
+ *     <li>{@code graphqlValidate}: validates the schema, and the client operations against the client schema,
+ *     run by {@code check}</li>
  *     <li>{@code graphqlDiff}: compares the schema with the baseline and fails on breaking changes, run by
  *     {@code check} when the baseline exists</li>
  *     <li>{@code graphqlUpdateBaseline}: writes the baseline from the current schema</li>
@@ -130,8 +131,9 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
         tasks.withType(AbstractGraphQLTask.class).configureEach(task -> task.getGeneratorClasspath().from(generator));
         TaskProvider<GraphQLValidateTask> validate = tasks.register(VALIDATE_TASK, GraphQLValidateTask.class, task -> {
             task.setGroup(GROUP);
-            task.setDescription("Validates the GraphQL schema and the client operations against it.");
+            task.setDescription("Validates the GraphQL schema, and the client operations against the client schema.");
             task.getSchemaFiles().from(extension.getSchemaFiles());
+            task.getClientSchemaFiles().from(client.getSchemaFiles());
             task.getOperationFiles().from(extension.getOperationFiles());
             task.getBaseDirectory().convention(projectDirectory);
             task.getReportFile().convention(extension.getReportsDirectory().file("validation.txt"));
