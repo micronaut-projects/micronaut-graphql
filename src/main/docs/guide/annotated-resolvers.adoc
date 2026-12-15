@@ -168,11 +168,35 @@ ksp {
 
 where the provider returns `micronaut.graphql.schema.dir=<path>`. A change to an SDL file then recompiles the whole module, as Gradle recompiles a module whose inputs other than its sources change.
 
-The runtime loads the copies of the SDL files that the processor wrote, so an application whose classes were not recompiled would run with the schema it was compiled with. To catch that, the application fails to start when an SDL file on the classpath changed, was added or was deleted since its module compiled, and names the file. Recompile the module, or set `graphql.schema.check-files` to `false` to skip the check.
+The runtime builds the schema that the module was compiled with, so an application whose classes were not recompiled would run with the schema it was compiled with. To catch that, the application fails to start when an SDL file on the classpath changed, was added or was deleted since its module compiled, and names the file. The check compares a hash of each file with the hash that the compilation recorded, and parses nothing. Recompile the module, or set `graphql.schema.check-files` to `false` to skip the check.
+
+== How the schema is loaded
+
+For each module, the processor generates a class, `io.micronaut.graphql.generated.GraphQLSchema_<module>`, that builds the definitions of the module's SDL files, as GraphQL Java parses them, and lists the resolver methods of its `@GraphQLApi` classes with the fields they resolve. When the application starts, it merges the definitions of every module's class, without parsing any SDL file, and binds the listed methods by looking up their beans, without scanning the methods of every `@GraphQLApi` bean. A large schema is split over several methods and classes, so that a schema of any size compiles.
+
+The application parses SDL files only when:
+
+* `graphql.schema.locations` names them: the named files are parsed, and the resolver methods are still bound from the generated classes;
+* no module was compiled with the processor: the application parses `graphql/schema.graphqls`, if the classpath has it;
+* a module has no generated class, as a module compiled by an earlier version of the processor: its copies of the SDL files are parsed, and the definitions of the other modules are still built by their classes.
+
+A `@GraphQLApi` bean that no module's class lists, such as one compiled without the processor, has its methods found by scanning them, as do the beans of a class that changed since its module compiled. `TypeDefinitionRegistryConfigurer`, `RuntimeWiringConfigurer` and `ExecutableSchemaFactory` beans apply on every path.
+
+Building the definitions from the generated class takes a fraction of the time that parsing the files takes. GraphQL Java then builds the executable schema from the definitions, which is the same work on every path, and which is now most of the time it takes to create the `GraphQL` bean. The medians of runs in a fresh JVM:
+
+[cols="2,1,1"]
+|===
+| | Parsed | Generated
+
+| Definitions of the binding test suite's schema (13 types) | 115 ms | 20 ms
+| Definitions of a schema of 300 types and 3,000 fields | 124 ms | 20 ms
+| Executable schema of the 300 types (the same work on both paths) | 280–580 ms | 250–280 ms
+| The `GraphQL` bean of the binding test suite | 168 ms | 129 ms
+|===
 
 == Modules
 
-A library can contribute SDL files and resolvers. The processor describes each module it compiles in a class that it generates in the package `io.micronaut.graphql.generated`, with the module's SDL and the fields its methods resolve, and the compilation of a module that depends on the library reads that class from its classpath: an application validates its own resolvers against the whole schema, and counts the library's resolvers when it checks that every root field is resolved. The processor also writes, under `META-INF/micronaut/graphql/modules/<module>/`, the resources that the runtime loads: an index of the module's SDL files, and a copy of each file as the module was compiled with it. As every module writes to paths of its own, two modules can both have a `graphql/schema.graphqls`, and an application packaged as a single jar keeps the schema of every module.
+A library can contribute SDL files and resolvers. The processor describes each module it compiles in a class that it generates in the package `io.micronaut.graphql.generated`, with the module's SDL and the fields its methods resolve, and the compilation of a module that depends on the library reads that class from its classpath: an application validates its own resolvers against the whole schema, and counts the library's resolvers when it checks that every root field is resolved. The processor also writes the class that the runtime builds the module's schema from, see <<annotated-resolvers, How the schema is loaded>>, and, under `META-INF/micronaut/graphql/modules/<module>/`, an index of the module's SDL files and a copy of each file as the module was compiled with it, which the runtime parses only for a module that has no generated class. As every module writes to paths of its own, two modules can both have a `graphql/schema.graphqls`, and an application packaged as a single jar keeps the schema of every module.
 
 Define each type, and each field, in one module, and add to a type of another module with `extend type`: the build fails when two modules define the same type, field or `schema` definition. A module is named by a hash of the names of its `@GraphQLApi` classes. To give it a name of your own, pass the `micronaut.graphql.module` annotation processor option.
 
