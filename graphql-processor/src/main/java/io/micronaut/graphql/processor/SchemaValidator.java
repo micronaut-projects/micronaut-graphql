@@ -256,8 +256,8 @@ final class SchemaValidator {
             fail(e.getErrors(), "The GraphQL schema is invalid: ");
             return null;
         } catch (InvalidSchemaException e) {
-            // the rules of the built schema, such as that a default value suits its type
-            context.fail("The GraphQL schema is invalid: " + e.getMessage(), fallback);
+            // the rules of the built schema, such as that a default value suits its type, which have no SDL location
+            fail("The GraphQL schema is invalid: " + e.getMessage(), null);
             return null;
         }
         return parsed;

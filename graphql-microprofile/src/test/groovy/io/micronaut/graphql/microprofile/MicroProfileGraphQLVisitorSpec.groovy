@@ -153,6 +153,68 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
         sdl.contains("getStatus(draft: DraftInput): String")
     }
 
+    void "@Description of MicroProfile GraphQL takes precedence over the Javadoc, which describes what it does not"() {
+        when:
+        String sdl = buildAndReadResourceAsString(GENERATED, '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            /** Javadoc of the genre. */
+            @Description("Described genre")
+            enum Genre {
+                /** Javadoc of fiction. */
+                @Description("Described fiction")
+                FICTION,
+                /** Stories of the past. */
+                HISTORY
+            }
+
+            /**
+             * A published book.
+             */
+            @io.micronaut.core.annotation.Introspected
+            class Book {
+                /** Javadoc of the title. */
+                @Description("Described title")
+                private String title;
+                /** The genre of the book. */
+                private Genre genre;
+                public String getTitle() { return title; }
+                public void setTitle(String title) { this.title = title; }
+                public Genre getGenre() { return genre; }
+                public void setGenre(Genre genre) { this.genre = genre; }
+            }
+
+            @GraphQLApi
+            class Api {
+                /**
+                 * Javadoc of book.
+                 *
+                 * @param title javadoc of the title
+                 */
+                @Query
+                @Description("Described book")
+                public Book book(@Description("Described title argument") String title) { return null; }
+
+                /**
+                 * Lists the books.
+                 *
+                 * @param genre the genre of the books
+                 */
+                @Query
+                public java.util.List<Book> books(Genre genre) { return null; }
+            }
+            ''')
+
+        then:
+        !sdl.toLowerCase().contains("javadoc")
+        sdl.contains('  """Described book"""\n  book("Described title argument" title: String): Book\n')
+        sdl.contains('  """Lists the books."""\n  books("the genre of the books" genre: Genre): [Book]\n')
+        sdl.contains('"""A published book."""\ntype Book {\n  """Described title"""\n  title: String\n  """The genre of the book."""\n  genre: Genre\n}')
+        sdl.contains('"""Described genre"""\nenum Genre {\n  """Described fiction"""\n  FICTION\n  """Stories of the past."""\n  HISTORY\n}')
+    }
+
     void "#description fails the build"() {
         when:
         build(resolvers)
