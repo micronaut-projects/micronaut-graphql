@@ -639,6 +639,26 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         generated.root() == "graphql"
     }
 
+    void "the generated class of a module whose schema directory is the root of the classpath gives it as the empty path"() {
+        given: "the SDL files in src/main/resources"
+        Path resources = Files.createDirectories(schemaDir.resolve("src/main/resources"))
+        Files.writeString(resources.resolve("schema.graphqls"), SCHEMA)
+        options[GraphQLApiVisitor.SCHEMA_DIR_OPTION] = resources.toString()
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+        GeneratedGraphQLModule generated = GeneratedModules.load(files)
+
+        then: "the runtime looks for files added since in the whole classpath entry"
+        generated.files() == ["schema.graphqls"] as String[]
+        generated.root() == ""
+    }
+
     void "a schema-first module cannot define a directive with @GraphQLDirectiveDefinition"() {
         given:
         schema(SCHEMA)
