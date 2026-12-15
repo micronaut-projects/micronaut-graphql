@@ -77,11 +77,15 @@ abstract class GeneratorTestArguments implements CommandLineArgumentProvider {
     @Internal
     abstract DirectoryProperty getRepository()
 
+    @Input
+    abstract Property<String> getGraphqlJavaVersion()
+
     @Override
     Iterable<String> asArguments() {
         [
             "-Dgraphql.generator.classpath=" + classpath.files.collect { it.absolutePath.replace('\\', '/') }.join(File.pathSeparator),
-            "-Dgraphql.build.repository=" + repository.get().asFile.toURI()
+            "-Dgraphql.build.repository=" + repository.get().asFile.toURI(),
+            "-Dgraphql.java.version=" + graphqlJavaVersion.get()
         ]
     }
 }
@@ -93,5 +97,6 @@ tasks.withType(Test).configureEach {
     def arguments = objects.newInstance(GeneratorTestArguments)
     arguments.classpath.from(configurations.testGenerator)
     arguments.repository.set(rootProject.layout.buildDirectory.dir("repo"))
+    arguments.graphqlJavaVersion.set(libs.versions.managed.graphql.java.asProvider())
     jvmArgumentProviders.add(arguments)
 }

@@ -105,15 +105,19 @@ graphql {
 [[build-plugins-generator-classpath]]
 === The generator class path
 
-The tasks run the generator in a Gradle worker with class loader isolation, so GraphQL Java never lands on the class path of the build, where it could clash with other plugins. The worker class path is the `graphqlGenerator` configuration, which by default holds `io.micronaut.graphql:micronaut-graphql-generator` of the version of the plugin, resolved from the repositories of the project (Maven Central for a Micronaut project). Add dependencies to the configuration to use another generator or GraphQL Java version:
+The tasks run the generator in a Gradle worker with class loader isolation, so GraphQL Java never lands on the class path of the build, where it could clash with other plugins. The worker class path is the `graphqlGenerator` configuration, which holds `io.micronaut.graphql:micronaut-graphql-generator` of the version of the plugin, resolved from the repositories of the project (Maven Central for a Micronaut project). Declare the generator in the configuration to use another version, or declare only GraphQL Java to use another GraphQL Java version with the default generator:
 
 [source,groovy,subs="attributes"]
 .build.gradle
 ----
 dependencies {
     graphqlGenerator "io.micronaut.graphql:micronaut-graphql-generator:{version}"
+    // or, with the default generator
+    graphqlGenerator "com.graphql-java:graphql-java:<version>"
 }
 ----
+
+The default generator is only left out when the configuration declares `micronaut-graphql-generator`, files or a project. Gradle resolves the highest version of GraphQL Java that the configuration asks for: use `strictly` to go below the version of the generator.
 
 === Checking schema changes
 

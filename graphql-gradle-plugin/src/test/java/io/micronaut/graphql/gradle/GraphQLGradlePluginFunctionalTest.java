@@ -428,6 +428,28 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void keepsTheDefaultGeneratorWhenOnlyGraphQLJavaIsDeclared() {
+        write("build.gradle", PLUGINS + """
+
+            repositories {
+                maven { url = uri('%s') }
+                mavenCentral()
+            }
+
+            dependencies {
+                graphqlGenerator 'com.graphql-java:graphql-java:%s'
+            }
+            """.formatted(System.getProperty("graphql.build.repository"), System.getProperty("graphql.java.version")));
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+
+        BuildResult result = run("graphqlValidate");
+
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlValidate").getOutcome());
+        assertTrue(read("build/reports/graphql/validation.txt").contains("0 problem(s)"));
+    }
+
+    @Test
     void resolvesTheGeneratorAndKeepsGraphQLJavaOffTheBuildClassPath() {
         write("build.gradle", PLUGINS + """
 

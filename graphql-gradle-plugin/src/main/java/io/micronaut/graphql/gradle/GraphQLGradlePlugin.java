@@ -18,6 +18,9 @@ package io.micronaut.graphql.gradle;
 import org.gradle.api.Plugin;
 import org.gradle.api.Project;
 import org.gradle.api.artifacts.Configuration;
+import org.gradle.api.artifacts.Dependency;
+import org.gradle.api.artifacts.FileCollectionDependency;
+import org.gradle.api.artifacts.ProjectDependency;
 import org.gradle.api.file.ConfigurableFileTree;
 import org.gradle.api.file.Directory;
 import org.gradle.api.file.ProjectLayout;
@@ -49,8 +52,8 @@ import java.util.Properties;
  *     of the {@code main} source set</li>
  * </ul>
  * <p>The tasks run the generator in a worker whose class loader holds the {@code graphqlGenerator}
- * configuration, by default {@code io.micronaut.graphql:micronaut-graphql-generator} of the version of the
- * plugin, resolved from the repositories of the project.</p>
+ * configuration, which holds {@code io.micronaut.graphql:micronaut-graphql-generator} of the version of the
+ * plugin, resolved from the repositories of the project, unless it declares that module, files or a project.</p>
  *
  * @since 6.0.0
  */
@@ -87,6 +90,8 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
     public static final String GENERATOR_CONFIGURATION = "graphqlGenerator";
 
     private static final String GROUP = "graphql";
+    private static final String GENERATOR_GROUP = "io.micronaut.graphql";
+    private static final String GENERATOR_MODULE = "micronaut-graphql-generator";
     private static final String DEFAULT_PACKAGE = "graphql.client";
     private static final String MODULE_OPTION = "-Amicronaut.graphql.module=";
 
@@ -99,14 +104,18 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
     public void apply(Project project) {
         ProjectLayout layout = project.getLayout();
         GraphQLExtension extension = project.getExtensions().create(EXTENSION_NAME, GraphQLExtension.class);
-        String version = pluginVersion();
+        Dependency defaultGenerator = project.getDependencies().create(GENERATOR_GROUP + ":" + GENERATOR_MODULE + ":" + pluginVersion());
         Configuration generator = project.getConfigurations().create(GENERATOR_CONFIGURATION, configuration -> {
             configuration.setCanBeConsumed(false);
             configuration.setCanBeResolved(true);
             configuration.setVisible(false);
             configuration.setDescription("The class path of the Micronaut GraphQL generator that the graphql tasks run.");
-            configuration.defaultDependencies(dependencies -> dependencies.add(
-                project.getDependencies().create("io.micronaut.graphql:micronaut-graphql-generator:" + version)));
+            // unlike defaultDependencies, keeps the generator when only other dependencies, such as GraphQL Java, are declared
+            configuration.withDependencies(dependencies -> {
+                if (dependencies.stream().noneMatch(GraphQLGradlePlugin::providesGenerator)) {
+                    dependencies.add(defaultGenerator);
+                }
+            });
         });
         ConfigurableFileTree defaultSchemaFiles = project.fileTree(layout.getProjectDirectory().dir("src/main/resources/graphql"),
             tree -> tree.include(List.of("**/*.graphqls", "**/*.gqls", "**/*.graphql")));
@@ -182,6 +191,16 @@ public final class GraphQLGradlePlugin implements Plugin<Project> {
             .from(project.files(layout.getBuildDirectory().dir("generated/ksp/main/resources")).builtBy("kspKotlin")));
         project.getPluginManager().withPlugin("org.jetbrains.kotlin.kapt", ignored -> extension.getClassesDirectories()
             .from(project.files(layout.getBuildDirectory().dir("tmp/kapt3/classes/main")).builtBy("kaptKotlin")));
+    }
+
+    /**
+     * @return whether a dependency of the generator configuration replaces the default generator: the generator
+     * module itself, or files and projects, which may hold it
+     */
+    private static boolean providesGenerator(Dependency dependency) {
+        return dependency instanceof FileCollectionDependency
+            || dependency instanceof ProjectDependency
+            || GENERATOR_GROUP.equals(dependency.getGroup()) && GENERATOR_MODULE.equals(dependency.getName());
     }
 
     private static String moduleOption(List<String> compilerArgs) {
