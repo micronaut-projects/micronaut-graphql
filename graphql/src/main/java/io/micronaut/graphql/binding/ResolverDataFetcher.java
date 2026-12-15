@@ -36,6 +36,7 @@ import io.micronaut.http.HttpRequest;
 import org.dataloader.DataLoader;
 import org.jspecify.annotations.Nullable;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 import java.util.Locale;
@@ -99,7 +100,14 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
     private @Nullable Object format(@Nullable Object result) {
         AnnotationMetadata annotationMetadata = method.method().getAnnotationMetadata();
         if (result instanceof CompletionStage<?> stage) {
-            return stage.thenApply(this::format);
+            CompletableFuture<?> formatted = stage.thenApply(this::format).toCompletableFuture();
+            // cancelling the formatted value, when the operation is cancelled, cancels the method's
+            formatted.whenComplete((value, error) -> {
+                if (formatted.isCancelled()) {
+                    stage.toCompletableFuture().cancel(true);
+                }
+            });
+            return formatted;
         }
         if (result instanceof DataFetcherResult<?> fetcherResult) {
             return fetcherResult.map(data -> FormattedValues.format(data, annotationMetadata, formatter));
