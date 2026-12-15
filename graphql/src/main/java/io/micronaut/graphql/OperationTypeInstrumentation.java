@@ -16,6 +16,7 @@
 package io.micronaut.graphql;
 
 import graphql.ExecutionResult;
+import graphql.GraphQLContext;
 import graphql.GraphqlErrorBuilder;
 import graphql.execution.AbortExecutionException;
 import graphql.execution.DataFetcherResult;
@@ -40,6 +41,7 @@ import graphql.language.Field;
 import graphql.language.FragmentDefinition;
 import graphql.language.FragmentSpread;
 import graphql.language.InlineFragment;
+import graphql.schema.DataFetcher;
 import graphql.language.OperationDefinition;
 import graphql.language.Selection;
 import graphql.language.SelectionSet;
@@ -65,7 +67,8 @@ import java.util.Set;
  * cannot receive incremental results, before anything is executed.</p>
  * <p>It also records the environments of the fields whose data fetchers fail, for the
  * {@link GraphQLError} methods that take them, when the execution's context holds
- * {@link FetchEnvironments}.</p>
+ * {@link FetchEnvironments}, and registers the pending values of the data fetchers with the
+ * execution's {@link InFlightFetches}, which cancelling the execution cancels.</p>
  *
  * @author Graeme Rocher
  * @since 6.0.0
@@ -138,8 +141,11 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
 
     @Override
     public @Nullable InstrumentationState createState(InstrumentationCreateStateParameters parameters) {
-        // the environments to record, if any: looked up once for the execution, not for each field
-        return parameters.getExecutionInput().getGraphQLContext().get(FetchEnvironments.KEY);
+        // looked up once for the execution, not for each field
+        GraphQLContext context = parameters.getExecutionInput().getGraphQLContext();
+        FetchEnvironments environments = context.get(FetchEnvironments.KEY);
+        InFlightFetches fetches = context.get(InFlightFetches.KEY);
+        return environments == null && fetches == null ? null : new FetchState(environments, fetches);
     }
 
     @Override
@@ -160,10 +166,24 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     @Override
     public @Nullable FieldFetchingInstrumentationContext beginFieldFetching(InstrumentationFieldFetchParameters parameters,
                                                                            @Nullable InstrumentationState state) {
-        if (state instanceof FetchEnvironments environments) {
+        FetchEnvironments environments = state instanceof FetchState fetchState ? fetchState.environments() : null;
+        if (environments != null) {
             return new RecordingContext(environments, parameters.getEnvironment());
         }
         return super.beginFieldFetching(parameters, state);
+    }
+
+    @Override
+    public DataFetcher<?> instrumentDataFetcher(DataFetcher<?> dataFetcher, InstrumentationFieldFetchParameters parameters,
+                                                @Nullable InstrumentationState state) {
+        // a trivial data fetcher, such as one that reads a property, does no I/O and is left as it
+        // is: a light one then still spares GraphQL Java making its environment
+        InFlightFetches fetches = state instanceof FetchState fetchState ? fetchState.fetches() : null;
+        if (fetches != null && !parameters.isTrivialDataFetcher()) {
+            boolean convertPublishers = !parameters.getExecutionContext().isSubscriptionOperation();
+            return environment -> fetches.track(dataFetcher.get(environment), convertPublishers);
+        }
+        return dataFetcher;
     }
 
     /**
@@ -259,6 +279,16 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
             return given;
         }
         return defaultValue;
+    }
+
+    /**
+     * What the execution records: the environments of the fields that fail, and the pending values.
+     *
+     * @param environments the environments to record, if any
+     * @param fetches      the pending values, if they are registered
+     */
+    private record FetchState(@Nullable FetchEnvironments environments,
+                              @Nullable InFlightFetches fetches) implements InstrumentationState {
     }
 
     /**

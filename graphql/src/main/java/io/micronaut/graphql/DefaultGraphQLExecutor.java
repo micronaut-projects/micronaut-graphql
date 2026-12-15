@@ -178,7 +178,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     @Override
     public void close() {
         closed = true;
-        inFlight.forEach(ExecutionInput::cancel);
+        inFlight.forEach(DefaultGraphQLExecutor::cancel);
         inFlight.clear();
     }
 
@@ -575,6 +575,18 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         });
     }
 
+    /**
+     * Cancels an execution: GraphQL Java starts no further data fetcher, and the pending values
+     * of those that it started, which its {@link InFlightFetches} hold, are cancelled.
+     */
+    private static void cancel(ExecutionInput executionInput) {
+        executionInput.cancel();
+        InFlightFetches fetches = executionInput.getGraphQLContext().get(InFlightFetches.KEY);
+        if (fetches != null) {
+            fetches.cancel();
+        }
+    }
+
     private static void cancelQuietly(CompletionStage<?> stage) {
         try {
             if (stage instanceof Future<?> future) {
@@ -690,10 +702,13 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                                                        Runnable release, @Nullable PendingPayloads pending,
                                                        @Nullable OwnThreads threads, @Nullable PropagatedContext propagatedContext) {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
+        // the pending values of the data fetchers, which cancelling the execution cancels: GraphQL
+        // Java's own cancellation only stops it from starting further data fetchers
+        executionInput.getGraphQLContext().put(InFlightFetches.KEY, new InFlightFetches());
         inFlight.add(executionInput);
         if (closed) {
             inFlight.remove(executionInput);
-            executionInput.cancel();
+            cancel(executionInput);
             result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT, "The executor has been closed"));
             return result;
         }
@@ -702,7 +717,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
                 inFlight.remove(executionInput);
-                executionInput.cancel();
+                cancel(executionInput);
             }
         });
         if (threads != null) {
@@ -710,7 +725,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             // returned: the execution is cancelled at once, and is not started if it already passed
             threads.onStop(() -> {
                 inFlight.remove(executionInput);
-                executionInput.cancel();
+                cancel(executionInput);
             });
         }
         CompletableFuture<ExecutionResult> execution;
@@ -761,7 +776,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                     mapped = payloads(incremental, executionInput, environments, release, pending, threads);
                 } else if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
                     Flux<?> cancellable = Flux.from(events)
-                            .doOnCancel(executionInput::cancel)
+                            .doOnCancel(() -> cancel(executionInput))
                             .doFinally(signal -> {
                                 inFlight.remove(executionInput);
                                 release.run();
@@ -804,7 +819,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         payloads = payloads
                 .map(payload -> errorMapper.mapErrors(payload, environments))
                 .doOnSubscribe(subscription -> subscribed.set(true))
-                .doOnCancel(executionInput::cancel)
+                .doOnCancel(() -> cancel(executionInput))
                 .doFinally(signal -> end.run());
         // payloads that no one subscribes to, because an interceptor replaced the result, are
         // discarded once the request completes
@@ -814,7 +829,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             // which cancels the execution. It subscribes first, as GraphQL Java gives the payloads
             // of a cancelled execution to no subscriber
             cancelUnsubscribed(discarded);
-            executionInput.cancel();
+            cancel(executionInput);
             end.run();
         };
         if (pending != null) {
@@ -859,7 +874,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         return payloads.onErrorResume(TimeoutException.class, t -> {
             // the deferred fragments in progress are stopped, as the rest of the request would be
             threads.stop();
-            executionInput.cancel();
+            cancel(executionInput);
             threads.interrupt();
             return Mono.just(DelayedIncrementalPartialResultImpl.newIncrementalExecutionResult()
                     .incrementalItems(timedOut(fragments, threads.timeout()))

@@ -198,6 +198,14 @@ final class GraphQLErrorMapper {
                 mappedErrors.add(error);
             }
         }
+        if (environments != null && dropped > 0) {
+            // the environments of the errors that are dropped are forgotten without being used: a
+            // subscription, or the payloads of deferred fragments, record theirs in the same
+            // environments
+            for (GraphQLError error : errors.subList(kept.size(), errors.size())) {
+                environments.remove(error);
+            }
+        }
         return mappedErrors == null ? null : limit(mappedErrors, dropped);
     }
 
