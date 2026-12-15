@@ -51,7 +51,7 @@ Every public type of Micronaut GraphQL 5.x, and what to use in 6.0. A type not m
 | Remove a `@Replaces(DefaultGraphQLExecutionResultHandler.class)` bean, as for `GraphQLExecutionResultHandler`
 
 | `GraphQLExecutionInputCustomizer`
-| Moved. Same signature, but runs after the interceptors, only for a request that has an HTTP request, and is given an HTTP response whose body is a `byte[]`
+| Moved. Same signature, but runs after the interceptors, only for a request that has an HTTP request, programmatic ones given one with `httpRequest(...)` included, and is given an HTTP response whose body is a `byte[]`
 | Keep it, or move it to an interceptor (<<migration-customizer, example>>). Do not read or set the body or the status of the response it is given
 
 | `DefaultGraphQLExecutionInputCustomizer`
@@ -59,7 +59,7 @@ Every public type of Micronaut GraphQL 5.x, and what to use in 6.0. A type not m
 | Update imports
 
 | `GraphQLController`
-| Changed. The constructor takes a `GraphQLExecutor`, and the handler methods return a `CompletionStage` of a response with a `byte[]` body
+| Changed. The constructor takes a `GraphQLExecutor`, and the handler methods return a `CompletionStage` of a response whose body is the JSON response as a `byte[]`, or, for `post` when the client asks for `text/event-stream`, a publisher of server-sent events
 | Update a subclass's constructor and overrides (<<migration-controller, example>>), or replace it with an interceptor
 
 | `GraphQLJsonSerializer`
@@ -193,7 +193,7 @@ public class TenantInterceptor implements GraphQLInterceptor {
     }
 }
 ----
-<1> The HTTP request, or the WebSocket upgrade request for graphql-ws; `null` for a request executed programmatically.
+<1> The HTTP request, or the WebSocket upgrade request for graphql-ws; `null` for a request executed programmatically without one, and the request given with `httpRequest(...)` for one executed with it.
 <2> Answered with `400` and a GraphQL error body over HTTP, and with an `error` message over graphql-ws.
 
 [[migration-executor]]
@@ -264,7 +264,7 @@ A result handler that only translated exceptions into errors becomes a api:graph
 
 * The HTTP response is a `MutableHttpResponse<byte[]>`, typed `MutableHttpResponse<String>` for compatibility, since the response body is now JSON bytes. Headers and cookies set on it are sent. Do not read or set its body: the endpoint writes the body after execution, so a `String` set on it is replaced, and reading it as a `String` fails with a `ClassCastException`.
 * The status set on the response is replaced with the status of the result, see <<http-status-codes, Status codes>>. To answer with another status, throw an `HttpStatusException` from an interceptor.
-* It runs after the interceptors, so the input already has what they configured, and only for a request that has an HTTP request: HTTP, server-sent events and graphql-ws, where the response is `null`, as in 5.x. It does not run for a request executed programmatically.
+* It runs after the interceptors, so the input already has what they configured, and only for a request that has an HTTP request: one of HTTP, server-sent events and graphql-ws, where the response is `null`, as in 5.x, and one executed programmatically that was given an HTTP request with `httpRequest(...)`, as in the <<migration-executor, example above>>. It does not run for a request executed programmatically without one.
 * A customizer that completes empty stops the request, as in 5.x, and the request is answered with an error saying it was not executed.
 
 An interceptor does the same without these restrictions:
