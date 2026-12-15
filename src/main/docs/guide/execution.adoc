@@ -155,6 +155,8 @@ Deadlines are checked by one shared sweeper thread, which wakes up every tenth o
 
 Cancelling the `CompletionStage` returned by `GraphQLExecutor` likewise cancels execution and, with a timeout, interrupts the request's thread. The HTTP endpoint does this when the client closes the connection, or resets the HTTP/2 stream, before the response is written, and the graphql-ws handler when a client sends `complete` or drops the connection.
 
+Cancelling an execution, or its timing out, also cancels what its data fetchers returned and is still pending: a `CompletableFuture` is cancelled, the subscription to a reactive `Publisher` is cancelled, and an annotated resolver that runs on the `blocking` executor, a `@Batched` one included, is interrupted. A data fetcher that returns a future it shares beyond the request, such as one from an asynchronous cache, should return a copy of it, for example with `CompletableFuture.copy()`, so that one request that is cancelled does not cancel it for the others.
+
 [[document-cache]]
 == Document cache
 
