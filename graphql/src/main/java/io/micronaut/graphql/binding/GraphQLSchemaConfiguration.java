@@ -90,8 +90,8 @@ public class GraphQLSchemaConfiguration {
     /**
      * Sets whether the application fails to start when an SDL file on the classpath is not the
      * one that the application was compiled with: one that changed, was added or was deleted
-     * since, which the application would not load, as it loads the copies of the SDL files that
-     * the annotation processor wrote. Default {@value #DEFAULT_CHECK_FILES}.
+     * since, which the application would not load, as it builds the schema that the annotation
+     * processor compiled into its classes. Default {@value #DEFAULT_CHECK_FILES}.
      *
      * @param checkFiles whether the SDL files on the classpath are checked
      */
