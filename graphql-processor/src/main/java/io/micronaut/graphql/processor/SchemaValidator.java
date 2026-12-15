@@ -25,6 +25,7 @@ import graphql.language.InterfaceTypeDefinition;
 import graphql.language.ListType;
 import graphql.language.Node;
 import graphql.language.NonNullType;
+import graphql.language.NullValue;
 import graphql.language.ObjectTypeDefinition;
 import graphql.language.OperationTypeDefinition;
 import graphql.language.ScalarTypeDefinition;
@@ -40,6 +41,7 @@ import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.errors.SchemaProblem;
 import graphql.schema.validation.InvalidSchemaException;
+import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
@@ -456,9 +458,11 @@ final class SchemaValidator {
                 continue;
             }
             Type<?> schemaType = definition.getType();
-            if (definition.getDefaultValue() != null && !(schemaType instanceof NonNullType)
+            if (definition.getDefaultValue() != null && !(definition.getDefaultValue() instanceof NullValue)
+                    && !(schemaType instanceof NonNullType)
                     && parameter.getType().isPrimitive() && !parameter.getType().isArray()) {
-                // the runtime binds the default value for an explicit null, as for a non-null argument
+                // the runtime binds the default value for an explicit null, as for a non-null argument;
+                // a default of null is no value for a primitive, which an omitted argument would leave null
                 schemaType = NonNullType.newNonNullType(schemaType).build();
             }
             checkInput(schemaType, parameter.getGenericType(),
@@ -1091,16 +1095,27 @@ final class SchemaValidator {
 
     /**
      * The readable properties of a class by the names of their fields, as the default property
-     * fetcher reads them: a property that {@code @GraphQLName} names for a field takes precedence
-     * over one whose Java name is the field's, in whichever order the class declares them.
+     * fetcher reads them: a property that {@code @GraphQLName} names for a field, even by its own
+     * name, takes precedence over one whose Java name is the field's, in whichever order the class
+     * declares them. Two properties that {@code @GraphQLName} names for the same field fail the
+     * compilation, as which of them the fetcher reads would depend on their order.
      */
-    private static Map<String, PropertyElement> properties(ClassElement type) {
+    private Map<String, PropertyElement> properties(ClassElement type) {
         Map<String, PropertyElement> properties = new HashMap<>();
         Map<String, PropertyElement> plain = new HashMap<>();
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
             if (!JavaTypes.isIgnoredOutput(property) && !property.isWriteOnly()) {
                 String name = JavaTypes.graphQLName(property, property.getName());
-                (name.equals(property.getName()) ? plain : properties).putIfAbsent(name, property);
+                boolean explicit = property.stringValue(GraphQLName.class).filter(value -> !value.isEmpty()).isPresent();
+                if (!explicit) {
+                    plain.putIfAbsent(name, property);
+                    continue;
+                }
+                PropertyElement other = properties.putIfAbsent(name, property);
+                if (other != null) {
+                    fail("The properties " + other.getName() + " and " + property.getName() + " of " + type.getName()
+                            + " are both named " + name + " with @GraphQLName: name only one of them for the field", property);
+                }
             }
         }
         plain.forEach(properties::putIfAbsent);

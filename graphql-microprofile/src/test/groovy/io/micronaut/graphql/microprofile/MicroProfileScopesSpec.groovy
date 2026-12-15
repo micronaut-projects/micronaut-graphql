@@ -15,10 +15,14 @@
  */
 package io.micronaut.graphql.microprofile
 
+import graphql.GraphQL
+import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.runtime.http.scope.RequestScope
 import jakarta.inject.Singleton
+
+import java.nio.file.Path
 
 class MicroProfileScopesSpec extends CompilingSpec {
 
@@ -45,7 +49,34 @@ class MicroProfileScopesSpec extends CompilingSpec {
         scope               | expected
         "ApplicationScoped" | Singleton
         "RequestScoped"     | RequestScope
-        "Dependent"         | Prototype
+        "Dependent"         | Singleton
+    }
+
+    void "a @Dependent @GraphQLApi class is one instance, as MicroProfile GraphQL treats it as if it were a singleton, so its state lasts between calls"() {
+        given:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            @jakarta.enterprise.context.Dependent
+            public class Api {
+                private int calls;
+
+                @Query
+                public int calls() { return ++calls; }
+            }
+            ''')
+        ApplicationContext context = start([:], api)
+        GraphQL graphQL = context.getBean(GraphQL)
+
+        expect:
+        graphQL.execute('{ calls }').data == [calls: 1]
+        graphQL.execute('{ calls }').data == [calls: 2]
+
+        cleanup:
+        context?.close()
     }
 
     void "the CDI scope #scope maps onto a Micronaut scope on any bean, such as a dependency of a @GraphQLApi class"() {

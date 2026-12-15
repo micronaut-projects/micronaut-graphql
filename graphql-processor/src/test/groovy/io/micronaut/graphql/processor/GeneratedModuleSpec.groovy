@@ -262,7 +262,7 @@ class GeneratedModuleSpec extends Specification {
         classes.keySet().drop(1).every { it.startsWith(GeneratedModuleWriter.className("huge") + '$') }
     }
 
-    void "a module of 10,000 SDL files, more than the code of one method can list, compiles in classes that the JVM loads"() {
+    void "a module of 10,000 SDL files, more than the code of one method can list, compiles in a few classes that the JVM loads"() {
         given:
         Map<String, String> files = [:]
         files["graphql/schema.graphqls"] = "type Query { a: Int }"
@@ -270,12 +270,16 @@ class GeneratedModuleSpec extends Specification {
         Map<String, String> hashes = files.collectEntries { path, content -> [path, ModuleWriter.sha256(content)] }
 
         when:
-        GeneratedGraphQLModule module = load(GeneratedModuleWriter.generate(null, "many", "graphql", files, hashes, [], [], []))
+        Map<String, byte[]> classes = GeneratedModuleWriter.generate(null, "many", "graphql", files, hashes, [], [], [])
+        GeneratedGraphQLModule module = load(classes)
 
         then:
         module.files().length == 10_000
         module.definitions().length == 10_000
         module.definitions()[9999][0].name == "Type9998"
+
+        and: "the methods of the files fill each class before another is added, rather than one class each"
+        classes.size() <= 10
     }
 
     void "a module whose class cannot be generated fails the compilation, and one whose SDL file does not parse is left to the validation"() {

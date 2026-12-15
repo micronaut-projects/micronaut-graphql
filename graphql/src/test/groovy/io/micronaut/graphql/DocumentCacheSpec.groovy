@@ -5,6 +5,7 @@ import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.execution.preparsed.PreparsedDocumentEntry
 import graphql.parser.Parser
+import graphql.schema.GraphQLSchema
 import graphql.schema.DataFetcher
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
@@ -73,13 +74,35 @@ class DocumentCacheSpec extends Specification {
         then: "all three fit both ceilings"
         shorter.size() == 3
         shorter.weightedSize() == 9
+    }
 
-        when: "a fourth is cached"
-        cache(shorter, "{d}")
+    void "the document cache evicts the least recently used document beyond its maximum size"() {
+        given: "a cache of 3 documents, heavy enough for 4"
+        CachingPreparsedDocumentProvider provider = new CachingPreparsedDocumentProvider(3, 12, 65_536, false)
+        List<String> parsed = []
+        ["{a}", "{b}", "{c}"].each { cache(provider, it, parsed) }
 
-        then: "the least recently used is evicted to keep 3 documents"
-        shorter.size() == 3
-        shorter.weightedSize() == 9
+        when: "{a} is used again, then a fourth is cached"
+        cache(provider, "{a}", parsed)
+        cache(provider, "{d}", parsed)
+
+        then: "{a} came from the cache, and the size evicted one document"
+        parsed == ["{a}", "{b}", "{c}", "{d}"]
+        provider.size() == 3
+        provider.weightedSize() == 9
+
+        when: "{a}, {c} and {d} are used again"
+        parsed.clear()
+        ["{a}", "{c}", "{d}"].each { cache(provider, it, parsed) }
+
+        then: "they are still cached"
+        parsed.isEmpty()
+
+        when: "{b} is used again"
+        cache(provider, "{b}", parsed)
+
+        then: "it was the one evicted"
+        parsed == ["{b}"]
     }
 
     void "a document that the depth or complexity limits reject is not cached"() {
@@ -127,9 +150,18 @@ class DocumentCacheSpec extends Specification {
         cache.size() == 1
     }
 
-    private static void cache(CachingPreparsedDocumentProvider cache, String document) {
-        Function<ExecutionInput, PreparsedDocumentEntry> parse = { ExecutionInput input -> new PreparsedDocumentEntry(Parser.parse(input.query)) }
-        cache.getDocumentAsync(ExecutionInput.newExecutionInput().query(document).build(), parse).join()
+    private static final GraphQLSchema SCHEMA = new SchemaGenerator().makeExecutableSchema(
+            new SchemaParser().parse("type Query { a: String }"), RuntimeWiring.MOCKED_WIRING)
+
+    private static void cache(CachingPreparsedDocumentProvider cache, String document, List<String> parsed = []) {
+        Function<ExecutionInput, PreparsedDocumentEntry> parse = { ExecutionInput input ->
+            parsed << input.query
+            new PreparsedDocumentEntry(Parser.parse(input.query))
+        }
+        // the schema that the instrumentation records for the request
+        ExecutionInput input = ExecutionInput.newExecutionInput().query(document)
+                .graphQLContext([(CachingPreparsedDocumentProvider.SCHEMA_KEY): SCHEMA]).build()
+        cache.getDocumentAsync(input, parse).join()
     }
 
     @Factory

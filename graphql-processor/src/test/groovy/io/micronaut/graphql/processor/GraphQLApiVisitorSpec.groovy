@@ -159,6 +159,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a nullable result"                | SCHEMA                                                  | RESOLVERS.replace("Book addBook", "@Nullable Book addBook")      | "The field Mutation.addBook is non-null in the schema, but test.Book is declared nullable"
         "a list mismatch"                  | SCHEMA                                                  | RESOLVERS.replace("java.util.List<Book> books", "Book books")    | "The field Query.books is a list in the schema, but test.Book is not a collection"
         "a primitive nullable argument"    | SCHEMA                                                  | RESOLVERS.replace("@Nullable Integer first", "int first")        | "The argument Query.books(first) is nullable in the schema, but bound to the primitive type int"
+        "a primitive argument, null default" | SCHEMA.replace("books(first: Int)", "books(first: Int = null)") | RESOLVERS.replace("@Nullable Integer first", "int first") | "The argument Query.books(first) is nullable in the schema, but bound to the primitive type int"
         "a field with no resolver"         | SCHEMA.replace("author: String!", "author: String!\n isbn: String!") | RESOLVERS                                       | "No resolver method or property resolves the field Book.isbn: test.Book has no property isbn"
         "a root field with no resolver"    | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n count: Int!") | RESOLVERS                                 | "No resolver method resolves the field Query.count. Add a @Query method named count"
         "a scalar mismatch"                | SCHEMA.replace("title: String!\n            genre", "title: Int!\n            genre") | RESOLVERS                          | "The field Book.title has the type Int in the schema, which java.lang.String does not map to"
@@ -480,6 +481,26 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         and: "the schema directory, in which the runtime looks for files added since"
         generated.root() == "graphql"
+    }
+
+    void "the generated class of a module whose schema directory is the root of the classpath gives it as the empty path"() {
+        given: "the SDL files in src/main/resources"
+        Path resources = Files.createDirectories(schemaDir.resolve("src/main/resources"))
+        Files.writeString(resources.resolve("schema.graphqls"), SCHEMA)
+        options[GraphQLApiVisitor.SCHEMA_DIR_OPTION] = resources.toString()
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+        GeneratedGraphQLModule generated = GeneratedModules.load(files)
+
+        then: "the runtime looks for files added since in the whole classpath entry"
+        generated.files() == ["schema.graphqls"] as String[]
+        generated.root() == ""
     }
 
     void "a schema-first module cannot define a directive with @GraphQLDirectiveDefinition"() {
@@ -909,6 +930,47 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         order                    | getters
         "declared first"         | 'public String getDisplayTitle() { return displayTitle; } public Boolean getTitle() { return true; }'
         "declared after"         | 'public Boolean getTitle() { return true; } public String getDisplayTitle() { return displayTitle; }'
+    }
+
+    void "two properties that @GraphQLName names for the same field fail the compilation, whichever comes first: #order"() {
+        given:
+        schema("type Query { book: Book } type Book { title: String }")
+
+        when:
+        build('''
+            @Query @Nullable Book book() { return null; }
+            @io.micronaut.core.annotation.Introspected
+            public static class Book {
+            ''' + getters + '''
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("are both named title with @GraphQLName: name only one of them for the field")
+
+        where:
+        order            | getters
+        "title first"    | '@io.micronaut.graphql.annotation.GraphQLName("title") public Boolean getTitle() { return true; } @io.micronaut.graphql.annotation.GraphQLName("title") public String getDisplayTitle() { return ""; }'
+        "title after"    | '@io.micronaut.graphql.annotation.GraphQLName("title") public String getDisplayTitle() { return ""; } @io.micronaut.graphql.annotation.GraphQLName("title") public Boolean getTitle() { return true; }'
+    }
+
+    void "a property that @GraphQLName names by its own name is the one checked against its field, as the fetcher reads it"() {
+        given:
+        schema("type Query { book: Book } type Book { title: Boolean }")
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query @Nullable Book book() { return null; }
+            @io.micronaut.core.annotation.Introspected
+            public static class Book {
+                public String getDisplayTitle() { return ""; }
+                @io.micronaut.graphql.annotation.GraphQLName("title") public Boolean getTitle() { return true; }
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods()*.methodName == ["book"]
     }
 
     void "an introspected type with access annotations compiles, also with a field that a @Field method resolves"() {

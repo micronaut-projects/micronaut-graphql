@@ -294,8 +294,9 @@ final class GeneratedModuleWriter {
         }
         Part main = parts.get(0);
         main.methods.add(publicMethod("id", STRING, constant(id)));
-        if (root != null && !root.isEmpty()) {
-            // the directory in which the runtime looks for SDL files added since the compilation
+        if (root != null) {
+            // the directory in which the runtime looks for SDL files added since the compilation, the
+            // empty path for the root of the classpath, rather than none, which would look in none
             main.methods.add(publicMethod("root", STRING, constant(root)));
         }
         main.methods.add(publicMethod("files", STRING_ARRAY, strings(paths)));
@@ -337,17 +338,24 @@ final class GeneratedModuleWriter {
     }
 
     /**
-     * Builds a value in a static method of its own, of the current class, or of a new one when the
-     * constant pool of the current one is full.
+     * Builds a value in a static method of its own, of the current class, or else, when the
+     * constant pool of the current one is full, of the last class added, or of a new one when that
+     * is full too.
      *
      * @return the call of the method
      */
     private ExpressionDef method(TypeDef returns, Supplier<ExpressionDef> body) {
         Part outer = current;
         if (current.constants() > CLASS_CONSTANTS) {
-            // a name that no module's class can have, as an id has no '$'
-            current = new Part(className + "$Part" + parts.size());
-            parts.add(current);
+            Part last = parts.get(parts.size() - 1);
+            if (last != current && last.constants() <= CLASS_CONSTANTS) {
+                // the methods of the values that follow one another fill a class before the next
+                current = last;
+            } else {
+                // a name that no module's class can have, as an id has no '$'
+                current = new Part(className + "$Part" + parts.size());
+                parts.add(current);
+            }
         }
         Part owner = current;
         String name = "m" + methods++;

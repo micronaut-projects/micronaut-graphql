@@ -73,6 +73,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
     private static final String NAME = PACKAGE + "Name";
     private static final String SOURCE = PACKAGE + "Source";
     private static final String IGNORE = PACKAGE + "Ignore";
+    private static final String SINGLETON = "jakarta.inject.Singleton";
 
     private static final Map<String, Class<? extends Annotation>> OPERATIONS = Map.of(
         PACKAGE + "Query", Query.class,
@@ -120,6 +121,13 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
             return;
         }
         visited.add(element.getName());
+        if (element.hasDeclaredAnnotation(DependentTransformer.DEPENDENT)) {
+            // MicroProfile GraphQL treats a @Dependent endpoint as if it were a singleton, so that
+            // its state lasts from one call to the next; a @Dependent bean that it injects is not
+            element.removeAnnotation(CdiScopeTransformer.PROTOTYPE);
+            element.removeAnnotation(DependentTransformer.DEPENDENT);
+            element.annotate(SINGLETON);
+        }
         // the classes of the model that another module compiled: MicroProfileModelVisitor maps those of this one
         Set<String> seen = new HashSet<>();
         for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS)) {
