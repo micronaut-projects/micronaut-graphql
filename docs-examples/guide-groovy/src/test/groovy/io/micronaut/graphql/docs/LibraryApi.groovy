@@ -26,6 +26,7 @@ import io.micronaut.graphql.annotation.Source
 import org.jspecify.annotations.Nullable
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 // end::imports[]
 
 // tag::clazz[]
@@ -39,6 +40,7 @@ class LibraryApi {
     private final Map<String, Book> books = new ConcurrentHashMap<>([
             "1": new Book("1", "Excession", 451, "banks"),
             "2": new Book("2", "Ancillary Justice", 386, "leckie")])
+    private final AtomicInteger lastId = new AtomicInteger(2)
 
     @Query // <2>
     List<Book> books(@Nullable Integer first) {
@@ -56,7 +58,7 @@ class LibraryApi {
         if (!authors.containsKey(input.authorId())) {
             throw new IllegalArgumentException("No author has the id " + input.authorId())
         }
-        def book = new Book(String.valueOf(books.size() + 1), input.title(), input.pages(), input.authorId())
+        def book = new Book(String.valueOf(lastId.incrementAndGet()), input.title(), input.pages(), input.authorId())
         books[book.id()] = book
         book
     }
