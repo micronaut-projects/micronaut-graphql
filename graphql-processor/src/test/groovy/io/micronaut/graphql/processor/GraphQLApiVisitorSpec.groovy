@@ -552,6 +552,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a union, to a non-member"    | "SearchResult" | "The field Query.search element has the union type SearchResult, but test.Shelf, which its values can be, maps to the type Shelf, which is not a member of the union SearchResult"
         "an interface, to a type that does not implement it" | "Node" | "The field Query.search element has the interface type Node, but test.Shelf, which its values can be, maps to the type Shelf, which does not implement the interface Node"
         "a type named after none"     | "SearchResult" | "The field Query.search element has the union type SearchResult, but test.Magazine, which its values can be, maps to no object type of the schema"
+        "a record whose superclass is named after a member" | "SearchResult" | "The field Query.search element has the union type SearchResult, but test.Receipt, which its values can be, maps to no object type of the schema"
 
         sdl << [
                 '''
@@ -587,6 +588,12 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 type Query { search: [SearchResult!]! }
                 union SearchResult = Book
                 type Book { title: String! }
+                ''',
+                '''
+                type Query { search: [SearchResult!]! }
+                union SearchResult = Book | Record
+                type Book { title: String! }
+                type Record { id: ID! }
                 '''
         ]
         java << [
@@ -618,6 +625,11 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 sealed interface SearchResult permits Book, Magazine {}
                 @Introspected record Book(String title) implements SearchResult {}
                 @Introspected record Magazine(String title) implements SearchResult {}
+                """,
+                """
+                sealed interface SearchResult permits Book, Receipt {}
+                @Introspected record Book(String title) implements SearchResult {}
+                @Introspected record Receipt(String id) implements SearchResult {}
                 """
         ]
     }
