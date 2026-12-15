@@ -18,6 +18,7 @@ package io.micronaut.graphql.binding;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Nullable;
+import io.micronaut.graphql.annotation.GraphQLModule;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -48,9 +49,11 @@ import java.util.stream.Stream;
  *
  * <p>A file at a path that a module indexes is stale when its content is that of no module that
  * indexes the path: a file that another module shadows, as in an application packaged as a single
- * jar, has the content of that module. A file is new when it is in a classpath directory with SDL
- * files of a module, and no module indexes its path. A file is deleted when no resource has its
- * path, though another file of the same module is on the classpath.</p>
+ * jar, has the content of that module. A file is new when it is in the schema directory of a module,
+ * the root of the classpath included, in the classpath entry that holds the module's files, and no
+ * module indexes its path: a directory of the same name in another entry, such as that of another
+ * module whose schema directory contains it, is not the module's. A file is deleted when no
+ * resource has its path, though another file of the same module is on the classpath.</p>
  *
  * @since 6.0.0
  */
@@ -70,11 +73,7 @@ final class SchemaFilesCheck {
     static void check(ClassLoader classLoader, List<GraphQLModules> modules) {
         Map<String, Set<String>> hashes = new LinkedHashMap<>();
         Map<String, Set<String>> owners = new LinkedHashMap<>();
-        Set<String> roots = new TreeSet<>();
         for (GraphQLModules module : modules) {
-            if (module.root() != null && !module.files().isEmpty()) {
-                roots.add(module.root());
-            }
             for (GraphQLModules.SchemaFile file : module.files()) {
                 hashes.computeIfAbsent(file.path(), path -> new LinkedHashSet<>()).add(file.sha256());
                 owners.computeIfAbsent(file.path(), path -> new TreeSet<>()).add(module.id());
@@ -100,20 +99,28 @@ final class SchemaFilesCheck {
                 }
             }
         }
-        for (String dir : directories(hashes.keySet(), roots)) {
-            for (URL url : resources(classLoader, dir)) {
-                Path root = directory(url);
-                if (root == null) {
-                    continue;
-                }
-                for (String path : sdlFiles(root, dir)) {
-                    if (!hashes.containsKey(path) && hashes.keySet().stream()
-                            .anyMatch(indexed -> indexed.startsWith(dir + "/") && Files.isRegularFile(root.resolve(relative(indexed, dir))))) {
-                        problems.add(path + ", at " + root.resolve(relative(path, dir)).toUri() + ", was added since the module compiled");
+        Set<String> added = new LinkedHashSet<>();
+        for (GraphQLModules module : modules) {
+            List<String> own = module.files().stream().map(GraphQLModules.SchemaFile::path).toList();
+            for (String dir : directories(own, module.root())) {
+                for (URL url : resources(classLoader, dir)) {
+                    Path root = directory(url);
+                    // only the classpath entry that holds files of the module: a directory of the same
+                    // name in another entry holds the files of another module, or none
+                    if (root == null || own.stream().noneMatch(indexed -> isIn(indexed, dir)
+                            && Files.isRegularFile(root.resolve(relative(indexed, dir))))) {
+                        continue;
+                    }
+                    for (String path : sdlFiles(root, dir)) {
+                        // the copies that the processor wrote are not the module's files
+                        if (!hashes.containsKey(path) && !path.startsWith(GraphQLModule.RESOURCES)) {
+                            added.add(path + ", at " + root.resolve(relative(path, dir)).toUri() + ", was added since the module compiled");
+                        }
                     }
                 }
             }
         }
+        problems.addAll(added);
         if (!problems.isEmpty()) {
             throw new ConfigurationException("The GraphQL schema files on the classpath are not those that the application was"
                     + " compiled with, whose copies it would load: " + String.join("; ", problems) + ". Recompile the module (the"
@@ -128,27 +135,38 @@ final class SchemaFilesCheck {
     }
 
     /**
-     * @return the schema directories of the modules, and those of the indexed files, which an index
-     * written before it recorded the schema directory names only by its files, none below another
+     * @return the schema directory of a module, the empty path for the root of the classpath, and
+     * the directories of those of its files outside it, which name the schema directory of an index
+     * that does not record it, none below another
      */
-    private static Set<String> directories(Set<String> paths, Set<String> roots) {
-        Set<String> parents = new TreeSet<>(roots);
+    private static Set<String> directories(List<String> paths, @Nullable String schemaDirectory) {
+        Set<String> parents = new TreeSet<>();
+        if (schemaDirectory != null) {
+            parents.add(schemaDirectory);
+        }
         for (String path : paths) {
             int slash = path.lastIndexOf('/');
-            if (slash > 0) {
+            if (slash > 0 && (schemaDirectory == null || !isIn(path, schemaDirectory))) {
                 parents.add(path.substring(0, slash));
             }
         }
         Set<String> directories = new TreeSet<>();
         for (String parent : parents) {
-            if (directories.stream().noneMatch(dir -> parent.startsWith(dir + "/"))) {
+            if (directories.stream().noneMatch(dir -> isIn(parent, dir))) {
                 directories.add(parent);
             }
         }
         return directories;
     }
 
+    private static boolean isIn(String path, String dir) {
+        return dir.isEmpty() || path.startsWith(dir + "/");
+    }
+
     private static String relative(String path, String dir) {
+        if (dir.isEmpty()) {
+            return path;
+        }
         return path.startsWith(dir + "/") ? path.substring(dir.length() + 1) : path;
     }
 
@@ -171,7 +189,7 @@ final class SchemaFilesCheck {
         try (Stream<Path> paths = Files.walk(root)) {
             return paths.filter(Files::isRegularFile)
                     .filter(path -> EXTENSIONS.stream().anyMatch(extension -> path.getFileName().toString().endsWith(extension)))
-                    .map(path -> dir + "/" + root.relativize(path).toString().replace('\\', '/'))
+                    .map(path -> (dir.isEmpty() ? "" : dir + "/") + root.relativize(path).toString().replace('\\', '/'))
                     .sorted()
                     .toList();
         } catch (IOException e) {

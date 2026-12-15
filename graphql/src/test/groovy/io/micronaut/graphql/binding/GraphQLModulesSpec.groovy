@@ -105,6 +105,58 @@ class GraphQLModulesSpec extends Specification {
         e.message.contains("Recompile the module")
     }
 
+    void "an SDL file added beside the module's only file, in a schema directory that is the root of the classpath, fails the start"() {
+        given: "a module compiled from src/main/resources, whose only file is schema.graphqls, and whose copies are in the same directory"
+        Path resources = dir.resolve("resources")
+        module(resources, "app", ["schema.graphqls": "type Query { books: [String] }"], ["root /"])
+        Files.writeString(resources.resolve("schema.graphqls"), "type Query { books: [String] }")
+        Files.writeString(resources.resolve("extra.graphqls"), "extend type Query { authors: [String] }")
+        ClassLoader loader = new URLClassLoader([resources.toUri().toURL()] as URL[], (ClassLoader) null)
+
+        when:
+        GraphQLApiFactory.typeDefinitions(loader, new ResourceResolver([ClassPathResourceLoader.defaultLoader(loader)]), new GraphQLSchemaConfiguration(), false)
+
+        then: "the added file is reported, and the copies of the module are not"
+        def e = thrown(ConfigurationException)
+        e.message.contains("extra.graphqls, at file:")
+        e.message.contains("was added since the module compiled")
+        !e.message.contains(GraphQLModule.RESOURCES)
+    }
+
+    void "a module's schema directory is scanned only in the classpath entry that holds its files, though another module's contains it"() {
+        given: "a library whose schema directory is graphql, and an application whose schema directory is graphql/app, in other classpath entries"
+        Path library = dir.resolve("library")
+        Path app = dir.resolve("app")
+        module(library, "library", ["graphql/lib/schema.graphqls": "type Book { title: String }"], ["root graphql"])
+        Files.createDirectories(library.resolve("graphql/lib"))
+        Files.writeString(library.resolve("graphql/lib/schema.graphqls"), "type Book { title: String }")
+        module(app, "app", ["graphql/app/schema.graphqls": "type Query { books: [Book] }"], ["root graphql/app"])
+        Files.createDirectories(app.resolve("graphql/app"))
+        Files.writeString(app.resolve("graphql/app/schema.graphqls"), "type Query { books: [Book] }")
+
+        and: "an SDL file of the application outside its schema directory, such as an example"
+        Files.createDirectories(app.resolve("graphql/examples"))
+        Files.writeString(app.resolve("graphql/examples/demo.graphqls"), "type Demo { name: String }")
+        ClassLoader loader = new URLClassLoader([library, app].collect { it.toUri().toURL() } as URL[], (ClassLoader) null)
+
+        when:
+        TypeDefinitionRegistry registry = GraphQLApiFactory.typeDefinitions(loader,
+                new ResourceResolver([ClassPathResourceLoader.defaultLoader(loader)]), new GraphQLSchemaConfiguration(), false)
+
+        then: "the application starts"
+        registry.getTypeOrNull("Book") != null
+        registry.getTypeOrNull("Demo") == null
+
+        when: "a file is added to the library's own schema directory"
+        Files.writeString(library.resolve("graphql/extra.graphqls"), "type Extra { name: String }")
+        GraphQLApiFactory.typeDefinitions(loader, new ResourceResolver([ClassPathResourceLoader.defaultLoader(loader)]), new GraphQLSchemaConfiguration(), false)
+
+        then: "that is reported"
+        def e = thrown(ConfigurationException)
+        e.message.contains("graphql/extra.graphqls, at file:")
+        !e.message.contains("demo.graphqls")
+    }
+
     void "an application whose SDL files are those it compiled with starts, as does one that does not check them"() {
         given:
         Path classes = dir.resolve("classes")
