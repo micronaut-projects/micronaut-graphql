@@ -71,6 +71,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -113,6 +114,12 @@ public final class ClientGenerator {
     private static final Set<String> FORBIDDEN_COMPONENTS = Set.of(
         "clone", "finalize", "getClass", "hashCode", "notify", "notifyAll", "toString", "wait"
     );
+    // contextual keywords that cannot name a type (JLS 3.9)
+    private static final Set<String> RESTRICTED_TYPE_NAMES = Set.of("permits", "record", "sealed", "var", "yield");
+    // the java.lang types the generated sources refer to, which a generated type of the same name would shadow
+    private static final Set<String> LANG_TYPES = Set.of("String", "Integer", "Double", "Boolean", "Object");
+    private static final String SERDEABLE_ANNOTATION = "io.micronaut.serde.annotation.Serdeable";
+    private static final String LIST = "List";
     private static final Set<String> OPERATION_CONSTANTS = Set.of("OPERATION_NAME", "DOCUMENT");
     private static final String VARIABLES = "Variables";
 
@@ -120,6 +127,10 @@ public final class ClientGenerator {
     private final GraphQLSchema schema;
     private final Map<String, FragmentDefinition> fragments;
     private final Set<String> reservedNames = new HashSet<>();
+    // the Java names of the enums and input objects of the schema, by GraphQL name
+    private final Map<String, String> typeNames = new TreeMap<>();
+    private final String listType;
+    private final String serdeableType;
     private final Set<String> enums = new TreeSet<>();
     private final Set<String> inputs = new TreeSet<>();
     private final Set<String> warnings = new TreeSet<>();
@@ -135,10 +146,38 @@ public final class ClientGenerator {
             .filter(type -> !type.contains("."))
             .map(type -> type.replaceAll("<.*", "").strip())
             .forEach(reservedNames::add);
-        schema.getAllTypesAsList().stream()
+        List<String> generatedTypes = schema.getAllTypesAsList().stream()
             .filter(type -> type instanceof GraphQLEnumType || type instanceof GraphQLInputObjectType)
-            .filter(type -> !type.getName().startsWith("__"))
-            .forEach(type -> reservedNames.add(typeName(type.getName())));
+            .map(GraphQLNamedType::getName)
+            .filter(name -> !name.startsWith("__"))
+            .sorted()
+            .toList();
+        typeNames.putAll(escape(generatedTypes, ClientGenerator::isReservedTypeName));
+        reservedNames.addAll(typeNames.values());
+        // a generated type named like a type the sources import would be shadowed by the import: qualify the latter
+        listType = typeNames.containsValue(LIST) ? "java.util." + LIST : LIST;
+        serdeableType = typeNames.containsValue(SERDEABLE) ? SERDEABLE_ANNOTATION : SERDEABLE;
+    }
+
+    /**
+     * Assigns a Java name to each GraphQL name: itself, or for a reserved word the name followed by as many
+     * {@code _} as needed to differ from the other names, which keep their own.
+     */
+    private static Map<String, String> escape(List<String> names, Predicate<String> reserved) {
+        Set<String> taken = new HashSet<>();
+        names.stream().filter(name -> !reserved.test(name)).forEach(taken::add);
+        Map<String, String> javaNames = new LinkedHashMap<>();
+        for (String name : names) {
+            String javaName = name;
+            if (reserved.test(name)) {
+                javaName = name + "_";
+                while (!taken.add(javaName)) {
+                    javaName = javaName + "_";
+                }
+            }
+            javaNames.put(name, javaName);
+        }
+        return javaNames;
     }
 
     /**
@@ -193,12 +232,12 @@ public final class ClientGenerator {
         while (!generatedInputs.containsAll(inputs)) {
             for (String input : new ArrayList<>(inputs)) {
                 if (generatedInputs.add(input)) {
-                    sources.put(typeName(input), inputSource((GraphQLInputObjectType) schema.getType(input)));
+                    sources.put(typeNames.get(input), inputSource((GraphQLInputObjectType) schema.getType(input)));
                 }
             }
         }
         for (String enumName : enums) {
-            sources.put(typeName(enumName), enumSource((GraphQLEnumType) schema.getType(enumName)));
+            sources.put(typeNames.get(enumName), enumSource((GraphQLEnumType) schema.getType(enumName)));
         }
         return new Result(write(sources), List.copyOf(warnings));
     }
@@ -397,18 +436,18 @@ public final class ClientGenerator {
             return javaType(nonNull.getWrappedType(), nestedName);
         }
         if (type instanceof GraphQLList list) {
-            return "List<" + javaType(list.getWrappedType(), nestedName) + ">";
+            return listType + "<" + javaType(list.getWrappedType(), nestedName) + ">";
         }
         if (type instanceof GraphQLScalarType scalar) {
             return scalarType(scalar.getName());
         }
         if (type instanceof GraphQLEnumType enumType) {
             enums.add(enumType.getName());
-            return typeName(enumType.getName());
+            return generatedTypeReference(enumType.getName());
         }
         if (type instanceof GraphQLInputObjectType input) {
             inputs.add(input.getName());
-            return typeName(input.getName());
+            return generatedTypeReference(input.getName());
         }
         if (nestedName == null) {
             throw new IllegalStateException("No record generated for " + GraphQLTypeUtil.simplePrint(type));
@@ -421,7 +460,7 @@ public final class ClientGenerator {
             return javaType(nonNull.getType());
         }
         if (type instanceof ListType list) {
-            return "List<" + javaType(list.getType()) + ">";
+            return listType + "<" + javaType(list.getType()) + ">";
         }
         return javaType(schema.getType(((TypeName) type).getName()), null);
     }
@@ -430,9 +469,25 @@ public final class ClientGenerator {
         String javaType = config.javaTypeOfScalar(scalar);
         if (javaType == null) {
             warnings.add("The scalar " + scalar + " has no Java type mapping and is generated as Object");
-            return "Object";
+            return langType("Object");
         }
-        return javaType;
+        return LANG_TYPES.contains(javaType) ? langType(javaType) : javaType;
+    }
+
+    /**
+     * @return the reference to a java.lang type, qualified when a generated type of the package has its name
+     */
+    private String langType(String simpleName) {
+        return typeNames.containsValue(simpleName) ? "java.lang." + simpleName : simpleName;
+    }
+
+    /**
+     * @return the reference to the generated enum or input object of a GraphQL type, qualified when the
+     * {@code Variables} record nested in the operations would shadow it
+     */
+    private String generatedTypeReference(String graphQLName) {
+        String javaName = typeNames.get(graphQLName);
+        return VARIABLES.equals(javaName) ? config.packageName() + "." + javaName : javaName;
     }
 
     private String nestedName(String candidate, Deque<String> enclosing, Set<String> siblings) {
@@ -458,7 +513,11 @@ public final class ClientGenerator {
     }
 
     private static String typeName(String name) {
-        return KEYWORDS.contains(name) ? name + "_" : name;
+        return isReservedTypeName(name) ? name + "_" : name;
+    }
+
+    private static boolean isReservedTypeName(String name) {
+        return KEYWORDS.contains(name) || RESTRICTED_TYPE_NAMES.contains(name);
     }
 
     private static String capitalize(String name) {
@@ -473,7 +532,7 @@ public final class ClientGenerator {
     }
 
     private String inputSource(GraphQLInputObjectType input) {
-        RecordModel model = new RecordModel(typeName(input.getName()));
+        RecordModel model = new RecordModel(typeNames.get(input.getName()));
         model.javadoc = input.getDescription() == null ? "The {@code " + input.getName() + "} input." : input.getDescription();
         Set<String> used = new HashSet<>();
         for (GraphQLInputObjectField field : input.getFieldDefinitions()) {
@@ -488,14 +547,15 @@ public final class ClientGenerator {
         String description = enumType.getDescription() == null ? "The {@code " + enumType.getName() + "} enum." : enumType.getDescription();
         javadoc(out, "", description, List.of());
         annotations(out, "");
-        out.line("public enum " + typeName(enumType.getName()) + " {");
+        out.line("public enum " + typeNames.get(enumType.getName()) + " {");
         List<GraphQLEnumValueDefinition> values = enumType.getValues();
+        Map<String, String> constants = escape(values.stream().map(GraphQLEnumValueDefinition::getName).toList(), KEYWORDS::contains);
         for (int i = 0; i < values.size(); i++) {
             GraphQLEnumValueDefinition value = values.get(i);
             if (value.getDescription() != null) {
                 javadoc(out, INDENT, value.getDescription(), List.of());
             }
-            String constant = typeName(value.getName());
+            String constant = constants.get(value.getName());
             if (!constant.equals(value.getName()) && config.serdeable()) {
                 out.line(INDENT + "@" + JSON_PROPERTY + "(" + literal(value.getName()) + ")");
             }
@@ -516,11 +576,11 @@ public final class ClientGenerator {
         sb.append(GENERATED_MARKER).append('\n');
         sb.append("package ").append(config.packageName()).append(";\n\n");
         boolean imports = false;
-        if (config.serdeable()) {
-            sb.append("import io.micronaut.serde.annotation.Serdeable;\n");
+        if (config.serdeable() && SERDEABLE.equals(serdeableType)) {
+            sb.append("import ").append(SERDEABLE_ANNOTATION).append(";\n");
             imports = true;
         }
-        if (body.usesList()) {
+        if (body.usesList() && LIST.equals(listType)) {
             sb.append("import java.util.List;\n");
             imports = true;
         }
@@ -556,7 +616,7 @@ public final class ClientGenerator {
         for (Constant constant : model.constants) {
             out.line("");
             javadoc(out, indent + INDENT, constant.javadoc(), List.of());
-            out.line(indent + INDENT + "public static final String " + constant.name() + " = " + literal(constant.value()) + ";");
+            out.line(indent + INDENT + "public static final " + langType("String") + " " + constant.name() + " = " + literal(constant.value()) + ";");
         }
         for (RecordModel nested : model.nested) {
             out.line("");
@@ -567,7 +627,7 @@ public final class ClientGenerator {
 
     private void annotations(SourceBuilder out, String indent) {
         if (config.serdeable()) {
-            out.line(indent + "@" + SERDEABLE);
+            out.line(indent + "@" + serdeableType);
         }
     }
 

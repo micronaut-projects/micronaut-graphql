@@ -165,6 +165,98 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void keywordsAndRestrictedIdentifiersGetDistinctJavaNames() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              find(a: class, b: class_, c: record, d: var, e: Kind): Result
+            }
+            type Result { yield: String, record: String, var: String, permits: Kind, sealed: var }
+            input class { value: String }
+            input class_ { other: Int }
+            input record { nested: class, sealed: Boolean }
+            enum var { yield record class class_ }
+            enum Kind { sealed permits }
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query Find($a: class, $b: class_, $c: record, $d: var, $e: Kind) {
+              find(a: $a, b: $b, c: $c, d: $d, e: $e) { yield record var permits sealed }
+            }
+            """);
+
+        ClientGenerator.Result result = ClientGenerator.generate(config(true, Map.of()));
+
+        assertEquals(List.of("FindQuery.java", "Kind.java", "class_.java", "class__.java", "record_.java", "var_.java"),
+            result.files().stream().map(f -> f.getFileName().toString()).toList());
+        String var = Fixtures.read(dir.resolve("out/example/client/var_.java"));
+        assertTrue(var.contains("public enum var_ {"), var);
+        assertTrue(var.contains("    yield,\n    record,\n    @com.fasterxml.jackson.annotation.JsonProperty(\"class\")\n    class__,\n    class_\n"), var);
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            Class<?> variables = loader.loadClass("example.client.FindQuery$Variables");
+            assertEquals(List.of("example.client.class__", "example.client.class_", "example.client.record_", "example.client.var_", "example.client.Kind"),
+                Arrays.stream(variables.getRecordComponents()).map(c -> c.getType().getName()).toList());
+            assertEquals(List.of("value"), componentNames(loader.loadClass("example.client.class__")));
+            assertEquals(List.of("other"), componentNames(loader.loadClass("example.client.class_")));
+            assertEquals(List.of("yield", "record", "var", "permits", "sealed"), componentNames(loader.loadClass("example.client.FindQuery$Find")));
+        }
+    }
+
+    @Test
+    void qualifiesTheTypesThatGeneratedTypesShadow() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              item(filter: Variables, kind: Integer): Item
+            }
+            type Item {
+              count: Int
+              ratio: Float
+              label: String
+              kind: Integer
+              level: Double
+              thing: Object
+              list: List
+              serdeable: Serdeable
+              tags: [String!]
+              extra: Json
+            }
+            enum Integer { ONE TWO }
+            enum Double { HIGH LOW }
+            enum Object { THING }
+            enum List { FIRST }
+            enum Serdeable { YES }
+            input Variables { kind: Integer, count: Int, tags: [String!] }
+            scalar Json
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query GetItem($filter: Variables, $kind: Integer) {
+              item(filter: $filter, kind: $kind) { count ratio label kind level thing list serdeable tags extra }
+            }
+            """);
+
+        ClientGenerator.generate(config(true, Map.of()));
+
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            Class<?> item = loader.loadClass("example.client.GetItemQuery$Item");
+            assertEquals(List.of("java.lang.Integer", "java.lang.Double", "java.lang.String", "example.client.Integer", "example.client.Double",
+                    "example.client.Object", "example.client.List", "example.client.Serdeable", "java.util.List", "java.lang.Object"),
+                Arrays.stream(item.getRecordComponents()).map(c -> c.getType().getName()).toList());
+            assertTrue(item.isAnnotationPresent(io.micronaut.serde.annotation.Serdeable.class));
+
+            // the variables of the operation take the generated Variables input
+            Class<?> input = loader.loadClass("example.client.Variables");
+            Class<?> integer = loader.loadClass("example.client.Integer");
+            Class<?> variables = loader.loadClass("example.client.GetItemQuery$Variables");
+            assertEquals(List.of(input, integer), Arrays.stream(variables.getRecordComponents()).map(RecordComponent::getType).toList());
+            Object filter = input.getDeclaredConstructors()[0].newInstance(integer.getEnumConstants()[0], 1, List.of("a"));
+            Object value = variables.getDeclaredConstructors()[0].newInstance(filter, integer.getEnumConstants()[1]);
+            assertEquals(filter, variables.getRecordComponents()[0].getAccessor().invoke(value));
+        }
+    }
+
+    @Test
     void invalidOrAnonymousOperationsFail() {
         Fixtures.write(dir, "schema.graphqls", Fixtures.SCHEMA);
         Fixtures.write(dir, "ops/ops.graphql", "{ book(id: \"1\") { id } }\nquery Bad { book(id: \"1\") { nope } }\n");
@@ -174,6 +266,10 @@ class ClientGeneratorTest {
         assertEquals(3, e.getProblems().size(), e.getMessage());
         assertTrue(e.getMessage().contains("ops/ops.graphql:1:1: Anonymous operation"), e.getMessage());
         assertTrue(e.getMessage().contains("ops/ops.graphql:2:"), e.getMessage());
+    }
+
+    private static List<String> componentNames(Class<?> record) {
+        return Arrays.stream(record.getRecordComponents()).map(RecordComponent::getName).toList();
     }
 
     private ClientGenerator.Result generate(boolean serdeable, Map<String, String> scalars) {
