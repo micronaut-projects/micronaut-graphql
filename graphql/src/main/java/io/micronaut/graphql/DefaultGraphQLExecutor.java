@@ -741,6 +741,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         }
     }
 
+    /**
+     * @return the sweeper that times out the requests, created when a request first needs it, or
+     * {@code null} once the executor is closed
+     */
     @Nullable TimeoutSweeper timeoutSweeper() {
         TimeoutSweeper sweeper = timeoutSweeper;
         if (sweeper == null) {
