@@ -350,17 +350,24 @@ final class GeneratedModuleWriter {
     }
 
     /**
-     * Builds a value in a static method of its own, of the current class, or of a new one when the
-     * constant pool of the current one is full.
+     * Builds a value in a static method of its own, of the current class, or else, when the
+     * constant pool of the current one is full, of the last class added, or of a new one when that
+     * is full too.
      *
      * @return the call of the method
      */
     private ExpressionDef method(TypeDef returns, Supplier<ExpressionDef> body) {
         Part outer = current;
         if (current.constants() > CLASS_CONSTANTS) {
-            // a name that no module's class can have, as an id has no '$'
-            current = new Part(className + "$Part" + parts.size());
-            parts.add(current);
+            Part last = parts.get(parts.size() - 1);
+            if (last != current && last.constants() <= CLASS_CONSTANTS) {
+                // the methods of the values that follow one another fill a class before the next
+                current = last;
+            } else {
+                // a name that no module's class can have, as an id has no '$'
+                current = new Part(className + "$Part" + parts.size());
+                parts.add(current);
+            }
         }
         Part owner = current;
         String name = "m" + methods++;

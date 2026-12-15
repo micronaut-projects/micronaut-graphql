@@ -23,6 +23,7 @@ import io.micronaut.graphql.annotation.Mutation
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Source
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 // end::imports[]
 
 // tag::clazz[]
@@ -35,6 +36,7 @@ class LibraryApi {
     private val books = ConcurrentHashMap(mapOf(
         "1" to Book("1", "Excession", 451, "banks"),
         "2" to Book("2", "Ancillary Justice", 386, "leckie")))
+    private val lastId = AtomicInteger(2)
 
     @Query // <2>
     fun books(first: Int?): List<Book> =
@@ -46,7 +48,7 @@ class LibraryApi {
     @Mutation
     fun addBook(input: BookInput): Book { // <3>
         require(input.authorId in authors) { "No author has the id ${input.authorId}" }
-        val book = Book((books.size + 1).toString(), input.title, input.pages, input.authorId)
+        val book = Book(lastId.incrementAndGet().toString(), input.title, input.pages, input.authorId)
         books[book.id] = book
         return book
     }
