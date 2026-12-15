@@ -106,7 +106,11 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
                 if (body != null && isIncremental(body)) {
                     return Mono.error(incremental());
                 }
-                return body != null && isResult(body) ? Mono.just(body) : Mono.error(notGraphQL(response, null));
+                // a client that does not raise an error for an error status gives the response
+                // here: its body is held to what the body of an error response must be
+                boolean graphQL = body != null
+                    && (response.getStatus().getCode() >= 400 ? isGraphQLResponse(body) : isResult(body));
+                return graphQL ? Mono.just(body) : Mono.error(notGraphQL(response, null));
             })
             .onErrorResume(HttpClientResponseException.class, e -> e.getResponse().getBody(RESPONSE)
                 .filter(HttpGraphQLTransport::isGraphQLResponse)
