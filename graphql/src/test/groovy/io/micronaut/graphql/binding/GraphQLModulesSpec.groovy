@@ -84,6 +84,27 @@ class GraphQLModulesSpec extends Specification {
         "was deleted" | ["graphql/schema.graphqls": "type Query { books: [String] }"]                                                                 | "graphql/authors.graphqls was deleted since the module app was compiled"
     }
 
+    void "an SDL file added in a directory beside that of the module's only file fails the start, as the index records the schema directory"() {
+        given: "a module whose only file is graphql/books/schema.graphqls, and a file graphql/authors/schema.graphqls added since"
+        Path classes = dir.resolve("classes")
+        Path resources = dir.resolve("resources")
+        module(classes, "app", ["graphql/books/schema.graphqls": "type Query { books: [String] }"], ["root graphql"])
+        Files.createDirectories(resources.resolve("graphql/books"))
+        Files.createDirectories(resources.resolve("graphql/authors"))
+        Files.writeString(resources.resolve("graphql/books/schema.graphqls"), "type Query { books: [String] }")
+        Files.writeString(resources.resolve("graphql/authors/schema.graphqls"), "extend type Query { authors: [String] }")
+        ClassLoader loader = new URLClassLoader([classes, resources].collect { it.toUri().toURL() } as URL[], (ClassLoader) null)
+
+        when:
+        GraphQLApiFactory.typeDefinitions(loader, new ResourceResolver([ClassPathResourceLoader.defaultLoader(loader)]), new GraphQLSchemaConfiguration(), false)
+
+        then:
+        def e = thrown(ConfigurationException)
+        e.message.contains("graphql/authors/schema.graphqls, at file:")
+        e.message.contains("was added since the module compiled")
+        e.message.contains("Recompile the module")
+    }
+
     void "an application whose SDL files are those it compiled with starts, as does one that does not check them"() {
         given:
         Path classes = dir.resolve("classes")

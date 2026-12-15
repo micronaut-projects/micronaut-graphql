@@ -24,6 +24,7 @@ import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
+import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
 import java.io.IOException;
@@ -48,7 +49,8 @@ import java.util.TreeSet;
  *
  * <p>The runtime finds the modules through the service entries of {@link GraphQLModule}, and
  * reads the index of each one in {@value GraphQLModule#RESOURCES}{@code <id>/index}: a line
- * {@code mode <schema-first|code-first>}, a line {@code file <path> <sha-256>} for each SDL file
+ * {@code mode <schema-first|code-first>}, a line {@code root <path>} with the classpath path of
+ * the module's schema directory, when it has SDL files, a line {@code file <path> <sha-256>} for each SDL file
  * the compilation read, whose copy is in
  * {@code <id>/files/<sha-256>.graphqls}, and a line {@code enum <Enum.VALUE=CONSTANT>} for each enum value.</p>
  *
@@ -131,13 +133,14 @@ final class ModuleWriter {
      * @param id          the module's id
      * @param name        the description of the module, for messages
      * @param mode        how the module defines its schema
+     * @param root        the classpath path of the module's schema directory, if it has SDL files
      * @param files       the module's own SDL files, by classpath path
      * @param dependencies the classes that describe the modules it compiled against
      * @param bindings    the fields its resolver methods resolve
      * @param enumValues  the enum values its Java enums bind
      * @param originating the module's {@code @GraphQLApi} classes
      */
-    static void write(VisitorContext context, String id, String name, SchemaFiles.Mode mode, Map<String, String> files,
+    static void write(VisitorContext context, String id, String name, SchemaFiles.Mode mode, @Nullable String root, Map<String, String> files,
                       Collection<String> dependencies, Collection<String> bindings, Collection<String> enumValues,
                       Element... originating) {
         String className = className(id);
@@ -185,6 +188,10 @@ final class ModuleWriter {
         String resources = resources(id);
         StringBuilder lines = new StringBuilder("# The GraphQL schema of a module, written by micronaut-graphql-processor\n");
         lines.append("mode ").append(mode.value()).append('\n');
+        if (root != null && !root.isEmpty() && !files.isEmpty()) {
+            // the directory in which the runtime looks for SDL files added since the compilation
+            lines.append("root ").append(root).append('\n');
+        }
         Set<String> copies = new HashSet<>();
         files.forEach((path, content) -> {
             String sha256 = sha256(content);

@@ -48,10 +48,11 @@ import java.util.stream.Stream;
  * @param externalModules    the classes that describe the modules on the classpath
  * @param externalEnumValues the Java constants that the dependencies' Java enums bind schema enum
  *                           values to, as {@code Enum.VALUE=CONSTANT}
+ * @param root               the classpath path of the module's schema directory, if it has SDL files
  * @since 6.0.0
  */
 record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> externalFiles, Set<String> externalBindings,
-                   Set<String> externalEnumValues, List<String> externalModules) {
+                   Set<String> externalEnumValues, List<String> externalModules, @Nullable String root) {
 
     /**
      * The name of this module in messages.
@@ -99,6 +100,7 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
         if (mode == null) {
             mode = own.isEmpty() ? Mode.CODE_FIRST : Mode.SCHEMA_FIRST;
         }
+        String root = own.isEmpty() ? null : resourcePrefix(schemaDir(context));
         List<Fragment> external = new ArrayList<>();
         Set<String> bindings = new LinkedHashSet<>();
         Set<String> enumValues = new LinkedHashSet<>();
@@ -132,7 +134,7 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
             bindings.addAll(List.of(module.stringValues(GraphQLModule.class, "bindings")));
             enumValues.addAll(List.of(module.stringValues(GraphQLModule.class, "enumValues")));
         }
-        return new SchemaFiles(mode, own, external, bindings, enumValues, moduleClasses);
+        return new SchemaFiles(mode, own, external, bindings, enumValues, moduleClasses, own.isEmpty() ? null : root);
     }
 
     /**

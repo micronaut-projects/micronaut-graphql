@@ -70,7 +70,11 @@ final class SchemaFilesCheck {
     static void check(ClassLoader classLoader, List<GraphQLModules> modules) {
         Map<String, Set<String>> hashes = new LinkedHashMap<>();
         Map<String, Set<String>> owners = new LinkedHashMap<>();
+        Set<String> roots = new TreeSet<>();
         for (GraphQLModules module : modules) {
+            if (module.root() != null && !module.files().isEmpty()) {
+                roots.add(module.root());
+            }
             for (GraphQLModules.SchemaFile file : module.files()) {
                 hashes.computeIfAbsent(file.path(), path -> new LinkedHashSet<>()).add(file.sha256());
                 owners.computeIfAbsent(file.path(), path -> new TreeSet<>()).add(module.id());
@@ -96,7 +100,7 @@ final class SchemaFilesCheck {
                 }
             }
         }
-        for (String dir : directories(hashes.keySet())) {
+        for (String dir : directories(hashes.keySet(), roots)) {
             for (URL url : resources(classLoader, dir)) {
                 Path root = directory(url);
                 if (root == null) {
@@ -124,10 +128,11 @@ final class SchemaFilesCheck {
     }
 
     /**
-     * @return the classpath directories of the indexed files, none below another
+     * @return the schema directories of the modules, and those of the indexed files, which an index
+     * written before it recorded the schema directory names only by its files, none below another
      */
-    private static Set<String> directories(Set<String> paths) {
-        Set<String> parents = new TreeSet<>();
+    private static Set<String> directories(Set<String> paths, Set<String> roots) {
+        Set<String> parents = new TreeSet<>(roots);
         for (String path : paths) {
             int slash = path.lastIndexOf('/');
             if (slash > 0) {

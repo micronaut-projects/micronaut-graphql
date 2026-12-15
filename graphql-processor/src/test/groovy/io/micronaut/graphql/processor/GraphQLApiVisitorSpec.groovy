@@ -404,6 +404,9 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         then:
         lines.contains("mode schema-first")
         lines.contains("file graphql/schema.graphqls " + ModuleWriter.sha256(SCHEMA))
+
+        and: "the schema directory, in which the runtime looks for files added since"
+        lines.contains("root graphql")
     }
 
     void "a code-first module reads no schema directory"() {
