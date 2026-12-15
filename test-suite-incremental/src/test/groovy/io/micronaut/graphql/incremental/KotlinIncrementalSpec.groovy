@@ -214,6 +214,31 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, an SDL file and its resolver removed leave no output of the module as it was"() {
+        given:
+        sample(tool)
+        addExtra("kotlin")
+        build("compileKotlin")
+        String before = moduleId()
+        assert schemaClass().contains("graphql/extra.graphqls")
+        assert schemaClass().contains("app.ExtraApi")
+
+        when:
+        delete("src/main/resources/graphql/extra.graphqls")
+        delete("src/main/kotlin/app/ExtraApi.kt")
+        def result = build("compileKotlin", "--info")
+        report(result)
+
+        then:
+        assertExtraRemoved(before)
+        !schemaClass().contains("extra")
+        !schemaClass().contains("ExtraApi")
+        !moduleClass().contains("extra")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
     void "with #tool, a resolver removed fails the build"() {
         given:
         sample(tool)

@@ -42,14 +42,15 @@ import java.util.stream.Stream;
 
 /**
  * Checks that the SDL files on the classpath are those that the modules were compiled with. The
- * runtime loads the copies that the annotation processor wrote, so an SDL file that changed, was
- * added or was deleted since the compilation, such as when a build tool or an IDE copies the
- * resources without recompiling the classes, would otherwise be silently ignored.
+ * runtime builds the schema from the classes that the annotation processor generated, so an SDL
+ * file that changed, was added or was deleted since the compilation, such as when a build tool or
+ * an IDE copies the resources without recompiling the classes, would otherwise be silently
+ * ignored.
  *
- * <p>A file at a path that a module indexes is stale when its content is that of no module that
- * indexes the path: a file that another module shadows, as in an application packaged as a single
+ * <p>A file at a path that a module lists is stale when its content is that of no module that
+ * lists the path: a file that another module shadows, as in an application packaged as a single
  * jar, has the content of that module. A file is new when it is in a classpath directory with SDL
- * files of a module, and no module indexes its path. A file is deleted when no resource has its
+ * files of a module, and no module lists its path. A file is deleted when no resource has its
  * path, though another file of the same module is on the classpath.</p>
  *
  * @since 6.0.0
@@ -104,7 +105,7 @@ final class SchemaFilesCheck {
                 }
                 for (String path : sdlFiles(root, dir)) {
                     if (!hashes.containsKey(path) && hashes.keySet().stream()
-                            .anyMatch(indexed -> indexed.startsWith(dir + "/") && Files.isRegularFile(root.resolve(relative(indexed, dir))))) {
+                            .anyMatch(listed -> listed.startsWith(dir + "/") && Files.isRegularFile(root.resolve(relative(listed, dir))))) {
                         problems.add(path + ", at " + root.resolve(relative(path, dir)).toUri() + ", was added since the module compiled");
                     }
                 }
@@ -112,10 +113,10 @@ final class SchemaFilesCheck {
         }
         if (!problems.isEmpty()) {
             throw new ConfigurationException("The GraphQL schema files on the classpath are not those that the application was"
-                    + " compiled with, whose copies it would load: " + String.join("; ", problems) + ". Recompile the module (the"
+                    + " compiled with, whose schema it would build: " + String.join("; ", problems) + ". Recompile the module (the"
                     + " annotation processor reads the SDL files, which are no sources: declare the schema directory as an input"
                     + " of the compilation, as the guide shows), or set " + GraphQLSchemaConfiguration.CHECK_FILES_CONFIG
-                    + " to false to load the copies regardless");
+                    + " to false to build the schema it was compiled with regardless");
         }
     }
 
@@ -124,7 +125,7 @@ final class SchemaFilesCheck {
     }
 
     /**
-     * @return the classpath directories of the indexed files, none below another
+     * @return the classpath directories of the listed files, none below another
      */
     private static Set<String> directories(Set<String> paths) {
         Set<String> parents = new TreeSet<>();

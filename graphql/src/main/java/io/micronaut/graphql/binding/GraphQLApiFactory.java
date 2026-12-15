@@ -70,7 +70,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -235,9 +234,8 @@ final class GraphQLApiFactory {
             if (configuration.isCheckFiles()) {
                 SchemaFilesCheck.check(classLoader, modules);
             }
-            Collection<ModuleFile> files = moduleFiles(modules);
-            if (!files.isEmpty()) {
-                return moduleDefinitions(files, resourceResolver);
+            if (modules.stream().anyMatch(module -> !module.files().isEmpty())) {
+                return moduleDefinitions(modules);
             }
         }
         if (locations.isEmpty() && resourceResolver.getResource(CLASSPATH + DEFAULT_SCHEMA).isPresent()) {
@@ -266,38 +264,21 @@ final class GraphQLApiFactory {
     }
 
     /**
-     * @return the SDL files that the modules were compiled with, a file that several modules were
-     * compiled with once
+     * Merges the definitions of the SDL files that the modules were compiled with, which their
+     * generated classes build: a file that several modules were compiled with once.
      */
-    private static Collection<ModuleFile> moduleFiles(List<GraphQLModules> modules) {
-        Map<GraphQLModules.SchemaFile, ModuleFile> files = new LinkedHashMap<>();
-        for (GraphQLModules module : modules) {
-            for (int i = 0; i < module.files().size(); i++) {
-                files.putIfAbsent(module.files().get(i), new ModuleFile(module, i));
-            }
-        }
-        return files.values();
-    }
-
-    /**
-     * Merges the definitions of the SDL files that the modules were compiled with: those that the
-     * generated class of a module builds, and those of the copy of a file of a module that has no
-     * generated class, which are parsed.
-     */
-    private static TypeDefinitionRegistry moduleDefinitions(Collection<ModuleFile> files, ResourceResolver resourceResolver) {
+    private static TypeDefinitionRegistry moduleDefinitions(List<GraphQLModules> modules) {
         TypeDefinitionRegistry registry = new TypeDefinitionRegistry();
-        Map<GraphQLModules, SDLDefinition<?>[][]> generated = new HashMap<>();
-        SchemaParser parser = null;
-        for (ModuleFile file : files) {
-            GraphQLModules module = file.module();
-            if (module.generated() != null) {
-                SDLDefinition<?>[][] definitions = generated.computeIfAbsent(module, m -> m.generated().definitions());
-                registry.merge(registry(definitions[file.index()]));
-            } else {
-                if (parser == null) {
-                    parser = new SchemaParser();
+        Set<GraphQLModules.SchemaFile> merged = new HashSet<>();
+        for (GraphQLModules module : modules) {
+            SDLDefinition<?>[][] definitions = null;
+            for (int i = 0; i < module.files().size(); i++) {
+                if (merged.add(module.files().get(i))) {
+                    if (definitions == null) {
+                        definitions = module.generated().definitions();
+                    }
+                    registry.merge(registry(definitions[i]));
                 }
-                registry.merge(parse(parser, resourceResolver, CLASSPATH + module.copy(module.files().get(file.index()))));
             }
         }
         return registry;
@@ -319,33 +300,11 @@ final class GraphQLApiFactory {
     }
 
     /**
-     * @return the copies of the SDL files that the modules on the classpath were compiled with, a
-     * file that several modules were compiled with once
-     */
-    static List<String> indexedLocations(ClassLoader classLoader) {
-        return indexedLocations(GraphQLModules.load(classLoader));
-    }
-
-    private static List<String> indexedLocations(List<GraphQLModules> modules) {
-        Map<GraphQLModules.SchemaFile, String> locations = new LinkedHashMap<>();
-        for (GraphQLModules module : modules) {
-            for (GraphQLModules.SchemaFile file : module.files()) {
-                locations.putIfAbsent(file, CLASSPATH + module.copy(file));
-            }
-        }
-        return List.copyOf(locations.values());
-    }
-
-    /**
      * Maps each enum value whose Java constant has another name to that constant's name.
      * GraphQL Java then converts a value of the enum to the constant's name, which arguments are
      * converted from, and serializes a constant by finding the value whose name it has.
      */
-    static void wireRenamedEnumValues(ClassLoader classLoader, TypeDefinitionRegistry registry, RuntimeWiring.Builder wiring) {
-        wireRenamedEnumValues(GraphQLModules.load(classLoader), registry, wiring);
-    }
-
-    private static void wireRenamedEnumValues(List<GraphQLModules> modules, TypeDefinitionRegistry registry, RuntimeWiring.Builder wiring) {
+    static void wireRenamedEnumValues(List<GraphQLModules> modules, TypeDefinitionRegistry registry, RuntimeWiring.Builder wiring) {
         Map<String, Map<String, String>> constants = new HashMap<>();
         List<String> lines = new ArrayList<>();
         for (GraphQLModules module : modules) {
@@ -373,15 +332,6 @@ final class GraphQLApiFactory {
                 wiring.type(TypeRuntimeWiring.newTypeWiring(enumName).enumValues(name -> values.getOrDefault(name, name)));
             }
         });
-    }
-
-    /**
-     * An SDL file of a module.
-     *
-     * @param module the module
-     * @param index  the index of the file in the files of the module
-     */
-    private record ModuleFile(GraphQLModules module, int index) {
     }
 
     /**
@@ -427,9 +377,6 @@ final class GraphQLApiFactory {
             Map<String, List<GeneratedResolver>> generated = new HashMap<>();
             for (GraphQLModules module : modules) {
                 GeneratedGraphQLModule definitions = module.generated();
-                if (definitions == null) {
-                    continue;
-                }
                 for (String api : definitions.apis()) {
                     generated.putIfAbsent(api, new ArrayList<>());
                 }
