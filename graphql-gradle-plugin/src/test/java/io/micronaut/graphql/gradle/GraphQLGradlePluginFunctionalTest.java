@@ -166,6 +166,25 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void diffReportsShowTheMovedBaseline() {
+        write("build.gradle", BUILD);
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        run("graphqlUpdateBaseline");
+        assertEquals(TaskOutcome.SUCCESS, run("graphqlDiff").task(":graphqlDiff").getOutcome());
+        assertTrue(read("build/reports/graphql/diff/schema-diff.txt").contains("against graphql/schema-baseline.graphqls:"));
+
+        // the same baseline at another path
+        write("api/baseline.graphqls", read("graphql/schema-baseline.graphqls"));
+        delete("graphql/schema-baseline.graphqls");
+        write("build.gradle", BUILD + "\ngraphql { baselineFile = file('api/baseline.graphqls') }\n");
+        BuildResult result = run("graphqlDiff");
+
+        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlDiff").getOutcome());
+        assertTrue(read("build/reports/graphql/diff/schema-diff.txt").contains("against api/baseline.graphqls:"));
+        assertTrue(read("build/reports/graphql/diff/schema-diff.json").contains("\"baseline\": \"api/baseline.graphqls\""));
+    }
+
+    @Test
     void generatedClientRecordsCompileWithTheProject() {
         write("build.gradle", BUILD + """
 

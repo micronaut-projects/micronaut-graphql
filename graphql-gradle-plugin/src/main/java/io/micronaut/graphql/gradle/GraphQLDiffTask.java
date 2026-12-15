@@ -19,6 +19,7 @@ import io.micronaut.graphql.gradle.worker.DiffAction;
 import org.gradle.api.file.DirectoryProperty;
 import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.provider.Property;
+import org.gradle.api.provider.Provider;
 import org.gradle.api.tasks.CacheableTask;
 import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.InputFiles;
@@ -26,6 +27,8 @@ import org.gradle.api.tasks.OutputDirectory;
 import org.gradle.api.tasks.PathSensitive;
 import org.gradle.api.tasks.PathSensitivity;
 import org.gradle.api.tasks.TaskAction;
+
+import java.nio.file.Path;
 
 
 /**
@@ -51,6 +54,19 @@ public abstract class GraphQLDiffTask extends AbstractGraphQLTask {
     @InputFiles
     @PathSensitive(PathSensitivity.NONE)
     public abstract RegularFileProperty getBaselineFile();
+
+    /**
+     * @return the path of the baseline shown in the reports: relative to the base directory when it is inside
+     * it, else absolute
+     */
+    @Input
+    public Provider<String> getBaselinePath() {
+        return getBaselineFile().zip(getBaseDirectory(), (file, base) -> {
+            Path path = file.getAsFile().toPath().toAbsolutePath().normalize();
+            Path baseDirectory = base.getAsFile().toPath().toAbsolutePath().normalize();
+            return (path.startsWith(baseDirectory) ? baseDirectory.relativize(path) : path).toString().replace('\\', '/');
+        });
+    }
 
     /**
      * @return whether the task passes despite breaking changes
