@@ -294,8 +294,9 @@ final class GeneratedModuleWriter {
         }
         Part main = parts.get(0);
         main.methods.add(publicMethod("id", STRING, constant(id)));
-        if (root != null && !root.isEmpty()) {
-            // the directory in which the runtime looks for SDL files added since the compilation
+        if (root != null) {
+            // the directory in which the runtime looks for SDL files added since the compilation, the
+            // empty path for the root of the classpath, rather than none, which would look in none
             main.methods.add(publicMethod("root", STRING, constant(root)));
         }
         main.methods.add(publicMethod("files", STRING_ARRAY, strings(paths)));
