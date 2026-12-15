@@ -27,7 +27,7 @@ class TokenInterceptorTest:
     @Test
     def test_a_known_token_is_acknowledged_without_touching_the_session(self) -> None:
         # the session is None: the interceptor keeps nothing in it
-        Assertions.assertEqual({}, dict(Mono.from_(self.interceptor.onConnectionInit({"token": "token-alice"}, None)).block()))
+        Assertions.assertEquals(0, len(Mono.from_(self.interceptor.onConnectionInit({"token": "token-alice"}, None)).block()))
 
 
 @Singleton
