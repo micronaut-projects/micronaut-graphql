@@ -25,13 +25,14 @@ import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 
 /**
- * The deferred fragments of an execution that GraphQL Java has yet to deliver, by their path and
- * label, so that a timeout can be reported for each of them, at its path. The
+ * The deferred fragments of an execution that GraphQL Java has yet to deliver, each at its path,
+ * so that a timeout can be reported for each of them, at its path. Fragments of the same path and
+ * label, such as two unlabeled ones of one object, are each pending until each is delivered. The
  * {@link OperationTypeInstrumentation} records each fragment as GraphQL Java finds it, when the
  * execution's {@link graphql.GraphQLContext} holds this under {@link #KEY}, and the executor
  * removes each one that is delivered.
@@ -47,8 +48,10 @@ final class DeferredFragments {
      */
     static final String KEY = DeferredFragments.class.getName();
 
-    // guarded by this, in the order they were found
-    private final Set<Fragment> pending = new LinkedHashSet<>();
+    // guarded by this, in the order they were found: the deferred executions of each fragment,
+    // by identity, as GraphQL Java keeps one for each @defer, and those of two unlabeled @defer
+    // are equal
+    private final Map<Fragment, List<DeferredExecution>> pending = new LinkedHashMap<>();
 
     /**
      * Records the deferred fragments of an object that GraphQL Java executes: those of the fields
@@ -57,22 +60,31 @@ final class DeferredFragments {
      * @param parameters the parameters of the execution of the object
      */
     void found(ExecutionStrategyParameters parameters) {
-        List<Fragment> found = null;
+        List<DeferredExecution> found = null;
         for (MergedField field : parameters.getFields().getSubFieldsList()) {
             List<DeferredExecution> executions = field.getDeferredExecutions();
             if (!executions.isEmpty() && field.getFieldsCount() <= executions.size()) {
                 if (found == null) {
                     found = new ArrayList<>(executions.size());
                 }
-                List<Object> path = parameters.getPath().toList();
                 for (DeferredExecution execution : executions) {
-                    found.add(new Fragment(path, execution.getLabel()));
+                    // a fragment of several fields is one deferred execution
+                    if (!containsSame(found, execution)) {
+                        found.add(execution);
+                    }
                 }
             }
         }
         if (found != null) {
+            List<Object> path = parameters.getPath().toList();
             synchronized (this) {
-                pending.addAll(found);
+                for (DeferredExecution execution : found) {
+                    List<DeferredExecution> executions = pending.computeIfAbsent(new Fragment(path, execution.getLabel()),
+                            fragment -> new ArrayList<>(1));
+                    if (!containsSame(executions, execution)) {
+                        executions.add(execution);
+                    }
+                }
             }
         }
     }
@@ -90,7 +102,15 @@ final class DeferredFragments {
         synchronized (this) {
             for (IncrementalPayload item : items) {
                 if (item instanceof DeferPayload) {
-                    pending.remove(new Fragment(item.getPath(), item.getLabel()));
+                    // one of the fragments of its path and label, which are alike to a timeout
+                    Fragment fragment = new Fragment(item.getPath(), item.getLabel());
+                    List<DeferredExecution> executions = pending.get(fragment);
+                    if (executions != null) {
+                        executions.remove(executions.size() - 1);
+                        if (executions.isEmpty()) {
+                            pending.remove(fragment);
+                        }
+                    }
                 }
             }
         }
@@ -100,7 +120,22 @@ final class DeferredFragments {
      * @return the deferred fragments that have not been delivered
      */
     synchronized List<Fragment> pending() {
-        return List.copyOf(pending);
+        List<Fragment> fragments = new ArrayList<>(pending.size());
+        pending.forEach((fragment, executions) -> {
+            for (int i = 0; i < executions.size(); i++) {
+                fragments.add(fragment);
+            }
+        });
+        return fragments;
+    }
+
+    private static boolean containsSame(List<DeferredExecution> executions, DeferredExecution execution) {
+        for (DeferredExecution known : executions) {
+            if (known == execution) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -111,4 +146,5 @@ final class DeferredFragments {
      */
     record Fragment(List<Object> path, @Nullable String label) {
     }
+
 }

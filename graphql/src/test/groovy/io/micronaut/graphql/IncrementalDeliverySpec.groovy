@@ -666,6 +666,31 @@ class IncrementalDeliverySpec extends Specification {
         state?.release?.countDown()
     }
 
+    void "a timeout reports the unlabeled fragment that was not delivered, though another of the same object was"() {
+        given:
+        start(true, ["graphql.execution.timeout": "200ms"])
+        state.release = new CountDownLatch(1)
+        GraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor)
+        String document = '{ book(id: "1") { title ... @defer { a: delayed(ms: 10) } ... @defer { slow } } }'
+
+        when:
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(document).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        List<Map> payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(5))*.toSpecification()
+
+        then: "the first fragment is delivered, and the second times out at its path"
+        payloads.size() == 2
+        payloads[0].incremental[0].data == [a: "after 10"]
+        payloads[1].hasNext == false
+        payloads[1].incremental.size() == 1
+        payloads[1].incremental[0].path == ["book"]
+        payloads[1].incremental[0].errors[0].path == ["book"]
+        payloads[1].incremental[0].errors[0].extensions.classification == "TIMEOUT"
+
+        cleanup:
+        state?.release?.countDown()
+    }
+
     void "the timeout is one deadline for the operation, though each payload arrives within it of the one before"() {
         given:
         start(true, ["graphql.execution.timeout": "400ms"])
@@ -1061,4 +1086,5 @@ class IncrementalDeliverySpec extends Specification {
         }
         return condition()
     }
+
 }
