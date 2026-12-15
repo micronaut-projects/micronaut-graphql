@@ -47,8 +47,9 @@ final class SchemaFormatting {
             return "";
         }
         String text = description.replace("\"\"\"", "\\\"\"\"");
-        // a description that ends with a quote would run into the closing quotes on its line
-        if (!text.contains("\n") && !text.endsWith("\"")) {
+        // a description that ends with a quote would run into the closing quotes on its line, and
+        // one that ends with a backslash would escape them
+        if (!text.contains("\n") && !text.endsWith("\"") && !text.endsWith("\\")) {
             return indent + "\"\"\"" + text + "\"\"\"\n";
         }
         StringBuilder block = new StringBuilder(indent).append("\"\"\"\n");
