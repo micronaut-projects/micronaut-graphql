@@ -59,7 +59,10 @@ public final class OperationPropagatedContext {
      * The context of the operation, with the elements that were added on top of it in the
      * current one, such as the span of a field, which come last and so take precedence. The
      * elements of a current context that is not built on that of the operation are not taken:
-     * the thread can be running in the context of something else, such as another request.
+     * the thread can be running in the context of something else, such as another request. Nor
+     * are they when the current context is that of another operation started within this one,
+     * whose context is built on this one's: the elements of the inner operation are not this
+     * one's.
      *
      * @param operation the context of the operation, or {@code null}
      * @return the context to run in, or {@code null} to run in the current one
@@ -68,14 +71,18 @@ public final class OperationPropagatedContext {
         if (operation == null) {
             return null;
         }
-        Operation marker = operation.find(Operation.class).orElse(null);
+        Operation marker = lastOperation(operation.getAllElements());
         PropagatedContext current = PropagatedContext.getOrEmpty();
         if (marker == null || current == operation) {
             return operation;
         }
         List<PropagatedContextElement> elements = current.getAllElements();
         for (int i = elements.size() - 1; i >= 0; i--) {
-            if (elements.get(i) == marker) {
+            if (elements.get(i) instanceof Operation found) {
+                if (found != marker) {
+                    // the context of another operation, though it may be built on this one
+                    return operation;
+                }
                 PropagatedContext context = operation;
                 for (PropagatedContextElement element : elements.subList(i + 1, elements.size())) {
                     context = context.plus(element);
@@ -84,6 +91,19 @@ public final class OperationPropagatedContext {
             }
         }
         return operation;
+    }
+
+    /**
+     * @return the marker of the innermost operation of a context, which the operations started
+     * within others add last
+     */
+    private static @Nullable Operation lastOperation(List<PropagatedContextElement> elements) {
+        for (int i = elements.size() - 1; i >= 0; i--) {
+            if (elements.get(i) instanceof Operation operation) {
+                return operation;
+            }
+        }
+        return null;
     }
 
     /**
