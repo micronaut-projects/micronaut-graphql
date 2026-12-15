@@ -24,12 +24,8 @@ import graphql.language.StringValue;
 import graphql.parser.Parser;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.graphql.annotation.GraphQLDeprecated;
-import io.micronaut.graphql.annotation.GraphQLDescription;
 import io.micronaut.graphql.annotation.GraphQLDirective;
-import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
-import io.micronaut.inject.ast.ParameterElement;
-import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
@@ -50,30 +46,15 @@ final class SchemaFormatting {
     }
 
     /**
-     * The description of an element, printed as an escaped string rather than a block string,
-     * which the printer of GraphQL Java writes as it is, so that no text can end it early.
+     * A description, see {@link Descriptions}. One of a single line is printed as an escaped
+     * string, and one of several lines as a block string, which {@link SchemaPrinter} writes on
+     * lines of its own, escaped, so that no text can end it early.
+     *
+     * @param text the text of the description, if any
+     * @return the description, if any
      */
-    static @Nullable Description description(Element element) {
-        return element.stringValue(GraphQLDescription.class).map(text -> new Description(text, null, false)).orElse(null);
-    }
-
-    /**
-     * The description of a constructor parameter, or else of the record component or property
-     * of the same name.
-     */
-    static @Nullable Description description(ParameterElement parameter, ClassElement type, String name) {
-        Description description = description((Element) parameter);
-        if (description != null) {
-            return description;
-        }
-        // the parameter was looked at already: the plain properties suffice, without merging the
-        // annotations of the constructor's parameters into each of them again
-        for (PropertyElement property : type.getBeanProperties()) {
-            if (property.getName().equals(name)) {
-                return description(property);
-            }
-        }
-        return null;
+    static @Nullable Description description(@Nullable String text) {
+        return text == null ? null : new Description(text, null, text.contains("\n"));
     }
 
     /**
