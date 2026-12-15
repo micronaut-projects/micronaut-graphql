@@ -27,6 +27,7 @@ import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.annotation.GraphQLFormatLocale;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.binding.FormattedValues;
@@ -134,7 +135,8 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             }
             Object value = field.property().get(source);
             // a date, a time or a number in the format of its @Format
-            return field.formatted() ? FormattedValues.format(value, field.property().getAnnotationMetadata(), ConversionService.SHARED) : value;
+            FormattedValues.Formatting formatting = field.formatting();
+            return formatting != null ? FormattedValues.format(value, formatting, ConversionService.SHARED) : value;
         }
         if (introspected.blocked().contains(propertyName)) {
             return null;
@@ -160,8 +162,10 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
     private static IntrospectedFields fields(BeanIntrospection<?> introspection) {
         Map<String, AnnotationMetadata> arguments = new HashMap<>();
         for (Argument<?> argument : introspection.getConstructorArguments()) {
-            if (argument.getAnnotationMetadata().hasAnnotation(GraphQLName.class)) {
-                arguments.put(argument.getName(), argument.getAnnotationMetadata());
+            AnnotationMetadata metadata = argument.getAnnotationMetadata();
+            if (metadata.hasAnnotation(GraphQLName.class) || FormattedValues.isFormatted(metadata)
+                    || metadata.hasAnnotation(GraphQLFormatLocale.class)) {
+                arguments.put(argument.getName(), metadata);
             }
         }
         Class<?> type = introspection.getBeanType();
@@ -171,9 +175,8 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         Map<String, IntrospectedField> plain = new HashMap<>();
         Set<String> blocked = new HashSet<>();
         for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
-            AnnotationMetadata named = property.hasAnnotation(GraphQLName.class)
-                    ? property.getAnnotationMetadata()
-                    : arguments.getOrDefault(property.getName(), AnnotationMetadata.EMPTY_METADATA);
+            AnnotationMetadata argument = arguments.getOrDefault(property.getName(), AnnotationMetadata.EMPTY_METADATA);
+            AnnotationMetadata named = property.hasAnnotation(GraphQLName.class) ? property.getAnnotationMetadata() : argument;
             String explicit = named.stringValue(GraphQLName.class).filter(value -> !value.isEmpty()).orElse(null);
             String name = explicit != null ? explicit : property.getName();
             if (property.isWriteOnly() || isIgnoredOutput(property)) {
@@ -189,8 +192,7 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
                 access = denied(type, property.getName(), "its introspection does not carry the annotation");
             }
             (explicit != null ? fields : plain).putIfAbsent(name,
-                    new IntrospectedField((BeanProperty<Object, Object>) property, access,
-                            FormattedValues.isFormatted(property.getAnnotationMetadata())));
+                    new IntrospectedField((BeanProperty<Object, Object>) property, access, formatting(property, argument)));
         }
         plain.forEach(fields::putIfAbsent);
         return new IntrospectedFields(Map.copyOf(fields), Set.copyOf(blocked), true, new ConcurrentHashMap<>());
@@ -204,6 +206,15 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         LOG.warn("The property {} of {} has an access annotation, which cannot be checked as {}: it is denied to every user."
                 + " Introspect the type with its annotation metadata and the property", propertyName, type.getName(), reason);
         return PropertyAccess.denyAll();
+    }
+
+    /**
+     * The format of a property, read once: its own {@code @Format} and {@code @GraphQLFormatLocale},
+     * or else those of the primary constructor's argument of the same name, which is where Kotlin
+     * puts them for a {@code val} of a data class.
+     */
+    private static FormattedValues.@Nullable Formatting formatting(BeanProperty<?, ?> property, AnnotationMetadata argument) {
+        return FormattedValues.Formatting.of(property.getAnnotationMetadata(), argument);
     }
 
     private static boolean isIgnoredOutput(BeanProperty<?, ?> property) {
@@ -256,10 +267,11 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
     /**
      * A property that a field reads.
      *
-     * @param property  the property
-     * @param access    its access rule, or {@code null} if it has none
-     * @param formatted whether its value is formatted as its {@code @Format} says
+     * @param property   the property
+     * @param access     its access rule, or {@code null} if it has none
+     * @param formatting the format of its value, or {@code null} if it is not formatted
      */
-    private record IntrospectedField(BeanProperty<Object, Object> property, @Nullable PropertyAccess access, boolean formatted) {
+    private record IntrospectedField(BeanProperty<Object, Object> property, @Nullable PropertyAccess access,
+                                     FormattedValues.@Nullable Formatting formatting) {
     }
 }

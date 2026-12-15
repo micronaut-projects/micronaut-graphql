@@ -19,6 +19,8 @@ import io.micronaut.core.annotation.Introspected
 import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.core.convert.format.Format
+import io.micronaut.graphql.annotation.GraphQLFormatLocale
 import io.micronaut.graphql.annotation.GraphQLId
 import io.micronaut.graphql.annotation.GraphQLName
 import io.micronaut.graphql.annotation.Mutation
@@ -37,6 +39,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import java.math.BigDecimal
 import java.util.concurrent.CountDownLatch
 
 fun main(args: Array<String>) {
@@ -51,6 +54,9 @@ data class SearchFilter(val query: String = "all", @field:Min(1) val limit: Int?
 
 @Introspected
 data class TaggedItem(@GraphQLId val id: String, @GraphQLName("label") val title: String)
+
+@Introspected
+data class Price(@Format("#,##0.00") @GraphQLFormatLocale("de") val amount: BigDecimal)
 
 @Introspected
 data class ShelfFilter(val prefix: String, val suffix: String? = " (default)", val limit: Int? = 10)
@@ -73,6 +79,9 @@ open class KotlinApi {
 
     @Query
     open fun filtered(filter: ShelfFilter): String = "${filter.prefix}${filter.suffix ?: " (null)"} x${filter.limit}"
+
+    @Query
+    open fun price(): Price = Price(BigDecimal("1234.5"))
 
     @Query
     open fun shelf(): List<Book> = listOf(Book("Dune", null), Book("Dune Messiah", "Book two"))
