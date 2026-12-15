@@ -78,7 +78,7 @@ class PrincipalParameterSpec extends Specification {
 
     void "a batched resolver method sees the user of the HTTP request that a customizer supplies, as the others do"() {
         given: "a customizer that replaces the HTTP request of the operation with one of bob"
-        ApplicationContext customized = ApplicationContext.run(["spec.name": "PrincipalParameterSpec", "spec.customizer": true])
+        ApplicationContext customized = ApplicationContext.run(["spec.name": "PrincipalParameterSpec", "spec.bob-customizer": true])
         MutableHttpRequest<?> httpRequest = HttpRequest.POST("/graphql", "")
         httpRequest.setUserPrincipal({ -> "alice" } as Principal)
         GraphQLRequest request = GraphQLRequest.builder("{ whoami items { owner } }").httpRequest(httpRequest).build()
@@ -110,7 +110,8 @@ class PrincipalParameterSpec extends Specification {
 
     @Singleton
     @Primary
-    @Requires(property = "spec.customizer")
+    @Requires(property = "spec.name", value = "PrincipalParameterSpec")
+    @Requires(property = "spec.bob-customizer")
     static class BobCustomizer implements GraphQLExecutionInputCustomizer {
         @Override
         Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest, MutableHttpResponse<String> httpResponse) {
