@@ -249,7 +249,7 @@ final class GraphQLApiFactory {
         ResolverMethod method = new ResolverMethod((ExecutableMethod<Object, Object>) executableMethod, bean,
                 executor(beanContext, configuration, executableMethod, subscription));
         DataFetcher<?> resolver = executableMethod.hasAnnotation(Batched.class) && !sourceArgument
-                ? new BatchedDataFetcher(coordinate, method)
+                ? new BatchedDataFetcher(coordinate, method, converter)
                 : new ResolverDataFetcher(method, converter, subscription, sourceArgument);
         DataFetcher<?> dataFetcher = secured(executableMethod, rolesResolver, resolver);
         wiring.type(typeName, builder -> builder.dataFetcher(fieldName, dataFetcher));

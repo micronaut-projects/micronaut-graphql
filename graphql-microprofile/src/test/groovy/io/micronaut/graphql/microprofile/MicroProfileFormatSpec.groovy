@@ -15,6 +15,11 @@
  */
 package io.micronaut.graphql.microprofile
 
+import graphql.ExecutionResult
+import io.micronaut.context.ApplicationContext
+import io.micronaut.graphql.GraphQLExecutor
+import io.micronaut.graphql.GraphQLRequest
+
 import java.nio.file.Path
 
 /**
@@ -179,6 +184,46 @@ class MicroProfileFormatSpec extends CompilingSpec {
             [update: [birthday: "12/31/1999", patrol: "07:15 AM", balance: "9.876,54", holidays: ["01.01.2000"], age: "30 years"]]
         query('{ mission { day name } }', api) == [mission: [day: "2020/05/04", name: "Moon"]]
         query('mutation { plan(mission: {day: "2021/06/07", name: "Mars"}) }', api) == [plan: "2021-06-07 Mars"]
+    }
+
+    void "the values of a source resolver that loads a batch are formatted one by one"() {
+        given:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import java.util.List;
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            record Agent(String name, int number) {
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public List<Agent> agents() {
+                    return List.of(new Agent("Bond", 7), new Agent("Trevelyan", 12));
+                }
+
+                @NumberFormat("000")
+                public List<Integer> code(@Source List<Agent> agents) {
+                    return agents.stream().map(Agent::number).toList();
+                }
+            }
+            ''')
+
+        when: "the request is executed as the application executes it, with its data loaders"
+        ApplicationContext context = start([:], api)
+        ExecutionResult result = context.getBean(GraphQLExecutor)
+            .execute(GraphQLRequest.builder('{ agents { name code } }').build()).toCompletableFuture().get()
+
+        then:
+        schema(api).contains('"""000"""\n  code: String\n')
+        result.errors.empty
+        result.data == [agents: [[name: "Bond", code: "007"], [name: "Trevelyan", code: "012"]]]
+
+        cleanup:
+        context?.close()
     }
 
     void "a value that does not match its format is an error"() {
