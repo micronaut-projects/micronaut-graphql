@@ -33,6 +33,12 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
                                     @DefaultValue("3") int times) {
                     return (mask ? "***" : "abc") + name + times;
                 }
+
+                @Query
+                public String plain(@io.micronaut.graphql.annotation.Argument(defaultValue = "\\"Plain\\"")
+                                    @org.jspecify.annotations.Nullable String plain) {
+                    return String.valueOf(plain);
+                }
             }
             ''')
 
@@ -43,6 +49,11 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         query('{ token(mask: false, name: "Bat", times: 1) }', api) == [token: "abcBat1"]
         query('{ token }', api) == [token: "***Hero3"]
         query('{ token(mask: null, times: null) }', api) == [token: "***Hero3"]
+        query('{ token(mask: null, name: null, times: null) }', api) == [token: "***Hero3"]
+
+        and: "an argument with a default value of Micronaut GraphQL is null when it is sent as null, as GraphQL sends it"
+        query('{ plain }', api) == [plain: "Plain"]
+        query('{ plain(plain: null) }', api) == [plain: "null"]
     }
 
     void "a JSON array default of a String array is a list of its strings, which a resolver receives one by one"() {
