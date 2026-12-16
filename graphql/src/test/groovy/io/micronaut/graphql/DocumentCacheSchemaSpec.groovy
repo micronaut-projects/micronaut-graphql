@@ -10,6 +10,7 @@ import graphql.execution.instrumentation.InstrumentationState
 import graphql.execution.instrumentation.SimplePerformantInstrumentation
 import graphql.execution.instrumentation.parameters.InstrumentationExecutionParameters
 import graphql.execution.preparsed.PreparsedDocumentEntry
+import graphql.introspection.GoodFaithIntrospection
 import graphql.schema.DataFetcher
 import graphql.schema.GraphQLSchema
 import graphql.schema.idl.RuntimeWiring
@@ -26,6 +27,7 @@ import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /**
@@ -202,6 +204,84 @@ class DocumentCacheSchemaSpec extends Specification {
         other.graphQLContext.is(recording.graphQLContext)
         cache.size() == 1
         entry.hasErrors()
+    }
+
+    void "an input used again by an execution that records no schema does not take the schema of its earlier execution"() {
+        given:
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false)
+        GraphQLSchema full = new SchemaGenerator().makeExecutableSchema(
+                new SchemaParser().parse("type Query { secret: String, open: String }"), RuntimeWiring.newRuntimeWiring().build())
+        GraphQLSchema restricted = restrictedSchema()
+        ExecutionInput input = ExecutionInput.newExecutionInput("{ secret open }").executionId(ExecutionId.from("reused")).build()
+
+        when: "the input records the full schema on one thread, and asks for its document on another"
+        cache.schemas().instrumentSchema(full, new InstrumentationExecutionParameters(input, full), null)
+        PreparsedDocumentEntry elsewhere = CompletableFuture.supplyAsync({ cache.getDocumentAsync(input, { validate(restricted, it) }).get() }).get()
+
+        then: "the other thread has no schema recorded for it"
+        elsewhere.hasErrors()
+        cache.size() == 0
+
+        when: "the full schema's execution takes it, and the input is then executed again without a recording"
+        cache.getDocumentAsync(input, { validate(full, it) }).get()
+        PreparsedDocumentEntry again = cache.getDocumentAsync(input, { validate(restricted, it) }).get()
+
+        then: "the document is cached for the full schema only, and validated against the restricted one"
+        cache.size() == 1
+        again.hasErrors()
+    }
+
+    void "a schema that no execution took does not keep the next execution on the thread from the cache"() {
+        given:
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false)
+        GraphQLSchema schema = restrictedSchema()
+        ExecutionInput untaken = ExecutionInput.newExecutionInput("{ open }").build()
+        ExecutionInput next = ExecutionInput.newExecutionInput("{ open }").build()
+
+        when: "an execution records its schema but asks another provider for its document, and the next one records its own"
+        cache.schemas().instrumentSchema(schema, new InstrumentationExecutionParameters(untaken, schema), null)
+        cache.schemas().instrumentSchema(schema, new InstrumentationExecutionParameters(next, schema), null)
+        cache.getDocumentAsync(next, { validate(schema, it) }).get()
+
+        then:
+        cache.size() == 1
+    }
+
+    void "a GraphQL whose documents are not cached records the schema of a request for interceptors only"() {
+        given:
+        GraphQL graphQL = GraphQL.newGraphQL(restrictedSchema())
+                .instrumentation(CachingPreparsedDocumentProvider.SCHEMA_RECORDING)
+                .build()
+        ExecutionInput input = ExecutionInput.newExecutionInput("{ open }").build()
+
+        when:
+        ExecutionResult result = graphQL.execute(input)
+
+        then: "nothing that would keep the request reachable is left on the thread"
+        result.errors.isEmpty()
+        CachingPreparsedDocumentProvider.recordedOnThread() == null
+    }
+
+    void "a document validated without good-faith introspection is not served to a request that has it"() {
+        given:
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false)
+        GraphQL graphQL = GraphQL.newGraphQL(restrictedSchema())
+                .preparsedDocumentProvider(cache)
+                .instrumentation(cache.schemas())
+                .build()
+        String document = "{ __schema { types { fields { type { fields { type { fields { name } } } } } } } }"
+
+        when: "a request that opts out of good-faith introspection executes the document"
+        ExecutionResult lax = graphQL.execute(ExecutionInput.newExecutionInput(document)
+                .graphQLContext([(GoodFaithIntrospection.GOOD_FAITH_INTROSPECTION_DISABLED): true]))
+
+        and: "a request that does not executes it"
+        ExecutionResult strict = graphQL.execute(ExecutionInput.newExecutionInput(document))
+
+        then: "only the second is refused"
+        lax.errors.isEmpty()
+        !strict.errors.isEmpty()
+        cache.size() == 1
     }
 
     private static PreparsedDocumentEntry validate(GraphQLSchema schema, ExecutionInput input) {
