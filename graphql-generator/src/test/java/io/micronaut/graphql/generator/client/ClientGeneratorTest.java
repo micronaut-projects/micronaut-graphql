@@ -259,6 +259,26 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void typesWhoseNamesDifferOnlyInCaseFail() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              hello: String
+            }
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query GetURL { hello }
+            query GetUrl { hello }
+            """);
+
+        // on a case-insensitive file system, one source would replace the other
+        GraphQLSourceException e = assertThrows(GraphQLSourceException.class, () -> ClientGenerator.generate(config(false, Map.of())));
+
+        assertEquals(1, e.getProblems().size(), e.getMessage());
+        assertTrue(e.getMessage().contains("The generated types GetURLQuery and GetUrlQuery differ only in case"), e.getMessage());
+        assertFalse(Files.exists(dir.resolve("out")), "nothing was written");
+    }
+
+    @Test
     void introspectionEnumsAreGeneratedLikeTheOthers() throws Exception {
         Fixtures.write(dir, "schema.graphqls", """
             type Query {

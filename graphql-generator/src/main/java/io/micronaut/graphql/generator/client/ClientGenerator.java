@@ -64,6 +64,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -258,8 +259,18 @@ public final class ClientGenerator {
     private List<Path> write(Map<String, String> sources) {
         Path outputDirectory = config.outputDirectory();
         Path packageDirectory = outputDirectory.resolve(config.packageName().replace('.', '/'));
-        // a file the generator did not write, such as a hand-written class of the same package, is never replaced
         List<Problem> conflicts = new ArrayList<>();
+        // types whose names differ only in case would be written to one file on a case-insensitive file system
+        Map<String, String> byFoldedName = new HashMap<>();
+        for (String name : sources.keySet()) {
+            String other = byFoldedName.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
+            if (other != null) {
+                conflicts.add(new Problem(SourceFiles.displayName(packageDirectory.resolve(name + ".java"), config.baseDir()), 0, 0,
+                    "The generated types " + other + " and " + name + " differ only in case, which a case-insensitive file"
+                        + " system does not tell apart: rename one of the operations or types"));
+            }
+        }
+        // a file the generator did not write, such as a hand-written class of the same package, is never replaced
         for (String name : sources.keySet()) {
             Path file = packageDirectory.resolve(name + ".java");
             if (Files.exists(file) && !isGenerated(file)) {
