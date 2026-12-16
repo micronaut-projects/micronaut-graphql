@@ -24,6 +24,7 @@ import graphql.language.Selection;
 import graphql.language.SelectionSet;
 import graphql.language.Field;
 import graphql.language.FragmentDefinition;
+import graphql.language.FragmentSpread;
 import graphql.language.InlineFragment;
 import graphql.language.SourceLocation;
 import graphql.schema.GraphQLSchema;
@@ -44,9 +45,12 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -282,7 +286,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         List<String> allHeaders = new ArrayList<>(mergedHeaders.size());
         mergedHeaders.forEach((k, v) -> allHeaders.add(k + '\0' + v));
         String sha256 = sha256(document);
-        boolean defer = hasIncrementalDirective(parsed);
+        boolean defer = hasIncrementalDirective(parsed, operation);
         method.annotate(PREPARED_OPERATION, builder -> {
             builder.member("document", document);
             if (sentName != null) {
@@ -312,21 +316,20 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         }
     }
 
-    private static boolean hasIncrementalDirective(Document document) {
-        for (OperationDefinition op : document.getDefinitionsOfType(OperationDefinition.class)) {
-            if (hasIncrementalSelection(op.getSelectionSet())) {
-                return true;
-            }
+    /**
+     * @return whether the operation, or a fragment that it spreads, directly or through another,
+     * asks for incremental delivery: another operation of the document does not
+     */
+    private static boolean hasIncrementalDirective(Document document, OperationDefinition operation) {
+        Map<String, FragmentDefinition> fragments = new HashMap<>();
+        for (FragmentDefinition fragment : document.getDefinitionsOfType(FragmentDefinition.class)) {
+            fragments.putIfAbsent(fragment.getName(), fragment);
         }
-        for (FragmentDefinition frag : document.getDefinitionsOfType(FragmentDefinition.class)) {
-            if (hasIncrementalSelection(frag.getSelectionSet())) {
-                return true;
-            }
-        }
-        return false;
+        return hasIncrementalSelection(operation.getSelectionSet(), fragments, new HashSet<>());
     }
 
-    private static boolean hasIncrementalSelection(@Nullable SelectionSet selectionSet) {
+    private static boolean hasIncrementalSelection(@Nullable SelectionSet selectionSet, Map<String, FragmentDefinition> fragments,
+                                                   Set<String> spread) {
         if (selectionSet == null) {
             return false;
         }
@@ -338,10 +341,15 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
                     }
                 }
             }
-            if (selection instanceof Field field && hasIncrementalSelection(field.getSelectionSet())) {
+            if (selection instanceof Field field && hasIncrementalSelection(field.getSelectionSet(), fragments, spread)) {
                 return true;
-            } else if (selection instanceof InlineFragment inline && hasIncrementalSelection(inline.getSelectionSet())) {
+            } else if (selection instanceof InlineFragment inline && hasIncrementalSelection(inline.getSelectionSet(), fragments, spread)) {
                 return true;
+            } else if (selection instanceof FragmentSpread fragmentSpread && spread.add(fragmentSpread.getName())) {
+                FragmentDefinition fragment = fragments.get(fragmentSpread.getName());
+                if (fragment != null && hasIncrementalSelection(fragment.getSelectionSet(), fragments, spread)) {
+                    return true;
+                }
             }
         }
         return false;

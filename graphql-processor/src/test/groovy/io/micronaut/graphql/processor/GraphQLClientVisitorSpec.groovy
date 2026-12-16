@@ -448,6 +448,39 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         prepared(definition, "plant")
     }
 
+    void "a recursive input type whose type arguments unwrap at every level is checked to its last level"() {
+        given:
+        Files.writeString(clientDir.resolve("link.graphqls"), SCHEMA + '''
+            input LinkInput { next: LinkInput }
+            extend type Mutation { chain(link: LinkInput): [Book!]! }
+            ''')
+
+        when:
+        buildBeanDefinition('test.LinkClient$Intercepted', '''
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+
+            @Serdeable
+            record Title(String title) {}
+
+            @Serdeable
+            record Link<T>(T next) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "link.graphqls")
+            interface LinkClient {
+                @GraphQLOperation("mutation ($link: LinkInput) { chain(link: $link) { title } }")
+                java.util.List<Title> chain(Link<Link<Link<Integer>>> link);
+            }
+            ''')
+
+        then: "the third link sends a number for the input object of its next field"
+        def e = thrown(RuntimeException)
+        e.message.contains("LinkInput")
+        e.message.contains("Integer")
+    }
+
     void "a property whose type is an array of a type variable fails the build for a scalar input field"() {
         when:
         build('@io.micronaut.serde.annotation.Serdeable record Batch<T>(T[] values) {}\n'
@@ -917,6 +950,47 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
         then:
         prepared.booleanValue("defer").orElse(false)
+    }
+
+    void "only an operation that asks for incremental delivery, itself or through a fragment it spreads, records defer = true"() {
+        given:
+        Files.writeString(clientDir.resolve("defer-operations.graphqls"), SCHEMA + "\ndirective @defer(if: Boolean = true, label: String) on FRAGMENT_SPREAD | INLINE_FRAGMENT\n")
+
+        when:
+        def beanDef = buildBeanDefinition('test.DeferOperationsClient$Intercepted', '''
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+            import org.jspecify.annotations.Nullable;
+            import reactor.core.publisher.Flux;
+
+            @Serdeable
+            record DeferredAuthor(String name) {}
+
+            @Serdeable
+            record DeferredBook(String id, String title, @Nullable DeferredAuthor author) {}
+
+            @Serdeable
+            record PlainBook(String id, String title) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "defer-operations.graphqls")
+            interface DeferOperationsClient {
+                String DOCUMENT = "query Plain($id: ID!) { book(id: $id) { id title } }"
+                        + " query Deferred($id: ID!) { book(id: $id) { id title ...Later } }"
+                        + " fragment Later on Book { ... @defer { author { name } } }";
+
+                @GraphQLOperation(value = DOCUMENT, operationName = "Plain")
+                Flux<PlainBook> plain(String id);
+
+                @GraphQLOperation(value = DOCUMENT, operationName = "Deferred")
+                Flux<DeferredBook> deferred(String id);
+            }
+            ''')
+
+        then:
+        !beanDef.getRequiredMethod("plain", String).getAnnotation(PreparedOperation).booleanValue("defer").orElse(false)
+        beanDef.getRequiredMethod("deferred", String).getAnnotation(PreparedOperation).booleanValue("defer").orElse(false)
     }
 
     void "a field of a fragment deferred in a deferred fragment is not there when the outer one arrives"() {

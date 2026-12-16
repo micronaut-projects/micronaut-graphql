@@ -48,7 +48,9 @@ import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -85,9 +87,9 @@ final class ClientOperationChecker {
     private final SerdeImports serdeImports;
     private final boolean serde;
     private final Set<String> checkedInputs = new HashSet<>();
-    // how many times each input type is being checked against each generic class on the
-    // validation path
-    private final Map<String, Integer> activeInputs = new HashMap<>();
+    // the type arguments with which each input type is being checked against each generic class
+    // on the validation path, as the lengths of their descriptions, innermost last
+    private final Map<String, Deque<Integer>> activeInputs = new HashMap<>();
     private final ClientSelectionChecker selectionChecker;
     private boolean failed;
 
@@ -299,23 +301,49 @@ final class ClientOperationChecker {
                 + " is not a class with properties");
             return;
         }
+        String described = JavaTypes.describe(type);
         // a recursive type whose properties wrap its type argument, such as
-        // List<Tree<List<T>>> children, has other type arguments at every level: it is checked to
-        // the second level of the validation path, below which the levels repeat the same checks
+        // List<Tree<List<T>>> children, has longer type arguments at every level: it is checked
+        // to the second level that grows them, below which the levels repeat the same checks. Type
+        // arguments that do not grow, such as those of Link<Link<Integer>> next, which unwraps
+        // one at every level, are of a finite number, so they are all checked
         String generic = inputType.getName() + "|" + type.getName();
-        if (activeInputs.getOrDefault(generic, 0) >= MAX_GENERIC_DEPTH) {
+        Deque<Integer> active = activeInputs.computeIfAbsent(generic, key -> new ArrayDeque<>());
+        if (!active.isEmpty() && described.length() > active.peekLast() && growing(active) >= MAX_GENERIC_DEPTH) {
             return;
         }
         // the type with its type arguments, as the properties of Box<String> and of Box<Integer> differ
-        if (!checkedInputs.add(inputType.getName() + "|" + JavaTypes.describe(type))) {
+        if (!checkedInputs.add(inputType.getName() + "|" + described)) {
+            if (active.isEmpty()) {
+                activeInputs.remove(generic);
+            }
             return;
         }
-        activeInputs.merge(generic, 1, Integer::sum);
+        active.addLast(described.length());
         try {
             checkInputProperties(inputType, type, what);
         } finally {
-            activeInputs.computeIfPresent(generic, (key, count) -> count == 1 ? null : count - 1);
+            active.removeLast();
+            if (active.isEmpty()) {
+                activeInputs.remove(generic);
+            }
         }
+    }
+
+    /**
+     * @return how many of the levels on the validation path grew the type arguments of the level
+     * above them
+     */
+    private static int growing(Deque<Integer> active) {
+        int growing = 0;
+        Integer previous = null;
+        for (Integer length : active) {
+            if (previous != null && length > previous) {
+                growing++;
+            }
+            previous = length;
+        }
+        return growing;
     }
 
     private void checkInputProperties(GraphQLInputObjectType inputType, ClassElement type, String what) {
