@@ -56,9 +56,10 @@ public class GraphQLExecutionConfiguration {
      * subscription. Timeouts are checked periodically rather than scheduled for each operation:
      * every tenth of the shortest timeout, but never less often than every 50 ms nor more often
      * than every 2 ms. The check bounds when a timeout is detected: up to one check after it
-     * passes. The operation is then stopped at once, and its answer delivered separately, on the
-     * {@code blocking} executor, so a busy application may answer it later still; if that
-     * executor rejects the answer, the thread that checks the timeouts delivers it. When the
+     * passes. The operation is then stopped at once, and its answer delivered separately, on a
+     * virtual thread of its own, so that a pool that the operation's resolvers hold, such as the
+     * {@code blocking} executor, does not hold it up; if that thread cannot be started, the thread
+     * that checks the timeouts delivers it. When the
      * application shuts down, the operations that have a timeout and are still running are
      * cancelled and answered with an error classified {@code UNAVAILABLE} instead. Default none.
      *

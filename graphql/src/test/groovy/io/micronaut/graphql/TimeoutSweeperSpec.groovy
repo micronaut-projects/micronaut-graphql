@@ -521,6 +521,29 @@ class TimeoutSweeperSpec extends Specification {
     /**
      * An operation as the executor registers it: its result lets go of the entry when it completes.
      */
+    void "an operation that times out is completed even when the completer cannot start a thread: #failure"() {
+        given:
+        TimeoutSweeper failing = new TimeoutSweeper(Duration.ofMillis(50), { Runnable task -> throw error } as Executor)
+        Operation slow = new Operation()
+
+        when:
+        slow.register(failing, Duration.ofMillis(20))
+
+        then: "the sweeper's thread completes it"
+        slow.result.get(5, TimeUnit.SECONDS).errors[0].errorType == GraphQLErrorType.TIMEOUT
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert slow.input.cancelled
+        }
+
+        cleanup:
+        failing.close()
+
+        where:
+        failure            | error
+        "OutOfMemoryError" | new OutOfMemoryError("unable to create native thread")
+        "an exception"     | new IllegalStateException("no thread")
+    }
+
     static class Operation {
         final CompletableFuture<ExecutionResult> result = new CompletableFuture<>()
         final ExecutionInput input = ExecutionInput.newExecutionInput().query("{ hello }").build()

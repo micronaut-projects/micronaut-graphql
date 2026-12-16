@@ -664,6 +664,11 @@ final class TimeoutSweeper implements AutoCloseable {
             completer.execute(timeOut);
         } catch (RejectedExecutionException e) {
             timeOut.run();
+        } catch (RuntimeException | Error e) {
+            // such as a thread that could not be created: the claim is taken and the entry let
+            // go, so nothing else would complete the operation
+            LOG.warn("An operation that timed out could not be completed on a thread of its own", e);
+            timeOut.run();
         }
     }
 
