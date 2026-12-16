@@ -19,6 +19,7 @@ import graphql.execution.DataFetcherResult;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.graphql.annotation.GraphQLAccessChecked;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
 
@@ -61,12 +62,22 @@ public final class PropertyAccess {
     }
 
     /**
-     * @param rolesResolver finds the roles of the request's user, or {@code null} if no bean does,
-     *                      which denies the property to every user
-     * @param environment   the environment of the field
-     * @return {@code null} if the user may read the property, or otherwise the result of the
-     * field, with the error
+     * Whether the introspection of a property carries what decides its access, so that nothing is
+     * to be looked for by reflection: the property has an access annotation of its own, even one
+     * that permits everyone, such as {@code @Secured("isAnonymous()")}, which takes precedence over
+     * any other, or the GraphQL annotation processor checked at compile time that the
+     * introspection carries every access annotation of the type. An annotation of the type alone
+     * does not decide it, as one that a getter declares in an interface takes precedence.
+     *
+     * @param property the annotation metadata of the property
+     * @param type     the annotation metadata of the type the property belongs to
+     * @return whether the introspection decides the access of the property
      */
+    public static boolean isDecided(AnnotationMetadata property, AnnotationMetadata type) {
+        return type.hasDeclaredAnnotation(GraphQLAccessChecked.class)
+                || AccessRule.ofProperty(property, AnnotationMetadata.EMPTY_METADATA).isPresent();
+    }
+
     /**
      * @return the access rule that denies every user
      */
@@ -80,6 +91,9 @@ public final class PropertyAccess {
      * an interface, or else on the type or a superclass, unless the property's own annotation
      * permits everyone. It finds what the introspection of a type may not carry, such as one
      * generated without annotation metadata, or that excludes the property.
+     * <p>It reads the declared methods and fields of the type, and their annotations, by
+     * reflection, which a native image may not allow for a type that is not registered for
+     * reflection: it then throws a {@link LinkageError}.</p>
      *
      * @param type         the type
      * @param propertyName the name of the property
@@ -173,6 +187,13 @@ public final class PropertyAccess {
         }
     }
 
+    /**
+     * @param rolesResolver finds the roles of the request's user, or {@code null} if no bean does,
+     *                      which denies the property to every user
+     * @param environment   the environment of the field
+     * @return {@code null} if the user may read the property, or otherwise the result of the
+     * field, with the error
+     */
     public @Nullable DataFetcherResult<Object> check(@Nullable GraphQLRolesResolver rolesResolver, DataFetchingEnvironment environment) {
         return SecuredDataFetcher.check(rule, rolesResolver, environment);
     }

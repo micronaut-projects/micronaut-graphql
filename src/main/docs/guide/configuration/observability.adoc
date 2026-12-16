@@ -76,7 +76,7 @@ The outcome of a request is one of:
 
 `SUCCESS`, `REQUEST_ERROR` and `INTERNAL_ERROR` are those of Spring for GraphQL. `TIMEOUT`, `CANCELLED` and `REJECTED` tell apart the requests that Spring for GraphQL would count as errors, or not at all.
 
-The tags only take values that the schema bounds, never the names of client operations. Set `graphql.metrics.enabled` to `false` to turn the meters off.
+No tag takes the names of client operations. The schema bounds the values of the field tags, `graphql.field.name` and `graphql.field.coordinate`. The application bounds the others: `graphql.loader.name` takes the names of its data loaders, so give a data loader that you register a fixed name, rather than one built from a request, and `graphql.error.type` the classes of the exceptions its data fetchers and batch loaders fail with, and the classifications of their errors. Set `graphql.metrics.enabled` to `false` to turn the meters off.
 
 ==== Tracing
 

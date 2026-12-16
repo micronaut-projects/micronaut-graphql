@@ -326,7 +326,7 @@ final class GeneratedModuleWriter {
     private ExpressionDef strings(Iterable<String> values) {
         List<String> list = new ArrayList<>();
         values.forEach(list::add);
-        return method(STRING_ARRAY, () -> array(STRING_ARRAY, list, value -> 4 + value.length() / 20, this::constant, false));
+        return method(STRING_ARRAY, () -> array(STRING_ARRAY, list, GeneratedModuleWriter::lineBytes, this::constant, false));
     }
 
     private static MethodDef publicMethod(String name, TypeDef returns, ExpressionDef value) {
@@ -640,11 +640,19 @@ final class GeneratedModuleWriter {
         if (comments.isEmpty()) {
             return ExpressionDef.nullValue();
         }
-        List<ExpressionDef> lines = new ArrayList<>(comments.size());
+        List<String> lines = new ArrayList<>(comments.size());
         for (Comment comment : comments) {
-            lines.add(constant(comment.getContent()));
+            lines.add(comment.getContent());
         }
-        return ((TypeDef.Array) STRING_ARRAY).instantiate(lines);
+        // in methods of their own when there are too many lines for the code of the current one
+        return array(STRING_ARRAY, lines, GeneratedModuleWriter::lineBytes, this::constant, false);
+    }
+
+    /**
+     * @return an estimate of the size of the code that builds a line of text
+     */
+    private static int lineBytes(String line) {
+        return 4 + line.length() / 20;
     }
 
     private static ExpressionDef nodes(String factory, Class<?> returns, List<TypeDef> parameters, ExpressionDef... values) {
@@ -656,7 +664,9 @@ final class GeneratedModuleWriter {
      */
     private static int size(Node<?> node) {
         int size = 12;
-        size += 4 * node.getComments().size();
+        for (Comment comment : node.getComments()) {
+            size += lineBytes(comment.getContent()) + 6;
+        }
         if (node instanceof SDLDefinition<?> || node instanceof FieldDefinition || node instanceof InputValueDefinition
                 || node instanceof EnumValueDefinition) {
             size += 16;
