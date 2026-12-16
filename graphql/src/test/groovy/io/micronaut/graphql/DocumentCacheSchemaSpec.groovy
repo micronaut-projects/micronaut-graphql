@@ -26,8 +26,12 @@ import io.micronaut.context.annotation.Requires
 import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
 
+import java.lang.ref.WeakReference
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -250,12 +254,8 @@ class DocumentCacheSchemaSpec extends Specification {
     void "an input executed again through the cache does not take the schema that its execution through another document provider recorded"() {
         given:
         CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false)
-        def wiring = RuntimeWiring.newRuntimeWiring()
-                .type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("open", {
-                    CompletableFuture.supplyAsync({ Thread.sleep(50); "hello" })
-                } as DataFetcher))
-                .build()
-        GraphQLSchema restricted = new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse("type Query { open: String }"), wiring)
+        CompletableFuture<Object> value = new CompletableFuture<>()
+        GraphQLSchema restricted = new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse("type Query { open: String }"), pendingWiring(value))
         GraphQLSchema full = new SchemaGenerator().makeExecutableSchema(
                 new SchemaParser().parse("type Query { secret: String, open: String }"), RuntimeWiring.newRuntimeWiring().build())
         GraphQL recording = GraphQL.newGraphQL(restricted).instrumentation(cache.schemas()).build()
@@ -263,7 +263,7 @@ class DocumentCacheSchemaSpec extends Specification {
         ExecutionInput input = ExecutionInput.newExecutionInput("{ open }").executionId(ExecutionId.from("reused")).build()
 
         when: "the input's execution records the restricted schema, asks another provider for its document, and completes on another thread"
-        ExecutionResult first = recording.execute(input)
+        ExecutionResult first = completeElsewhere(recording.executeAsync(input), value)
 
         and: "it is executed again on this thread, through the cache, against the full schema, without a recording"
         ExecutionResult second = caching.execute(input)
@@ -272,6 +272,48 @@ class DocumentCacheSchemaSpec extends Specification {
         first.errors.isEmpty()
         second.errors.isEmpty()
         cache.size() == 0
+    }
+
+    void "a recording that an execution completing on another thread leaves behind does not keep its input and schema"() {
+        when: "an execution records its schema, asks another provider for its document, and completes on another thread"
+        WeakReference<GraphQLSchema> schema = executeElsewhere(new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false))
+
+        then: "its recording is left on this thread, but holds neither its input nor its schema once the execution ends"
+        CachingPreparsedDocumentProvider.recordedOnThread() instanceof CachingPreparsedDocumentProvider.RecordedSchema
+        new PollingConditions(timeout: 10, delay: 0.05).eventually {
+            System.gc()
+            assert schema.get() == null
+            assert ((CachingPreparsedDocumentProvider.RecordedSchema) CachingPreparsedDocumentProvider.recordedOnThread()).input() == null
+        }
+    }
+
+    private static WeakReference<GraphQLSchema> executeElsewhere(CachingPreparsedDocumentProvider cache) {
+        CompletableFuture<Object> value = new CompletableFuture<>()
+        GraphQLSchema schema = new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse("type Query { open: String }"), pendingWiring(value))
+        GraphQL graphQL = GraphQL.newGraphQL(schema).instrumentation(cache.schemas()).build()
+        ExecutionResult result = completeElsewhere(graphQL.executeAsync(ExecutionInput.newExecutionInput("{ open }").build()), value)
+        assert result.errors.isEmpty()
+        return new WeakReference<>(schema)
+    }
+
+    private static RuntimeWiring pendingWiring(CompletableFuture<Object> value) {
+        RuntimeWiring.newRuntimeWiring()
+                .type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("open", { value } as DataFetcher))
+                .build()
+    }
+
+    /**
+     * Completes the value of a fetcher on another thread once the execution has started, so that
+     * its result completes there, and waits for it.
+     */
+    private static ExecutionResult completeElsewhere(CompletableFuture<ExecutionResult> execution, CompletableFuture<Object> value) {
+        ExecutorService other = Executors.newSingleThreadExecutor()
+        try {
+            other.submit({ value.complete("hello") } as Runnable).get()
+            return execution.get(10, TimeUnit.SECONDS)
+        } finally {
+            other.shutdownNow()
+        }
     }
 
     void "an execution whose document another provider gives leaves no recording on the thread"() {
