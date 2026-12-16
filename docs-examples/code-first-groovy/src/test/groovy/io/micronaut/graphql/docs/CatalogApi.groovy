@@ -19,6 +19,7 @@ package io.micronaut.graphql.docs
 import groovy.transform.CompileStatic
 import io.micronaut.data.model.Pageable
 import io.micronaut.graphql.annotation.Argument
+import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.ContextValue
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
@@ -88,6 +89,20 @@ class CatalogApi {
         book.title()
     }
     // end::features[]
+
+    // tag::batched[]
+    @Field
+    @Batched(maxBatchSize = 50)
+    Map<Book, Integer> salesRank(@Source List<Book> books) {
+        List<Book> bySales = bookRepository.findAll().toSorted { Book book -> -book.sold() }
+        books.collectEntries(new LinkedHashMap<Book, Integer>()) { Book book -> [book, bySales.indexOf(book) + 1] }
+    }
+    // end::batched[]
+
+    @Query
+    @NonNull List<@NonNull Novel> novels() {
+        [new Novel("Dune")]
+    }
 // tag::clazz[]
 }
 // end::clazz[]

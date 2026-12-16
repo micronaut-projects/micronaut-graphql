@@ -88,11 +88,13 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
         long start = registry.config().clock().monotonicTime();
         return FieldFetchingInstrumentationContext.adapter(SimpleInstrumentationContext.whenCompleted((value, error) -> {
             String errorType = error != null ? errorType(error) : errorType(value);
+            // from the failure itself, as an application's error classification may be named NONE
+            boolean failed = error != null || value instanceof DataFetcherResult<?> result && result.hasErrors();
             Timer.builder(GraphQLMetrics.DATA_FETCHER)
                     .description("The time the data fetchers of fields take, from the call to the value")
                     .tag(GraphQLMetrics.FIELD_TAG, field)
                     .tag(GraphQLMetrics.FIELD_COORDINATE_TAG, coordinate)
-                    .tag(GraphQLMetrics.OUTCOME_TAG, errorType.equals(GraphQLMetrics.NONE) ? GraphQLMetrics.SUCCESS : GraphQLMetrics.ERROR)
+                    .tag(GraphQLMetrics.OUTCOME_TAG, failed ? GraphQLMetrics.ERROR : GraphQLMetrics.SUCCESS)
                     .tag(GraphQLMetrics.ERROR_TYPE_TAG, errorType)
                     .register(registry)
                     .record(registry.config().clock().monotonicTime() - start, TimeUnit.NANOSECONDS);

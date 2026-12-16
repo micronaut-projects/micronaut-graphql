@@ -653,6 +653,7 @@ final class SchemaValidator {
         Map<String, PropertyElement> ambiguous = new HashMap<>();
         Map<String, PropertyElement> properties = properties(type, ambiguous);
         Map<String, MethodElement> components = null;
+        Map<String, MethodElement> ambiguousComponents = new HashMap<>();
         // the default property fetcher checks access annotations only through bean introspection
         boolean introspected = type.hasStereotype(JavaTypes.INTROSPECTED);
         if (!introspected && JavaTypes.hasAccessAnnotation(type)) {
@@ -669,19 +670,35 @@ final class SchemaValidator {
             String coordinate = typeName + "." + field.getName();
             PropertyElement property = properties.get(field.getName());
             if (property == null && components == null) {
-                components = recordComponents(type);
+                components = recordComponents(type, ambiguousComponents);
             }
             MethodElement accessor = property == null ? components.get(field.getName()) : null;
             if (resolvedFields.contains(coordinate)) {
-                if (property != null && JavaTypes.hasAccessAnnotation(property)) {
-                    fail("The property " + property.getName() + " of " + type.getName() + " has an access annotation,"
-                            + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
-                            + " method instead", property, field);
-                } else if (accessor != null && hasAccessAnnotation(type, accessor)) {
-                    fail("The component " + accessor.getName() + " of " + type.getName() + " has an access annotation,"
-                            + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
-                            + " method instead", accessor, field);
+                // every property and component named for the field, not only the one the fetcher
+                // would read: none of them is read for it
+                for (PropertyElement named : JavaTypes.beanProperties(type)) {
+                    if (!JavaTypes.isIgnoredOutput(named) && !named.isWriteOnly()
+                            && JavaTypes.graphQLName(named, named.getName()).equals(field.getName())
+                            && JavaTypes.hasAccessAnnotation(named)) {
+                        fail("The property " + named.getName() + " of " + type.getName() + " has an access annotation,"
+                                + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
+                                + " method instead", named, field);
+                    }
                 }
+                for (MethodElement named : new MethodElement[] {accessor, ambiguousComponents.get(field.getName())}) {
+                    if (named != null && hasAccessAnnotation(type, named)) {
+                        fail("The component " + named.getName() + " of " + type.getName() + " has an access annotation,"
+                                + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
+                                + " method instead", named, field);
+                    }
+                }
+                continue;
+            }
+            MethodElement otherComponent = ambiguousComponents.get(field.getName());
+            if (accessor != null && otherComponent != null) {
+                fail("The components " + accessor.getName() + " and " + otherComponent.getName() + " of " + type.getName()
+                        + " are both named " + field.getName() + " with @GraphQLName, so which of them the field " + coordinate
+                        + " reads would depend on their order: name only one of them for the field", otherComponent, field);
                 continue;
             }
             PropertyElement other = ambiguous.get(field.getName());
@@ -740,30 +757,51 @@ final class SchemaValidator {
      * bean properties, though the introspection that reads it at runtime has them. The components
      * are the record's instance fields, which a record has for its components only, rather than
      * the parameters of its primary constructor, which may be a {@code @Creator} factory. A
-     * component is named and ignored as its property would be. A component that has a bean
+     * component is named and ignored as its property would be, and, as of properties, one that
+     * {@code @GraphQLName} names for a field takes precedence over one whose Java name is the
+     * field's, in whichever order the record declares them; of two that {@code @GraphQLName} names
+     * for the same field, the second is put in {@code ambiguous}. A component that has a bean
      * property is left to the property, so that a component renamed or ignored there is not
      * found by its Java name.
      */
-    private static Map<String, MethodElement> recordComponents(ClassElement type) {
+    private static Map<String, MethodElement> recordComponents(ClassElement type, Map<String, MethodElement> ambiguous) {
         if (!type.isRecord()) {
             return Map.of();
         }
         Set<String> resolved = new HashSet<>();
         JavaTypes.beanProperties(type).forEach(property -> resolved.add(property.getName()));
         Map<String, MethodElement> components = new HashMap<>();
+        Map<String, MethodElement> plain = new HashMap<>();
         for (FieldElement component : type.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyInstance().onlyDeclared())) {
             String javaName = component.getName();
             if (resolved.contains(javaName)) {
                 continue;
             }
-            type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAccessible().named(javaName)).stream()
+            MethodElement accessor = type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAccessible().named(javaName))
+                    .stream()
                     .filter(method -> method.getParameters().length == 0)
                     .findFirst()
-                    .filter(accessor -> !JavaTypes.isIgnoredOutput(accessor) && !JavaTypes.isIgnoredOutput(component))
-                    .ifPresent(accessor -> components.putIfAbsent(
-                            JavaTypes.graphQLName(accessor, JavaTypes.graphQLName(component, javaName)), accessor));
+                    .filter(method -> !JavaTypes.isIgnoredOutput(method) && !JavaTypes.isIgnoredOutput(component))
+                    .orElse(null);
+            if (accessor == null) {
+                continue;
+            }
+            String name = JavaTypes.graphQLName(accessor, JavaTypes.graphQLName(component, javaName));
+            if (!isNamed(accessor) && !isNamed(component)) {
+                plain.putIfAbsent(name, accessor);
+            } else if (components.putIfAbsent(name, accessor) != null) {
+                ambiguous.putIfAbsent(name, accessor);
+            }
         }
+        plain.forEach(components::putIfAbsent);
         return components;
+    }
+
+    /**
+     * @return whether {@code @GraphQLName} names the element
+     */
+    private static boolean isNamed(Element element) {
+        return element.stringValue(GraphQLName.class).filter(value -> !value.isEmpty()).isPresent();
     }
 
     /**

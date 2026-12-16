@@ -38,6 +38,7 @@ import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanKind
 import io.opentelemetry.api.trace.StatusCode
 import io.micronaut.core.propagation.PropagatedContext
+import io.micronaut.core.propagation.PropagatedContextConfiguration
 import io.opentelemetry.context.Context
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
@@ -55,8 +56,9 @@ class GraphQLTracingInstrumentationSpec extends Specification {
 
     GraphQLTracingInstrumentation instrumentation = new GraphQLTracingInstrumentation(openTelemetry(spans), new GraphQLTracingConfiguration())
 
-    void "overlapping fetches of a field at the same path each run with their own span"() {
+    void "overlapping fetches of a field at the same path each run with their own span: #mode"() {
         given: "two events of a subscription, which fetch the same field at the same path"
+        PropagatedContextConfiguration.set(mode)
         def state = instrumentation.createState(null)
         instrumentation.beginExecution(null, state)
         def first = parameters()
@@ -81,6 +83,12 @@ class GraphQLTracingInstrumentationSpec extends Specification {
 
         then:
         spans.finishedSpanItems*.spanId == [firstSpan, secondSpan]
+
+        cleanup:
+        PropagatedContextConfiguration.reset()
+
+        where:
+        mode << PropagatedContextConfiguration.Mode.values()
     }
 
     void "data-fetchers=false still propagates operation span and baggage without creating field spans"() {

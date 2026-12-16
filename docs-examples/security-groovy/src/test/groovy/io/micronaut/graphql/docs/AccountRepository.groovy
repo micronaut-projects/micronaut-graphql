@@ -28,4 +28,8 @@ class AccountRepository {
     int count() {
         42
     }
+
+    Account findByOwner(String owner) {
+        new Account(owner, 100)
+    }
 }

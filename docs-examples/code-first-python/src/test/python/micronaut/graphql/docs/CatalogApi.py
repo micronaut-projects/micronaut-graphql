@@ -1,7 +1,7 @@
 # tag::imports[]
 from typing import Annotated
 
-from micronaut.graphql.annotation import Argument, ContextValue, Field, GraphQLApi, GraphQLDeprecated, GraphQLDescription, GraphQLId, Mutation, Query, Source
+from micronaut.graphql.annotation import Argument, Batched, ContextValue, Field, GraphQLApi, GraphQLDeprecated, GraphQLDescription, GraphQLId, Mutation, Query, Source
 from micronaut.graphql.pagination import Connection, DataConnections
 from org.jspecify.annotations import NonNull
 
@@ -9,6 +9,7 @@ from .Book import Book
 from .BookInput import BookInput
 from .BookRepository import BookRepository
 from .Genre import Genre
+from .Novel import Novel
 # end::imports[]
 
 
@@ -55,3 +56,15 @@ class CatalogApi:
     def label(self, book: Annotated[Book, Source]) -> Annotated[str, NonNull]:
         return book.title
     # end::features[]
+
+    # tag::batched[]
+    @Field("salesRank")
+    @Batched(maxBatchSize=50)
+    def sales_rank(self, books: Annotated[list[Book], Source]) -> dict[Book, int]:
+        by_sales = sorted(self._book_repository.find_all(), key=lambda book: book.sold, reverse=True)
+        return {book: by_sales.index(book) + 1 for book in books}
+    # end::batched[]
+
+    @Query
+    def novels(self) -> Annotated[list[Annotated[Novel, NonNull]], NonNull]:
+        return [Novel("Dune")]

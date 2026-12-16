@@ -385,6 +385,45 @@ type Book {
         definition != null
     }
 
+    void "a component of a precompiled generic record that @GraphQLName names for a field is the one checked against it: #page"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { page: BookPage! }
+            type BookPage { items: [Book!]! total: Int! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        buildBeanDefinition('test.GroovyApi', """
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.processor.NamedPages
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                NamedPages.${page}<Book> page() { null }
+            }
+            """)
+
+        then:
+        Throwable failure = thrown()
+        failure.message.contains(message)
+
+        where:
+        page         | message
+        "NamedFirst" | 'BookPage.total'
+        "NamedLast"  | 'BookPage.total'
+        "NamedTwice" | 'The components count and sum of io.micronaut.graphql.processor.NamedPages$NamedTwice are both named total with @GraphQLName, so which of them the field BookPage.total reads would depend on their order'
+    }
+
     void "the access annotation of a component of a precompiled generic record is checked as that of a property: #description"() {
         given:
         Files.writeString(schemaDir.resolve("schema.graphqls"), '''

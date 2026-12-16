@@ -23,23 +23,7 @@ type Mutation {
 
 And add `GraphQLUploadScalar.UPLOAD` to the runtime wiring of the `GraphQL` bean. The application builds the schema, so it has to wire the scalar: GraphQL Java rejects a schema that declares a scalar its wiring does not implement.
 
-[source,java]
-----
-RuntimeWiring runtimeWiring = RuntimeWiring.newRuntimeWiring()
-        .scalar(GraphQLUploadScalar.UPLOAD)
-        .type(TypeRuntimeWiring.newTypeWiring("Mutation")
-                .dataFetcher("upload", env -> {
-                    Map<String, Object> input = env.getArgument("input");
-                    for (Object file : (List<?>) input.get("files")) {
-                        CompletedFileUpload upload = (CompletedFileUpload) file;
-                        try (InputStream content = upload.getInputStream()) {
-                            store(upload.getFilename(), upload.getContentType().orElse(null), content);
-                        }
-                    }
-                    return true;
-                }))
-        .build();
-----
+snippet::io.micronaut.graphql.docs.UploadFactory[project-base="docs-examples/hello-world", source="test", tags="wiring"]
 
 A data fetcher reads an upload from its arguments as a `CompletedFileUpload`, with its file name, content type, size and content. Read a large file with `getInputStream()` rather than `getBytes()`, which copies it into memory. An `Upload` value can only be a file that the multipart request maps to a variable: an `Upload` given as JSON in the variables is a variable coercion failure (`422`), one written in the document fails validation, and a field cannot return one.
 

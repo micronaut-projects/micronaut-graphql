@@ -46,7 +46,8 @@ class TokenRolesResolver implements GraphQLRolesResolver {
             return tokens.roles(token) // <1>
         }
         HttpRequest<?> httpRequest = request.httpRequest
-        httpRequest?.getUserPrincipal(Authentication).map(Authentication::getRoles).orElse(null)
+        httpRequest == null ? null
+                : httpRequest.getUserPrincipal(Authentication).map(Authentication::getRoles).orElse(null)
     }
 }
 // end::clazz[]
