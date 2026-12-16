@@ -478,14 +478,14 @@ Micronaut GraphQL 6.0 ships safe-by-default limits and protocol checks. An appli
 | `graphql.http.legacy-content-types: true`
 
 | HTTP batching
-| Accepted
+| Accepted from 5.1.0. 5.0.x accepted a single request only
 | Disabled (`400 Bad Request`)
-| `graphql.http.batching.enabled: true`
+| `graphql.http.batching.enabled: true`. From 5.0.x, leave it disabled to keep the previous behavior
 
 | HTTP multipart uploads
-| Accepted
+| Accepted from 5.1.0. 5.0.x did not support them
 | Disabled (`415 Unsupported Media Type`)
-| `graphql.http.multipart.enabled: true`
+| `graphql.http.multipart.enabled: true`. From 5.0.x, leave it disabled to keep the previous behavior
 
 | graphql-ws upgrade request from another origin
 | Accepted
@@ -529,7 +529,7 @@ No configuration property of 5.x was renamed or removed: keep the properties you
 
 | `graphql.http.batching.enabled` (5.2.0)
 | `true`
-| `false`. Before 5.2.0 batched requests were always accepted
+| `false`. In 5.1.x batched requests were always accepted, and 5.0.x did not support them, so an application upgraded from 5.0.x can leave batching disabled
 
 | `graphql.http.batching.max-size` (5.2.0)
 | `10`
@@ -537,7 +537,7 @@ No configuration property of 5.x was renamed or removed: keep the properties you
 
 | `graphql.http.multipart.enabled` (5.2.0)
 | `true`
-| `false`. Before 5.2.0 multipart requests were always accepted
+| `false`. In 5.1.x multipart requests were always accepted, and 5.0.x did not support them, so an application upgraded from 5.0.x can leave multipart uploads disabled
 
 | `graphql.http.multipart.require-preflight-header`, `.preflight-headers` (5.2.0)
 | `true`, the GraphQL and Apollo preflight headers
