@@ -646,6 +646,46 @@ final class SchemaValidator {
         }
     }
 
+    private static Map<String, List<PropertyElement>> restrictedProperties(ClassElement type) {
+        Map<String, List<PropertyElement>> restricted = new HashMap<>();
+        for (PropertyElement property : JavaTypes.beanProperties(type)) {
+            if (!JavaTypes.isIgnoredOutput(property) && !property.isWriteOnly() && JavaTypes.hasAccessAnnotation(property)) {
+                restricted.computeIfAbsent(JavaTypes.graphQLName(property, property.getName()), name -> new ArrayList<>()).add(property);
+            }
+        }
+        return restricted;
+    }
+
+    /**
+     * @return the components of a record that have an access annotation, by the field each is
+     * named for, every one of them, unlike {@link #recordComponents}, which finds the one that
+     * the fetcher reads: a component that has a bean property is left to the property
+     */
+    private static Map<String, List<MethodElement>> restrictedComponents(ClassElement type) {
+        if (!type.isRecord()) {
+            return Map.of();
+        }
+        Set<String> properties = new HashSet<>();
+        JavaTypes.beanProperties(type).forEach(property -> properties.add(property.getName()));
+        Map<String, List<MethodElement>> restricted = new HashMap<>();
+        for (FieldElement component : type.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyInstance().onlyDeclared())) {
+            String javaName = component.getName();
+            if (properties.contains(javaName)) {
+                continue;
+            }
+            type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAccessible().named(javaName))
+                    .stream()
+                    .filter(method -> method.getParameters().length == 0)
+                    .findFirst()
+                    .filter(accessor -> !JavaTypes.isIgnoredOutput(accessor) && !JavaTypes.isIgnoredOutput(component))
+                    .filter(accessor -> hasAccessAnnotation(type, accessor))
+                    .ifPresent(accessor -> restricted.computeIfAbsent(
+                            JavaTypes.graphQLName(accessor, JavaTypes.graphQLName(component, javaName)), name -> new ArrayList<>())
+                            .add(accessor));
+        }
+        return restricted;
+    }
+
     private void checkObject(String typeName, ClassElement type) {
         if (JavaTypes.isMap(type) || !checkedOutputs.add(typeName + "|" + type.getName())) {
             return;
@@ -666,6 +706,10 @@ final class SchemaValidator {
         }
         Set<String> includes = Set.of(type.stringValues(JavaTypes.INTROSPECTED, "includes"));
         Set<String> excludes = Set.of(type.stringValues(JavaTypes.INTROSPECTED, "excludes"));
+        // the readable properties with an access annotation, by the field each is named for,
+        // shadowed ones too, found once for the fields that @Field methods resolve
+        Map<String, List<PropertyElement>> restricted = null;
+        Map<String, List<MethodElement>> restrictedComponents = Map.of();
         for (FieldDefinition field : fields(typeName).values()) {
             String coordinate = typeName + "." + field.getName();
             PropertyElement property = properties.get(field.getName());
@@ -674,23 +718,21 @@ final class SchemaValidator {
             }
             MethodElement accessor = property == null ? components.get(field.getName()) : null;
             if (resolvedFields.contains(coordinate)) {
+                if (restricted == null) {
+                    restricted = restrictedProperties(type);
+                    restrictedComponents = restrictedComponents(type);
+                }
                 // every property and component named for the field, not only the one the fetcher
                 // would read: none of them is read for it
-                for (PropertyElement named : JavaTypes.beanProperties(type)) {
-                    if (!JavaTypes.isIgnoredOutput(named) && !named.isWriteOnly()
-                            && JavaTypes.graphQLName(named, named.getName()).equals(field.getName())
-                            && JavaTypes.hasAccessAnnotation(named)) {
-                        fail("The property " + named.getName() + " of " + type.getName() + " has an access annotation,"
-                                + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
-                                + " method instead", named, field);
-                    }
+                for (PropertyElement named : restricted.getOrDefault(field.getName(), List.of())) {
+                    fail("The property " + named.getName() + " of " + type.getName() + " has an access annotation,"
+                            + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
+                            + " method instead", named, field);
                 }
-                for (MethodElement named : new MethodElement[] {accessor, ambiguousComponents.get(field.getName())}) {
-                    if (named != null && hasAccessAnnotation(type, named)) {
-                        fail("The component " + named.getName() + " of " + type.getName() + " has an access annotation,"
-                                + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
-                                + " method instead", named, field);
-                    }
+                for (MethodElement named : restrictedComponents.getOrDefault(field.getName(), List.of())) {
+                    fail("The component " + named.getName() + " of " + type.getName() + " has an access annotation,"
+                            + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
+                            + " method instead", named, field);
                 }
                 continue;
             }

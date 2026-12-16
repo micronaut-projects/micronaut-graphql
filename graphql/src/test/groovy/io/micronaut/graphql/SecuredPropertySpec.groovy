@@ -130,6 +130,28 @@ class SecuredPropertySpec extends Specification {
         "inherits it, and formats it"     | new FormattedInheritingAccount("alice", 1)
     }
 
+    void "a property of a type whose reflection metadata is missing is denied to every user, and its getter is not called"() {
+        given: "a type that is not introspected, whose methods cannot be reflected as a type they declare cannot be loaded"
+        // made in Java, as Groovy would reflect the class of an object it passes on
+        GraphQL graphQL = graphQL({ request, context -> ["ADMIN"] } as GraphQLRolesResolver, UnreflectableAccounts.accounts())
+        UnreflectableAccount.Calls.COUNT.set(0)
+
+        when:
+        UnreflectableAccounts.loaded().getDeclaredMethods()
+
+        then:
+        thrown(NoClassDefFoundError)
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { balance } }"))
+
+        then:
+        result.data == [accounts: [[balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.FORBIDDEN]
+        result.errors*.path == [["accounts", 0, "balance"]]
+        UnreflectableAccount.Calls.COUNT.get() == 0
+    }
+
     void "a property whose own access annotation permits everyone is read by #user, though the annotation restricts in general"() {
         given:
         GraphQL graphQL = graphQL({ request, context -> roles } as GraphQLRolesResolver, [new AnonymousAccount("alice", 1)])

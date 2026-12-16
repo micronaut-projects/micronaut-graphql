@@ -1283,6 +1283,35 @@ enum Genre {
         thrown(RuntimeException)
     }
 
+    void "adds @Field resolvers to the generated Edge of a Connection"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import io.micronaut.graphql.pagination.Edge;
+
+            @Introspected record Book(String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Field(type = "BookEdge", value = "rank")
+                int rank(@Source Edge<Book> edge) { return 0; }
+
+                @Field(type = "BookEdge")
+                String cursor(@Source Edge<Book> edge) { return null; }
+            }
+            ''')
+
+        then: "the resolver adds its field, and one for a generated field replaces it"
+        sdl.contains('type BookEdge {\n  node: Book!\n  cursor: String!\n  rank: Int!\n}')
+    }
+
     void "deduplicates renamed constructor parameter and property in inputObject"() {
         when:
         String sdl = generate('''

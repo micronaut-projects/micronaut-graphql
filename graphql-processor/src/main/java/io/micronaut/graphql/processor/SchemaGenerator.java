@@ -820,9 +820,20 @@ final class SchemaGenerator {
             objects.put(connection, connectionType);
         }
         if (claim(edge, "the Connection of " + nodeName, at, what) == Claim.NEW) {
-            definitions.put(edge, objectDefinition(edge,
-                    field("node", new NonNullType(new TypeName(nodeName))),
-                    field("cursor", new NonNullType(new TypeName("String")))));
+            ObjectType edgeType = new ObjectType(edge, null, List.of());
+            edgeType.fields.add(field("node", new NonNullType(new TypeName(nodeName))));
+            edgeType.fields.add(field("cursor", new NonNullType(new TypeName("String"))));
+            for (ResolverBinding binding : fieldBindings.getOrDefault(edge, Map.of()).values()) {
+                if (binding.fieldName().equals("node") || binding.fieldName().equals("cursor")) {
+                    // the resolver replaces the generated field, which stays declared once
+                    continue;
+                }
+                FieldDefinition field = bindingField(edge, binding);
+                if (field != null) {
+                    edgeType.fields.add(field);
+                }
+            }
+            objects.put(edge, edgeType);
         }
         if (claim("PageInfo", "the Connection page information", at, what) == Claim.NEW) {
             definitions.put("PageInfo", objectDefinition("PageInfo",
