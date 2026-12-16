@@ -480,6 +480,8 @@ final class SchemaValidator {
             } else {
                 type = JavaTypes.elementType(type);
             }
+            // the value of each parent, as in Map<Book, @Nullable Author> or List<@Nullable Author>
+            nullable = nullable || JavaTypes.isNullableType(type);
         }
         if (type.getName().equals(JavaTypes.OPTIONAL)) {
             type = JavaTypes.elementType(type);
