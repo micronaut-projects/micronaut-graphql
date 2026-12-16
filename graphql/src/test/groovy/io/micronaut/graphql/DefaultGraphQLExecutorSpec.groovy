@@ -287,7 +287,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
         GraphQLSchema schema = new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse("type Query { hello: String }"), RuntimeWiring.MOCKED_WIRING)
         def input = { Map<Object, Object> context ->
             // with the schema that the instrumentation records for the request
-            ExecutionInput.newExecutionInput().query("{ hello }").graphQLContext(context + [(CachingPreparsedDocumentProvider.SCHEMA_KEY): schema]).build()
+            ExecutionInput.newExecutionInput().query("{ hello }").graphQLContext(context + [(CachingPreparsedDocumentProvider.SCHEMA_KEY): new CachingPreparsedDocumentProvider.RecordedSchema(null, schema)]).build()
         }
 
         when:
@@ -335,9 +335,9 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
         when:
         cache.getDocumentAsync(ExecutionInput.newExecutionInput().query("{ hello }")
-                .graphQLContext([(ParserOptions): p1, (QueryComplexityLimits.KEY): l1, (CachingPreparsedDocumentProvider.SCHEMA_KEY): schema]).build(), parse).join()
+                .graphQLContext([(ParserOptions): p1, (QueryComplexityLimits.KEY): l1, (CachingPreparsedDocumentProvider.SCHEMA_KEY): new CachingPreparsedDocumentProvider.RecordedSchema(null, schema)]).build(), parse).join()
         cache.getDocumentAsync(ExecutionInput.newExecutionInput().query("{ hello }")
-                .graphQLContext([(ParserOptions): p2, (QueryComplexityLimits.KEY): l2, (CachingPreparsedDocumentProvider.SCHEMA_KEY): schema]).build(), parse).join()
+                .graphQLContext([(ParserOptions): p2, (QueryComplexityLimits.KEY): l2, (CachingPreparsedDocumentProvider.SCHEMA_KEY): new CachingPreparsedDocumentProvider.RecordedSchema(null, schema)]).build(), parse).join()
 
         then:
         parses.get() == 1
@@ -345,7 +345,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
         when:
         cache.getDocumentAsync(ExecutionInput.newExecutionInput().query("{ hello hello hello hello }")
-                .graphQLContext([(CachingPreparsedDocumentProvider.SCHEMA_KEY): schema]).build(), parse).join()
+                .graphQLContext([(CachingPreparsedDocumentProvider.SCHEMA_KEY): new CachingPreparsedDocumentProvider.RecordedSchema(null, schema)]).build(), parse).join()
 
         then:
         parses.get() == 2
