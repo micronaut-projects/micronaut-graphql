@@ -1210,6 +1210,33 @@ enum Genre {
         sdl.count('cursor: String!') == 1
     }
 
+    void "a resolver adds a field to the generated PageInfo type"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import io.micronaut.graphql.pagination.PageInfo;
+
+            @Introspected record Book(String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Field
+                String label(@Source PageInfo info) { return null; }
+            }
+            ''')
+
+        then:
+        sdl =~ /type PageInfo \{[^}]*hasNextPage: Boolean![^}]*endCursor: String[^}]*label: String[^}]*}/
+        sdl.count('type PageInfo') == 1
+    }
+
     void "deduplicates renamed constructor parameter and property in inputObject"() {
         when:
         String sdl = generate('''
