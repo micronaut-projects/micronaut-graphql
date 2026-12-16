@@ -22,6 +22,7 @@ import io.micronaut.core.annotation.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.MalformedURLException;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.file.Files;
@@ -103,14 +104,7 @@ final class SchemaFilesCheck {
         for (GraphQLModules module : modules) {
             List<String> own = module.files().stream().map(GraphQLModules.SchemaFile::path).toList();
             for (String dir : directories(own, module.root())) {
-                for (URL url : resources(classLoader, dir)) {
-                    Path root = directory(url);
-                    // only the classpath entry that holds files of the module: a directory of the same
-                    // name in another entry holds the files of another module, or none
-                    if (root == null || own.stream().noneMatch(listed -> isIn(listed, dir)
-                            && Files.isRegularFile(root.resolve(relative(listed, dir))))) {
-                        continue;
-                    }
+                for (Path root : ownEntries(classLoader, module, dir)) {
                     for (String path : sdlFiles(root, dir)) {
                         if (!hashes.containsKey(path)) {
                             added.add(path + ", at " + root.resolve(relative(path, dir)).toUri() + ", was added since the module compiled");
@@ -127,6 +121,40 @@ final class SchemaFilesCheck {
                     + " of the compilation, as the guide shows), or set " + GraphQLSchemaConfiguration.CHECK_FILES_CONFIG
                     + " to false to build the schema it was compiled with regardless");
         }
+    }
+
+    /**
+     * @return the directories of the classpath entries that hold the files of a module, as it
+     * compiled them, in a directory: a directory of the same name in another entry holds the files of
+     * another module, or none, and another module may index a file of the same name with other
+     * content. Of several entries, those that hold the most of its files
+     */
+    private static List<Path> ownEntries(ClassLoader classLoader, GraphQLModules module, String dir) {
+        List<Path> entries = new ArrayList<>();
+        int most = 0;
+        for (URL url : resources(classLoader, dir)) {
+            Path root = directory(url);
+            if (root == null) {
+                continue;
+            }
+            int held = 0;
+            for (GraphQLModules.SchemaFile file : module.files()) {
+                if (isIn(file.path(), dir)) {
+                    Path path = root.resolve(relative(file.path(), dir));
+                    if (Files.isRegularFile(path) && file.sha256().equals(sha256(path))) {
+                        held++;
+                    }
+                }
+            }
+            if (held > 0 && held >= most) {
+                if (held > most) {
+                    entries.clear();
+                    most = held;
+                }
+                entries.add(root);
+            }
+        }
+        return entries;
     }
 
     private static String modules(Set<String> ids) {
@@ -200,6 +228,14 @@ final class SchemaFilesCheck {
             return Collections.list(classLoader.getResources(path));
         } catch (IOException e) {
             throw new UncheckedIOException("Unable to find the GraphQL schema file " + path, e);
+        }
+    }
+
+    private static String sha256(Path path) {
+        try {
+            return sha256(path.toUri().toURL());
+        } catch (MalformedURLException e) {
+            throw new UncheckedIOException("Unable to read the GraphQL schema file " + path, e);
         }
     }
 

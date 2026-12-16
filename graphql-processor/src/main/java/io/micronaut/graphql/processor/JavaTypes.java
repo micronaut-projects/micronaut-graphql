@@ -58,6 +58,17 @@ final class JavaTypes {
     static final String MICRONAUT_NULL_UNMARKED = "io.micronaut.core.annotation.NullUnmarked";
 
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
+
+    /**
+     * The annotations whose access rules are checked for resolver methods, and for the properties
+     * that the default property fetcher reads through bean introspection.
+     */
+    static final List<String> ACCESS_ANNOTATIONS = List.of(
+            "io.micronaut.security.annotation.Secured",
+            "jakarta.annotation.security.RolesAllowed",
+            "jakarta.annotation.security.PermitAll",
+            "jakarta.annotation.security.DenyAll");
+
     private static final String GRAPHQL_ANNOTATIONS = "io.micronaut.graphql.annotation.";
     /**
      * The {@code @Name} of MicroProfile GraphQL, by name: the processor does not depend on its API.
@@ -72,16 +83,6 @@ final class JavaTypes {
     private static final boolean MICROPROFILE_MAPPED = isLoadable("io.micronaut.graphql.microprofile.NameMapper");
 
     private static final String KOTLIN_CLASS_ELEMENT = "io.micronaut.kotlin.processing.visitor.KotlinClassElement";
-
-    /**
-     * The annotations whose access rules are checked for resolver methods, and for the properties
-     * that the default property fetcher reads through bean introspection.
-     */
-    private static final List<String> ACCESS_ANNOTATIONS = List.of(
-            "io.micronaut.security.annotation.Secured",
-            "jakarta.annotation.security.RolesAllowed",
-            "jakarta.annotation.security.PermitAll",
-            "jakarta.annotation.security.DenyAll");
 
     /**
      * Types that give one value later.

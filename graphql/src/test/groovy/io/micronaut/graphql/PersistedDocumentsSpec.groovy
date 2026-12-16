@@ -17,6 +17,13 @@ package io.micronaut.graphql
 
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.Scalars
+import graphql.execution.instrumentation.InstrumentationState
+import graphql.execution.instrumentation.SimplePerformantInstrumentation
+import graphql.execution.instrumentation.parameters.InstrumentationExecutionParameters
+import graphql.schema.FieldCoordinates
+import graphql.schema.GraphQLFieldDefinition
+import graphql.schema.GraphQLSchema
 import graphql.schema.DataFetcher
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
@@ -27,6 +34,7 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
+import io.micronaut.context.annotation.Value
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.MediaType
@@ -90,6 +98,24 @@ class PersistedDocumentsSpec extends Specification {
         registered.body.data == [hello: "world"]
         found.status == 200
         found.body == [data: [hello: "world"]]
+    }
+
+    void "a document that validates against the schema an instrumentation selects for the request is registered, with the document cache #cache"() {
+        given:
+        start(["spec.extended-schema": true, "graphql.execution.document-cache.enabled": cache == "on"])
+        String extra = "{ extra }"
+
+        when: "the document is sent with its hash, and executes against the schema that has the field"
+        def registered = post([query: extra, extensions: apq(extra)])
+        def found = get([extensions: apq(extra)])
+
+        then: "it is registered, though the schema of the bean has no such field"
+        registered.body.data == [extra: "more"]
+        found.status == 200
+        found.body == [data: [extra: "more"]]
+
+        where:
+        cache << ["on", "off"]
     }
 
     void "a document whose hash does not match is not executed"() {
@@ -535,7 +561,7 @@ class PersistedDocumentsSpec extends Specification {
 
         @Bean
         @Singleton
-        GraphQL graphQL() {
+        GraphQL graphQL(@Value('${spec.extended-schema:false}') boolean extended) {
             def registry = new SchemaParser().parse("""
                 type Query { hello: String echo(n: Int!): Int nested: Query slow: String }
                 type Mutation { bump: Int }
@@ -549,7 +575,23 @@ class PersistedDocumentsSpec extends Specification {
                                     CompletableFuture.delayedExecutor(400, TimeUnit.MILLISECONDS)) } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Mutation").dataFetcher("bump", { BUMPS.incrementAndGet() } as DataFetcher))
                     .build()
-            return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
+            def schema = new SchemaGenerator().makeExecutableSchema(registry, wiring)
+            def builder = GraphQL.newGraphQL(schema)
+            if (extended) {
+                // each request executes against a schema with a field that the schema of the bean does not have
+                def wider = schema.transform(b -> b.query(schema.queryType.transform(q -> q.field(
+                        GraphQLFieldDefinition.newFieldDefinition().name("extra").type(Scalars.GraphQLString)))))
+                        .transform(b -> b.codeRegistry(schema.codeRegistry.transform(c -> c.dataFetcher(
+                                FieldCoordinates.coordinates("Query", "extra"), { "more" } as DataFetcher))))
+                builder.instrumentation(new SimplePerformantInstrumentation() {
+                    @Override
+                    GraphQLSchema instrumentSchema(GraphQLSchema original, InstrumentationExecutionParameters parameters,
+                                                   InstrumentationState state) {
+                        return wider
+                    }
+                })
+            }
+            return builder.build()
         }
     }
 

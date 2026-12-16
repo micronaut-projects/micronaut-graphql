@@ -316,6 +316,23 @@ class GeneratedModuleSpec extends Specification {
         module.definitions()[0][0].fieldDefinitions[0].description.content == description
     }
 
+    void "comments on a definition, more lines than the code of one method can store, are built in several methods"() {
+        given: "a type with 10,000 lines of comments, more than the 64 KB of code of a method can store in an array"
+        List<String> lines = (0..<10_000).collect { " line $it of the comments on the query type".toString() }
+        String schema = lines.collect { "#$it\n" }.join("") + "type Query {\n  books: [String]\n}\n"
+
+        when:
+        GeneratedGraphQLModule module = module("commented", ["graphql/schema.graphqls": schema])
+
+        then:
+        sameDefinitions(module.definitions()[0], schema)
+        module.definitions()[0][0].comments*.content == lines
+
+        and: "GraphQL Java takes the comments for the description of the type"
+        new SchemaGenerator().makeExecutableSchema(registry(module.definitions()[0]), RuntimeWiring.MOCKED_WIRING)
+                .getObjectType("Query").description == lines.join("\n")
+    }
+
     void "the generated classes do not depend on the order of anything but the module"() {
         expect:
         GeneratedModuleWriter.generate(null, "rich", null, ["graphql/schema.graphqls": RICH], ["graphql/schema.graphqls": "x"], [], ["A.B=C"], [], [], ["a.Api"])

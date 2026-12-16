@@ -25,6 +25,7 @@ import graphql.schema.idl.SchemaParser
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.convert.format.Format
 import io.micronaut.graphql.security.GraphQLRolesResolver
+import io.micronaut.security.annotation.Secured
 import jakarta.annotation.security.PermitAll
 import jakarta.annotation.security.RolesAllowed
 import spock.lang.Specification
@@ -127,6 +128,35 @@ class SecuredPropertySpec extends Specification {
         "does not exist"                  | new PlainAccount("alice", 1)
         "inherits it from an interface"   | new InheritingAccount("alice", 1)
         "inherits it, and formats it"     | new FormattedInheritingAccount("alice", 1)
+    }
+
+    void "a property whose own access annotation permits everyone is read by #user, though the annotation restricts in general"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> roles } as GraphQLRolesResolver, [new AnonymousAccount("alice", 1)])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: 1]]]
+        result.errors.isEmpty()
+
+        where:
+        user              | roles
+        "an anonymous user" | null
+        "a user"          | ["USER"]
+    }
+
+    void "an access annotation of the type that permits everyone does not lift the restriction of a getter that an interface declares"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> ["USER"] } as GraphQLRolesResolver, [new PermittedInheritingAccount("alice", 1)])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.FORBIDDEN]
     }
 
     private static GraphQL graphQL(GraphQLRolesResolver resolver, List<Object> accounts) {
@@ -283,6 +313,39 @@ class SecuredPropertySpec extends Specification {
 
         @Override
         @io.micronaut.core.convert.format.Format("0")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    static class AnonymousAccount {
+        final String owner
+        private final Integer balance
+
+        AnonymousAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Secured("isAnonymous()")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    @PermitAll
+    static class PermittedInheritingAccount implements HasBalance {
+        final String owner
+        private final Integer balance
+
+        PermittedInheritingAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Override
         Integer getBalance() {
             return balance
         }

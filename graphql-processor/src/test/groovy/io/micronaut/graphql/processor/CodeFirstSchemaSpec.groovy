@@ -850,6 +850,30 @@ enum Genre {
         e.message.contains("The constructor parameter limit of test.Filter is ignored with @GraphQLIgnore, but the input type cannot be built without it")
     }
 
+    void "two constructor parameters with the same GraphQL name fail the build"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Filter(String title, @GraphQLName("title") String name) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String find(Filter filter) { return ""; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The input field FilterInput.title is named by both the constructor parameters title and name of test.Filter."
+                + " Give one of them another name with @GraphQLName")
+    }
+
     void "a module that only resolves fields a dependency declares generates no schema"() {
         when:
         String sdl = withDependency('''
