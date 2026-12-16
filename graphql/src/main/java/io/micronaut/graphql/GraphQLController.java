@@ -250,11 +250,15 @@ public class GraphQLController {
             }
             boolean json = APPLICATION_JSON_TYPE.equals(httpRequest.getContentType().orElse(null));
             if (preference == EventStreamPreference.PREFERRED) {
-                if (!json) {
+                if (json) {
+                    return cancelWhenAbandoned(httpRequest, postEventStream(httpRequest, readBody(httpRequest)));
+                }
+                if (!acceptsIncremental(httpRequest)) {
                     return CompletableFuture.completedFuture(statusMapper.requestError(UNSUPPORTED_MEDIA_TYPE,
                             "GraphQL SSE requests must use the " + APPLICATION_JSON + " content type"));
                 }
-                return cancelWhenAbandoned(httpRequest, postEventStream(httpRequest, readBody(httpRequest)));
+                // a body that no stream of events takes, such as an application/graphql one, is
+                // answered as a client that accepts multipart/mixed too is answered without the stream
             }
             if ((preference == EventStreamPreference.EQUAL || preference == EventStreamPreference.ACCEPTED) && json) {
                 // a stream for a subscription, if the client accepts it as much as JSON, or for

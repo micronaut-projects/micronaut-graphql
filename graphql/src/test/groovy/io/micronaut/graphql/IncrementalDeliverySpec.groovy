@@ -586,6 +586,24 @@ class IncrementalDeliverySpec extends Specification {
         ]
     }
 
+    void "a legacy application/graphql request that defers a fragment gets a multipart response, also when it accepts text/event-stream: #accept"() {
+        given:
+        start(true, ["graphql.http.legacy-content-types": true])
+
+        when:
+        HttpResponse<String> response = httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", DEFERRED)
+                .contentType("application/graphql")
+                .header(HttpHeaders.ACCEPT, accept), String)
+
+        then:
+        response.status().code == 200
+        response.contentType.get().name == "multipart/mixed"
+        response.body().contains('"label":"later"')
+
+        where:
+        accept << ["multipart/mixed", "multipart/mixed, text/event-stream;q=0.5"]
+    }
+
     void "a multipart response has the configured partial success status, even with legacy status codes for JSON"() {
         given:
         start(true, ["graphql.http.partial-success-status": 294, "graphql.http.legacy-status-codes": true])
