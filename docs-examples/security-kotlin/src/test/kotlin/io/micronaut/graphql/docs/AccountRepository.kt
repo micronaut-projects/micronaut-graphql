@@ -24,4 +24,6 @@ import jakarta.inject.Singleton
 class AccountRepository {
 
     fun count(): Int = 42
+
+    fun findByOwner(owner: String): Account = Account(owner, 100)
 }

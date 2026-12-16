@@ -1,7 +1,7 @@
 from typing import Annotated
 
 from jakarta.inject import Inject
-from java.lang import Object, String
+from java.lang import Integer, Object, String
 from micronaut.core.io import ResourceResolver
 from micronaut.graphql.test import GraphQLTester
 from micronaut.test.extensions.junit5.annotation import MicronautTest
@@ -43,3 +43,21 @@ class CatalogApiTest:
         (self.tester.document("mutation { addBook(input: {title: \"Provenance\", genre: SCIENCE_FICTION}) { id genre } }")
             .execute()
             .path("addBook.genre").entity(String).isEqualTo("SCIENCE_FICTION"))
+
+    @Test
+    def test_a_batched_field_resolves_the_books_of_a_selection_at_once(self) -> None:
+        (self.tester.document("{ books { title salesRank } }")
+            .execute()
+            .path("books[1].salesRank").entity(Integer).isEqualTo(1))
+
+    @Test
+    def test_the_documentation_comments_describe_the_schema(self) -> None:
+        stream = self.resource_resolver.getResourceAsStream("classpath:META-INF/micronaut/graphql/generated/codeFirst/schema.graphqls").get()
+        try:
+            sdl = bytes(stream.readAllBytes()).decode("utf-8")
+        finally:
+            stream.close()
+        assert '"""\nA published novel.\n\nNovels are immutable.\n"""\ntype Novel {\n  "the title, such as `\\"Dune\\"`"\n  title: String!\n}' in sdl, sdl
+        (self.tester.document("{ novels { title } }")
+            .execute()
+            .path("novels[0].title").entity(String).isEqualTo("Dune"))

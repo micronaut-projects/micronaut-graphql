@@ -156,28 +156,17 @@ Without `@GraphQLDescription`, the documentation comment of the element describe
 
 The main description is the text before the block tags, such as `@param`, `@return` and `@since`, which are left out. The markup becomes plain text: `{@code x}` and `<code>x</code>` become `++`x`++`, `{@link Book#title() the title}` its label, or else the reference, as `Book.title`, `{@literal x}` and `{@value X}` their text, and HTML tags are removed, but paragraphs are kept, separated by a blank line. The lines of a paragraph are joined. In KDoc, a link such as `[Book]` becomes its name. A description of one line is written as a string, and one of several lines as a block string on lines of its own:
 
-[source,java]
-----
-/**
- * A published book.
- *
- * <p>Books are <em>immutable</em>.
- *
- * @param title the title, such as {@code "Dune"}
- */
-@Introspected
-public record Book(@NonNull String title) { }
-----
+snippet::io.micronaut.graphql.docs.Novel[project-base="docs-examples/code-first", tags="clazz"]
 
 .The generated schema
 [source,graphql]
 ----
 """
-A published book.
+A published novel.
 
-Books are immutable.
+Novels are immutable.
 """
-type Book {
+type Novel {
   "the title, such as `\"Dune\"`"
   title: String!
 }
@@ -193,6 +182,7 @@ Which comments the processor sees depends on the compiler:
 | KSP | KDoc.
 | kapt | KDoc, which kapt keeps in the Java stubs that javac compiles.
 | Groovy | Groovydoc, only when the compiler keeps it, with the `groovydoc` optimization option: with Gradle, `groovyOptions.optimizationOptions.groovydoc = true` in the `GroovyCompile` task. Without it, only `@GraphQLDescription` describes the schema.
+| Python | Docstrings: that of the class, of the method, or the string that follows a field.
 |===
 
 A comment written for the developers of a module is not always meant for the clients of its API. The `micronaut.graphql.schema.descriptions` annotation processor option sets where the descriptions come from: `javadoc`, the default, or `none`, which leaves the documentation comments out of the schema, so that only `@GraphQLDescription` describes it:
@@ -210,20 +200,9 @@ With KSP, pass `arg("micronaut.graphql.schema.descriptions", "none")` in the `ks
 
 `@GraphQLDirective` applies a directive to a type, field, argument, input field or enum value, and `@GraphQLDirectiveDefinition` on a `@GraphQLApi` class defines the directive, with the SDL of its definition:
 
-[source,java]
-----
-@GraphQLApi
-@GraphQLDirectiveDefinition("directive @key(fields: String!) repeatable on OBJECT | INTERFACE")
-public class ProductApi {
+snippet::io.micronaut.graphql.docs.ProductApi[project-base="docs-examples/code-first", tags="clazz"]
 
-    @Query
-    public Optional<Product> product(@GraphQLId @NonNull String id) { ... }
-}
-
-@Introspected
-@GraphQLDirective("@key(fields: \"id\")")
-public record Product(@GraphQLId @NonNull String id, @NonNull String name) { }
-----
+snippet::io.micronaut.graphql.docs.Product[project-base="docs-examples/code-first", tags="clazz"]
 
 .The generated schema
 [source,graphql]

@@ -67,6 +67,30 @@ class GraphQLMetricsInstrumentationSpec extends Specification {
         dfTimer.totalTime(TimeUnit.MILLISECONDS) == 25d
     }
 
+    void "a DataFetcherResult error whose classification is named NONE is recorded as ERROR"() {
+        given:
+        def field = GraphQLFieldDefinition.newFieldDefinition().name("title").type(Scalars.GraphQLString).build()
+        def type = GraphQLObjectType.newObject().name("Book").field(field).build()
+        def env = DataFetchingEnvironmentImpl.newDataFetchingEnvironment()
+                .parentType(type)
+                .fieldDefinition(field)
+                .executionStepInfo(ExecutionStepInfo.newExecutionStepInfo().type(Scalars.GraphQLString).path(ResultPath.parse("/title")).build())
+                .build()
+        def params = new InstrumentationFieldFetchParameters(null, { env }, null, false)
+
+        when:
+        instrumentation.beginFieldFetching(params, null).onCompleted(DataFetcherResult.newResult().data("ok")
+                .error(GraphqlErrorBuilder.newError().message("partial error").errorType(ApplicationErrors.NONE).build()).build(), null)
+
+        then:
+        registry.find(GraphQLMetrics.DATA_FETCHER).tag(GraphQLMetrics.OUTCOME_TAG, GraphQLMetrics.SUCCESS).timer() == null
+        registry.find(GraphQLMetrics.DATA_FETCHER).tag(GraphQLMetrics.OUTCOME_TAG, GraphQLMetrics.ERROR).timer().id.getTag("graphql.error.type") == "NONE"
+    }
+
+    enum ApplicationErrors implements graphql.ErrorClassification {
+        NONE
+    }
+
     void "the observation of a request records its timer once it completes, with its outcome"() {
         given:
         def observation = instrumentation.observe(GraphQLRequest.builder("{ title }").build())

@@ -1,0 +1,67 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor;
+
+import io.micronaut.core.annotation.Introspected;
+import io.micronaut.graphql.annotation.GraphQLName;
+
+import java.util.List;
+
+/**
+ * Precompiled generic records whose components {@code @GraphQLName} names for the field of
+ * another component.
+ */
+public final class NamedPages {
+
+    private NamedPages() {
+    }
+
+    /**
+     * The named component first.
+     *
+     * @param items the items of the page
+     * @param count the count, as text, named {@code total}
+     * @param total how many items there are in all
+     * @param <T>   the type of the items
+     */
+    @Introspected
+    public record NamedFirst<T>(List<T> items, @GraphQLName("total") String count, int total) {
+    }
+
+    /**
+     * The named component last.
+     *
+     * @param items the items of the page
+     * @param total how many items there are in all
+     * @param count the count, as text, named {@code total}
+     * @param <T>   the type of the items
+     */
+    @Introspected
+    public record NamedLast<T>(List<T> items, int total, @GraphQLName("total") String count) {
+    }
+
+    /**
+     * Two components named for the same field.
+     *
+     * @param items the items of the page
+     * @param count how many items there are in all
+     * @param sum   how many items there are in all, again
+     * @param <T>   the type of the items
+     */
+    @Introspected
+    public record NamedTwice<T>(List<T> items, @GraphQLName("total") int count, @GraphQLName("total") int sum) {
+    }
+}

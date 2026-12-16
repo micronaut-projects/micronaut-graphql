@@ -56,4 +56,21 @@ class CatalogApiTest {
             .execute()
             .path("addBook.genre").entity(String::class.java).isEqualTo("SCIENCE_FICTION")
     }
+
+    @Test
+    fun aBatchedFieldResolvesTheBooksOfASelectionAtOnce() {
+        tester.document("{ books { title salesRank } }")
+            .execute()
+            .path("books[1].salesRank").entity(Int::class.java).isEqualTo(1)
+    }
+
+    @Test
+    fun theDocumentationCommentsDescribeTheSchema() {
+        val sdl = javaClass.classLoader.getResourceAsStream("META-INF/micronaut/graphql/generated/codeFirst/schema.graphqls")!!
+            .use { it.readAllBytes().toString(Charsets.UTF_8) }
+        assertTrue(sdl.contains("\"\"\"\nA published novel.\n\nNovels are immutable.\n\"\"\"\ntype Novel {\n  \"the title, such as `\\\"Dune\\\"`\"\n  title: String!\n}"), sdl)
+        tester.document("{ novels { title } }")
+            .execute()
+            .path("novels[0].title").entity(String::class.java).isEqualTo("Dune")
+    }
 }
