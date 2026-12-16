@@ -133,6 +133,8 @@ public final class ClientGenerator {
     private static final String VARIABLES = "Variables";
     // the parameter slots of a method are at most 255 (JVMS 4.3.3), one of them this for a constructor
     private static final int MAX_CONSTRUCTOR_SLOTS = 254;
+    // the characters of a string literal, of up to 3 bytes each in the modified UTF-8 of a class file
+    private static final int MAX_LITERAL_CHARS = 65_535 / 3;
     // the first identifier of a qualified name, which a type of the same simple name obscures (JLS 6.4.2)
     private static final Pattern QUALIFIED_NAME_ROOT = Pattern.compile("(?<![\\w$.])([A-Za-z_$][\\w$]*)\\s*\\.");
 
@@ -857,7 +859,8 @@ public final class ClientGenerator {
         for (Constant constant : model.constants) {
             out.line("");
             javadoc(out, indent + INDENT, constant.javadoc(), List.of());
-            out.line(indent + INDENT + "public static final " + langType("String") + " " + constant.name() + " = " + literal(constant.value()) + ";");
+            out.line(indent + INDENT + "public static final " + langType("String") + " " + constant.name() + " = "
+                + constantValue(constant.value()) + ";");
         }
         for (RecordModel nested : model.nested) {
             out.line("");
@@ -917,6 +920,22 @@ public final class ClientGenerator {
             .replace("\\", "&#92;")
             .replace("{", "&#123;")
             .replace("}", "&#125;");
+    }
+
+    /**
+     * @return the expression of a string constant: a literal, or the literal chunks of a long string joined at run
+     * time, since a class file holds at most 65,535 bytes of modified UTF-8 in a literal, up to 3 for a character,
+     * and the compiler folds a concatenation of literals into one
+     */
+    private String constantValue(String value) {
+        if (value.length() <= MAX_LITERAL_CHARS) {
+            return literal(value);
+        }
+        List<String> chunks = new ArrayList<>();
+        for (int start = 0; start < value.length(); start += MAX_LITERAL_CHARS) {
+            chunks.add(literal(value.substring(start, Math.min(value.length(), start + MAX_LITERAL_CHARS))));
+        }
+        return langType("String") + ".join(\"\", " + String.join(", ", chunks) + ")";
     }
 
     private static String literal(String value) {

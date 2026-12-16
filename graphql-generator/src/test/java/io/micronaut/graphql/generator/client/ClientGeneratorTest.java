@@ -458,6 +458,28 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void aDocumentLongerThanAClassFileLiteralCompiles() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              echo(text: String): String
+            }
+            """);
+        // 40,000 characters of two bytes each in the modified UTF-8 of a class file, which holds at most 65,535 in
+        // a string literal
+        String text = "\u00e9".repeat(40_000);
+        Fixtures.write(dir, "ops/ops.graphql", "query Echo { echo(text: \"" + text + "\") }\n");
+
+        ClientGenerator.generate(config(false, Map.of()));
+
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            Object document = loader.loadClass("example.client.EchoQuery").getField("DOCUMENT").get(null);
+            assertEquals("query Echo{echo(text:\"" + text + "\")}", document);
+        }
+    }
+
+    @Test
     void listsOfAScalarMappedToAPrimitiveHoldItsWrapper() throws Exception {
         Fixtures.write(dir, "schema.graphqls", """
             type Query {
