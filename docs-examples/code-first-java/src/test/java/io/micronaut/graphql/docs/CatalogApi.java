@@ -18,6 +18,7 @@ package io.micronaut.graphql.docs;
 // tag::imports[]
 import io.micronaut.data.model.Pageable;
 import io.micronaut.graphql.annotation.Argument;
+import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.ContextValue;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
@@ -32,8 +33,12 @@ import io.micronaut.graphql.pagination.DataConnections;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 // end::imports[]
 
 // tag::clazz[]
@@ -91,6 +96,22 @@ public class CatalogApi {
         return book.title();
     }
     // end::features[]
+
+    // tag::batched[]
+    @Field
+    @Batched(maxBatchSize = 50)
+    public Map<Book, Integer> salesRank(@Source List<Book> books) {
+        List<Book> bySales = bookRepository.findAll().stream()
+                .sorted(Comparator.comparingLong(Book::sold).reversed())
+                .toList();
+        return books.stream().collect(Collectors.toMap(Function.identity(), book -> bySales.indexOf(book) + 1));
+    }
+    // end::batched[]
+
+    @Query
+    public @NonNull List<@NonNull Novel> novels() {
+        return List.of(new Novel("Dune"));
+    }
 // tag::clazz[]
 }
 // end::clazz[]

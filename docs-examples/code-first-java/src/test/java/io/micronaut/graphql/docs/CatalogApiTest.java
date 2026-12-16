@@ -62,4 +62,23 @@ class CatalogApiTest {
             .execute()
             .path("addBook.genre").entity(String.class).isEqualTo("SCIENCE_FICTION");
     }
+
+    @Test
+    void aBatchedFieldResolvesTheBooksOfASelectionAtOnce() {
+        tester.document("{ books { title salesRank } }")
+            .execute()
+            .path("books[1].salesRank").entity(Integer.class).isEqualTo(1);
+    }
+
+    @Test
+    void theDocumentationCommentsDescribeTheSchema() throws IOException {
+        String sdl;
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codeFirst/schema.graphqls")) {
+            sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        assertTrue(sdl.contains("\"\"\"\nA published novel.\n\nNovels are immutable.\n\"\"\"\ntype Novel {\n  \"the title, such as `\\\"Dune\\\"`\"\n  title: String!\n}"), sdl);
+        tester.document("{ novels { title } }")
+            .execute()
+            .path("novels[0].title").entity(String.class).isEqualTo("Dune");
+    }
 }

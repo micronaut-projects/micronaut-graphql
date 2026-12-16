@@ -24,8 +24,10 @@ import io.micronaut.graphql.annotation.Subscription;
 import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Flux;
 
+import java.util.List;
+
 /**
- * The fields the examples of the testing page use.
+ * The fields the examples of the testing and errors pages use.
  */
 @GraphQLApi
 public class TestingApi {
@@ -38,6 +40,11 @@ public class TestingApi {
                         .errorType(ErrorType.DataFetchingException)
                         .build())
                 .build();
+    }
+
+    @Query
+    public @Nullable Book invalidBook() {
+        throw new InvalidBookException(List.of("The title is blank", "The pages are negative"));
     }
 
     @Subscription

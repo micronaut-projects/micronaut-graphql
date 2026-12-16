@@ -27,8 +27,16 @@ import org.jspecify.annotations.Nullable
 class Tokens {
 
     private final Map<String, List<String>> roles = ["token-root": ["ADMIN"], "token-alice": ["USER"]]
+    private final Map<String, String> users = ["token-root": "root", "token-alice": "alice"]
 
     @Nullable Collection<String> roles(String token) {
         roles[token]
+    }
+
+    /**
+     * @return the name of the user whose token it is, if any
+     */
+    @Nullable String user(@Nullable String token) {
+        token == null ? null : users[token]
     }
 }

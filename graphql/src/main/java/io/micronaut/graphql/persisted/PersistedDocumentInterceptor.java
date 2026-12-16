@@ -172,8 +172,11 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         }
         // the document is validated against the schema it executed against, which an
         // instrumentation may select for the request, rather than that of the bean
-        ExecutionSchema executed = ExecutionSchema.of(request);
-        CompletionStage<ExecutionResult> stage = chain.proceed(request);
+        // recorded for a copy of the request, so that each execution has its own recorder, and a
+        // request that is retried does not keep those of its earlier executions
+        GraphQLRequest executing = request.mutate().build();
+        ExecutionSchema executed = ExecutionSchema.of(executing);
+        CompletionStage<ExecutionResult> stage = chain.proceed(executing);
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         stage.whenComplete((executionResult, error) -> {
             if (error != null) {
@@ -241,8 +244,8 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
             return;
         }
         CompletableFuture<@Nullable String> lookup;
-        try (PropagatedContext.Scope ignored = propagated.propagate()) {
-            lookup = stores.get(index).find(id).toCompletableFuture();
+        try {
+            lookup = propagated.propagate(() -> stores.get(index).find(id).toCompletableFuture());
         } catch (RuntimeException e) {
             result.completeExceptionally(e);
             return;
@@ -279,36 +282,34 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         PropagatedContext propagated = PropagatedContext.getOrEmpty();
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         AtomicReference<@Nullable CompletionStage<ExecutionResult>> following = new AtomicReference<>();
-        found.whenComplete((document, error) -> {
-            try (PropagatedContext.Scope ignored = propagated.propagate()) {
-                if (error != null) {
-                    result.completeExceptionally(error);
-                    return;
-                }
-                if (result.isDone()) {
-                    return;
-                }
-                CompletionStage<ExecutionResult> stage;
-                try {
-                    stage = next.apply(document);
-                } catch (RuntimeException e) {
-                    result.completeExceptionally(e);
-                    return;
-                }
-                following.set(stage);
-                stage.whenComplete((executionResult, e) -> {
-                    if (e != null) {
-                        result.completeExceptionally(e);
-                    } else {
-                        result.complete(executionResult);
-                    }
-                });
-                if (result.isDone()) {
-                    // cancelled, or the lookup timed out, meanwhile
-                    stage.toCompletableFuture().cancel(false);
-                }
+        found.whenComplete((document, error) -> propagated.propagate(() -> {
+            if (error != null) {
+                result.completeExceptionally(error);
+                return;
             }
-        });
+            if (result.isDone()) {
+                return;
+            }
+            CompletionStage<ExecutionResult> stage;
+            try {
+                stage = next.apply(document);
+            } catch (RuntimeException e) {
+                result.completeExceptionally(e);
+                return;
+            }
+            following.set(stage);
+            stage.whenComplete((executionResult, e) -> {
+                if (e != null) {
+                    result.completeExceptionally(e);
+                } else {
+                    result.complete(executionResult);
+                }
+            });
+            if (result.isDone()) {
+                // cancelled, or the lookup timed out, meanwhile
+                stage.toCompletableFuture().cancel(false);
+            }
+        }));
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
                 found.cancel(false);
