@@ -22,6 +22,8 @@ dependencies {
     api(mn.micronaut.websocket)
 
     testImplementation(mnSerde.micronaut.serde.jackson)
+    // @Secured, for the access rules of properties
+    testImplementation(mnSecurity.micronaut.security.annotations)
     testImplementation(mn.graalvm.nativeimage)
     testImplementation(mnLogging.logback.classic)
     testImplementation(mn.micronaut.jackson.databind)

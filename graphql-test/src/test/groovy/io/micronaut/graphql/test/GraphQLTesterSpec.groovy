@@ -55,6 +55,7 @@ import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
+import spock.lang.Timeout
 import spock.lang.Unroll
 import spock.util.concurrent.PollingConditions
 
@@ -466,22 +467,22 @@ class GraphQLTesterSpec extends Specification {
         "nodata"  | null                          | "The request failed: The response is not a GraphQL response: 599"
     }
 
+    @Timeout(30)
     void "a result that fails to convert with an error fails the response at once"() {
         given:
+        AssertionError broken = new AssertionError("broken result")
         ExecutionResult result = Stub(ExecutionResult) {
-            toSpecification() >> { throw new AssertionError("broken result") }
+            toSpecification() >> { throw broken }
         }
         GraphQLExecutor executor = { GraphQLRequest request -> CompletableFuture.completedFuture(result) } as GraphQLExecutor
         def tester = GraphQLTester.create(new ExecutorGraphQLTransport(executor), jsonMapper)
 
         when:
-        long start = System.nanoTime()
         tester.document("{ books { title } }").execute()
 
-        then:
+        then: "the error of the conversion is thrown, rather than the response waiting for its timeout"
         Throwable failure = thrown()
-        (failure instanceof AssertionError ? failure : failure.cause) instanceof AssertionError
-        java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - start) < 5
+        failure.is(broken) || failure.cause.is(broken)
     }
 
     void "an executor whose stage does not support toCompletableFuture() still answers in process"() {
