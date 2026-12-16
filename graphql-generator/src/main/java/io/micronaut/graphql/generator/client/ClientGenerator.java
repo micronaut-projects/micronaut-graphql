@@ -532,13 +532,17 @@ public final class ClientGenerator {
 
     private String javaType(GraphQLType type, @Nullable String nestedName) {
         if (type instanceof GraphQLNonNull nonNull) {
-            return javaType(nonNull.getWrappedType(), nestedName);
+            // only a non-null scalar may be a primitive, such as a scalar mapped to long
+            return nonNull.getWrappedType() instanceof GraphQLScalarType scalar
+                ? scalarType(scalar.getName())
+                : javaType(nonNull.getWrappedType(), nestedName);
         }
         if (type instanceof GraphQLList list) {
             return listType + "<" + boxed(javaType(list.getWrappedType(), nestedName)) + ">";
         }
         if (type instanceof GraphQLScalarType scalar) {
-            return scalarType(scalar.getName());
+            // a nullable value: the wrapper of a primitive, which can be null
+            return boxed(scalarType(scalar.getName()));
         }
         if (type instanceof GraphQLEnumType enumType) {
             enums.add(enumType.getName());
@@ -556,7 +560,9 @@ public final class ClientGenerator {
 
     private String javaType(Type<?> type) {
         if (type instanceof NonNullType nonNull) {
-            return javaType(nonNull.getType());
+            return nonNull.getType() instanceof TypeName name
+                ? javaType(GraphQLNonNull.nonNull(schema.getType(name.getName())), null)
+                : javaType(nonNull.getType());
         }
         if (type instanceof ListType list) {
             return listType + "<" + boxed(javaType(list.getType())) + ">";

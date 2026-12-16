@@ -16,35 +16,21 @@
 package io.micronaut.graphql.gradle;
 
 import io.micronaut.graphql.gradle.worker.UpdateBaselineAction;
-import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.RegularFileProperty;
-import org.gradle.api.tasks.IgnoreEmptyDirectories;
-import org.gradle.api.tasks.InputFiles;
 import org.gradle.api.tasks.OutputFile;
-import org.gradle.api.tasks.PathSensitive;
-import org.gradle.api.tasks.PathSensitivity;
-import org.gradle.api.tasks.SkipWhenEmpty;
 import org.gradle.api.tasks.TaskAction;
 import org.gradle.work.DisableCachingByDefault;
 
 
 /**
- * Writes the schema baseline from the current schema, to create it or to accept changes.
+ * Writes the schema baseline from the current schema, to create it or to accept changes. Without schema files
+ * it keeps the baseline, so that {@code graphqlDiff} reports the removal of the API: it is not
+ * {@code @SkipWhenEmpty}, for which Gradle would delete the baseline as an output of a previous run.
  *
  * @since 6.0.0
  */
 @DisableCachingByDefault(because = "Writes the baseline into the source tree")
 public abstract class GraphQLUpdateBaselineTask extends AbstractGraphQLTask {
-
-    /**
-     * @return the SDL files of the schema; the task is skipped when there are none
-     */
-    @Override
-    @InputFiles
-    @SkipWhenEmpty
-    @PathSensitive(PathSensitivity.RELATIVE)
-    @IgnoreEmptyDirectories
-    public abstract ConfigurableFileCollection getSchemaFiles();
 
     /**
      * @return the schema baseline to write
@@ -57,6 +43,13 @@ public abstract class GraphQLUpdateBaselineTask extends AbstractGraphQLTask {
      */
     @TaskAction
     public void update() {
+        if (getSchemaFiles().isEmpty()) {
+            getLogger().warn("No GraphQL schema files: the baseline {} is kept; delete it if the API was removed on purpose",
+                getBaseDirectory().get().getAsFile().toPath().relativize(getBaselineFile().get().getAsFile().toPath())
+                    .toString().replace('\\', '/'));
+            setDidWork(false);
+            return;
+        }
         workQueue().submit(UpdateBaselineAction.class, parameters -> {
             parameters.getSchemaFiles().from(getSchemaFiles());
             parameters.getBaselineFile().set(getBaselineFile());

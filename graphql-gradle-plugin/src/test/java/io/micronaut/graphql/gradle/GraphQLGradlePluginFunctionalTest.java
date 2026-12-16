@@ -171,6 +171,24 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void updatingTheBaselineWithoutASchemaKeepsTheBaseline() {
+        write("build.gradle", BUILD);
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        run("graphqlUpdateBaseline");
+        String baseline = read("graphql/schema-baseline.graphqls");
+
+        // Gradle deletes the previous outputs of a task that it skips for having no sources
+        delete("src/main/resources/graphql/schema.graphqls");
+        BuildResult result = run("graphqlUpdateBaseline");
+
+        assertTrue(result.getOutput().contains("No GraphQL schema files: the baseline graphql/schema-baseline.graphqls is kept"),
+            result.getOutput());
+        assertEquals(baseline, read("graphql/schema-baseline.graphqls"));
+        result = runAndFail("check");
+        assertTrue(result.getOutput().contains("[MISSING] Query: The new API has no schema files"), result.getOutput());
+    }
+
+    @Test
     void diffReportsShowTheMovedBaseline() {
         write("build.gradle", BUILD);
         write("src/main/resources/graphql/schema.graphqls", SCHEMA);
