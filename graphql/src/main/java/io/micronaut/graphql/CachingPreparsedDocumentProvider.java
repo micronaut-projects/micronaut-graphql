@@ -77,7 +77,11 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      * instrumentation until the execution asks for its document. GraphQL Java instruments the
      * schema and then asks for the document on the same thread, one right after the other, so a
      * recording is only ever taken by its own execution, however an input or its context is
-     * shared or used again.
+     * shared or used again. A recording is made for the copy of the input that the
+     * instrumentation gives its execution, which no other execution has, so one that its
+     * execution did not take, as when its {@link graphql.GraphQL} has another document provider,
+     * is never taken by another, and the instrumentation removes it when the execution completes
+     * on the thread.
      */
     private static final ThreadLocal<@Nullable Object> RECORDED = new ThreadLocal<>();
 
@@ -256,6 +260,13 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
     }
 
     /**
+     * @return what is recorded on this thread, and not taken yet, if anything
+     */
+    static @Nullable Object recordedOnThread() {
+        return RECORDED.get();
+    }
+
+    /**
      * @return the schema recorded on this thread for this execution of the input, which is
      * taken, or {@code null} if none was
      */
@@ -341,9 +352,29 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      * Records the schema that a request executes against: that of the {@link graphql.GraphQL} that
      * executes it, which may be derived from the bean for another schema, or the one another
      * instrumentation selected. It is recorded on the thread of the execution, which takes it
-     * when it asks for its document, right after.
+     * when it asks for its document, right after, for a copy of the input that only this
+     * execution has.
      */
     private static final class SchemaRecording extends SimplePerformantInstrumentation {
+
+        @Override
+        public ExecutionInput instrumentExecutionInput(ExecutionInput executionInput, InstrumentationExecutionParameters parameters,
+                                                       @Nullable InstrumentationState state) {
+            // the copy shares the input's cancellation, and is what the execution instruments
+            // its schema and asks for its document with, as this instrumentation is chained last
+            return executionInput.transform(builder -> { });
+        }
+
+        @Override
+        public CompletableFuture<ExecutionResult> instrumentExecutionResult(ExecutionResult executionResult,
+                                                                            InstrumentationExecutionParameters parameters,
+                                                                            @Nullable InstrumentationState state) {
+            if (RECORDED.get() instanceof RecordedSchema recorded && recorded.input() == parameters.getExecutionInput()) {
+                // not taken, as by another document provider
+                RECORDED.remove();
+            }
+            return CompletableFuture.completedFuture(executionResult);
+        }
 
         @Override
         public GraphQLSchema instrumentSchema(GraphQLSchema schema, InstrumentationExecutionParameters parameters,
