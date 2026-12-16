@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.binding;
 
+import io.micronaut.core.async.propagation.KotlinCoroutinePropagation;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.util.KotlinUtils;
 import kotlin.Result;
@@ -24,7 +25,6 @@ import kotlin.coroutines.EmptyCoroutineContext;
 import kotlinx.coroutines.CompletableJob;
 import kotlinx.coroutines.Deferred;
 import kotlinx.coroutines.JobKt;
-import kotlinx.coroutines.ThreadContextElement;
 import kotlinx.coroutines.flow.Flow;
 import kotlinx.coroutines.reactive.ReactiveFlowKt;
 import org.jspecify.annotations.Nullable;
@@ -75,7 +75,7 @@ final class KotlinSupport {
         CompletableFuture<Object> future = new CompletableFuture<>();
         PropagatedContext propagatedContext = PropagatedContext.getOrEmpty();
         CompletableJob job = JobKt.Job(null);
-        CoroutineContext coroutineContext = job.plus(new MicronautContextElement(propagatedContext));
+        CoroutineContext coroutineContext = KotlinCoroutinePropagation.Companion.addPropagatedContext(job, propagatedContext);
         future.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
                 job.cancel(null);
@@ -121,7 +121,7 @@ final class KotlinSupport {
         }
         PropagatedContext propagatedContext = PropagatedContext.getOrEmpty();
         CoroutineContext coroutineContext = propagatedContext.isBound()
-                ? new MicronautContextElement(propagatedContext)
+                ? KotlinCoroutinePropagation.Companion.addPropagatedContext(EmptyCoroutineContext.INSTANCE, propagatedContext)
                 : EmptyCoroutineContext.INSTANCE;
         return ReactiveFlowKt.asPublisher((Flow<Object>) flow, coroutineContext);
     }
@@ -191,52 +191,5 @@ final class KotlinSupport {
             }
         }
         return false;
-    }
-
-    private static final class MicronautContextElement implements ThreadContextElement<PropagatedContext.Scope> {
-
-        private static final CoroutineContext.Key<MicronautContextElement> KEY = new CoroutineContext.Key<>() {
-        };
-
-        private final PropagatedContext propagatedContext;
-
-        private MicronautContextElement(PropagatedContext propagatedContext) {
-            this.propagatedContext = propagatedContext;
-        }
-
-        @Override
-        public CoroutineContext.Key<?> getKey() {
-            return KEY;
-        }
-
-        @Override
-        public PropagatedContext.Scope updateThreadContext(CoroutineContext context) {
-            return propagatedContext.propagate();
-        }
-
-        @Override
-        public void restoreThreadContext(CoroutineContext context, PropagatedContext.Scope oldState) {
-            oldState.close();
-        }
-
-        @Override
-        public <R> R fold(R initial, kotlin.jvm.functions.Function2<? super R, ? super CoroutineContext.Element, ? extends R> operation) {
-            return ThreadContextElement.DefaultImpls.fold(this, initial, operation);
-        }
-
-        @Override
-        public <E extends CoroutineContext.Element> @Nullable E get(CoroutineContext.Key<E> key) {
-            return ThreadContextElement.DefaultImpls.get(this, key);
-        }
-
-        @Override
-        public CoroutineContext minusKey(CoroutineContext.Key<?> key) {
-            return ThreadContextElement.DefaultImpls.minusKey(this, key);
-        }
-
-        @Override
-        public CoroutineContext plus(CoroutineContext context) {
-            return ThreadContextElement.DefaultImpls.plus(this, context);
-        }
     }
 }

@@ -90,6 +90,13 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      */
     private static final String PENDING_KEY = CachingPreparsedDocumentProvider.class.getName() + ".pending";
 
+    /**
+     * Held under {@link #SCHEMA_KEY} in place of a schema once executions that share a context
+     * have overlapped: none of them can tell which schema was recorded for it, so each parses and
+     * validates its document itself.
+     */
+    private static final Object OVERLAPPING = new Object();
+
     private final ConcurrentLinkedHashMap<Key, PreparsedDocumentEntry> cache;
     private final int maximumSize;
     private final int maximumDocumentLength;
@@ -240,17 +247,22 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      * @return the schema recorded for this execution of the input, which is taken from its
      * context, or {@code null} if none was: a context that is used again, for another execution,
      * may still have the schema recorded for an earlier one, by a {@link graphql.GraphQL} with
-     * another schema
+     * another schema, and executions that share a context and overlap leave none
      */
     private static @Nullable GraphQLSchema recordedSchema(ExecutionInput executionInput) {
-        GraphQLContext context = executionInput.getGraphQLContext();
-        RecordedSchema recorded = context.get(SCHEMA_KEY);
-        if (recorded == null) {
-            return null;
-        }
-        context.delete(SCHEMA_KEY);
+        RecordedSchema[] taken = new RecordedSchema[1];
+        // taken atomically, so that an execution recording its schema meanwhile finds it either
+        // still there, and marks the context as overlapping, or gone
+        executionInput.getGraphQLContext().compute(SCHEMA_KEY, (key, recorded) -> {
+            if (recorded instanceof RecordedSchema schema) {
+                taken[0] = schema;
+                return null;
+            }
+            return recorded;
+        });
+        RecordedSchema recorded = taken[0];
         ExecutionId executionId = executionInput.getExecutionId();
-        return Objects.equals(executionId, recorded.executionId()) ? recorded.schema() : null;
+        return recorded != null && Objects.equals(executionId, recorded.executionId()) ? recorded.schema() : null;
     }
 
     /**
@@ -324,14 +336,18 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      * Records the schema that a request executes against: that of the {@link graphql.GraphQL} that
      * executes it, which may be derived from the bean for another schema, or the one another
      * instrumentation selected. It is recorded for the execution, which takes it before it
-     * parses the document.
+     * parses the document. An execution that finds the schema of another still recorded in a
+     * context they share marks the context as overlapping instead, since either execution could
+     * otherwise take the other's schema, and from then on no execution with that context is
+     * served from the cache.
      */
     private static final class SchemaRecording extends SimplePerformantInstrumentation {
 
         @Override
         public GraphQLSchema instrumentSchema(GraphQLSchema schema, InstrumentationExecutionParameters parameters,
                                               @Nullable InstrumentationState state) {
-            parameters.getGraphQLContext().put(SCHEMA_KEY, new RecordedSchema(parameters.getExecutionInput().getExecutionId(), schema));
+            RecordedSchema recording = new RecordedSchema(parameters.getExecutionInput().getExecutionId(), schema);
+            parameters.getGraphQLContext().compute(SCHEMA_KEY, (key, recorded) -> recorded == null ? recording : OVERLAPPING);
             ExecutionSchema.record(parameters.getGraphQLContext(), schema);
             return schema;
         }
