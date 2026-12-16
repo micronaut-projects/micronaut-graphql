@@ -79,7 +79,7 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
             ''')
 
         then:
-        schema(api).contains('numbers(numbers: [Float] = [0, 0.5, -0.25, 0e1, 10]): String')
+        schema(api).contains('numbers(numbers: [Float] = [0, 0.5, -0.25, 0E+1, 10]): String')
         schema(api).contains('none(none: [String] = null): String')
 
         expect:
