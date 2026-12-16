@@ -141,9 +141,7 @@ final class ResolverMethod {
             if (propagatedContext == null) {
                 return adaptInvocation(call(arguments), adapter);
             }
-            try (PropagatedContext.Scope ignore = propagatedContext.propagate()) {
-                return adaptInvocation(call(arguments), adapter);
-            }
+            return propagatedContext.propagate(() -> adaptInvocation(call(arguments), adapter));
         }
         PropagatedContext context = propagatedContext == null ? PropagatedContext.getOrEmpty() : propagatedContext;
         CompletableFuture<Object> future = new CompletableFuture<>();

@@ -779,6 +779,41 @@ enum Genre {
                 + " Give one of them another name with @GraphQLName")
     }
 
+    void "a writable property with the GraphQL name of another member fails the build: #member"() {
+        when:
+        generate("""
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            class Filter {
+                ${member == "a constructor parameter" ? "private final String title; public Filter(String title) { this.title = title; } public String getTitle() { return title; }" : "private String title; public String getTitle() { return title; } public void setTitle(String title) { this.title = title; }"}
+                private String name;
+                @GraphQLName("title")
+                public String getName() { return name; }
+                public void setName(String name) { this.name = name; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String find(Filter filter) { return ""; }
+            }
+            """)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The input field FilterInput.title is named by both the " + named + " and the property name of test.Filter."
+                + " Give one of them another name with @GraphQLName")
+
+        where:
+        member                   | named
+        "a constructor parameter" | "constructor parameter title"
+        "a property"             | "property title"
+    }
+
     void "a module that only resolves fields a dependency declares generates no schema"() {
         when:
         String sdl = withDependency('''
