@@ -301,6 +301,50 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void conditionalSelectionsOfAScalarMappedToAPrimitiveHoldItsWrapper() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              search: [Result!]!
+              book: Book
+            }
+            union Result = Book | Author
+            type Book {
+              pages: Long!
+              words: Long!
+              chapters: Long!
+            }
+            type Author {
+              name: String
+            }
+            scalar Long
+            """);
+        // pages is absent from an author, chapters from a response without it: only words is always there
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query Search($all: Boolean!) {
+              search { ... on Book { pages } ... on Author { name } }
+              book { ... on Book { words } chapters @include(if: $all) }
+            }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of("Long", "long")));
+
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            Class<?> search = loader.loadClass("example.client.SearchQuery$Search");
+            assertEquals(List.of("java.lang.Long", "java.lang.String"),
+                Arrays.stream(search.getRecordComponents()).map(c -> c.getType().getName()).toList());
+            // both members of the union fit the record
+            assertEquals(List.of(), Arrays.stream(search.getRecordComponents()).filter(c -> c.getType().isPrimitive()).toList());
+            search.getDeclaredConstructors()[0].newInstance(null, "Herbert");
+            search.getDeclaredConstructors()[0].newInstance(412L, null);
+            Class<?> book = loader.loadClass("example.client.SearchQuery$Book");
+            assertEquals(List.of("long", "java.lang.Long"),
+                Arrays.stream(book.getRecordComponents()).map(c -> c.getType().getName()).toList());
+        }
+    }
+
+    @Test
     void listsOfAScalarMappedToAPrimitiveHoldItsWrapper() throws Exception {
         Fixtures.write(dir, "schema.graphqls", """
             type Query {

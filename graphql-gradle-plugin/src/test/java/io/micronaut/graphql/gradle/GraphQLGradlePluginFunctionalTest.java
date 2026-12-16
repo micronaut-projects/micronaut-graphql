@@ -186,6 +186,16 @@ class GraphQLGradlePluginFunctionalTest {
         assertEquals(baseline, read("graphql/schema-baseline.graphqls"));
         result = runAndFail("check");
         assertTrue(result.getOutput().contains("[MISSING] Query: The new API has no schema files"), result.getOutput());
+
+        // the same with a schema file configured explicitly, whose path stays in the collection
+        write("build.gradle", BUILD + "\ngraphql { schemaFiles.setFrom(file('schema/api.graphqls')) }\n");
+        write("schema/api.graphqls", SCHEMA);
+        run("graphqlUpdateBaseline");
+        delete("schema/api.graphqls");
+        result = run("graphqlUpdateBaseline");
+        assertTrue(result.getOutput().contains("No GraphQL schema files: the baseline graphql/schema-baseline.graphqls is kept"),
+            result.getOutput());
+        assertEquals(baseline, read("graphql/schema-baseline.graphqls"));
     }
 
     @Test

@@ -95,8 +95,15 @@ final class GeneratorRunner {
 
     static void updateBaseline(GraphQLWorkParameters parameters) {
         File baseline = parameters.getBaselineFile().get().getAsFile();
+        List<Path> schema = paths(parameters.getSchemaFiles());
+        // the files of the collection, which keeps the path of a configured file that was deleted
+        if (SourceFiles.expand(schema, SourceFiles.SCHEMA_EXTENSIONS).isEmpty()) {
+            LOG.warn("No GraphQL schema files: the baseline {} is kept; delete it if the API was removed on purpose",
+                SourceFiles.displayName(baseline.toPath(), baseDirectory(parameters)));
+            return;
+        }
         try {
-            SchemaBaseline.write(SchemaLoader.loadOrFail(paths(parameters.getSchemaFiles()), baseDirectory(parameters)), baseline.toPath());
+            SchemaBaseline.write(SchemaLoader.loadOrFail(schema, baseDirectory(parameters)), baseline.toPath());
         } catch (GraphQLSourceException e) {
             throw new GradleException(e.getMessage());
         }

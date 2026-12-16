@@ -43,13 +43,6 @@ public abstract class GraphQLUpdateBaselineTask extends AbstractGraphQLTask {
      */
     @TaskAction
     public void update() {
-        if (getSchemaFiles().isEmpty()) {
-            getLogger().warn("No GraphQL schema files: the baseline {} is kept; delete it if the API was removed on purpose",
-                getBaseDirectory().get().getAsFile().toPath().relativize(getBaselineFile().get().getAsFile().toPath())
-                    .toString().replace('\\', '/'));
-            setDidWork(false);
-            return;
-        }
         workQueue().submit(UpdateBaselineAction.class, parameters -> {
             parameters.getSchemaFiles().from(getSchemaFiles());
             parameters.getBaselineFile().set(getBaselineFile());

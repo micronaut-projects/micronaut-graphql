@@ -19,6 +19,7 @@ import graphql.Scalars;
 import graphql.introspection.Introspection;
 import graphql.language.AstPrinter;
 import graphql.language.Definition;
+import graphql.language.Directive;
 import graphql.language.Document;
 import graphql.language.Field;
 import graphql.language.FragmentDefinition;
@@ -460,7 +461,7 @@ public final class ClientGenerator {
                                Deque<String> enclosing, Set<String> reservedNested, Set<String> reservedComponents) {
         Map<String, FieldGroup> groups = new LinkedHashMap<>();
         for (TypedSelectionSet selectionSet : selectionSets) {
-            collect(selectionSet.selectionSet(), selectionSet.type(), groups);
+            collect(selectionSet.selectionSet(), selectionSet.type(), selectionSet.type(), false, groups);
         }
         RecordModel model = new RecordModel(name);
         model.javadoc = "The selection of {@code " + type.getName() + "}.";
@@ -475,19 +476,31 @@ public final class ClientGenerator {
                 nestedNames.add(nestedName);
                 model.nested.add(record(nestedName, fieldType, group.selectionSets, enclosing, Set.of(), Set.of()));
             }
+            // a field absent from some responses is null there, whatever its type: the type of a scalar mapped to a
+            // primitive is then its wrapper
+            GraphQLType componentType = group.conditional ? GraphQLTypeUtil.unwrapNonNull(group.type) : group.type;
             model.components.add(new Component(componentName(group.key, componentNames, reservedComponents), group.key,
-                javaType(group.type, nestedName), group.description));
+                javaType(componentType, nestedName), group.description));
         }
         enclosing.pop();
         return model;
     }
 
-    private void collect(SelectionSet selectionSet, GraphQLNamedType parentType, Map<String, FieldGroup> groups) {
+    /**
+     * Collects the fields of a selection set into the groups of a record of a type, noting whether each may be
+     * absent from a response: selected only under a type condition that not every value of the type meets, or
+     * under {@code @include} or {@code @skip}.
+     */
+    private void collect(SelectionSet selectionSet, GraphQLNamedType parentType, GraphQLNamedType recordType,
+                         boolean conditional, Map<String, FieldGroup> groups) {
         for (Selection<?> selection : selectionSet.getSelections()) {
             if (selection instanceof Field field) {
                 GraphQLFieldDefinition definition = fieldDefinition(parentType, field.getName());
+                boolean fieldConditional = conditional || isConditional(field.getDirectives());
                 FieldGroup group = groups.computeIfAbsent(field.getResultKey(),
-                    key -> new FieldGroup(key, definition.getType(), definition.getDescription()));
+                    key -> new FieldGroup(key, definition.getType(), definition.getDescription(), fieldConditional));
+                // selected unconditionally once, it is always there
+                group.conditional &= fieldConditional;
                 if (field.getSelectionSet() != null) {
                     group.selectionSets.add(new TypedSelectionSet(
                         (GraphQLNamedType) GraphQLTypeUtil.unwrapAll(definition.getType()), field.getSelectionSet()));
@@ -496,12 +509,30 @@ public final class ClientGenerator {
                 GraphQLNamedType condition = inline.getTypeCondition() == null
                     ? parentType
                     : (GraphQLNamedType) schema.getType(inline.getTypeCondition().getName());
-                collect(inline.getSelectionSet(), condition, groups);
+                collect(inline.getSelectionSet(), condition, recordType,
+                    conditional || isConditional(inline.getDirectives()) || !covers(condition, recordType), groups);
             } else if (selection instanceof FragmentSpread spread) {
                 FragmentDefinition fragment = fragments.get(spread.getName());
-                collect(fragment.getSelectionSet(), (GraphQLNamedType) schema.getType(fragment.getTypeCondition().getName()), groups);
+                GraphQLNamedType condition = (GraphQLNamedType) schema.getType(fragment.getTypeCondition().getName());
+                collect(fragment.getSelectionSet(), condition, recordType,
+                    conditional || isConditional(spread.getDirectives()) || !covers(condition, recordType), groups);
             }
         }
+    }
+
+    private static boolean isConditional(List<Directive> directives) {
+        return directives.stream().anyMatch(directive -> "include".equals(directive.getName()) || "skip".equals(directive.getName()));
+    }
+
+    /**
+     * @return whether every value of a type meets a type condition
+     */
+    private boolean covers(GraphQLNamedType condition, GraphQLNamedType type) {
+        if (condition.getName().equals(type.getName())) {
+            return true;
+        }
+        return type instanceof GraphQLObjectType object && condition instanceof GraphQLCompositeType
+            && !(condition instanceof GraphQLObjectType) && schema.isPossibleType(condition, object);
     }
 
     private GraphQLFieldDefinition fieldDefinition(GraphQLNamedType parentType, String fieldName) {
@@ -879,11 +910,13 @@ public final class ClientGenerator {
         private final GraphQLType type;
         private final @Nullable String description;
         private final List<TypedSelectionSet> selectionSets = new ArrayList<>();
+        private boolean conditional;
 
-        private FieldGroup(String key, GraphQLType type, @Nullable String description) {
+        private FieldGroup(String key, GraphQLType type, @Nullable String description, boolean conditional) {
             this.key = key;
             this.type = type;
             this.description = description;
+            this.conditional = conditional;
         }
     }
 
