@@ -259,6 +259,41 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void aRecordWithMoreComponentsThanAConstructorCanTakeFails() throws Exception {
+        writeWideSelection(255);
+
+        GraphQLSourceException e = assertThrows(GraphQLSourceException.class, () -> ClientGenerator.generate(config(false, Map.of())));
+
+        assertEquals(1, e.getProblems().size(), e.getMessage());
+        assertTrue(e.getMessage().contains("The record WideQuery.Wide would have 255 components"), e.getMessage());
+        assertFalse(Files.exists(dir.resolve("out")), "nothing was written");
+    }
+
+    @Test
+    void aRecordWithAsManyComponentsAsAConstructorCanTakeCompiles() throws Exception {
+        writeWideSelection(254);
+
+        ClientGenerator.generate(config(false, Map.of()));
+
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            assertEquals(254, loader.loadClass("example.client.WideQuery$Wide").getRecordComponents().length);
+        }
+    }
+
+    private void writeWideSelection(int fields) throws Exception {
+        StringBuilder type = new StringBuilder("type Query {\n  wide: Wide\n}\ntype Wide {\n");
+        StringBuilder selection = new StringBuilder("query Wide {\n  wide {");
+        for (int i = 1; i <= fields; i++) {
+            type.append("  f").append(i).append(": String\n");
+            selection.append(" f").append(i);
+        }
+        Fixtures.write(dir, "schema.graphqls", type.append("}\n").toString());
+        Fixtures.write(dir, "ops/ops.graphql", selection.append(" }\n}\n").toString());
+    }
+
+    @Test
     void packageNamesMustBeValidJavaPackageNames() {
         for (String packageName : List.of("example.class", "example.true", "null.client", "example._", "example.1st", "example..client")) {
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new ClientGeneratorConfig(List.of(),

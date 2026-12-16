@@ -127,6 +127,8 @@ public final class ClientGenerator {
     private static final String LIST = "List";
     private static final Set<String> OPERATION_CONSTANTS = Set.of("OPERATION_NAME", "DOCUMENT");
     private static final String VARIABLES = "Variables";
+    // the parameter slots of a method are at most 255 (JVMS 4.3.3), one of them this for a constructor
+    private static final int MAX_CONSTRUCTOR_SLOTS = 254;
     // the first identifier of a qualified name, which a type of the same simple name obscures (JLS 6.4.2)
     private static final Pattern QUALIFIED_NAME_ROOT = Pattern.compile("(?<![\\w$.])([A-Za-z_$][\\w$]*)\\s*\\.");
 
@@ -141,6 +143,8 @@ public final class ClientGenerator {
     private final Set<String> enums = new TreeSet<>();
     private final Set<String> inputs = new TreeSet<>();
     private final Set<String> warnings = new TreeSet<>();
+    // the records whose canonical constructor would take more parameter slots than the JVM allows
+    private final List<Problem> oversized = new ArrayList<>();
 
     private ClientGenerator(ClientGeneratorConfig config, GraphQLSchema schema, Map<String, FragmentDefinition> fragments) {
         this.config = config;
@@ -252,6 +256,9 @@ public final class ClientGenerator {
         }
         for (String enumName : enums) {
             sources.put(typeNames.get(enumName), enumSource((GraphQLEnumType) schema.getType(enumName)));
+        }
+        if (!oversized.isEmpty()) {
+            throw new GraphQLSourceException("Unable to generate the GraphQL client:", oversized);
         }
         return new Result(write(sources), List.copyOf(warnings));
     }
@@ -672,9 +679,25 @@ public final class ClientGenerator {
     }
 
     private String file(RecordModel model) {
+        checkConstructorSize(model, model.name);
         SourceBuilder out = new SourceBuilder();
         writeRecord(out, model, "");
         return header(out);
+    }
+
+    private void checkConstructorSize(RecordModel model, String qualifiedName) {
+        int slots = 0;
+        for (Component component : model.components) {
+            slots += "long".equals(component.javaType()) || "double".equals(component.javaType()) ? 2 : 1;
+        }
+        if (slots > MAX_CONSTRUCTOR_SLOTS) {
+            oversized.add(new Problem(null, 0, 0, "The record " + qualifiedName + " would have " + model.components.size()
+                + " components, more parameters than the JVM allows a constructor (" + MAX_CONSTRUCTOR_SLOTS
+                + " slots, two for a long or a double): select fewer fields in this selection set"));
+        }
+        for (RecordModel nested : model.nested) {
+            checkConstructorSize(nested, qualifiedName + "." + nested.name);
+        }
     }
 
     private String header(SourceBuilder body) {
