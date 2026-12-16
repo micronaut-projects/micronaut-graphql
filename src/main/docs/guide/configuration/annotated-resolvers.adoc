@@ -202,7 +202,7 @@ Building the definitions from the generated class takes a fraction of the time t
 | The `GraphQL` bean of the binding test suite | 168 ms | 129 ms
 |===
 
-An added file is found by scanning the classpath directory that holds the module's SDL files. When several classpath entries hold as many of them, as when another module packages a copy of the module's only file, the check cannot tell which entry is the module's, and does not look for added files there: a changed or deleted file still fails the start, but an added one does not. Declare the schema directory as an input of the compilation, as above, so that adding a file recompiles the module.
+An added file is found by scanning the classpath directory that holds the module's SDL files. When several classpath entries hold as many of them, as when another module packages a copy of the module's only file, the check cannot tell which entry is the module's, and does not look for added files there: a changed file still fails the start, but an added one does not, nor a deleted one whose path another entry still has a copy at. Declare the schema directory as an input of the compilation, as above, so that adding or deleting a file recompiles the module.
 
 ==== Modules
 
