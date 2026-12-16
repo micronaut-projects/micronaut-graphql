@@ -59,7 +59,9 @@ public class GraphQLExecutionConfiguration {
      * passes. The operation is then stopped at once, and its answer delivered separately, on a
      * virtual thread of its own, so that a pool that the operation's resolvers hold, such as the
      * {@code blocking} executor, does not hold it up; if that thread cannot be started, the thread
-     * that checks the timeouts delivers it. When the
+     * that checks the timeouts delivers it, and a completion callback that runs synchronously on
+     * it delays the detection of other timeouts until it returns, so the bound of one check holds
+     * only while that thread is free to run. When the
      * application shuts down, the operations that have a timeout and are still running are
      * cancelled and answered with an error classified {@code UNAVAILABLE} instead. Default none.
      *
