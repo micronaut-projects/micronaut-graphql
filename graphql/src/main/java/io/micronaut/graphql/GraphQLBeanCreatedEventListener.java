@@ -123,6 +123,10 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
             // last, to see the schema that the request executes against, which the document is
             // validated against, and so cached for
             limiting.add(cache.schemas());
+        } else {
+            // last, to see the schema that the request executes against, for an interceptor such
+            // as that of automatic persisted queries, which validates a document against it
+            limiting.add(CachingPreparsedDocumentProvider.SCHEMA_RECORDING);
         }
         Instrumentation chained = chain(instrumentation, limiting);
         GraphQLSchema schema = usesSingletonPropertyDataFetcher(graphQLSchema.getCodeRegistry())

@@ -3,6 +3,7 @@ package io.micronaut.graphql
 import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.execution.ExecutionId
 import graphql.execution.instrumentation.InstrumentationState
 import graphql.execution.instrumentation.SimplePerformantInstrumentation
 import graphql.execution.instrumentation.parameters.InstrumentationExecutionParameters
@@ -120,6 +121,32 @@ class DocumentCacheSchemaSpec extends Specification {
         then: "it is validated against the derived schema"
         restricted.errors*.message.any { it.contains("secret") }
         cache.size() == 0
+    }
+
+    void "a context used again by a GraphQL that does not record the schema has no schema of an earlier execution: #input"() {
+        given:
+        context = ApplicationContext.run(["spec.name": DocumentCacheSchemaSpec.simpleName, "spec.restriction": "schema"])
+        GraphQL graphQL = context.getBean(GraphQL)
+        GraphQL derived = graphQL.transform { it.schema(restrictedSchema()).instrumentation(SimplePerformantInstrumentation.INSTANCE) }
+        ExecutionInput executionInput = input == "with its execution id"
+                ? ExecutionInput.newExecutionInput("{ secret open }").executionId(ExecutionId.from("reused")).build()
+                : ExecutionInput.newExecutionInput("{ secret open }").build()
+
+        when: "the bean executes the document, which is cached for its schema"
+        ExecutionResult full = graphQL.execute(executionInput)
+
+        then:
+        full.data == [secret: "s3cr3t", open: "hello"]
+
+        when: "a GraphQL with another schema, which keeps the cache but not the instrumentation, executes the same input"
+        ExecutionResult restricted = derived.execute(executionInput)
+
+        then: "the document is validated against its schema, rather than taken from the cache for the bean's"
+        restricted.errors*.message.any { it.contains("secret") }
+        !restricted.isDataPresent()
+
+        where:
+        input << ["again", "with its execution id"]
     }
 
     private static GraphQLSchema restrictedSchema() {

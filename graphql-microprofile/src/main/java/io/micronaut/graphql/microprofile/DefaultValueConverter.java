@@ -43,6 +43,10 @@ final class DefaultValueConverter {
 
     private static final Pattern GRAPHQL_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
     private static final Pattern NUMBER = Pattern.compile("-?\\d+(\\.\\d+)?([eE][-+]?\\d+)?");
+    /**
+     * A JSON number, which has no leading zero but for a zero integer part.
+     */
+    private static final Pattern JSON_NUMBER = Pattern.compile("-?(0|[1-9]\\d*)(\\.\\d+)?([eE][-+]?\\d+)?");
 
     private static final Set<String> STRING_SCALARS = Set.of(
         "java.util.UUID",
@@ -79,12 +83,19 @@ final class DefaultValueConverter {
         // a value that @DateFormat or @NumberFormat formats is a String in the schema, whatever
         // its Java type, and its default is the formatted text, which the argument is parsed from
         boolean formatted = "String".equals(parameter.stringValue(GraphQLScalar.class).orElse(null));
-        if ("null".equals(stripped) && !type.isPrimitive() && !isStringScalar(type)) {
+        // a list, even an array of strings or of primitives, which are assignable to their component type, may be null
+        if ("null".equals(stripped) && (isListLike(type) || !type.isPrimitive() && !isStringScalar(type))) {
             return "null";
         }
-        if (isListLike(type) && stripped.startsWith("[")) {
-            // before the scalars: an array, such as a String[], is assignable to its component type
-            return convertJson(stripped, type, formatted, parameter, context);
+        if (isListLike(type)) {
+            // before the scalars: an array, such as a String[], is assignable to its component type,
+            // and the default of a list, formatted or not, is a JSON array
+            if (stripped.startsWith("[")) {
+                return convertJson(stripped, type, formatted, parameter, context);
+            }
+            context.fail("@DefaultValue of MicroProfile GraphQL is not a JSON array for the list parameter "
+                + parameter.getName() + ": " + raw, parameter);
+            return null;
         }
         if (formatted || isStringScalar(type)) {
             // the declared type picks the parsing: a string is the value itself, even one that
@@ -445,7 +456,7 @@ final class DefaultValueConverter {
                 }
             }
             String token = input.substring(start, pos);
-            if (!NUMBER.matcher(token).matches()) {
+            if (!JSON_NUMBER.matcher(token).matches()) {
                 throw new IllegalArgumentException("invalid JSON value at position " + start);
             }
             return new RawNumber(token);
