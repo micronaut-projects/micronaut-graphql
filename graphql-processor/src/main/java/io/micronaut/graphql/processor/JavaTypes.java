@@ -57,8 +57,6 @@ final class JavaTypes {
     static final String MICRONAUT_NULL_UNMARKED = "io.micronaut.core.annotation.NullUnmarked";
 
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
-    private static final String GRAPHQL_ANNOTATIONS = "io.micronaut.graphql.annotation.";
-    private static final String KOTLIN_CLASS_ELEMENT = "io.micronaut.kotlin.processing.visitor.KotlinClassElement";
 
     /**
      * The annotations whose access rules are checked for resolver methods, and for the properties
@@ -69,6 +67,9 @@ final class JavaTypes {
             "jakarta.annotation.security.RolesAllowed",
             "jakarta.annotation.security.PermitAll",
             "jakarta.annotation.security.DenyAll");
+
+    private static final String GRAPHQL_ANNOTATIONS = "io.micronaut.graphql.annotation.";
+    private static final String KOTLIN_CLASS_ELEMENT = "io.micronaut.kotlin.processing.visitor.KotlinClassElement";
 
     /**
      * Types that give one value later.
