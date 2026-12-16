@@ -207,9 +207,7 @@ final class GraphQLTracingInstrumentation extends SimplePerformantInstrumentatio
             // On top of the propagated context of the operation, rather than that of whatever else
             // the thread runs.
             PropagatedContext context = OperationPropagatedContext.of(environment.getGraphQlContext());
-            try (PropagatedContext.Scope ignored = context.plus(new ContextElement(field, operation)).propagate()) {
-                return dataFetcher.get(environment);
-            }
+            return context.plus(new ContextElement(field, operation)).propagateCall(() -> dataFetcher.get(environment));
         };
     }
 

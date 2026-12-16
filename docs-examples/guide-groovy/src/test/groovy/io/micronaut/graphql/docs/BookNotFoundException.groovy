@@ -18,8 +18,11 @@ package io.micronaut.graphql.docs
 // tag::clazz[]
 class BookNotFoundException extends RuntimeException {
 
+    final String id
+
     BookNotFoundException(String id) {
         super("No book $id")
+        this.id = id
     }
 }
 // end::clazz[]
