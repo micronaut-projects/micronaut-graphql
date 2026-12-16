@@ -174,6 +174,7 @@ class IncrementalDeliverySpec extends Specification {
                 "multipart/*, application/json",
                 "multipart/mixed;deferSpec=20990101, application/json",
                 "multipart/mixed;incrementalSpec=v0.2, application/json",
+                "multipart/mixed, multipart/mixed;deferSpec=20220824;q=0, application/json",
         ]
     }
 
@@ -328,6 +329,7 @@ class IncrementalDeliverySpec extends Specification {
         "text/event-stream, application/json, multipart/mixed;q=0.1" | "text/event-stream"
         "application/json, text/event-stream;q=0.5, multipart/mixed" | "multipart/mixed"
         "text/event-stream, application/json, multipart/mixed"       | "multipart/mixed"
+        "multipart/mixed, text/event-stream;q=0.5"                    | "multipart/mixed"
     }
 
     void "the executor gives an incremental result, whose registry is released once its payloads end"() {

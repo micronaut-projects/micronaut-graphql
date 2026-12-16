@@ -317,8 +317,7 @@ public class GraphQLController {
                         // request for a JSON response, if the client accepts one at least as much as
                         // the stream of events, and otherwise that stream, which carries the
                         // incremental payloads
-                        BigDecimal multipart = incrementalQuality(httpRequest);
-                        return multipart.signum() > 0 && multipart.compareTo(GraphQLStreamWriter.eventStreamQuality(httpRequest)) >= 0
+                        return prefersMultipart(httpRequest)
                                 ? multipart(httpResponse, statusMapper.status(result, request, MULTIPART_MIXED_TYPE), result)
                                 : eventStream(httpResponse, result);
                     }
@@ -448,6 +447,11 @@ public class GraphQLController {
                     return statusMapper.respond(httpResponse,
                             statusMapper.status(result, request, GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE),
                             GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE, result.toSpecification());
+                }
+                if (result instanceof IncrementalExecutionResult && prefersMultipart(httpRequest)) {
+                    // an operation that defers fragments, for a client that accepts multipart/mixed
+                    // at least as much as the stream of events
+                    return multipart(httpResponse, statusMapper.status(result, request, MULTIPART_MIXED_TYPE), result);
                 }
                 return eventStream(httpResponse, result);
             }).toCompletableFuture();
@@ -1064,8 +1068,18 @@ public class GraphQLController {
     }
 
     /**
-     * @return the best quality that the {@code Accept} header gives a {@code multipart/mixed}
-     * range that {@link #acceptsIncremental(HttpRequest)} counts, or zero
+     * Whether the incremental results of an operation are sent as {@code multipart/mixed} rather
+     * than as server-sent events: the client accepts the first at least as much as the second.
+     */
+    private static boolean prefersMultipart(HttpRequest<?> httpRequest) {
+        BigDecimal multipart = incrementalQuality(httpRequest);
+        return multipart.signum() > 0 && multipart.compareTo(GraphQLStreamWriter.eventStreamQuality(httpRequest)) >= 0;
+    }
+
+    /**
+     * @return the quality that the {@code Accept} header gives the {@code multipart/mixed} format
+     * that GraphQL Java writes: that of the most specific range that matches it, a range with
+     * {@code deferSpec=20220824} rather than one without a version of the format, or zero
      */
     private static BigDecimal incrementalQuality(HttpRequest<?> httpRequest) {
         Collection<MediaType> accept;
@@ -1074,16 +1088,23 @@ public class GraphQLController {
         } catch (IllegalArgumentException _) {
             throw new GraphQLRequestException(BAD_REQUEST, "Invalid Accept header");
         }
-        BigDecimal quality = BigDecimal.ZERO;
+        BigDecimal versioned = null;
+        BigDecimal unversioned = null;
         for (MediaType range : accept) {
             if (range.getName().equalsIgnoreCase(MULTIPART_MIXED)) {
                 String deferSpec = parameter(range, DEFER_SPEC);
-                if (deferSpec == null ? parameter(range, INCREMENTAL_SPEC) == null : DEFER_SPEC_VERSION.equals(deferSpec)) {
-                    quality = quality.max(GraphQLMediaTypeNegotiator.parseQuality(range));
+                BigDecimal quality = GraphQLMediaTypeNegotiator.parseQuality(range);
+                if (deferSpec != null) {
+                    if (DEFER_SPEC_VERSION.equals(deferSpec)) {
+                        versioned = versioned == null ? quality : versioned.max(quality);
+                    }
+                } else if (parameter(range, INCREMENTAL_SPEC) == null) {
+                    unversioned = unversioned == null ? quality : unversioned.max(quality);
                 }
             }
         }
-        return quality;
+        // a client that names the version, as with q=0 to refuse it, says how much it accepts it
+        return versioned != null ? versioned : unversioned != null ? unversioned : BigDecimal.ZERO;
     }
 
     private static @Nullable String parameter(MediaType mediaType, String name) {
