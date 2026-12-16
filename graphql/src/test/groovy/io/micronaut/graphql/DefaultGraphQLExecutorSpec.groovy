@@ -566,10 +566,10 @@ class DefaultGraphQLExecutorSpec extends Specification {
     }
 
     /**
-     * Records the schema for the input as the instrumentation does for an execution.
+     * Records the schema for the input as the instrumentation does for an execution, right before it asks for its document.
      */
     static ExecutionInput recorded(ExecutionInput input, GraphQLSchema schema) {
-        input.graphQLContext.put(CachingPreparsedDocumentProvider.SCHEMA_KEY, new CachingPreparsedDocumentProvider.RecordedSchema(input, schema))
+        CachingPreparsedDocumentProvider.record(input, schema)
         return input
     }
 
