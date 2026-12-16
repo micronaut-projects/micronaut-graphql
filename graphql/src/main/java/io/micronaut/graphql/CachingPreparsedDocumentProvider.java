@@ -19,7 +19,6 @@ import graphql.ExecutionInput;
 import graphql.ExecutionResult;
 import graphql.GraphQLContext;
 import graphql.ParseAndValidate;
-import graphql.execution.ExecutionId;
 import graphql.execution.instrumentation.Instrumentation;
 import graphql.execution.instrumentation.InstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationState;
@@ -261,8 +260,9 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
             return recorded;
         });
         RecordedSchema recorded = taken[0];
-        ExecutionId executionId = executionInput.getExecutionId();
-        return recorded != null && Objects.equals(executionId, recorded.executionId()) ? recorded.schema() : null;
+        // the input itself, rather than its execution id, which an application may give several
+        // executions that share a context
+        return recorded != null && recorded.input() == executionInput ? recorded.schema() : null;
     }
 
     /**
@@ -326,10 +326,11 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
     /**
      * The schema that an execution executes against.
      *
-     * @param executionId the execution
-     * @param schema      its schema
+     * @param input  the input of the execution, which GraphQL Java gives both the instrumentation
+     *               and the document provider
+     * @param schema its schema
      */
-    record RecordedSchema(@Nullable ExecutionId executionId, GraphQLSchema schema) {
+    record RecordedSchema(ExecutionInput input, GraphQLSchema schema) {
     }
 
     /**
@@ -346,7 +347,7 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
         @Override
         public GraphQLSchema instrumentSchema(GraphQLSchema schema, InstrumentationExecutionParameters parameters,
                                               @Nullable InstrumentationState state) {
-            RecordedSchema recording = new RecordedSchema(parameters.getExecutionInput().getExecutionId(), schema);
+            RecordedSchema recording = new RecordedSchema(parameters.getExecutionInput(), schema);
             parameters.getGraphQLContext().compute(SCHEMA_KEY, (key, recorded) -> recorded == null ? recording : OVERLAPPING);
             ExecutionSchema.record(parameters.getGraphQLContext(), schema);
             return schema;
