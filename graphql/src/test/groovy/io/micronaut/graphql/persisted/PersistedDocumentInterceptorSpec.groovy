@@ -165,6 +165,23 @@ class PersistedDocumentInterceptorSpec extends Specification {
         version << [new BigDecimal("1.00000000000000001"), 1.5d, 2, Double.NaN]
     }
 
+    void "a request that is intercepted again keeps its configurers: each execution records its schema on a copy"() {
+        given:
+        def interceptor = interceptor([] as List<PersistedDocumentStore>)
+        def request = GraphQLRequest.builder(HELLO).extensions([persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]).build()
+
+        when: "the same request is intercepted twice, as a retry after a failed execution would"
+        interceptor.intercept(request, chain)
+        interceptor.intercept(request, chain)
+
+        then:
+        request.executionInputConfigurers.isEmpty()
+        proceeded.size() == 2
+        !proceeded[0].is(request)
+        !proceeded[1].is(request)
+        proceeded*.executionInputConfigurers*.size() == [1, 1]
+    }
+
     void "a document over the token limit of the execution is not registered"() {
         given:
         def limits = new GraphQLExecutionConfiguration()

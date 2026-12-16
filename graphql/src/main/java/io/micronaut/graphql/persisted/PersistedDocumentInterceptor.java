@@ -172,8 +172,11 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         }
         // the document is validated against the schema it executed against, which an
         // instrumentation may select for the request, rather than that of the bean
-        ExecutionSchema executed = ExecutionSchema.of(request);
-        CompletionStage<ExecutionResult> stage = chain.proceed(request);
+        // recorded for a copy of the request, so that each execution has its own recorder, and a
+        // request that is retried does not keep those of its earlier executions
+        GraphQLRequest executing = request.mutate().build();
+        ExecutionSchema executed = ExecutionSchema.of(executing);
+        CompletionStage<ExecutionResult> stage = chain.proceed(executing);
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         stage.whenComplete((executionResult, error) -> {
             if (error != null) {
