@@ -102,7 +102,7 @@ graphql {
 }
 ----
 
-`codeFirst()` does not change `client.schemaFiles`, which keeps reading `src/main/resources/graphql`: the client sources are compiled by `compileJava`, so they cannot depend on the schema that the same compilation generates. Set `client.schemaFiles` to the schema of the API the client calls; `graphqlValidate` validates the operations against it, or against the code-first schema while it has no files.
+`codeFirst()` does not change `client.schemaFiles`, which keeps reading `src/main/resources/graphql`: the client sources are compiled by `compileJava`, so they cannot depend on the schema that the same compilation generates. Set `client.schemaFiles` to the schema of the API the client calls, before or after `codeFirst()`; `graphqlValidate` validates the operations against it, or against the code-first schema while it has no files.
 
 [[build-plugins-generator-classpath]]
 === The generator class path

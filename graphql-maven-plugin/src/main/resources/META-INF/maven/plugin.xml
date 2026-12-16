@@ -372,6 +372,13 @@
           <description>The directory of the generated sources.</description>
         </parameter>
         <parameter>
+          <name>mojoExecution</name>
+          <type>org.apache.maven.plugin.MojoExecution</type>
+          <required>false</required>
+          <editable>false</editable>
+          <description>The execution, whose id names the list of the sources it generated.</description>
+        </parameter>
+        <parameter>
           <name>project</name>
           <type>org.apache.maven.project.MavenProject</type>
           <required>true</required>
@@ -389,6 +396,7 @@
         <packageName implementation="java.lang.String" default-value="graphql.client">${graphql.packageName}</packageName>
         <serdeable implementation="boolean" default-value="false">${graphql.serdeable}</serdeable>
         <outputDirectory implementation="java.io.File" default-value="${project.build.directory}/generated-sources/graphql">${graphql.outputDirectory}</outputDirectory>
+        <mojoExecution implementation="org.apache.maven.plugin.MojoExecution" default-value="${mojoExecution}" />
         <project implementation="org.apache.maven.project.MavenProject" default-value="${project}" />
       </configuration>
     </mojo>

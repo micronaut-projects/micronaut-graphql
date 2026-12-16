@@ -389,6 +389,23 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void codeFirstKeepsTheClientSchemaFilesSetExplicitly() {
+        // the client calls another API, whose schema codeFirst() must not replace, whatever the order
+        String client = "client { packageName = 'example.client'; schemaFiles.setFrom('src/client/remote.graphqls') }";
+        for (String graphql : List.of("graphql { " + client + "\n codeFirst() }", "graphql { codeFirst()\n " + client + " }")) {
+            write("build.gradle", BUILD + "\n" + graphql + "\n");
+            write("src/client/remote.graphqls", SCHEMA);
+            write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+
+            BuildResult result = run("graphqlGenerateClient");
+
+            assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome(), graphql);
+            assertTrue(Files.isRegularFile(projectDir.resolve("build/generated/sources/graphql-client/example/client/GetBookQuery.java")), graphql);
+            run("clean");
+        }
+    }
+
+    @Test
     void codeFirstReadsTheSchemaGeneratedByTheCompilation() {
         // stands in for the annotation processor, which writes the schema of the module next to the classes
         write("build.gradle", BUILD + """

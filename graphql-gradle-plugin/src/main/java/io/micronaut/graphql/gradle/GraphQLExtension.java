@@ -25,6 +25,8 @@ import org.gradle.api.provider.Property;
 import org.gradle.api.provider.Provider;
 
 import javax.inject.Inject;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * The {@code graphql} extension of the {@code io.micronaut.graphql} plugin.
@@ -128,7 +130,8 @@ public abstract class GraphQLExtension {
      * classes of the project ({@link #getGeneratedSchemaPath()} in {@link #getClassesDirectories()}), so the
      * tasks that read the schema run after the compilation. The client generation keeps reading
      * {@code src/main/resources/graphql}, because the sources it generates are compiled by
-     * {@code compileJava}: set {@code client.schemaFiles} to the schema of the API the client calls.
+     * {@code compileJava}: set {@code client.schemaFiles} to the schema of the API the client calls, before or
+     * after calling this method, which keeps the client schema files set explicitly.
      */
     public void codeFirst() {
         FileCollection directories = getClassesDirectories();
@@ -136,10 +139,15 @@ public abstract class GraphQLExtension {
         ConfigurableFileCollection generated = objects.fileCollection();
         generated.from(pattern.map(path -> directories.getAsFileTree().matching(filter -> filter.include(path))));
         generated.builtBy(directories);
-        getSchemaFiles().setFrom(generated);
-        if (defaultSchemaFiles != null) {
-            client.getSchemaFiles().setFrom(defaultSchemaFiles);
+        // the client reads the schema files of the extension unless set otherwise: it keeps the default ones
+        // instead of the generated schema, and the files given explicitly, which may be another API's schema
+        ConfigurableFileCollection schemaFiles = getSchemaFiles();
+        List<Object> clientSchemaFiles = new ArrayList<>(client.getSchemaFiles().getFrom());
+        if (defaultSchemaFiles != null && clientSchemaFiles.contains(schemaFiles)) {
+            clientSchemaFiles.replaceAll(files -> files == schemaFiles ? defaultSchemaFiles : files);
+            client.getSchemaFiles().setFrom(clientSchemaFiles);
         }
+        schemaFiles.setFrom(generated);
     }
 
     /**
