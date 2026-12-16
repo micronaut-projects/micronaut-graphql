@@ -120,6 +120,6 @@ class UserApiTest extends Specification {
      */
     private boolean noUser(String message) {
         Map payload = json.readValue(message, Argument.of(Map)).payload as Map
-        return payload.data.me == null && !payload.containsKey("errors")
+        return payload.data.containsKey("me") && payload.data.me == null && !payload.containsKey("errors")
     }
 }

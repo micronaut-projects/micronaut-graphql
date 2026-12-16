@@ -110,7 +110,9 @@ class UserApiTest {
     private fun assertNoUser(message: String) {
         val next = json.readValue(message, Argument.mapOf(String::class.java, Any::class.java))!!
         val payload = next["payload"] as Map<String, Any?>
-        assertNull((payload["data"] as Map<String, Any?>)["me"], message)
+        val data = payload["data"] as Map<String, Any?>
+        assertTrue(data.containsKey("me"), message)
+        assertNull(data["me"], message)
         assertFalse(payload.containsKey("errors"), message)
     }
 
