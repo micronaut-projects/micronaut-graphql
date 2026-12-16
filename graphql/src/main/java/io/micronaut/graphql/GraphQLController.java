@@ -50,6 +50,7 @@ import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.math.BigDecimal;
 import java.nio.channels.ClosedChannelException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -256,9 +257,11 @@ public class GraphQLController {
                 }
                 return cancelWhenAbandoned(httpRequest, postEventStream(httpRequest, readBody(httpRequest)));
             }
-            if (preference == EventStreamPreference.EQUAL && json) {
-                // a stream for a subscription only, which the operation that executes tells
-                return cancelWhenAbandoned(httpRequest, postStreamOrResponse(httpRequest));
+            if ((preference == EventStreamPreference.EQUAL || preference == EventStreamPreference.ACCEPTED) && json) {
+                // a stream for a subscription, if the client accepts it as much as JSON, or for
+                // incremental results, which the operation that executes tells
+                return cancelWhenAbandoned(httpRequest,
+                        postStreamOrResponse(httpRequest, preference == EventStreamPreference.EQUAL));
             }
         }
         return cancelWhenAbandoned(httpRequest,
@@ -266,13 +269,16 @@ public class GraphQLController {
     }
 
     /**
-     * Answers a JSON {@code POST} request that accepts {@code text/event-stream} as much as the
-     * JSON media types: with a stream of server-sent events if the operation that executes is a
-     * subscription, which an interceptor may select, and otherwise as a request for a JSON
-     * response. The request is executed once, and may execute any type of operation.
+     * Answers a JSON {@code POST} request that accepts {@code text/event-stream}: with a stream of
+     * server-sent events if the operation that executes is a subscription, which an interceptor
+     * may select, or defers fragments, which the client does not prefer {@code multipart/mixed}
+     * for, and otherwise as a request for a JSON response. The request is executed once.
+     *
+     * @param subscriptions whether the client accepts {@code text/event-stream} as much as the
+     *                      JSON media types, so that the request may execute a subscription
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private CompletionStage<MutableHttpResponse<?>> postStreamOrResponse(HttpRequest<?> httpRequest) {
+    private CompletionStage<MutableHttpResponse<?>> postStreamOrResponse(HttpRequest<?> httpRequest, boolean subscriptions) {
         MediaType responseType;
         try {
             responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest, httpConfiguration.isLegacyStatusCodes());
@@ -295,8 +301,8 @@ public class GraphQLController {
                 // the transport is a guess, from the document, that an interceptor may prove wrong
                 // the incremental results of an operation that defers fragments are delivered as
                 // events, if the client does not accept multipart/mixed, whatever the transport
-                GraphQLRequest request = fromJson(map, SSE_OPERATIONS,
-                        isSubscription(map) ? GraphQLRequest.Transport.SSE : GraphQLRequest.Transport.HTTP,
+                GraphQLRequest request = fromJson(map, subscriptions ? SSE_OPERATIONS : POST_OPERATIONS,
+                        subscriptions && isSubscription(map) ? GraphQLRequest.Transport.SSE : GraphQLRequest.Transport.HTTP,
                         httpRequest, httpResponse).mutate().incrementalDelivery(true).build();
                 CompletionStage<ExecutionResult> execution = executeSafely(request);
                 CompletableFuture<MutableHttpResponse<?>> response = execution.<MutableHttpResponse<?>>handle((result, e) -> {
@@ -308,9 +314,11 @@ public class GraphQLController {
                     }
                     if (result instanceof IncrementalExecutionResult) {
                         // an operation that defers fragments: a multipart/mixed response, as for a
-                        // request for a JSON response, if the client accepts one, and otherwise the
-                        // stream of events that it accepts, which carries the incremental payloads
-                        return acceptsIncremental(httpRequest)
+                        // request for a JSON response, if the client accepts one at least as much as
+                        // the stream of events, and otherwise that stream, which carries the
+                        // incremental payloads
+                        BigDecimal multipart = incrementalQuality(httpRequest);
+                        return multipart.signum() > 0 && multipart.compareTo(GraphQLStreamWriter.eventStreamQuality(httpRequest)) >= 0
                                 ? multipart(httpResponse, statusMapper.status(result, request, MULTIPART_MIXED_TYPE), result)
                                 : eventStream(httpResponse, result);
                     }
@@ -1052,22 +1060,30 @@ public class GraphQLController {
      * other clients send it.
      */
     private static boolean acceptsIncremental(HttpRequest<?> httpRequest) {
+        return incrementalQuality(httpRequest).signum() > 0;
+    }
+
+    /**
+     * @return the best quality that the {@code Accept} header gives a {@code multipart/mixed}
+     * range that {@link #acceptsIncremental(HttpRequest)} counts, or zero
+     */
+    private static BigDecimal incrementalQuality(HttpRequest<?> httpRequest) {
         Collection<MediaType> accept;
         try {
             accept = httpRequest.accept();
         } catch (IllegalArgumentException _) {
             throw new GraphQLRequestException(BAD_REQUEST, "Invalid Accept header");
         }
+        BigDecimal quality = BigDecimal.ZERO;
         for (MediaType range : accept) {
-            if (range.getName().equalsIgnoreCase(MULTIPART_MIXED)
-                    && GraphQLMediaTypeNegotiator.parseQuality(range).signum() > 0) {
+            if (range.getName().equalsIgnoreCase(MULTIPART_MIXED)) {
                 String deferSpec = parameter(range, DEFER_SPEC);
                 if (deferSpec == null ? parameter(range, INCREMENTAL_SPEC) == null : DEFER_SPEC_VERSION.equals(deferSpec)) {
-                    return true;
+                    quality = quality.max(GraphQLMediaTypeNegotiator.parseQuality(range));
                 }
             }
         }
-        return false;
+        return quality;
     }
 
     private static @Nullable String parameter(MediaType mediaType, String name) {

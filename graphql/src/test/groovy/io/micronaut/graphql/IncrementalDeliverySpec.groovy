@@ -290,6 +290,46 @@ class IncrementalDeliverySpec extends Specification {
         ordinary.body() == '{"data":{"hello":"world"}}'
     }
 
+    void "a client that accepts server-sent events less than JSON gets events for an operation that defers a fragment, and JSON for another"() {
+        given:
+        start()
+
+        when:
+        HttpResponse<String> response = httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", [query: DEFERRED])
+                .accept("application/json, text/event-stream;q=0.5"), String)
+
+        then:
+        response.contentType.get().name == "text/event-stream"
+        events(response.body())*.event == ["next", "next", "complete"]
+        eventually { state.registries[0].closed }
+
+        when:
+        HttpResponse<String> ordinary = httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", [query: "{ hello }"])
+                .accept("application/json, text/event-stream;q=0.5"), String)
+
+        then:
+        ordinary.contentType.get().name == "application/json"
+        ordinary.body() == '{"data":{"hello":"world"}}'
+    }
+
+    void "an operation that defers a fragment gets the streaming format that the client prefers: #accept"() {
+        given:
+        start()
+
+        when:
+        HttpResponse<String> response = httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", [query: DEFERRED])
+                .accept(accept), String)
+
+        then:
+        response.contentType.get().name == contentType
+
+        where:
+        accept                                                        | contentType
+        "text/event-stream, application/json, multipart/mixed;q=0.1" | "text/event-stream"
+        "application/json, text/event-stream;q=0.5, multipart/mixed" | "multipart/mixed"
+        "text/event-stream, application/json, multipart/mixed"       | "multipart/mixed"
+    }
+
     void "the executor gives an incremental result, whose registry is released once its payloads end"() {
         given:
         start()

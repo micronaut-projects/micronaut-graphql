@@ -61,23 +61,13 @@ final class GraphQLStreamWriter {
      * How much the client wants a stream of server-sent events. It wants one if its
      * {@code Accept} header names {@code text/event-stream} itself, not through a wildcard: it
      * {@link EventStreamPreference#PREFERRED prefers} it if it gives it a higher quality than the
-     * JSON media types, and {@link EventStreamPreference#EQUAL accepts it equally} if it gives it
-     * the same quality as the better of them.
+     * JSON media types, {@link EventStreamPreference#EQUAL accepts it equally} if it gives it
+     * the same quality as the better of them, and {@link EventStreamPreference#ACCEPTED accepts it}
+     * if it gives it a lower, but positive, quality.
      */
     static EventStreamPreference eventStreamPreference(HttpRequest<?> httpRequest) {
-        Collection<MediaType> accept;
-        try {
-            accept = httpRequest.accept();
-        } catch (IllegalArgumentException e) {
-            throw new GraphQLRequestException(HttpStatus.BAD_REQUEST, "Invalid Accept header");
-        }
-        BigDecimal eventStream = BigDecimal.ZERO;
-        for (MediaType range : accept) {
-            if (range.getName().equalsIgnoreCase(MediaType.TEXT_EVENT_STREAM)) {
-                // the best of the ranges that name it, as for the JSON media types
-                eventStream = eventStream.max(GraphQLMediaTypeNegotiator.parseQuality(range));
-            }
-        }
+        Collection<MediaType> accept = accept(httpRequest);
+        BigDecimal eventStream = eventStreamQuality(accept);
         if (eventStream.signum() <= 0) {
             return EventStreamPreference.NONE;
         }
@@ -87,7 +77,34 @@ final class GraphQLStreamWriter {
         if (comparison > 0) {
             return EventStreamPreference.PREFERRED;
         }
-        return comparison == 0 ? EventStreamPreference.EQUAL : EventStreamPreference.NONE;
+        return comparison == 0 ? EventStreamPreference.EQUAL : EventStreamPreference.ACCEPTED;
+    }
+
+    /**
+     * @return the quality that the {@code Accept} header of a request gives
+     * {@code text/event-stream} itself, not through a wildcard, or zero
+     */
+    static BigDecimal eventStreamQuality(HttpRequest<?> httpRequest) {
+        return eventStreamQuality(accept(httpRequest));
+    }
+
+    private static BigDecimal eventStreamQuality(Collection<MediaType> accept) {
+        BigDecimal eventStream = BigDecimal.ZERO;
+        for (MediaType range : accept) {
+            if (range.getName().equalsIgnoreCase(MediaType.TEXT_EVENT_STREAM)) {
+                // the best of the ranges that name it, as for the JSON media types
+                eventStream = eventStream.max(GraphQLMediaTypeNegotiator.parseQuality(range));
+            }
+        }
+        return eventStream;
+    }
+
+    private static Collection<MediaType> accept(HttpRequest<?> httpRequest) {
+        try {
+            return httpRequest.accept();
+        } catch (IllegalArgumentException e) {
+            throw new GraphQLRequestException(HttpStatus.BAD_REQUEST, "Invalid Accept header");
+        }
     }
 
     Flux<Event<String>> events(ExecutionResult result, @Nullable Duration keepAlive) {
@@ -149,8 +166,15 @@ final class GraphQLStreamWriter {
          */
         NONE,
         /**
+         * The client accepts a stream, but prefers a JSON response: it gets a stream only for the
+         * incremental results of an operation that defers fragments, which a JSON response cannot
+         * carry, if it does not prefer {@code multipart/mixed} for them.
+         */
+        ACCEPTED,
+        /**
          * The client accepts a stream as well as a JSON response: it gets a stream for a
-         * subscription only, which a JSON response cannot carry.
+         * subscription, which a JSON response cannot carry, and for the incremental results of an
+         * operation that defers fragments, if it does not prefer {@code multipart/mixed} for them.
          */
         EQUAL,
         /**
