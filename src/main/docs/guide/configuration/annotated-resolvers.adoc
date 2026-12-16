@@ -184,7 +184,7 @@ For each module, the processor generates a class, `io.micronaut.graphql.generate
 The application parses SDL files only when:
 
 * `graphql.schema.locations` names them: the named files are parsed, and the resolver methods are still bound from the generated classes;
-* no module was compiled with the processor: the application parses `graphql/schema.graphqls`, if the classpath has it.
+* no module that was compiled with the processor lists an SDL file, as when none was, or each only has resolver methods for the schema of another: the application parses `graphql/schema.graphqls`, if the classpath has it.
 
 The processor writes no other resource for the runtime: the classes of a module are all that the application reads of it.
 
