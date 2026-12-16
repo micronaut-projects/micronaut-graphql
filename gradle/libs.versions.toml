@@ -12,7 +12,7 @@ shadow = '9.6.1'
 # the Spock of test-suite-incremental, built for the Groovy 4 that the Gradle TestKit runs with
 spock-groovy4 = "2.4-groovy-4.0"
 
-micronaut = "5.2.25"
+micronaut = "5.3.1"
 micronaut-platform = "5.2.4"
 micronaut-gradle-plugin = "5.0.2"
 micronaut-kotlin = "5.1.0"
