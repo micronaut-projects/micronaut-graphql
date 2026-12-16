@@ -112,7 +112,9 @@ class UserApiTest {
     private void assertNoUser(String message) throws Exception {
         Map<String, Object> next = json.readValue(message, Argument.mapOf(String.class, Object.class));
         Map<String, Object> payload = (Map<String, Object>) next.get("payload");
-        assertNull(((Map<String, Object>) payload.get("data")).get("me"), message);
+        Map<String, Object> data = (Map<String, Object>) payload.get("data");
+        assertTrue(data.containsKey("me"), message);
+        assertNull(data.get("me"), message);
         assertFalse(payload.containsKey("errors"), message);
     }
 
