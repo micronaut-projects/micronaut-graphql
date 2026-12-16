@@ -231,6 +231,22 @@ class DocumentCacheSchemaSpec extends Specification {
         again.hasErrors()
     }
 
+    void "a schema that no execution took does not keep the next execution on the thread from the cache"() {
+        given:
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false)
+        GraphQLSchema schema = restrictedSchema()
+        ExecutionInput untaken = ExecutionInput.newExecutionInput("{ open }").build()
+        ExecutionInput next = ExecutionInput.newExecutionInput("{ open }").build()
+
+        when: "an execution records its schema but asks another provider for its document, and the next one records its own"
+        cache.schemas().instrumentSchema(schema, new InstrumentationExecutionParameters(untaken, schema), null)
+        cache.schemas().instrumentSchema(schema, new InstrumentationExecutionParameters(next, schema), null)
+        cache.getDocumentAsync(next, { validate(schema, it) }).get()
+
+        then:
+        cache.size() == 1
+    }
+
     void "a document validated without good-faith introspection is not served to a request that has it"() {
         given:
         CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false)

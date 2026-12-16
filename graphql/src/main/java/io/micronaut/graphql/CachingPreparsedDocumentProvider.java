@@ -82,16 +82,17 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
     private static final ThreadLocal<@Nullable Object> RECORDED = new ThreadLocal<>();
 
     /**
+     * Held in {@link #RECORDED} in place of a schema when an input records a schema while one
+     * that it recorded before was not taken, as when it executes again within its execution:
+     * neither execution can tell which schema is its own, so it parses and validates its
+     * document itself.
+     */
+    private static final Object OVERLAPPING = new Object();
+
+    /**
      * The {@link GraphQLContext} key of a document that is cached once a request executes it.
      */
     private static final String PENDING_KEY = CachingPreparsedDocumentProvider.class.getName() + ".pending";
-
-    /**
-     * Held in {@link #RECORDED} in place of a schema when a schema is recorded while another
-     * recording on the thread was not taken: neither can be told apart, so the execution parses
-     * and validates its document itself.
-     */
-    private static final Object OVERLAPPING = new Object();
 
     private final ConcurrentLinkedHashMap<Key, PreparsedDocumentEntry> cache;
     private final int maximumSize;
@@ -247,7 +248,11 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      * @param schema its schema
      */
     static void record(ExecutionInput input, GraphQLSchema schema) {
-        RECORDED.set(RECORDED.get() == null ? new RecordedSchema(input, schema) : OVERLAPPING);
+        Object recorded = RECORDED.get();
+        // a recording of another input that no execution took, as of a GraphQL with another
+        // document provider, is replaced: an execution takes only the schema of its own input
+        boolean overlapping = recorded == OVERLAPPING || recorded instanceof RecordedSchema other && other.input() == input;
+        RECORDED.set(overlapping ? OVERLAPPING : new RecordedSchema(input, schema));
     }
 
     /**
