@@ -565,18 +565,19 @@ public final class ClientGenerator {
     }
 
     /**
-     * @return the type itself, or the wrapper type of a primitive, which a type argument cannot be
+     * @return the type itself, or the wrapper type of a primitive, which a type argument cannot be, qualified:
+     * a nested record, such as the one of a selection aliased {@code Long}, may have its simple name
      */
-    private String boxed(String javaType) {
+    private static String boxed(String javaType) {
         return switch (javaType) {
-            case "boolean" -> langType("Boolean");
-            case "byte" -> langType("Byte");
-            case "short" -> langType("Short");
-            case "char" -> langType("Character");
-            case "int" -> langType("Integer");
-            case "long" -> langType("Long");
-            case "float" -> langType("Float");
-            case "double" -> langType("Double");
+            case "boolean" -> "java.lang.Boolean";
+            case "byte" -> "java.lang.Byte";
+            case "short" -> "java.lang.Short";
+            case "char" -> "java.lang.Character";
+            case "int" -> "java.lang.Integer";
+            case "long" -> "java.lang.Long";
+            case "float" -> "java.lang.Float";
+            case "double" -> "java.lang.Double";
             default -> javaType;
         };
     }

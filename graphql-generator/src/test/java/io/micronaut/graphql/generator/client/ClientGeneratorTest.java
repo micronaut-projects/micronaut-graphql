@@ -306,11 +306,16 @@ class ClientGeneratorTest {
             type Query {
               ids(after: [Long!]): [Long!]!
               total(min: Long!): Long!
+              item: Item
+            }
+            type Item {
+              id: ID!
             }
             scalar Long
             """);
+        // the selection aliased Long generates a nested record Long, which must not be the type of the list elements
         Fixtures.write(dir, "ops/ops.graphql", """
-            query Ids($after: [Long!], $min: Long!) { ids(after: $after) total(min: $min) }
+            query Ids($after: [Long!], $min: Long!) { ids(after: $after) total(min: $min) Long: item { id } }
             """);
 
         ClientGenerator.generate(config(false, Map.of("Long", "long")));
@@ -319,7 +324,7 @@ class ClientGeneratorTest {
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
         try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
             Class<?> query = loader.loadClass("example.client.IdsQuery");
-            assertEquals(List.of("java.util.List<java.lang.Long>", "long"),
+            assertEquals(List.of("java.util.List<java.lang.Long>", "long", "example.client.IdsQuery$Long"),
                 Arrays.stream(query.getRecordComponents()).map(c -> c.getGenericType().getTypeName()).toList());
             Class<?> variables = loader.loadClass("example.client.IdsQuery$Variables");
             assertEquals(List.of("java.util.List<java.lang.Long>", "long"),
