@@ -27,6 +27,7 @@ import io.micronaut.graphql.annotation.Mutation
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Source
 import io.micronaut.graphql.annotation.Subscription
+import io.micronaut.http.context.ServerRequestContext
 import io.micronaut.runtime.Micronaut
 import jakarta.validation.Valid
 import jakarta.validation.constraints.Min
@@ -37,6 +38,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import java.math.BigDecimal
@@ -68,6 +70,17 @@ open class KotlinApi {
     open suspend fun greeting(name: String): String {
         delay(10)
         return "Hello $name"
+    }
+
+    /**
+     * Resumes on a thread of another dispatcher, and greets with the path of the request that the
+     * context propagated there.
+     */
+    @Query
+    open suspend fun dispatchedGreeting(name: String): String = withContext(Dispatchers.Default) {
+        delay(10)
+        val path = ServerRequestContext.currentRequest<Any>().map { it.path }.orElse("no request")
+        "Hello $name from $path"
     }
 
     @Query

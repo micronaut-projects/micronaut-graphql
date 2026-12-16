@@ -184,7 +184,7 @@ For each module, the processor generates a class, `io.micronaut.graphql.generate
 The application parses SDL files only when:
 
 * `graphql.schema.locations` names them: the named files are parsed, and the resolver methods are still bound from the generated classes;
-* no module was compiled with the processor: the application parses `graphql/schema.graphqls`, if the classpath has it.
+* no module that was compiled with the processor lists an SDL file, as when none was, or each only has resolver methods for the schema of another: the application parses `graphql/schema.graphqls`, if the classpath has it.
 
 The processor writes no other resource for the runtime: the classes of a module are all that the application reads of it.
 
@@ -201,6 +201,8 @@ Building the definitions from the generated class takes a fraction of the time t
 | Executable schema of the 300 types (the same work on both paths) | 280–580 ms | 250–280 ms
 | The `GraphQL` bean of the binding test suite | 168 ms | 129 ms
 |===
+
+An added file is found by scanning the classpath directory that holds the module's SDL files. When several classpath entries hold as many of them, as when another module packages a copy of the module's only file, the check cannot tell which entry is the module's, and does not look for added files there: a changed or deleted file still fails the start, but an added one does not. Declare the schema directory as an input of the compilation, as above, so that adding a file recompiles the module.
 
 ==== Modules
 
