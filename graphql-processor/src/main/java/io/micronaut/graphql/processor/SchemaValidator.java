@@ -577,7 +577,8 @@ final class SchemaValidator {
         if (JavaTypes.isMap(type) || !checkedOutputs.add(typeName + "|" + type.getName())) {
             return;
         }
-        Map<String, PropertyElement> properties = properties(type);
+        Map<String, PropertyElement> ambiguous = new HashMap<>();
+        Map<String, PropertyElement> properties = properties(type, ambiguous);
         // the default property fetcher checks access annotations only through bean introspection
         boolean introspected = type.hasStereotype(JavaTypes.INTROSPECTED);
         if (!introspected && JavaTypes.hasAccessAnnotation(type)) {
@@ -599,6 +600,13 @@ final class SchemaValidator {
                             + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
                             + " method instead", property, field);
                 }
+                continue;
+            }
+            PropertyElement other = ambiguous.get(field.getName());
+            if (property != null && other != null) {
+                fail("The properties " + property.getName() + " and " + other.getName() + " of " + type.getName()
+                        + " are both named " + field.getName() + " with @GraphQLName, so which of them the field " + coordinate
+                        + " reads would depend on their order: name only one of them for the field", other, field);
                 continue;
             }
             if (property == null) {
@@ -1022,10 +1030,11 @@ final class SchemaValidator {
      * The readable properties of a class by the names of their fields, as the default property
      * fetcher reads them: a property that {@code @GraphQLName} names for a field, even by its own
      * name, takes precedence over one whose Java name is the field's, in whichever order the class
-     * declares them. Two properties that {@code @GraphQLName} names for the same field fail the
-     * compilation, as which of them the fetcher reads would depend on their order.
+     * declares them. Of two properties that {@code @GraphQLName} names for the same field, the
+     * second is put in {@code ambiguous}: a field of the schema that reads it fails the compilation,
+     * as which of them the fetcher reads would depend on their order.
      */
-    private Map<String, PropertyElement> properties(ClassElement type) {
+    private Map<String, PropertyElement> properties(ClassElement type, Map<String, PropertyElement> ambiguous) {
         Map<String, PropertyElement> properties = new HashMap<>();
         Map<String, PropertyElement> plain = new HashMap<>();
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
@@ -1036,10 +1045,8 @@ final class SchemaValidator {
                     plain.putIfAbsent(name, property);
                     continue;
                 }
-                PropertyElement other = properties.putIfAbsent(name, property);
-                if (other != null) {
-                    fail("The properties " + other.getName() + " and " + property.getName() + " of " + type.getName()
-                            + " are both named " + name + " with @GraphQLName: name only one of them for the field", property);
+                if (properties.putIfAbsent(name, property) != null) {
+                    ambiguous.putIfAbsent(name, property);
                 }
             }
         }
