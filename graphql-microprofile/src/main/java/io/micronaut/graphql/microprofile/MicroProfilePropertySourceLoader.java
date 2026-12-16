@@ -72,8 +72,9 @@ public final class MicroProfilePropertySourceLoader implements PropertySourceLoa
         }
         Map<String, Object> values = new LinkedHashMap<>();
         resourceLoader.getResourceAsStream(CONFIG_FILE).ifPresent(input -> values.putAll(read(CONFIG_FILE, input)));
-        values.put("graphql.http.legacy-status-codes", true);
-        values.put("graphql.schema.printer.enabled", true);
+        // defaults that the file of MicroProfile Config may set otherwise
+        values.putIfAbsent("graphql.http.legacy-status-codes", true);
+        values.putIfAbsent("graphql.schema.printer.enabled", true);
         return Optional.of(PropertySource.of(NAME, values, POSITION));
     }
 

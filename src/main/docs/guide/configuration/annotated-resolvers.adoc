@@ -202,6 +202,8 @@ Building the definitions from the generated class takes a fraction of the time t
 | The `GraphQL` bean of the binding test suite | 168 ms | 129 ms
 |===
 
+An added file is found by scanning the classpath directory that holds the module's SDL files. When several classpath entries hold as many of them, as when another module packages a copy of the module's only file, the check cannot tell which entry is the module's, and does not look for added files there: a changed or deleted file still fails the start, but an added one does not. Declare the schema directory as an input of the compilation, as above, so that adding a file recompiles the module.
+
 ==== Modules
 
 A library can contribute SDL files and resolvers. The processor describes each module it compiles in a class that it generates in the package `io.micronaut.graphql.generated`, with the module's SDL and the fields its methods resolve, and the compilation of a module that depends on the library reads that class from its classpath: an application validates its own resolvers against the whole schema, and counts the library's resolvers when it checks that every root field is resolved. The processor also writes the class that the runtime builds the module's schema from, see <<annotated-resolvers, How the schema is loaded>>. As the classes of every module are named after it, two modules can both have a `graphql/schema.graphqls`, and an application packaged as a single jar keeps the schema of every module.

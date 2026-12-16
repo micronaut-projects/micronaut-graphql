@@ -27,6 +27,7 @@ import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperat
 import graphql.execution.instrumentation.parameters.InstrumentationExecutionParameters;
 import graphql.execution.preparsed.PreparsedDocumentEntry;
 import graphql.execution.preparsed.PreparsedDocumentProvider;
+import graphql.introspection.GoodFaithIntrospection;
 import graphql.parser.ParserOptions;
 import graphql.schema.GraphQLSchema;
 import graphql.validation.QueryComplexityLimits;
@@ -72,36 +73,40 @@ import java.util.function.Function;
 final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvider {
 
     /**
-     * The {@link GraphQLContext} key of the schema that a request executes against, with the
-     * execution it was recorded for.
+     * Records the schema that a request executes against for an interceptor that asked for it
+     * with {@link ExecutionSchema}. It is chained after the other instrumentations of a
+     * {@link graphql.GraphQL} bean whose documents are not cached, in place of {@link #schemas()}.
      */
-    static final String SCHEMA_KEY = CachingPreparsedDocumentProvider.class.getName() + ".schema";
+    static final Instrumentation SCHEMA_RECORDING = new ExecutionSchemaRecording();
 
     /**
-     * Records the schema that a request executes against, in its {@link GraphQLContext} and for an
-     * interceptor that asked for it with {@link ExecutionSchema}. It is chained after the other
-     * instrumentations of a {@link graphql.GraphQL} bean, whether its documents are cached or not.
+     * The schema that the execution on this thread executes against, with its input, from the
+     * instrumentation until the execution asks for its document. GraphQL Java instruments the
+     * schema and then asks for the document on the same thread, one right after the other, so a
+     * recording is only ever taken by its own execution, however an input or its context is
+     * shared or used again.
      */
-    static final Instrumentation SCHEMA_RECORDING = new SchemaRecording();
+    private static final ThreadLocal<@Nullable Object> RECORDED = new ThreadLocal<>();
+
+    /**
+     * Held in {@link #RECORDED} in place of a schema when an input records a schema while one
+     * that it recorded before was not taken, as when it executes again within its execution:
+     * neither execution can tell which schema is its own, so it parses and validates its
+     * document itself.
+     */
+    private static final Object OVERLAPPING = new Object();
 
     /**
      * The {@link GraphQLContext} key of a document that is cached once a request executes it.
      */
     private static final String PENDING_KEY = CachingPreparsedDocumentProvider.class.getName() + ".pending";
 
-    /**
-     * Held under {@link #SCHEMA_KEY} in place of a schema once executions that share a context
-     * have overlapped: none of them can tell which schema was recorded for it, so each parses and
-     * validates its document itself.
-     */
-    private static final Object OVERLAPPING = new Object();
-
     private final ConcurrentLinkedHashMap<Key, PreparsedDocumentEntry> cache;
     private final int maximumSize;
     private final int maximumDocumentLength;
     private final boolean admitOnExecution;
     private final Instrumentation admission = new Admission();
-    private final Instrumentation schemas = SCHEMA_RECORDING;
+    private final Instrumentation schemas = new SchemaRecording();
 
     /**
      * @param maximumSize           the maximum number of cached documents
@@ -156,8 +161,9 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
             // cannot be compared with a cached entry, and overly large documents are not held in memory
             return CompletableFuture.completedFuture(parseAndValidateFunction.apply(executionInput));
         }
+        // whether good-faith introspection applies, which tightens the validation of introspection
         Key key = new Key(query, context.get(ParserOptions.class), context.get(QueryComplexityLimits.KEY),
-                new SchemaReference(schema));
+                GoodFaithIntrospection.isEnabled(context), new SchemaReference(schema));
         PreparsedDocumentEntry entry = cache.get(key);
         if (entry == null) {
             entry = parseAndValidateFunction.apply(executionInput);
@@ -243,26 +249,36 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
     }
 
     /**
-     * @return the schema recorded for this execution of the input, which is taken from its
-     * context, or {@code null} if none was: a context that is used again, for another execution,
-     * may still have the schema recorded for an earlier one, by a {@link graphql.GraphQL} with
-     * another schema, and executions that share a context and overlap leave none
+     * Records the schema that the execution of an input on this thread executes against.
+     *
+     * @param input  the input of the execution
+     * @param schema its schema
+     */
+    static void record(ExecutionInput input, GraphQLSchema schema) {
+        Object recorded = RECORDED.get();
+        // a recording of another input that no execution took, as of a GraphQL with another
+        // document provider, is replaced: an execution takes only the schema of its own input
+        boolean overlapping = recorded == OVERLAPPING || recorded instanceof RecordedSchema other && other.input() == input;
+        RECORDED.set(overlapping ? OVERLAPPING : new RecordedSchema(input, schema));
+    }
+
+    /**
+     * @return what is recorded on this thread, and not taken yet, if anything
+     */
+    static @Nullable Object recordedOnThread() {
+        return RECORDED.get();
+    }
+
+    /**
+     * @return the schema recorded on this thread for this execution of the input, which is
+     * taken, or {@code null} if none was
      */
     private static @Nullable GraphQLSchema recordedSchema(ExecutionInput executionInput) {
-        RecordedSchema[] taken = new RecordedSchema[1];
-        // taken atomically, so that an execution recording its schema meanwhile finds it either
-        // still there, and marks the context as overlapping, or gone
-        executionInput.getGraphQLContext().compute(SCHEMA_KEY, (key, recorded) -> {
-            if (recorded instanceof RecordedSchema schema) {
-                taken[0] = schema;
-                return null;
-            }
-            return recorded;
-        });
-        RecordedSchema recorded = taken[0];
+        Object recorded = RECORDED.get();
+        RECORDED.remove();
         // the input itself, rather than its execution id, which an application may give several
-        // executions that share a context
-        return recorded != null && recorded.input() == executionInput ? recorded.schema() : null;
+        // executions
+        return recorded instanceof RecordedSchema schema && schema.input() == executionInput ? schema.schema() : null;
     }
 
     /**
@@ -271,10 +287,11 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      * @param document the document
      * @param parserOptions the parser options of the request, if any
      * @param limits the validation limits of the request, if any
+     * @param goodFaithIntrospection whether good-faith introspection applied to its validation
      * @param schema the schema it was validated against
      */
     private record Key(String document, @Nullable Object parserOptions, @Nullable Object limits,
-                       SchemaReference schema) {
+                       boolean goodFaithIntrospection, SchemaReference schema) {
 
         @Override
         public boolean equals(Object o) {
@@ -282,13 +299,14 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
                     && document.equals(other.document)
                     && settingsEqual(parserOptions, other.parserOptions)
                     && settingsEqual(limits, other.limits)
+                    && goodFaithIntrospection == other.goodFaithIntrospection
                     && schema.equals(other.schema);
         }
 
         @Override
         public int hashCode() {
-            return ((document.hashCode() * 31 + settingsHash(parserOptions)) * 17 + settingsHash(limits)) * 13
-                    + schema.hashCode();
+            return (((document.hashCode() * 31 + settingsHash(parserOptions)) * 17 + settingsHash(limits)) * 13
+                    + Boolean.hashCode(goodFaithIntrospection)) * 11 + schema.hashCode();
         }
     }
 
@@ -336,19 +354,32 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
     /**
      * Records the schema that a request executes against: that of the {@link graphql.GraphQL} that
      * executes it, which may be derived from the bean for another schema, or the one another
-     * instrumentation selected. It is recorded for the execution, which takes it before it
-     * parses the document. An execution that finds the schema of another still recorded in a
-     * context they share marks the context as overlapping instead, since either execution could
-     * otherwise take the other's schema, and from then on no execution with that context is
-     * served from the cache.
+     * instrumentation selected. It is recorded on the thread of the execution, which takes it
+     * when it asks for its document, right after, and for an interceptor that asked for it with
+     * {@link ExecutionSchema}.
      */
     private static final class SchemaRecording extends SimplePerformantInstrumentation {
 
         @Override
         public GraphQLSchema instrumentSchema(GraphQLSchema schema, InstrumentationExecutionParameters parameters,
                                               @Nullable InstrumentationState state) {
-            RecordedSchema recording = new RecordedSchema(parameters.getExecutionInput(), schema);
-            parameters.getGraphQLContext().compute(SCHEMA_KEY, (key, recorded) -> recorded == null ? recording : OVERLAPPING);
+            record(parameters.getExecutionInput(), schema);
+            ExecutionSchema.record(parameters.getGraphQLContext(), schema);
+            return schema;
+        }
+    }
+
+    /**
+     * Records the schema that a request executes against only for an interceptor that asked for
+     * it with {@link ExecutionSchema}, for a {@link graphql.GraphQL} whose documents are not
+     * cached: nothing takes a schema recorded for the cache, which would keep it, and its input,
+     * reachable from the thread.
+     */
+    private static final class ExecutionSchemaRecording extends SimplePerformantInstrumentation {
+
+        @Override
+        public GraphQLSchema instrumentSchema(GraphQLSchema schema, InstrumentationExecutionParameters parameters,
+                                              @Nullable InstrumentationState state) {
             ExecutionSchema.record(parameters.getGraphQLContext(), schema);
             return schema;
         }
