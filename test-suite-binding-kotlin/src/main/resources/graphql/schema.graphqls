@@ -1,5 +1,6 @@
 type Query {
     greeting(name: String!): String!
+    dispatchedGreeting(name: String!): String!
     deferredGreeting(name: String!): String!
     lazyGreeting(name: String!): String!
     filtered(filter: ShelfFilter!): String!
