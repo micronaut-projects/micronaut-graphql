@@ -465,9 +465,9 @@ class ClientGeneratorTest {
             }
             """);
         // 40,000 characters of two bytes each in the modified UTF-8 of a class file, which holds at most 65,535 in
-        // a string literal
+        // a string literal; the components named String and java hide the type and the package in the record
         String text = "\u00e9".repeat(40_000);
-        Fixtures.write(dir, "ops/ops.graphql", "query Echo { echo(text: \"" + text + "\") }\n");
+        Fixtures.write(dir, "ops/ops.graphql", "query Echo { String: echo(text: \"" + text + "\") java: echo }\n");
 
         ClientGenerator.generate(config(false, Map.of()));
 
@@ -475,7 +475,7 @@ class ClientGeneratorTest {
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
         try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
             Object document = loader.loadClass("example.client.EchoQuery").getField("DOCUMENT").get(null);
-            assertEquals("query Echo{echo(text:\"" + text + "\")}", document);
+            assertEquals("query Echo{String:echo(text:\"" + text + "\") java:echo}", document);
         }
     }
 
