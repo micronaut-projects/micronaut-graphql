@@ -971,6 +971,7 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
         "a JSON number with a leading zero" | '@Query public String codes(@DefaultValue("[007]") java.util.List<@NumberFormat("000") Integer> codes) { return ""; }' | "@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter codes: invalid JSON value at position 1"
         "a null element of a primitive array" | '@Query public String rows(@DefaultValue("[[null]]") int[][] rows) { return ""; }' | "@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter rows: null cannot bind to primitive type int"
         "a negative JSON number with a leading zero" | '@Query public String ids(@DefaultValue("[-01]") java.util.List<Integer> ids) { return ""; }' | "@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter ids: invalid JSON value at position 1"
+        "a form feed between JSON array elements" | '@Query public String ids(@DefaultValue("[1,\\f2]") java.util.List<Integer> ids) { return ""; }' | "@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter ids"
         "a default value on a method" | '@Query @DefaultValue("1") public String one() { return ""; }'                     | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only"
     }
 

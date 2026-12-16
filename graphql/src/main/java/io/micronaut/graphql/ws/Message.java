@@ -425,7 +425,7 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
                 throw new IllegalArgumentException("The 'query' field must not be empty in message type '" + Types.SUBSCRIBE + "'");
             }
             if (query == null && StringUtils.isEmpty(documentId)
-                    && (extensions == null || !extensions.containsKey("persistedQuery"))) {
+                    && (extensions == null || extensions.get("persistedQuery") == null)) {
                 throw new IllegalArgumentException("The 'query' field is required in the payload of message type '" + Types.SUBSCRIBE + "'");
             }
             this.query = query;

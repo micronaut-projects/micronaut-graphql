@@ -686,6 +686,27 @@ final class SchemaValidator {
         return restricted;
     }
 
+    /**
+     * Fails the build when the field reads a property or component that {@code @GraphQLName}
+     * names for it, as only the introspection reads it by that name: without it, the fetcher
+     * looks for one by the field's name.
+     *
+     * @return whether it failed
+     */
+    private boolean readsAlias(String coordinate, FieldDefinition field, String javaName, Element element, ClassElement type,
+                               boolean introspected, Set<String> includes, Set<String> excludes) {
+        boolean included = introspected && !excludes.contains(javaName) && (includes.isEmpty() || includes.contains(javaName));
+        if (javaName.equals(field.getName()) || included) {
+            return false;
+        }
+        fail("The field " + coordinate + " reads the property " + javaName + " of " + type.getName()
+                + ", which @GraphQLName names " + field.getName() + ", but a property is read by that name only through"
+                + " bean introspection, and " + (introspected ? "the introspection of " + type.getName()
+                + " does not include the property" : type.getName() + " is not annotated with @Introspected or @Serdeable"),
+                element, field);
+        return true;
+    }
+
     private void checkObject(String typeName, ClassElement type) {
         if (JavaTypes.isMap(type) || !checkedOutputs.add(typeName + "|" + type.getName())) {
             return;
@@ -751,6 +772,9 @@ final class SchemaValidator {
                 continue;
             }
             if (property != null) {
+                if (readsAlias(coordinate, field, property.getName(), property, type, introspected, includes, excludes)) {
+                    continue;
+                }
                 if (JavaTypes.hasAccessAnnotation(property)) {
                     checkAccess("The property " + property.getName() + " of " + type.getName(), property.getName(), type,
                             introspected, metadata, includes, excludes, property, field);
@@ -760,6 +784,9 @@ final class SchemaValidator {
                 continue;
             }
             if (accessor != null) {
+                if (readsAlias(coordinate, field, accessor.getName(), accessor, type, introspected, includes, excludes)) {
+                    continue;
+                }
                 if (hasAccessAnnotation(type, accessor)) {
                     checkAccess("The component " + accessor.getName() + " of " + type.getName(), accessor.getName(), type,
                             introspected, metadata, includes, excludes, accessor, field);

@@ -483,9 +483,14 @@ final class DefaultValueConverter {
         }
 
         private void skipWhitespace() {
-            while (pos < input.length() && Character.isWhitespace(input.charAt(pos))) {
+            // only the whitespace of JSON: space, tab, line feed and carriage return
+            while (pos < input.length() && isJsonWhitespace(input.charAt(pos))) {
                 pos++;
             }
+        }
+
+        private static boolean isJsonWhitespace(char ch) {
+            return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
         }
     }
 }
