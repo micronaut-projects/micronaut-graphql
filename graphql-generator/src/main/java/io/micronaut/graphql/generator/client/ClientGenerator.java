@@ -463,11 +463,35 @@ public final class ClientGenerator {
     private RecordModel record(String name, GraphQLNamedType type, List<TypedSelectionSet> selectionSets,
                                Deque<String> enclosing, Set<String> reservedNested, Set<String> reservedComponents) {
         Map<String, FieldGroup> groups = new LinkedHashMap<>();
+        // the fields of each selection of the field that are there whenever the selection is
+        List<Set<String>> present = new ArrayList<>();
         for (TypedSelectionSet selectionSet : selectionSets) {
-            // merged with other selections of the field, the fields of a conditional one may be absent from the
-            // value: with book { id } book @include(if: $details) { pages }, a book without pages
-            collect(selectionSet.selectionSet(), selectionSet.type(), selectionSet.type(),
-                selectionSets.size() > 1 && selectionSet.conditional(), groups);
+            Map<String, FieldGroup> selected = new LinkedHashMap<>();
+            collect(selectionSet.selectionSet(), selectionSet.type(), selectionSet.type(), false, selected);
+            Set<String> keys = new HashSet<>();
+            for (FieldGroup group : selected.values()) {
+                FieldGroup merged = groups.computeIfAbsent(group.key,
+                    key -> new FieldGroup(key, group.type, group.description, true));
+                merged.selectionSets.addAll(group.selectionSets);
+                if (!group.conditional) {
+                    keys.add(group.key);
+                }
+            }
+            present.add(keys);
+        }
+        // merged with other selections of the field, the fields of a conditional one may be absent from the value:
+        // with book { id } book @include(if: $details) { pages }, a book without pages. A field is there when an
+        // unconditional selection has it, or when every selection has it: book @include(if: $a) { id }
+        // book @include(if: $b) { id } is a book with its id, whichever selection is there
+        for (FieldGroup group : groups.values()) {
+            boolean inUnconditional = false;
+            boolean inEvery = true;
+            for (int i = 0; i < selectionSets.size(); i++) {
+                boolean has = present.get(i).contains(group.key);
+                inUnconditional |= has && (selectionSets.size() == 1 || !selectionSets.get(i).conditional());
+                inEvery &= has;
+            }
+            group.conditional = !(inUnconditional || inEvery);
         }
         RecordModel model = new RecordModel(name);
         model.javadoc = "The selection of {@code " + type.getName() + "}.";

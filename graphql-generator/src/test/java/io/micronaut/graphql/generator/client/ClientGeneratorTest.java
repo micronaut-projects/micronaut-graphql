@@ -350,6 +350,7 @@ class ClientGeneratorTest {
             type Query {
               book: Book
               node: BookNode
+              other: Book
             }
             type Book {
               id: Long!
@@ -369,12 +370,14 @@ class ClientGeneratorTest {
             scalar Long
             """);
         // pages only comes with the second selection of book; the literal directives always select their field;
-        // every BookNode is a Node
+        // every BookNode is a Node; every selection of other has its id, whichever of them selects the book
         Fixtures.write(dir, "ops/ops.graphql", """
-            query Merge($details: Boolean!) {
+            query Merge($details: Boolean!, $a: Boolean!, $b: Boolean!) {
               book { id words @include(if: true) chapters @skip(if: false) }
               book @include(if: $details) { pages }
               node { ... on Node { id } }
+              other @include(if: $a) { id pages }
+              other @include(if: $b) { id }
             }
             """);
 
@@ -390,6 +393,9 @@ class ClientGeneratorTest {
             book.getDeclaredConstructors()[0].newInstance(1L, 2L, 3L, null);
             Class<?> node = loader.loadClass("example.client.MergeQuery$Node");
             assertEquals(List.of("long"), Arrays.stream(node.getRecordComponents()).map(c -> c.getType().getName()).toList());
+            Class<?> other = loader.loadClass("example.client.MergeQuery$Other");
+            assertEquals(List.of("long", "java.lang.Long"),
+                Arrays.stream(other.getRecordComponents()).map(c -> c.getType().getName()).toList());
         }
     }
 
