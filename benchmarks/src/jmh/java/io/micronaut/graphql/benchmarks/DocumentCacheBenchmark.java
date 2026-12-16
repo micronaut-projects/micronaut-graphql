@@ -40,8 +40,9 @@ import java.util.concurrent.TimeUnit;
  * What does the document cache ({@code graphql.execution.document-cache.enabled}) save on a
  * repeated query? With it on, a document is parsed and validated once; with it off, on every
  * request. The difference is the cost of parsing and validation, which grows with the size of the
- * document rather than of the data: {@code large} has 20 aliases and 2 fragments and returns
- * little.
+ * document rather than of the data. The {@code large} query runs {@code Queries.LARGE}: many
+ * aliased fields, named fragments and nested lists of books, which return little data. Read the
+ * cache timings against that document.
  */
 @State(Scope.Benchmark)
 @BenchmarkMode(Mode.AverageTime)
