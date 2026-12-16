@@ -360,8 +360,11 @@ final class ClientOperationChecker {
         if (argument == null) {
             return placeholder;
         }
-        int dimensions = placeholder.getArrayDimensions();
-        return dimensions == 0 ? argument : argument.withArrayDimensions(argument.getArrayDimensions() + dimensions);
+        ClassElement substituted = argument;
+        for (int i = 0; i < placeholder.getArrayDimensions(); i++) {
+            substituted = substituted.toArray();
+        }
+        return substituted;
     }
 
     private static String inputFieldNames(GraphQLInputObjectType type) {
