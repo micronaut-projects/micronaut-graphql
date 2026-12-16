@@ -259,6 +259,36 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void siblingRecordsWhoseNamesDifferOnlyInCaseGetDistinctNames() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              item(id: ID!): Item
+            }
+            type Item {
+              id: ID!
+            }
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query Get($id: ID!) {
+              URL: item(id: $id) { id }
+              Url: item(id: $id) { id }
+              VARIABLES: item(id: $id) { id }
+            }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of()));
+
+        // their class files would be one file on a case-insensitive file system, as would GetQuery$Variables
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            Class<?> query = loader.loadClass("example.client.GetQuery");
+            assertEquals(List.of("example.client.GetQuery$URL", "example.client.GetQuery$Url2", "example.client.GetQuery$VARIABLES2"),
+                Arrays.stream(query.getRecordComponents()).map(c -> c.getType().getName()).toList());
+        }
+    }
+
+    @Test
     void typesWhoseNamesDifferOnlyInCaseFail() throws Exception {
         Fixtures.write(dir, "schema.graphqls", """
             type Query {

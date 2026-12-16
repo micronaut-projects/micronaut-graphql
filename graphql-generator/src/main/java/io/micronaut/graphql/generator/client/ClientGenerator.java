@@ -585,7 +585,9 @@ public final class ClientGenerator {
         String base = typeName(candidate);
         String name = base;
         int i = 2;
-        while (reservedNames.contains(name) || enclosing.contains(name) || siblings.contains(name)) {
+        // siblings are compared ignoring case: their class files, Outer$Name.class, must differ on a
+        // case-insensitive file system too
+        while (reservedNames.contains(name) || enclosing.contains(name) || siblings.stream().anyMatch(name::equalsIgnoreCase)) {
             name = base + i++;
         }
         return name;
