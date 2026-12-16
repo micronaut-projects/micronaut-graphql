@@ -77,21 +77,39 @@ final class DefaultValueConverter {
     private DefaultValueConverter() {
     }
 
+    /**
+     * @return the text without the whitespace of JSON around it: space, tab, line feed and
+     * carriage return, and not, as {@link String#strip()} would, a form feed, which makes it invalid
+     */
+    private static String stripJson(String raw) {
+        int start = 0;
+        int end = raw.length();
+        while (start < end && " \t\n\r".indexOf(raw.charAt(start)) >= 0) {
+            start++;
+        }
+        while (end > start && " \t\n\r".indexOf(raw.charAt(end - 1)) >= 0) {
+            end--;
+        }
+        return raw.substring(start, end);
+    }
+
     static @Nullable String toGraphQLLiteral(String raw, ParameterElement parameter, VisitorContext context) {
         ClassElement type = unwrapOptional(parameter.getGenericType());
         String stripped = raw.strip();
+        // a list or an object is JSON, which is surrounded only by the whitespace of JSON
+        String json = stripJson(raw);
         // a value that @DateFormat or @NumberFormat formats is a String in the schema, whatever
         // its Java type, and its default is the formatted text, which the argument is parsed from
         boolean formatted = "String".equals(parameter.stringValue(GraphQLScalar.class).orElse(null));
         // a list, even an array of strings or of primitives, which are assignable to their component type, may be null
-        if ("null".equals(stripped) && (isListLike(type) || !type.isPrimitive() && !isStringScalar(type))) {
+        if ("null".equals(isListLike(type) ? json : stripped) && (isListLike(type) || !type.isPrimitive() && !isStringScalar(type))) {
             return "null";
         }
         if (isListLike(type)) {
             // before the scalars: an array, such as a String[], is assignable to its component type,
             // and the default of a list, formatted or not, is a JSON array
-            if (stripped.startsWith("[")) {
-                return convertJson(stripped, type, formatted, parameter, context);
+            if (json.startsWith("[")) {
+                return convertJson(json, type, formatted, parameter, context);
             }
             context.fail("@DefaultValue of MicroProfile GraphQL is not a JSON array for the list parameter "
                 + parameter.getName() + ": " + raw, parameter);
@@ -111,8 +129,8 @@ final class DefaultValueConverter {
         if (isNumberScalar(type) && NUMBER.matcher(stripped).matches()) {
             return stripped;
         }
-        if (!type.isPrimitive() && !isScalar(type) && stripped.startsWith("{")) {
-            return convertJson(stripped, type, false, parameter, context);
+        if (!type.isPrimitive() && !isScalar(type) && json.startsWith("{")) {
+            return convertJson(json, type, false, parameter, context);
         }
         context.fail("@DefaultValue of MicroProfile GraphQL is not valid for parameter " + parameter.getName() + ": " + raw, parameter);
         return null;
