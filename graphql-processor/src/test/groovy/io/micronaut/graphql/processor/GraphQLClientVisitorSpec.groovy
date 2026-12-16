@@ -481,6 +481,38 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         e.message.contains("Integer")
     }
 
+    void "a recursive input type that passes a grown type argument on to another is checked where it reaches the first"() {
+        given:
+        Files.writeString(clientDir.resolve("rotate.graphqls"), SCHEMA + '''
+            input LinkInput { value: String, next: LinkInput }
+            extend type Mutation { rotate(link: LinkInput): [Book!]! }
+            ''')
+
+        when:
+        buildBeanDefinition('test.RotateClient$Intercepted', '''
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+
+            @Serdeable
+            record Title(String title) {}
+
+            @Serdeable
+            record Link<A, B, C>(A value, Link<B, C, java.util.List<String>> next) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "rotate.graphqls")
+            interface RotateClient {
+                @GraphQLOperation("mutation ($link: LinkInput) { rotate(link: $link) { title } }")
+                java.util.List<Title> rotate(Link<String, String, String> link);
+            }
+            ''')
+
+        then: "the fourth link sends a list for the string of its value field"
+        def e = thrown(RuntimeException)
+        e.message.contains("LinkInput.value")
+    }
+
     void "a property whose type is an array of a type variable fails the build for a scalar input field"() {
         when:
         build('@io.micronaut.serde.annotation.Serdeable record Batch<T>(T[] values) {}\n'

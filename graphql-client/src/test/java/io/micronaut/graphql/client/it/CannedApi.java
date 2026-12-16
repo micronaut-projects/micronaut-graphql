@@ -123,9 +123,10 @@ public class CannedApi {
             case "method" -> json("{\"data\":{\"value\":\"" + httpMethod + "\"}}");
             case "headers" -> {
                 Map<String, String> echoed = new LinkedHashMap<>();
-                echoed.put("X-Client", headers.get("X-Client"));
-                echoed.put("X-Method", headers.get("X-Method"));
-                echoed.put("X-Param", headers.get("X-Param"));
+                // every value of a header, to see that a header is sent once
+                echoed.put("X-Client", String.join(",", headers.getAll("X-Client")));
+                echoed.put("X-Method", String.join(",", headers.getAll("X-Method")));
+                echoed.put("X-Param", String.join(",", headers.getAll("X-Param")));
                 echoed.put("X-Provider", headers.get("X-Provider"));
                 yield json("{\"data\":{\"value\":" + write(echoed) + "}}");
             }

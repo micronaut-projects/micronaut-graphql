@@ -444,7 +444,8 @@ class GraphQLClientSpec extends Specification {
         ])
         headerServer.applicationContext.registerSingleton(
             io.micronaut.graphql.client.GraphQLClientHeaderProvider,
-            { String id -> Mono.just(["X-Provider": "from-provider-" + (id.startsWith("/") ? "rel" : "abs")]) } as io.micronaut.graphql.client.GraphQLClientHeaderProvider
+            { String id -> Mono.just(["X-Provider": "from-provider-" + (id.startsWith("/") ? "rel" : "abs"),
+                                      "x-client": "from-provider", "x-param": "from-provider"]) } as io.micronaut.graphql.client.GraphQLClientHeaderProvider
         )
 
         when:

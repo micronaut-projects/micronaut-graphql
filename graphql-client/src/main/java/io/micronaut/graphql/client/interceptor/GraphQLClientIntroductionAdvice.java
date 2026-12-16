@@ -64,6 +64,7 @@ import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -287,20 +288,21 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             .concatMap(provider -> provider.headers(clientId))
             .collectList()
             .map(maps -> {
-                Map<String, String> merged = new LinkedHashMap<>();
+                Map<String, String> merged = headers();
                 for (Map<String, String> supplied : maps) {
                     if (supplied != null) {
-                        merged.putAll(supplied);
+                        supplied.forEach((name, value) -> putHeader(merged, name, value));
                     }
                 }
                 // Call-site / method / parameter headers override global header providers
-                merged.putAll(staticHeaders);
+                staticHeaders.forEach((name, value) -> putHeader(merged, name, value));
                 return merged;
             });
     }
 
     private static Map<String, String> resolveCallHeaders(Operation operation, @Nullable Object[] arguments) {
-        Map<String, String> resolved = new LinkedHashMap<>(operation.headers());
+        Map<String, String> resolved = headers();
+        operation.headers().forEach((name, value) -> putHeader(resolved, name, value));
         String[] headerParams = operation.headerParameters();
         for (int i = 0; i < headerParams.length && i < arguments.length; i++) {
             String headerName = headerParams[i];
@@ -309,10 +311,25 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             }
             Object value = unwrapOptional(arguments[i]);
             if (value != null) {
-                resolved.put(headerName, String.valueOf(value));
+                putHeader(resolved, headerName, String.valueOf(value));
             }
         }
         return resolved;
+    }
+
+    /**
+     * @return headers whose names are compared ignoring case, as HTTP compares them
+     */
+    private static Map<String, String> headers() {
+        return new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+    }
+
+    /**
+     * Puts a header in place of one of the same name, whatever its case, with the name it is put with.
+     */
+    private static void putHeader(Map<String, String> headers, String name, String value) {
+        headers.remove(name);
+        headers.put(name, value);
     }
 
     private static void assertNotEventLoop(String operationName) {
@@ -337,11 +354,11 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
                 .orElse(GraphQLClient.SubscriptionTransport.WEBSOCKET));
         String operationName = metadata.stringValue(PreparedOperation.class, "operationName").filter(s -> !s.isEmpty()).orElse(null);
         String type = metadata.stringValue(PreparedOperation.class, "type").orElse("query");
-        Map<String, String> headers = new LinkedHashMap<>();
+        Map<String, String> headers = headers();
         for (String entry : metadata.stringValues(PreparedOperation.class, "headers")) {
             int sep = entry.indexOf('\0');
             if (sep > 0 && sep + 1 <= entry.length()) {
-                headers.put(entry.substring(0, sep), entry.substring(sep + 1));
+                putHeader(headers, entry.substring(0, sep), entry.substring(sep + 1));
             }
         }
         return new Operation(describe(context),

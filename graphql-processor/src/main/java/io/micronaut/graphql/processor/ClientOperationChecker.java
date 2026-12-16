@@ -304,12 +304,16 @@ final class ClientOperationChecker {
         String described = JavaTypes.describe(type);
         // a recursive type whose properties wrap its type argument, such as
         // List<Tree<List<T>>> children, has longer type arguments at every level: it is checked
-        // to the second level that grows them, below which the levels repeat the same checks. Type
-        // arguments that do not grow, such as those of Link<Link<Integer>> next, which unwraps
-        // one at every level, are of a finite number, so they are all checked
+        // to the second level that grows them, below which the levels repeat the same checks. A
+        // type with several type arguments may pass a grown one on to another at each level, as
+        // Link<B, C, List<String>> next does, so that it takes a level for each of the others to
+        // reach the first: as many more levels are checked. Type arguments that do not grow, such
+        // as those of Link<Link<Integer>> next, which unwraps one at every level, are of a finite
+        // number, so they are all checked
         String generic = inputType.getName() + "|" + type.getName();
         Deque<Integer> active = activeInputs.computeIfAbsent(generic, key -> new ArrayDeque<>());
-        if (!active.isEmpty() && described.length() > active.peekLast() && growing(active) >= MAX_GENERIC_DEPTH) {
+        int depth = MAX_GENERIC_DEPTH + Math.max(0, type.getTypeArguments().size() - 1);
+        if (!active.isEmpty() && described.length() > active.peekLast() && growing(active) >= depth) {
             return;
         }
         // the type with its type arguments, as the properties of Box<String> and of Box<Integer> differ
