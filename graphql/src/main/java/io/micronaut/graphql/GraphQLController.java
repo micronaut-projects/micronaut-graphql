@@ -297,9 +297,11 @@ public class GraphQLController {
                 }
                 MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
                 // the transport is a guess, from the document, that an interceptor may prove wrong
+                // the incremental results of an operation that defers fragments are delivered as
+                // events, if the client does not accept multipart/mixed, whatever the transport
                 GraphQLRequest request = fromJson(map, SSE_OPERATIONS,
                         isSubscription(body) ? GraphQLRequest.Transport.SSE : GraphQLRequest.Transport.HTTP,
-                        httpRequest, httpResponse);
+                        httpRequest, httpResponse).mutate().incrementalDelivery(true).build();
                 CompletionStage<ExecutionResult> execution = executeSafely(request);
                 CompletableFuture<MutableHttpResponse<?>> response = execution.<MutableHttpResponse<?>>handle((result, e) -> {
                     if (e != null) {

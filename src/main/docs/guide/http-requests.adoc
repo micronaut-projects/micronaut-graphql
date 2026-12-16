@@ -162,8 +162,8 @@ Stream errors after subscription start emit a final `next` event with the masked
 graphql:
   http:
     sse:
-      enabled: true
-      keep-alive: 15s
+      enabled: true # <1>
+      keep-alive: 15s # <2>
 ----
 <1> Enables or disables server-sent event streams. When disabled, a request that accepts only `text/event-stream` receives `406 Not Acceptable`. Default `true`.
 <2> Optional keep-alive comment interval to prevent proxies from closing idle streams. Default none.

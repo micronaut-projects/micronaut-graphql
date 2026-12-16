@@ -264,6 +264,32 @@ class IncrementalDeliverySpec extends Specification {
         eventually { state.registries[0].closed }
     }
 
+    void "a client that accepts server-sent events as much as JSON gets events for an operation that defers a fragment, and JSON for another"() {
+        given:
+        start()
+
+        when:
+        HttpResponse<String> response = httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", [query: DEFERRED])
+                .accept("text/event-stream, application/json"), String)
+
+        then:
+        response.contentType.get().name == "text/event-stream"
+        events(response.body()) == [
+                [event: "next", data: [data: [book: [title: "Title 1"]], hasNext: true]],
+                [event: "next", data: [incremental: [[path: ["book"], label: "later", data: [slow: "slow 1", author: [name: "Author a1"]]]], hasNext: false]],
+                [event: "complete", data: null],
+        ]
+        eventually { state.registries[0].closed }
+
+        when:
+        HttpResponse<String> ordinary = httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", [query: "{ hello }"])
+                .accept("text/event-stream, application/json"), String)
+
+        then:
+        ordinary.contentType.get().name == "application/json"
+        ordinary.body() == '{"data":{"hello":"world"}}'
+    }
+
     void "the executor gives an incremental result, whose registry is released once its payloads end"() {
         given:
         start()
