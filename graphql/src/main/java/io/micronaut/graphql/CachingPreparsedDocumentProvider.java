@@ -77,6 +77,13 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
     static final String SCHEMA_KEY = CachingPreparsedDocumentProvider.class.getName() + ".schema";
 
     /**
+     * Records the schema that a request executes against, in its {@link GraphQLContext} and for an
+     * interceptor that asked for it with {@link ExecutionSchema}. It is chained after the other
+     * instrumentations of a {@link graphql.GraphQL} bean, whether its documents are cached or not.
+     */
+    static final Instrumentation SCHEMA_RECORDING = new SchemaRecording();
+
+    /**
      * The {@link GraphQLContext} key of a document that is cached once a request executes it.
      */
     private static final String PENDING_KEY = CachingPreparsedDocumentProvider.class.getName() + ".pending";
@@ -86,7 +93,7 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
     private final int maximumDocumentLength;
     private final boolean admitOnExecution;
     private final Instrumentation admission = new Admission();
-    private final Instrumentation schemas = new SchemaRecording();
+    private final Instrumentation schemas = SCHEMA_RECORDING;
 
     /**
      * @param maximumSize           the maximum number of cached documents
@@ -296,6 +303,7 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
         public GraphQLSchema instrumentSchema(GraphQLSchema schema, InstrumentationExecutionParameters parameters,
                                               @Nullable InstrumentationState state) {
             parameters.getGraphQLContext().put(SCHEMA_KEY, schema);
+            ExecutionSchema.record(parameters.getGraphQLContext(), schema);
             return schema;
         }
     }
