@@ -853,6 +853,7 @@ final class SchemaGenerator {
         }
         Map<String, String> fields = new LinkedHashMap<>();
         Set<String> constructedJavaNames = new HashSet<>();
+        Map<String, String> parametersByField = new HashMap<>();
         MethodElement constructor = type.getPrimaryConstructor().orElse(null);
         if (constructor != null) {
             for (ParameterElement parameter : constructor.getParameters()) {
@@ -862,6 +863,14 @@ final class SchemaGenerator {
                     continue;
                 }
                 String fieldName = JavaTypes.graphQLName(parameter, parameter.getName());
+                String previous = parametersByField.putIfAbsent(fieldName, parameter.getName());
+                if (previous != null) {
+                    // the binder would read the one input field for both parameters
+                    fail("The input field " + name + "." + fieldName + " is named by both the constructor parameters "
+                            + previous + " and " + parameter.getName() + " of " + type.getName()
+                            + ". Give one of them another name with @GraphQLName", parameter);
+                    continue;
+                }
                 String ref = inputRef(parameter.getGenericType(), parameter, "The input field " + name + "." + fieldName);
                 if (ref != null) {
                     fields.put(fieldName, SchemaFormatting.inlineDescription(descriptions.ofConstructorParameter(parameter, constructor, type))
