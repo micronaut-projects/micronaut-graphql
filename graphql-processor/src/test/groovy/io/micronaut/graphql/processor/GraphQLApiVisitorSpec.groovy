@@ -947,12 +947,37 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         then:
         def e = thrown(RuntimeException)
-        e.message.contains("are both named title with @GraphQLName: name only one of them for the field")
+        e.message.contains("are both named title with @GraphQLName, so which of them the field Book.title reads would depend on their order: name only one of them for the field")
 
         where:
         order            | getters
         "title first"    | '@io.micronaut.graphql.annotation.GraphQLName("title") public Boolean getTitle() { return true; } @io.micronaut.graphql.annotation.GraphQLName("title") public String getDisplayTitle() { return ""; }'
         "title after"    | '@io.micronaut.graphql.annotation.GraphQLName("title") public String getDisplayTitle() { return ""; } @io.micronaut.graphql.annotation.GraphQLName("title") public Boolean getTitle() { return true; }'
+    }
+
+    void "two properties that @GraphQLName names for the same field compile when no field reads them by that name: #when"() {
+        given:
+        schema(sdl)
+
+        when:
+        BeanDefinition<?> definition = build('''
+            @Query @Nullable Book book() { return null; }
+            ''' + resolver + '''
+            @io.micronaut.core.annotation.Introspected
+            public static class Book {
+                public String getId() { return "1"; }
+                @io.micronaut.graphql.annotation.GraphQLName("title") public Boolean getTitle() { return true; }
+                @io.micronaut.graphql.annotation.GraphQLName("title") public String getDisplayTitle() { return ""; }
+            }
+            ''')
+
+        then:
+        definition != null
+
+        where:
+        when                                | sdl                                                                                    | resolver
+        "the schema has no such field"      | "type Query { book: Book } type Book { id: String }"                                   | ""
+        "a @Field method resolves the field" | "type Query { book: Book } type Book { id: String title: String }"                    | '@Field(type = "Book") String title(@Source Book book) { return ""; }'
     }
 
     void "a property that @GraphQLName names by its own name is the one checked against its field, as the fetcher reads it"() {
