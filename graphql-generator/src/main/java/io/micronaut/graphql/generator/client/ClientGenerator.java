@@ -18,6 +18,7 @@ package io.micronaut.graphql.generator.client;
 import graphql.Scalars;
 import graphql.introspection.Introspection;
 import graphql.language.AstPrinter;
+import graphql.language.BooleanValue;
 import graphql.language.Definition;
 import graphql.language.Directive;
 import graphql.language.Document;
@@ -40,6 +41,7 @@ import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.GraphQLFieldsContainer;
 import graphql.schema.GraphQLInputObjectField;
 import graphql.schema.GraphQLInputObjectType;
+import graphql.schema.GraphQLInterfaceType;
 import graphql.schema.GraphQLList;
 import graphql.schema.GraphQLNamedType;
 import graphql.schema.GraphQLNonNull;
@@ -48,6 +50,7 @@ import graphql.schema.GraphQLScalarType;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLType;
 import graphql.schema.GraphQLTypeUtil;
+import graphql.schema.GraphQLUnionType;
 import io.micronaut.graphql.generator.GraphQLSourceException;
 import io.micronaut.graphql.generator.OperationLoader;
 import io.micronaut.graphql.generator.Problem;
@@ -413,7 +416,7 @@ public final class ClientGenerator {
             case SUBSCRIPTION -> schema.getSubscriptionType();
         };
         String kind = operation.getOperation().name().toLowerCase(Locale.ROOT);
-        RecordModel model = record(className, rootType, List.of(new TypedSelectionSet(rootType, operation.getSelectionSet())),
+        RecordModel model = record(className, rootType, List.of(new TypedSelectionSet(rootType, operation.getSelectionSet(), false)),
             new ArrayDeque<>(), Set.of(VARIABLES), OPERATION_CONSTANTS);
         model.javadoc = "The data of the {@code " + operation.getName() + "} " + kind + ".";
         model.constants.add(new Constant("OPERATION_NAME", "The name of the operation.", operation.getName()));
@@ -461,7 +464,10 @@ public final class ClientGenerator {
                                Deque<String> enclosing, Set<String> reservedNested, Set<String> reservedComponents) {
         Map<String, FieldGroup> groups = new LinkedHashMap<>();
         for (TypedSelectionSet selectionSet : selectionSets) {
-            collect(selectionSet.selectionSet(), selectionSet.type(), selectionSet.type(), false, groups);
+            // merged with other selections of the field, the fields of a conditional one may be absent from the
+            // value: with book { id } book @include(if: $details) { pages }, a book without pages
+            collect(selectionSet.selectionSet(), selectionSet.type(), selectionSet.type(),
+                selectionSets.size() > 1 && selectionSet.conditional(), groups);
         }
         RecordModel model = new RecordModel(name);
         model.javadoc = "The selection of {@code " + type.getName() + "}.";
@@ -503,7 +509,8 @@ public final class ClientGenerator {
                 group.conditional &= fieldConditional;
                 if (field.getSelectionSet() != null) {
                     group.selectionSets.add(new TypedSelectionSet(
-                        (GraphQLNamedType) GraphQLTypeUtil.unwrapAll(definition.getType()), field.getSelectionSet()));
+                        (GraphQLNamedType) GraphQLTypeUtil.unwrapAll(definition.getType()), field.getSelectionSet(),
+                        fieldConditional));
                 }
             } else if (selection instanceof InlineFragment inline) {
                 GraphQLNamedType condition = inline.getTypeCondition() == null
@@ -520,19 +527,41 @@ public final class ClientGenerator {
         }
     }
 
+    /**
+     * @return whether {@code @include} or {@code @skip} may leave the selection out: not with the literal
+     * {@code @include(if: true)} or {@code @skip(if: false)}, which always select it
+     */
     private static boolean isConditional(List<Directive> directives) {
-        return directives.stream().anyMatch(directive -> "include".equals(directive.getName()) || "skip".equals(directive.getName()));
+        return directives.stream().anyMatch(directive -> switch (directive.getName()) {
+            case "include" -> !(directive.getArgument("if") != null
+                && directive.getArgument("if").getValue() instanceof BooleanValue value && value.isValue());
+            case "skip" -> !(directive.getArgument("if") != null
+                && directive.getArgument("if").getValue() instanceof BooleanValue value && !value.isValue());
+            default -> false;
+        });
     }
 
     /**
-     * @return whether every value of a type meets a type condition
+     * @return whether every value of a type meets a type condition: every object type the type can be is one of the
+     * condition, such as an interface that implements the interface of the condition
      */
     private boolean covers(GraphQLNamedType condition, GraphQLNamedType type) {
         if (condition.getName().equals(type.getName())) {
             return true;
         }
-        return type instanceof GraphQLObjectType object && condition instanceof GraphQLCompositeType
-            && !(condition instanceof GraphQLObjectType) && schema.isPossibleType(condition, object);
+        List<GraphQLObjectType> objects;
+        if (type instanceof GraphQLObjectType object) {
+            objects = List.of(object);
+        } else if (type instanceof GraphQLInterfaceType anInterface) {
+            objects = schema.getImplementations(anInterface);
+        } else if (type instanceof GraphQLUnionType union) {
+            objects = union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
+        } else {
+            return false;
+        }
+        return objects.stream().allMatch(object -> condition instanceof GraphQLObjectType
+            ? condition.getName().equals(object.getName())
+            : schema.isPossibleType(condition, object));
     }
 
     private GraphQLFieldDefinition fieldDefinition(GraphQLNamedType parentType, String fieldName) {
@@ -896,7 +925,15 @@ public final class ClientGenerator {
     public record Result(List<Path> files, List<String> warnings) {
     }
 
-    private record TypedSelectionSet(GraphQLNamedType type, SelectionSet selectionSet) {
+    /**
+     * A selection set of a field of a type.
+     *
+     * @param type the type
+     * @param selectionSet the selection set
+     * @param conditional whether the field was selected under a condition, so that its other selections may be there
+     * without this one
+     */
+    private record TypedSelectionSet(GraphQLNamedType type, SelectionSet selectionSet, boolean conditional) {
     }
 
     private record Component(String javaName, String graphQLName, String javaType, @Nullable String description) {

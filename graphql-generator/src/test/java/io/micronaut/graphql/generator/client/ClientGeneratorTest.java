@@ -345,6 +345,55 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void mergedConditionalSelectionsNoOpDirectivesAndInheritedInterfaces() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              book: Book
+              node: BookNode
+            }
+            type Book {
+              id: Long!
+              pages: Long!
+              words: Long!
+              chapters: Long!
+            }
+            interface Node {
+              id: Long!
+            }
+            interface BookNode implements Node {
+              id: Long!
+            }
+            type Novel implements BookNode & Node {
+              id: Long!
+            }
+            scalar Long
+            """);
+        // pages only comes with the second selection of book; the literal directives always select their field;
+        // every BookNode is a Node
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query Merge($details: Boolean!) {
+              book { id words @include(if: true) chapters @skip(if: false) }
+              book @include(if: $details) { pages }
+              node { ... on Node { id } }
+            }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of("Long", "long")));
+
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            Class<?> book = loader.loadClass("example.client.MergeQuery$Book");
+            assertEquals(List.of("long", "long", "long", "java.lang.Long"),
+                Arrays.stream(book.getRecordComponents()).map(c -> c.getType().getName()).toList());
+            // a false $details: the book has its id, without pages
+            book.getDeclaredConstructors()[0].newInstance(1L, 2L, 3L, null);
+            Class<?> node = loader.loadClass("example.client.MergeQuery$Node");
+            assertEquals(List.of("long"), Arrays.stream(node.getRecordComponents()).map(c -> c.getType().getName()).toList());
+        }
+    }
+
+    @Test
     void listsOfAScalarMappedToAPrimitiveHoldItsWrapper() throws Exception {
         Fixtures.write(dir, "schema.graphqls", """
             type Query {
