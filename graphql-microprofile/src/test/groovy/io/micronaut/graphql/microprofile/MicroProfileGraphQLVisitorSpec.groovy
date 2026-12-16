@@ -238,6 +238,8 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
         "a null element of a primitive array" | '@Query public String rows(@DefaultValue("[[null]]") int[][] rows) { return ""; }' | "@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter rows: null cannot bind to primitive type int"
         "a negative JSON number with a leading zero" | '@Query public String ids(@DefaultValue("[-01]") java.util.List<Integer> ids) { return ""; }' | "@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter ids: invalid JSON value at position 1"
         "a form feed between JSON array elements" | '@Query public String ids(@DefaultValue("[1,\\f2]") java.util.List<Integer> ids) { return ""; }' | "@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter ids"
+        "a form feed after a JSON array" | '@Query public String ids(@DefaultValue("[1]\\f") java.util.List<Integer> ids) { return ""; }' | "@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter ids"
+        "a form feed before a JSON array" | '@Query public String ids(@DefaultValue("\\f[1]") java.util.List<Integer> ids) { return ""; }' | "@DefaultValue of MicroProfile GraphQL is not a JSON array for the list parameter ids"
         "a default value on a method" | '@Query @DefaultValue("1") public String one() { return ""; }'                     | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only"
     }
 

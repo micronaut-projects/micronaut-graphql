@@ -346,13 +346,34 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
     }
 
     /**
-     * The schema that an execution executes against.
-     *
-     * @param input  the input of the execution, which GraphQL Java gives both the instrumentation
-     *               and the document provider
-     * @param schema its schema
+     * The schema that an execution executes against, and its input, which GraphQL Java gives both
+     * the instrumentation and the document provider. Both are held weakly: the execution holds
+     * them until it takes the recording, and a recording that no execution takes, as when its
+     * result completes on another thread that cannot remove it, does not keep them once the
+     * execution ends.
      */
-    record RecordedSchema(ExecutionInput input, GraphQLSchema schema) {
+    static final class RecordedSchema {
+        private final WeakReference<ExecutionInput> input;
+        private final WeakReference<GraphQLSchema> schema;
+
+        RecordedSchema(ExecutionInput input, GraphQLSchema schema) {
+            this.input = new WeakReference<>(input);
+            this.schema = new WeakReference<>(schema);
+        }
+
+        /**
+         * @return the input of the execution, or {@code null} once it is collected
+         */
+        @Nullable ExecutionInput input() {
+            return input.get();
+        }
+
+        /**
+         * @return its schema, or {@code null} once it is collected
+         */
+        @Nullable GraphQLSchema schema() {
+            return schema.get();
+        }
     }
 
     /**
