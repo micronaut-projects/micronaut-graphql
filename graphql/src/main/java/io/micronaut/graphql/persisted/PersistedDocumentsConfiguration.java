@@ -186,8 +186,10 @@ public class PersistedDocumentsConfiguration implements Toggleable {
         private int maxDocumentLength = DEFAULT_MAX_DOCUMENT_LENGTH;
 
         /**
-         * @return whether clients may register documents. Default {@code true}, and always
-         * {@code false} when only trusted documents may be executed
+         * @return the configured flag for whether clients may register documents. Default
+         * {@code true}. It is returned as configured even when {@code trusted-only} is
+         * {@code true}: only trusted documents may then be executed, and no client registers a
+         * document, whatever this flag says
          */
         @Override
         public boolean isEnabled() {
@@ -196,7 +198,8 @@ public class PersistedDocumentsConfiguration implements Toggleable {
 
         /**
          * Sets whether automatic persisted queries may register documents dynamically.
-         * Default {@code true} (always {@code false} when {@code trusted-only} is {@code true}).
+         * Default {@code true}. When {@code trusted-only} is {@code true}, no client registers a
+         * document, whatever this is set to, and {@link #isEnabled()} still returns the value set.
          *
          * @param enabled whether clients may register documents
          */
