@@ -49,7 +49,6 @@ class GraphQLConfigurationSpec extends Specification {
         expect:
         !context.containsBean(GraphQLExecutor)
         !context.containsBean(GraphQLController)
-        !context.containsBean(GraphQLController)
 
         cleanup:
         context.close()
@@ -61,7 +60,6 @@ class GraphQLConfigurationSpec extends Specification {
 
         expect:
         context.containsBean(GraphQLExecutor)
-        context.containsBean(GraphQLController)
         context.containsBean(GraphQLController)
         context.getBeanDefinition(GraphQLController).getAnnotation(Controller).getRequiredValue(String) == "/graphql"
 
@@ -77,7 +75,6 @@ class GraphQLConfigurationSpec extends Specification {
         expect:
         context.containsBean(GraphQLExecutor)
         context.containsBean(GraphQLController)
-        context.containsBean(GraphQLController)
         context.getBeanDefinition(GraphQLController).getAnnotation(Controller).getRequiredValue(String) == "/custom-graphql"
         context.getBean(GraphQLConfiguration).path == "/custom-graphql"
 
@@ -92,7 +89,6 @@ class GraphQLConfigurationSpec extends Specification {
 
         expect:
         !context.containsBean(GraphQLExecutor)
-        !context.containsBean(GraphQLController)
         !context.containsBean(GraphQLController)
 
         cleanup:

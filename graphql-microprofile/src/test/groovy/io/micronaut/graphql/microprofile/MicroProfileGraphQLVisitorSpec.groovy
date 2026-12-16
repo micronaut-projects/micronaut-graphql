@@ -232,6 +232,10 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
         "malformed JSON default"     | '@Query public String books(@DefaultValue("{bad") Book book) { return ""; }'        | "@DefaultValue of MicroProfile GraphQL has invalid JSON"
         "a raw tab in a JSON string" | '@Query public String books(@DefaultValue("{\\"title\\": \\"a\tb\\"}") Book book) { return ""; }' | "unescaped control character U+0009"
         "a signed unicode escape"    | '@Query public String books(@DefaultValue("{\\"title\\": \\"\\\\u+041\\"}") Book book) { return ""; }' | "invalid unicode escape"
+        "a formatted list default that is not a JSON array" | '@Query public String codes(@DefaultValue("oops") java.util.List<@NumberFormat("000") Integer> codes) { return ""; }' | "@DefaultValue of MicroProfile GraphQL is not a JSON array for the list parameter codes: oops"
+        "a list default that is not a JSON array" | '@Query public String ids(@DefaultValue("1") java.util.List<Integer> ids) { return ""; }' | "@DefaultValue of MicroProfile GraphQL is not a JSON array for the list parameter ids: 1"
+        "a JSON number with a leading zero" | '@Query public String codes(@DefaultValue("[007]") java.util.List<@NumberFormat("000") Integer> codes) { return ""; }' | "@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter codes: invalid JSON value at position 1"
+        "a negative JSON number with a leading zero" | '@Query public String ids(@DefaultValue("[-01]") java.util.List<Integer> ids) { return ""; }' | "@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter ids: invalid JSON value at position 1"
         "a default value on a method" | '@Query @DefaultValue("1") public String one() { return ""; }'                     | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only"
     }
 

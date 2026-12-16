@@ -1,4 +1,5 @@
 # tag::imports[]
+import threading
 from typing import Annotated
 
 from java.lang import IllegalArgumentException
@@ -25,6 +26,8 @@ class LibraryApi:
             "1": Book("1", "Excession", 451, "banks"),
             "2": Book("2", "Ancillary Justice", 386, "leckie"),
         }
+        # allocates an ID and adds the book in one step, so concurrent mutations get distinct IDs
+        self._lock = threading.Lock()
 
     @Query  # <2>
     def books(self, first: int | None) -> list[Book]:
@@ -39,8 +42,9 @@ class LibraryApi:
     def add_book(self, input: BookInput) -> Book:  # <3>
         if input.author_id not in self._authors:
             raise IllegalArgumentException(f"No author has the id {input.author_id}")
-        book = Book(str(len(self._books) + 1), input.title, input.pages, input.author_id)
-        self._books[book.id] = book
+        with self._lock:
+            book = Book(str(len(self._books) + 1), input.title, input.pages, input.author_id)
+            self._books[book.id] = book
         return book
 
     @Field  # <4>
