@@ -86,6 +86,30 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         query('{ numbers none }', api) == [numbers: "[0.0, 0.5, -0.25, 0.0, 10.0]", none: "null"]
     }
 
+    void "a row of an array of primitive arrays may be null in a JSON array default"() {
+        when:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import java.util.Arrays;
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String rows(@DefaultValue("[null, [1]]") int[][] rows) {
+                    return Arrays.deepToString(rows);
+                }
+            }
+            ''')
+
+        then:
+        schema(api).contains('= [null, [1]]): String')
+
+        expect:
+        query('{ rows }', api) == [rows: "[null, [1]]"]
+    }
+
     void "a JSON array default of a String array is a list of its strings, which a resolver receives one by one"() {
         when:
         Path api = compile("test.Api", '''
