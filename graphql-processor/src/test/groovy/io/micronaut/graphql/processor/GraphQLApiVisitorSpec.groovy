@@ -157,6 +157,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a field missing from the schema"  | SCHEMA                                                  | RESOLVERS + '@Query String bookz() { return ""; }'               | "The schema has no field Query.bookz for Api.bookz to resolve"
         "an argument missing"              | SCHEMA                                                  | RESOLVERS.replace("String id", "String isbn")                    | "The field Query.book has no argument isbn. Its arguments are id"
         "a nullable result"                | SCHEMA                                                  | RESOLVERS.replace("Book addBook", "@Nullable Book addBook")      | "The field Mutation.addBook is non-null in the schema, but test.Book is declared nullable"
+        "a nullable result of a stage"     | SCHEMA                                                  | RESOLVERS.replace("Book addBook", "java.util.concurrent.CompletionStage<@Nullable Book> addBook") | "The field Mutation.addBook is non-null in the schema, but test.Book is declared nullable"
         "a list mismatch"                  | SCHEMA                                                  | RESOLVERS.replace("java.util.List<Book> books", "Book books")    | "The field Query.books is a list in the schema, but test.Book is not a collection"
         "a primitive nullable argument"    | SCHEMA                                                  | RESOLVERS.replace("@Nullable Integer first", "int first")        | "The argument Query.books(first) is nullable in the schema, but bound to the primitive type int"
         "a primitive argument, null default" | SCHEMA.replace("books(first: Int)", "books(first: Int = null)") | RESOLVERS.replace("@Nullable Integer first", "int first") | "The argument Query.books(first) is nullable in the schema, but bound to the primitive type int"
@@ -264,6 +265,49 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         then: "the module is checked and indexed with both classes"
         module(files).bindings() as Set == ["@query.books", "@query.book", "@mutation.addBook", "Book.author", "@query.shelf"] as Set
+    }
+
+    void "a field that a renamed constructor parameter names needs the introspection that reads it by that name: #description"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        Throwable failure = null
+        try {
+            buildBeanDefinition('test.Api', """
+            package test;
+
+            ${annotation}
+            class Book {
+                private final String title;
+
+                Book(@io.micronaut.graphql.annotation.GraphQLName("label") String title) {
+                    this.title = title;
+                }
+
+                public String getTitle() {
+                    return title;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+        } catch (Throwable e) {
+            failure = e
+        }
+
+        then:
+        message == null ? failure == null : failure?.message?.contains(message)
+
+        where:
+        description             | annotation                                                  | message
+        "introspected"          | "@io.micronaut.core.annotation.Introspected"                | null
+        "not introspected"      | ""                                                          | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and test.Book is not annotated with @Introspected or @Serdeable"
+        "introspected without it" | '@io.micronaut.core.annotation.Introspected(excludes = "title")' | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and the introspection of test.Book does not include the property"
     }
 
     void "the class generated for the module builds the definitions of its SDL files and lists its resolver methods"() {
