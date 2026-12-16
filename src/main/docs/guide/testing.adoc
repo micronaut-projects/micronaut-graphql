@@ -46,23 +46,7 @@ A response with an error status whose body is a GraphQL response, such as that o
 
 A request that the tester runs in process has no HTTP request, so no user: a field with an access annotation such as `@RolesAllowed` or `@Secured` is denied to it. `withUser` gives a tester that runs requests as a user:
 
-[source,java]
-----
-tester.document("{ accounts }") // <1>
-    .execute()
-    .errors()
-    .expect(error -> "UNAUTHORIZED".equals(error.classification()));
-
-tester.withUser("root", "ADMIN") // <2>
-    .document("{ accounts }")
-    .execute()
-    .path("accounts").entity(Integer.class).isEqualTo(42);
-
-tester.withUser(Authentication.build("alice", List.of("USER"))) // <3>
-    .document("{ whoami }")
-    .execute()
-    .path("whoami").entity(String.class).isEqualTo("alice");
-----
+snippet::io.micronaut.graphql.docs.UserApiTest[project-base="docs-examples/security", tags="users"]
 <1> Without a user, the field is denied.
 <2> A user with roles, an `Authentication` of Micronaut Security, which must be on the classpath of the tests.
 <3> Any `java.security.Principal`.

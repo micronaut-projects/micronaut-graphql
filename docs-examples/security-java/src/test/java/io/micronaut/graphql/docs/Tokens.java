@@ -29,8 +29,17 @@ import java.util.Map;
 public class Tokens {
 
     private final Map<String, List<String>> roles = Map.of("token-root", List.of("ADMIN"), "token-alice", List.of("USER"));
+    private final Map<String, String> users = Map.of("token-root", "root", "token-alice", "alice");
 
     public @Nullable Collection<String> roles(String token) {
         return roles.get(token);
+    }
+
+    /**
+     * @param token a token, if any
+     * @return the name of the user whose token it is, if any
+     */
+    public @Nullable String user(@Nullable String token) {
+        return token == null ? null : users.get(token);
     }
 }

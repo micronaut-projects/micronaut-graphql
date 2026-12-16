@@ -17,6 +17,7 @@ package io.micronaut.graphql.docs
 
 // tag::imports[]
 import io.micronaut.graphql.annotation.Argument
+import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.ContextValue
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
@@ -67,6 +68,18 @@ class CatalogApi(private val bookRepository: BookRepository) {
     @Field(type = "Book")
     fun label(@Source book: Book): String = book.title
     // end::features[]
+
+    // tag::batched[]
+    @Field
+    @Batched(maxBatchSize = 50)
+    fun salesRank(@Source books: List<Book>): Map<Book, Int> {
+        val bySales = bookRepository.findAll().sortedByDescending { it.sold }
+        return books.associateWith { bySales.indexOf(it) + 1 }
+    }
+    // end::batched[]
+
+    @Query
+    fun novels(): List<Novel> = listOf(Novel("Dune"))
 // tag::clazz[]
 }
 // end::clazz[]
