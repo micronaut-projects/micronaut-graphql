@@ -17,6 +17,7 @@ package io.micronaut.graphql.generator.client;
 
 import org.jspecify.annotations.Nullable;
 
+import javax.lang.model.SourceVersion;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -80,7 +81,8 @@ public record ClientGeneratorConfig(
             packageName = DEFAULT_PACKAGE;
         }
         packageName = packageName.strip();
-        if (!packageName.matches("[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}]*(\\.[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}]*)*")) {
+        // each segment an identifier that is not a keyword, true, false, null or _, which javac rejects
+        if (!SourceVersion.isName(packageName)) {
             throw new IllegalArgumentException("Invalid package name for the generated GraphQL client: " + packageName);
         }
         scalars = Map.copyOf(new LinkedHashMap<>(scalars));

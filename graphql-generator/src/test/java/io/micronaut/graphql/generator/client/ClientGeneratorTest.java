@@ -259,6 +259,18 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void packageNamesMustBeValidJavaPackageNames() {
+        for (String packageName : List.of("example.class", "example.true", "null.client", "example._", "example.1st", "example..client")) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new ClientGeneratorConfig(List.of(),
+                List.of(), dir.resolve("out"), packageName, false, Map.of(), dir), packageName);
+            assertTrue(e.getMessage().contains(packageName), e.getMessage());
+        }
+        // restricted identifiers, unlike keywords, may name a package
+        assertEquals("example.record.var", new ClientGeneratorConfig(List.of(), List.of(), dir.resolve("out"), " example.record.var ",
+            false, Map.of(), dir).packageName());
+    }
+
+    @Test
     void siblingRecordsWhoseNamesDifferOnlyInCaseGetDistinctNames() throws Exception {
         Fixtures.write(dir, "schema.graphqls", """
             type Query {
