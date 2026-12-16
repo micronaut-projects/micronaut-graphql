@@ -634,16 +634,30 @@ final class SchemaValidator {
                         + " has no property " + field.getName() + ", and no @Field method resolves it", type, field);
                 continue;
             }
-            boolean included = introspected && !excludes.contains(property.getName())
+            // the introspection reads a property by the name @GraphQLName gives it only if it
+            // includes the property, and carries the name: an introspection generated without
+            // annotation metadata keeps that of its constructor's parameters, not of its properties
+            boolean included = introspected && (metadata || constructorNames(type, property.getName(), field.getName()))
+                    && !excludes.contains(property.getName())
                     && (includes.isEmpty() || includes.contains(property.getName()));
             if (!property.getName().equals(field.getName()) && !included) {
-                // without the introspection, the fetcher looks for a property by the field's name
-                fail("The field " + coordinate + " reads the property " + property.getName() + " of " + type.getName()
+                // without it, the fetcher reads the property whose Java name is the field's
+                PropertyElement byName = javaProperty(type, field.getName());
+                String reads = "The field " + coordinate + " reads the property " + property.getName() + " of " + type.getName()
                         + ", which @GraphQLName names " + field.getName() + ", but a property is read by that name only through"
-                        + " bean introspection, and " + (introspected ? "the introspection of " + type.getName()
-                        + " does not include the property" : type.getName() + " is not annotated with @Introspected or @Serdeable"),
-                        property, field);
-                continue;
+                        + " bean introspection, and ";
+                if (byName != null) {
+                    property = byName;
+                } else if (introspected) {
+                    fail(reads + "the introspection of " + type.getName() + (metadata ? " does not include the property"
+                            : " is generated without annotation metadata"), property, field);
+                    continue;
+                } else {
+                    // an introspection that another class declares, with @Introspected(classes = ...),
+                    // may read it, which the processor cannot see
+                    context.warn(reads + type.getName() + " is not annotated with @Introspected or @Serdeable: unless another"
+                            + " class introspects it, with @Introspected(classes = ...), the field is always null", property);
+                }
             }
             if (!introspected && JavaTypes.hasAccessAnnotation(property)) {
                 fail(accessNotChecked("The property " + property.getName() + " of " + type.getName(), type), property, field);
@@ -672,6 +686,30 @@ final class SchemaValidator {
             }
             checkOutput(field.getType(), propertyType, nullable, property, field, "The field " + coordinate);
         }
+    }
+
+    /**
+     * @return whether the parameter of the primary constructor that a property is set by names the
+     * property for a field with {@code @GraphQLName}
+     */
+    private static boolean constructorNames(ClassElement type, String property, String field) {
+        return type.getPrimaryConstructor().stream()
+                .flatMap(constructor -> java.util.Arrays.stream(constructor.getParameters()))
+                .anyMatch(parameter -> parameter.getName().equals(property)
+                        && parameter.stringValue(GraphQLName.class).filter(field::equals).isPresent());
+    }
+
+    /**
+     * @return the readable property of a class that has a name in Java, which the fetcher reads by
+     * that name without bean introspection, or {@code null}
+     */
+    private static @Nullable PropertyElement javaProperty(ClassElement type, String name) {
+        for (PropertyElement property : JavaTypes.beanProperties(type)) {
+            if (property.getName().equals(name) && !JavaTypes.isIgnoredOutput(property) && !property.isWriteOnly()) {
+                return property;
+            }
+        }
+        return null;
     }
 
     private static String accessNotCarried(String what, ClassElement type, String reason) {
