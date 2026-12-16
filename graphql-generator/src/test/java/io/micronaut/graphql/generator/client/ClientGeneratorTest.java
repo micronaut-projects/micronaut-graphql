@@ -415,6 +415,49 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void aTypeConditionIsTheTestOfTheObjectItIsOn() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              node: Node
+            }
+            interface Node {
+              next: Node
+              item: Item
+            }
+            type A implements Node {
+              next: Node
+              item: Item
+            }
+            type B implements Node {
+              next: Node
+              item: Item
+            }
+            type Item {
+              id: Long!
+              age: Long!
+            }
+            scalar Long
+            """);
+        // the same ... on A tests the node for the age of node.next.item, and node.next for its id: a B node with an
+        // A next has an item with its id alone, an A node with a B next an item with its age alone
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query Chain { node { ...F next { ...F } } }
+            fragment F on Node { ... on A { item { id } next { item { age } } } }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of("Long", "long")));
+
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            Class<?> item = loader.loadClass("example.client.ChainQuery$Node$Next$Item");
+            assertEquals(List.of("java.lang.Long", "java.lang.Long"),
+                Arrays.stream(item.getRecordComponents()).map(c -> c.getType().getName()).toList());
+            item.getDeclaredConstructors()[0].newInstance(null, 30L);
+        }
+    }
+
+    @Test
     void listsOfAScalarMappedToAPrimitiveHoldItsWrapper() throws Exception {
         Fixtures.write(dir, "schema.graphqls", """
             type Query {

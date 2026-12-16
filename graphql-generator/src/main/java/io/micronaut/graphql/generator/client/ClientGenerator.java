@@ -70,7 +70,6 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -140,9 +139,6 @@ public final class ClientGenerator {
     private final ClientGeneratorConfig config;
     private final GraphQLSchema schema;
     private final Map<String, FragmentDefinition> fragments;
-    // a number for each fragment with a type condition that does not hold for every value, the selection being the
-    // condition: AST nodes compare by their content
-    private final Map<Selection<?>, Integer> typeConditions = new IdentityHashMap<>();
     private final Set<String> reservedNames = new HashSet<>();
     // the Java names of the enums and input objects of the schema, by GraphQL name
     private final Map<String, String> typeNames = new TreeMap<>();
@@ -420,7 +416,7 @@ public final class ClientGenerator {
             case SUBSCRIPTION -> schema.getSubscriptionType();
         };
         String kind = operation.getOperation().name().toLowerCase(Locale.ROOT);
-        RecordModel model = record(className, rootType, List.of(new TypedSelectionSet(rootType, operation.getSelectionSet(), Set.of())),
+        RecordModel model = record(className, rootType, List.of(new TypedSelectionSet(rootType, operation.getSelectionSet(), Set.of())), "",
             new ArrayDeque<>(), Set.of(VARIABLES), OPERATION_CONSTANTS);
         model.javadoc = "The data of the {@code " + operation.getName() + "} " + kind + ".";
         model.constants.add(new Constant("OPERATION_NAME", "The name of the operation.", operation.getName()));
@@ -464,11 +460,15 @@ public final class ClientGenerator {
         }
     }
 
-    private RecordModel record(String name, GraphQLNamedType type, List<TypedSelectionSet> selectionSets,
+    /**
+     * @param path the response path of the values of the record, from the root of the operation, such as
+     * {@code /node/next}
+     */
+    private RecordModel record(String name, GraphQLNamedType type, List<TypedSelectionSet> selectionSets, String path,
                                Deque<String> enclosing, Set<String> reservedNested, Set<String> reservedComponents) {
         Map<String, FieldGroup> groups = new LinkedHashMap<>();
         for (TypedSelectionSet selectionSet : selectionSets) {
-            collect(selectionSet.selectionSet(), selectionSet.type(), selectionSet.type(), selectionSet.conditions(), groups);
+            collect(selectionSet.selectionSet(), selectionSet.type(), selectionSet.type(), path, selectionSet.conditions(), groups);
         }
         // the value comes with the selections whose conditions hold, at least one of them. A field is there whatever
         // they are when each selection implies one with the field: one under no more conditions than it. With
@@ -489,7 +489,8 @@ public final class ClientGenerator {
             if (fieldType instanceof GraphQLCompositeType) {
                 nestedName = nestedName(capitalize(group.key), enclosing, nestedNames);
                 nestedNames.add(nestedName);
-                model.nested.add(record(nestedName, fieldType, group.selectionSets, enclosing, Set.of(), Set.of()));
+                model.nested.add(record(nestedName, fieldType, group.selectionSets, path + "/" + group.key, enclosing,
+                    Set.of(), Set.of()));
             }
             // a field absent from some responses is null there, whatever its type: the type of a scalar mapped to a
             // primitive is then its wrapper
@@ -507,11 +508,11 @@ public final class ClientGenerator {
      * value of the type meets, of the selection and of the selections it is nested in.
      */
     private void collect(SelectionSet selectionSet, GraphQLNamedType parentType, GraphQLNamedType recordType,
-                         Set<String> conditions, Map<String, FieldGroup> groups) {
+                         String path, Set<String> conditions, Map<String, FieldGroup> groups) {
         for (Selection<?> selection : selectionSet.getSelections()) {
             if (selection instanceof Field field) {
                 GraphQLFieldDefinition definition = fieldDefinition(parentType, field.getName());
-                Set<String> fieldConditions = with(conditions, field.getDirectives(), null);
+                Set<String> fieldConditions = with(conditions, field.getDirectives(), null, path);
                 FieldGroup group = groups.computeIfAbsent(field.getResultKey(),
                     key -> new FieldGroup(key, definition.getType(), definition.getDescription()));
                 group.occurrences.add(fieldConditions);
@@ -524,26 +525,29 @@ public final class ClientGenerator {
                 GraphQLNamedType condition = inline.getTypeCondition() == null
                     ? parentType
                     : (GraphQLNamedType) schema.getType(inline.getTypeCondition().getName());
-                collect(inline.getSelectionSet(), condition, recordType,
-                    with(conditions, inline.getDirectives(), covers(condition, recordType) ? null : inline), groups);
+                collect(inline.getSelectionSet(), condition, recordType, path,
+                    with(conditions, inline.getDirectives(), covers(condition, recordType) ? null : condition, path), groups);
             } else if (selection instanceof FragmentSpread spread) {
                 FragmentDefinition fragment = fragments.get(spread.getName());
                 GraphQLNamedType condition = (GraphQLNamedType) schema.getType(fragment.getTypeCondition().getName());
-                collect(fragment.getSelectionSet(), condition, recordType,
-                    with(conditions, spread.getDirectives(), covers(condition, recordType) ? null : spread), groups);
+                collect(fragment.getSelectionSet(), condition, recordType, path,
+                    with(conditions, spread.getDirectives(), covers(condition, recordType) ? null : condition, path), groups);
             }
         }
     }
 
     /**
      * @return the conditions with those of a selection: its {@code @include} and {@code @skip} directives, the same
-     * wherever the same directive is, and the type condition of a fragment, if it does not hold for every value
+     * wherever the same directive is, and the type condition of a fragment, if it does not hold for every value,
+     * which tests the value at the response path of the record: the same fragment spread at another depth tests
+     * another value
      */
-    private Set<String> with(Set<String> conditions, List<Directive> directives, @Nullable Selection<?> typeCondition) {
+    private static Set<String> with(Set<String> conditions, List<Directive> directives,
+                                    @Nullable GraphQLNamedType typeCondition, String path) {
         Set<String> result = new HashSet<>(conditions);
         directives.stream().filter(ClientGenerator::isConditional).map(AstPrinter::printAst).forEach(result::add);
         if (typeCondition != null) {
-            result.add("type condition " + typeConditions.computeIfAbsent(typeCondition, key -> typeConditions.size()));
+            result.add("... on " + typeCondition.getName() + " at " + path);
         }
         return result;
     }
