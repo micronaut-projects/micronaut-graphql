@@ -1217,6 +1217,41 @@ enum Genre {
         sdl.contains('type BookEdge {\n  node: Book!\n  cursor: String!\n  rank: Int!\n}')
     }
 
+    void "a resolver of a generated Connection field keeps its type, and adds its description and directives"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import io.micronaut.graphql.pagination.Edge;
+            import io.micronaut.graphql.pagination.PageInfo;
+
+            @Introspected record Book(String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Field(type = "BookEdge")
+                @GraphQLDescription("The old cursor")
+                @GraphQLDeprecated("Use the new cursor")
+                String cursor(@Source Edge<Book> edge) { return null; }
+
+                @Field(type = "BookConnection")
+                @GraphQLDeprecated("Use pages")
+                PageInfo pageInfo(@Source Connection<Book> connection) { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type BookEdge {\n  node: Book!\n  "The old cursor"\n  cursor: String! @deprecated(reason: "Use the new cursor")\n}')
+        sdl.contains('  pageInfo: PageInfo! @deprecated(reason: "Use pages")\n')
+        sdl.count('cursor: String!') == 1
+    }
+
     void "deduplicates renamed constructor parameter and property in inputObject"() {
         when:
         String sdl = generate('''
