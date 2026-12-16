@@ -21,11 +21,13 @@ import graphql.GraphQL;
 import graphql.GraphqlErrorBuilder;
 import graphql.ParseAndValidate;
 import graphql.parser.ParserOptions;
+import graphql.schema.GraphQLSchema;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.util.clhm.ConcurrentLinkedHashMap;
+import io.micronaut.graphql.ExecutionSchema;
 import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.ExecutionParserOptions;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
@@ -168,6 +170,9 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                     : error(GraphQLErrorType.BAD_REQUEST,
                             "The persistedQuery document exceeds the maximum length of " + maxDocumentLength, null));
         }
+        // the document is validated against the schema it executed against, which an
+        // instrumentation may select for the request, rather than that of the bean
+        ExecutionSchema executed = ExecutionSchema.of(request);
         CompletionStage<ExecutionResult> stage = chain.proceed(request);
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         stage.whenComplete((executionResult, error) -> {
@@ -178,7 +183,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
             try {
                 if (executionResult != null
                         && (executionResult.isDataPresent() || executionResult.getErrors().isEmpty())
-                        && isValidDocument(document)) {
+                        && isValidDocument(document, executed.get())) {
                     registered.putIfAbsent(hash, document);
                 }
             } catch (RuntimeException e) {
@@ -363,11 +368,12 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         return CompletableFuture.completedFuture(ExecutionResult.newExecutionResult().addError(error.build()).build());
     }
 
-    private boolean isValidDocument(String document) {
+    private boolean isValidDocument(String document, @Nullable GraphQLSchema executed) {
         ExecutionInput input = ExecutionInput.newExecutionInput(document)
                 .graphQLContext(Map.of(ParserOptions.class, parserOptions))
                 .build();
-        return !ParseAndValidate.parseAndValidate(graphQL.get().getGraphQLSchema(), input).isFailure();
+        GraphQLSchema schema = executed != null ? executed : graphQL.get().getGraphQLSchema();
+        return !ParseAndValidate.parseAndValidate(schema, input).isFailure();
     }
 
     private static String describe(String id) {

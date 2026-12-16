@@ -143,15 +143,36 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             if (access != null) {
                 return new SecuredProperty(beanProperty, access);
             }
-            if (PropertyAccess.isRestricted(type, beanProperty.getName())) {
+            // the introspection decides it, by a rule that permits everyone, or as the annotation
+            // processor checked, so nothing is to be looked for by reflection
+            if (PropertyAccess.isDecided(beanProperty.getAnnotationMetadata(), introspection.getAnnotationMetadata())) {
+                return property;
+            }
+            if (isRestricted(type, beanProperty.getName())) {
                 return denied(type, beanProperty.getName(), "its introspection does not carry the annotation");
             }
-        } else if (property == UNRESOLVED && PropertyAccess.isRestricted(type, propertyName)) {
+        } else if (property == UNRESOLVED && isRestricted(type, propertyName)) {
             // read otherwise without the introspection, which would not check the annotation
             return denied(type, propertyName, introspection == null ? "it is not introspected"
                     : "its introspection does not include the property");
         }
         return property;
+    }
+
+    /**
+     * @return whether an access annotation that the introspection may not carry restricts the
+     * property, which is looked for by reflection. A native image that does not allow it for the
+     * type has the reflection metadata of no annotation for it either, so it finds none
+     */
+    private static boolean isRestricted(Class<?> type, String propertyName) {
+        try {
+            return PropertyAccess.isRestricted(type, propertyName);
+        } catch (LinkageError e) {
+            LOG.warn("The access annotations of the property {} of {} that its introspection may not carry cannot be looked for,"
+                    + " as {} is not registered for reflection: only those of its introspection are checked. Compile the type"
+                    + " with micronaut-graphql-processor, which checks them at compile time", propertyName, type.getName(), type.getName());
+            return false;
+        }
     }
 
     /**
