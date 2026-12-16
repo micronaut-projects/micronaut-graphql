@@ -259,6 +259,38 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void namesThatStartWithAnUnderscoreAndADigitKeepAnUnderscore() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              item(id: ID!): Item
+            }
+            type Item {
+              id: ID!
+              parent: Item
+            }
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query _1 {
+              _1: item(id: "1") { id _2: parent { id } }
+            }
+            """);
+
+        ClientGenerator.Result result = ClientGenerator.generate(config(false, Map.of()));
+
+        assertEquals(List.of("_1Query.java"), result.files().stream().map(f -> f.getFileName().toString()).toList());
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            Class<?> query = loader.loadClass("example.client._1Query");
+            assertEquals(List.of("example.client._1Query$_1"),
+                Arrays.stream(query.getRecordComponents()).map(c -> c.getType().getName()).toList());
+            Class<?> item = loader.loadClass("example.client._1Query$_1");
+            assertEquals(List.of("java.lang.String", "example.client._1Query$_1$_2"),
+                Arrays.stream(item.getRecordComponents()).map(c -> c.getType().getName()).toList());
+        }
+    }
+
+    @Test
     void suffixedTypeNamesDoNotHideAPackageEither() throws Exception {
         Fixtures.write(dir, "schema.graphqls", """
             type Query {

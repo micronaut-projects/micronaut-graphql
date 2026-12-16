@@ -617,6 +617,10 @@ public final class ClientGenerator {
         while (start < name.length() - 1 && name.charAt(start) == '_') {
             start++;
         }
+        if (Character.isDigit(name.charAt(start))) {
+            // a Java identifier cannot start with a digit: keep one of the underscores before it
+            return "_" + name.substring(start);
+        }
         return Character.toUpperCase(name.charAt(start)) + name.substring(start + 1);
     }
 
