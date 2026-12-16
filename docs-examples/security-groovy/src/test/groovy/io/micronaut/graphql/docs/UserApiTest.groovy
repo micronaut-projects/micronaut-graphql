@@ -69,6 +69,7 @@ class UserApiTest extends Specification {
         query(null, "{ me }").contains('"me":null')
         operation("token-alice", "{ me }").contains('"me":"alice"')
         operation("token-unknown", "{ me }").contains('"me":null')
+        operation(42, "{ me }").contains('"me":null')
     }
 
     void "the tester runs requests as a user"() {
@@ -102,7 +103,7 @@ class UserApiTest extends Specification {
     /**
      * @return the first message the server answers an operation with, on a new graphql-ws connection
      */
-    private String operation(String token, String query) {
+    private String operation(Object token, String query) {
         server.applicationContext.createBean(WebSocketClient, server.URI).withCloseable { WebSocketClient webSocketClient ->
             Mono.from(webSocketClient.connect(GraphQLWsTestClient, "/graphql-ws")).block().withCloseable { GraphQLWsTestClient ws ->
                 ws.send(json.writeValueAsString([type: "connection_init", payload: [token: token]]))
