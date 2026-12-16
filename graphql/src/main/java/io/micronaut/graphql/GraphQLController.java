@@ -111,7 +111,6 @@ public class GraphQLController {
     private static final String PERSISTED_QUERY = "persistedQuery";
     private static final String MULTIPART_MIXED = "multipart/mixed";
     private static final String DEFER_SPEC = "deferSpec";
-    private static final String INCREMENTAL_SPEC = "incrementalSpec";
     /**
      * The version of the incremental delivery format that GraphQL Java writes, as Apollo clients name it.
      */
@@ -1078,8 +1077,9 @@ public class GraphQLController {
 
     /**
      * @return the quality that the {@code Accept} header gives the {@code multipart/mixed} format
-     * that GraphQL Java writes: that of the most specific range that matches it, a range with
-     * {@code deferSpec=20220824} rather than one without a version of the format, or zero
+     * that GraphQL Java writes: that of the most specific range that matches the response, whose
+     * parameters other than its quality are all those of the response, with their values, such as
+     * {@code deferSpec=20220824}, or zero
      */
     private static BigDecimal incrementalQuality(HttpRequest<?> httpRequest) {
         Collection<MediaType> accept;
@@ -1088,23 +1088,50 @@ public class GraphQLController {
         } catch (IllegalArgumentException _) {
             throw new GraphQLRequestException(BAD_REQUEST, "Invalid Accept header");
         }
-        BigDecimal versioned = null;
-        BigDecimal unversioned = null;
+        BigDecimal quality = BigDecimal.ZERO;
+        int specificity = -1;
         for (MediaType range : accept) {
-            if (range.getName().equalsIgnoreCase(MULTIPART_MIXED)) {
-                String deferSpec = parameter(range, DEFER_SPEC);
-                BigDecimal quality = GraphQLMediaTypeNegotiator.parseQuality(range);
-                if (deferSpec != null) {
-                    if (DEFER_SPEC_VERSION.equals(deferSpec)) {
-                        versioned = versioned == null ? quality : versioned.max(quality);
-                    }
-                } else if (parameter(range, INCREMENTAL_SPEC) == null) {
-                    unversioned = unversioned == null ? quality : unversioned.max(quality);
-                }
+            if (!range.getName().equalsIgnoreCase(MULTIPART_MIXED)) {
+                continue;
+            }
+            int matched = matchedParameters(range);
+            if (matched < 0) {
+                // a range for another boundary or version of the format says nothing of this one
+                continue;
+            }
+            BigDecimal rangeQuality = GraphQLMediaTypeNegotiator.parseQuality(range);
+            if (matched > specificity) {
+                specificity = matched;
+                quality = rangeQuality;
+            } else if (matched == specificity) {
+                quality = quality.max(rangeQuality);
             }
         }
         // a client that names the version, as with q=0 to refuse it, says how much it accepts it
-        return versioned != null ? versioned : unversioned != null ? unversioned : BigDecimal.ZERO;
+        return quality;
+    }
+
+    /**
+     * @return how many parameters of a {@code multipart/mixed} range, besides its quality, the
+     * response has with their values, or -1 if it does not have one of them
+     */
+    private static int matchedParameters(MediaType range) {
+        int matched = 0;
+        OptionalValues<String> parameters = range.getParameters();
+        for (CharSequence key : parameters) {
+            String name = key.toString();
+            if (name.equalsIgnoreCase("q")) {
+                continue;
+            }
+            String value = parameter(range, name);
+            boolean matches = name.equalsIgnoreCase(DEFER_SPEC) && DEFER_SPEC_VERSION.equals(value)
+                    || name.equalsIgnoreCase("boundary") && "-".equals(value);
+            if (!matches) {
+                return -1;
+            }
+            matched++;
+        }
+        return matched;
     }
 
     private static @Nullable String parameter(MediaType mediaType, String name) {
