@@ -135,6 +135,19 @@ public final class GraphQLRequest {
     }
 
     /**
+     * The transport the request arrived on.
+     *
+     * <p>For a JSON {@code POST} request whose {@code Accept} header accepts
+     * {@code text/event-stream} exactly as much as the better of the JSON media types, the
+     * response is a stream of server-sent events only if the operation that executes is a
+     * subscription. The transport is then {@link Transport#SSE} if the operation that the incoming
+     * document and operation name select is a subscription, and {@link Transport#HTTP} otherwise:
+     * it is decided before any interceptor runs. An interceptor that changes the operation, for
+     * example by rewriting the document or the operation name, can change the format of the
+     * response, which the transport does not follow: for such a request the transport tells a
+     * later interceptor whether the operation that the request arrived with is a subscription, not
+     * how the request will be answered.</p>
+     *
      * @return the transport the request arrived on
      */
     public Transport getTransport() {

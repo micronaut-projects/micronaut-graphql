@@ -123,13 +123,19 @@ class GraphQLModulesSpec extends Specification {
         !e.message.contains(GraphQLModule.RESOURCES)
     }
 
-    void "a module's schema directory is scanned only in the classpath entry that holds its files, though another module's contains it"() {
+    void "a module's schema directory is scanned only in the classpath entry that holds its files, though another module's contains it: #files"() {
         given: "a library whose schema directory is graphql, and an application whose schema directory is graphql/app, in other classpath entries"
         Path library = dir.resolve("library")
         Path app = dir.resolve("app")
-        module(library, "library", ["graphql/lib/schema.graphqls": "type Book { title: String }"], ["root graphql"])
-        Files.createDirectories(library.resolve("graphql/lib"))
-        Files.writeString(library.resolve("graphql/lib/schema.graphqls"), "type Book { title: String }")
+        Map<String, String> libraryFiles = ["graphql/lib/schema.graphqls": "type Book { title: String }"]
+        if (files == "and a file of the same name as the application's, with other content") {
+            libraryFiles["graphql/app/schema.graphqls"] = "type Shelf { name: String }"
+        }
+        module(library, "library", libraryFiles, ["root graphql"])
+        libraryFiles.each { path, content ->
+            Files.createDirectories(library.resolve(path).parent)
+            Files.writeString(library.resolve(path), content)
+        }
         module(app, "app", ["graphql/app/schema.graphqls": "type Query { books: [Book] }"], ["root graphql/app"])
         Files.createDirectories(app.resolve("graphql/app"))
         Files.writeString(app.resolve("graphql/app/schema.graphqls"), "type Query { books: [Book] }")
@@ -155,6 +161,9 @@ class GraphQLModulesSpec extends Specification {
         def e = thrown(ConfigurationException)
         e.message.contains("graphql/extra.graphqls, at file:")
         !e.message.contains("demo.graphqls")
+
+        where:
+        files << ["of its own", "and a file of the same name as the application's, with other content"]
     }
 
     void "an application whose SDL files are those it compiled with starts, as does one that does not check them"() {
