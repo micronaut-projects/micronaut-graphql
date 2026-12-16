@@ -467,7 +467,12 @@ final class SchemaValidator {
             type = JavaTypes.elementType(type);
             nullable = false;
         }
-        type = GraphQLApiVisitor.unwrapSingle(type);
+        ClassElement value = GraphQLApiVisitor.unwrapSingle(type);
+        if (value != type) {
+            // the value that a stage or single completes with, which may be nullable itself
+            nullable = nullable || JavaTypes.isNullableType(value);
+            type = value;
+        }
         if (binding.batched()) {
             List<ClassElement> arguments = JavaTypes.typeArguments(type);
             if (JavaTypes.isMap(type)) {

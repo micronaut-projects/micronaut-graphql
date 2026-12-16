@@ -176,7 +176,7 @@ where the provider returns `micronaut.graphql.schema.dir=<path>`. A change to an
 
 The runtime loads the copies of the SDL files that the processor wrote, so an application whose classes were not recompiled would run with the schema it was compiled with. To catch that, the application fails to start when an SDL file on the classpath changed, was added or was deleted since its module compiled, and names the file. Recompile the module, or set `graphql.schema.check-files` to `false` to skip the check.
 
-An added file is found by scanning the classpath directory that holds the module's SDL files. When several classpath entries hold as many of them, as when another module packages a copy of the module's only file, the check cannot tell which entry is the module's, and does not look for added files there: a changed or deleted file still fails the start, but an added one does not. Declare the schema directory as an input of the compilation, as above, so that adding a file recompiles the module.
+An added file is found by scanning the classpath directory that holds the module's SDL files. When several classpath entries hold as many of them, as when another module packages a copy of the module's only file, the check cannot tell which entry is the module's, and does not look for added files there: a changed file still fails the start, but an added one does not, nor a deleted one whose path another entry still has a copy at. Declare the schema directory as an input of the compilation, as above, so that adding or deleting a file recompiles the module.
 
 ==== Modules
 
