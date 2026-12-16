@@ -603,14 +603,23 @@ final class SchemaValidator {
             }
             MethodElement accessor = property == null ? components.get(field.getName()) : null;
             if (resolvedFields.contains(coordinate)) {
-                if (property != null && JavaTypes.hasAccessAnnotation(property)) {
-                    fail("The property " + property.getName() + " of " + type.getName() + " has an access annotation,"
-                            + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
-                            + " method instead", property, field);
-                } else if (accessor != null && hasAccessAnnotation(type, accessor)) {
-                    fail("The component " + accessor.getName() + " of " + type.getName() + " has an access annotation,"
-                            + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
-                            + " method instead", accessor, field);
+                // every property and component named for the field, not only the one the fetcher
+                // would read: none of them is read for it
+                for (PropertyElement named : JavaTypes.beanProperties(type)) {
+                    if (!JavaTypes.isIgnoredOutput(named) && !named.isWriteOnly()
+                            && JavaTypes.graphQLName(named, named.getName()).equals(field.getName())
+                            && JavaTypes.hasAccessAnnotation(named)) {
+                        fail("The property " + named.getName() + " of " + type.getName() + " has an access annotation,"
+                                + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
+                                + " method instead", named, field);
+                    }
+                }
+                for (MethodElement named : new MethodElement[] {accessor, ambiguousComponents.get(field.getName())}) {
+                    if (named != null && hasAccessAnnotation(type, named)) {
+                        fail("The component " + named.getName() + " of " + type.getName() + " has an access annotation,"
+                                + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
+                                + " method instead", named, field);
+                    }
                 }
                 continue;
             }

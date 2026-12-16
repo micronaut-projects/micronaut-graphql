@@ -57,4 +57,4 @@ Over HTTP, the user is whoever the credentials of the request authenticate: send
 
 == Timeouts
 
-A request waits 30 seconds for its response, or as long as `withTimeout(Duration)` says. When no response comes in time, the request fails with an `AssertionError`, and the execution it waited for is cancelled, rather than left running: a data fetcher that is blocked is interrupted, and the execution stops fetching.
+A request waits 30 seconds for its response, or as long as `withTimeout(Duration)` says. When no response comes in time, the request fails with an `AssertionError`, and the tester cancels the execution it waited for. The cancellation is best effort: with the built-in transports a data fetcher that is blocked is interrupted, and the execution stops fetching, but the stage of a custom transport may ignore the cancellation, and its work may then go on after the assertion fails.
