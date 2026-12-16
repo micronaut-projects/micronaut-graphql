@@ -513,6 +513,38 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         e.message.contains("LinkInput.value")
     }
 
+    void "a recursive input type that wraps its type argument in a list is checked past the dimensions of the schema's lists"() {
+        given:
+        Files.writeString(clientDir.resolve("nest.graphqls"), SCHEMA + '''
+            input LinkInput { value: [[String]], next: LinkInput }
+            extend type Mutation { nest(link: LinkInput): [Book!]! }
+            ''')
+
+        when:
+        buildBeanDefinition('test.NestClient$Intercepted', '''
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+
+            @Serdeable
+            record Title(String title) {}
+
+            @Serdeable
+            record Link<T>(T value, Link<java.util.List<T>> next) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "nest.graphqls")
+            interface NestClient {
+                @GraphQLOperation("mutation ($link: LinkInput) { nest(link: $link) { title } }")
+                java.util.List<Title> nest(Link<Object> link);
+            }
+            ''')
+
+        then: "the fourth link sends a list of three dimensions for the list of two of its value field"
+        def e = thrown(RuntimeException)
+        e.message.contains("The input field LinkInput.value element element is not a list in the schema")
+    }
+
     void "a property whose type is an array of a type variable fails the build for a scalar input field"() {
         when:
         build('@io.micronaut.serde.annotation.Serdeable record Batch<T>(T[] values) {}\n'

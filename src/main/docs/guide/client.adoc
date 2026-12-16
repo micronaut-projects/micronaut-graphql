@@ -109,7 +109,7 @@ Query operations can also be sent over HTTP `GET` — useful for CDN or HTTP cac
 
 == Automatic Persisted Queries
 
-Enable Automatic Persisted Queries (APQ) across client operations with `graphql.client.automatic-persisted-queries: true`. The processor precomputes the SHA-256 hash of each operation at compile time. At runtime, the client sends only the hash extension first; if the server replies with an error whose `extensions.code` is `PERSISTED_QUERY_NOT_FOUND` (that of this module's server) or `PersistedQueryNotFound`, or whose message is `PersistedQueryNotFound`, the client automatically registers the full document in a single retry and uses hash-only requests thereafter. APQ works with both HTTP `POST` and HTTP `GET` queries.
+Enable Automatic Persisted Queries (APQ) for queries and mutations with `graphql.client.automatic-persisted-queries: true`. The processor precomputes the SHA-256 hash of each operation at compile time. At runtime, the client sends only the hash extension of a query or a mutation first; if the server replies with an error whose `extensions.code` is `PERSISTED_QUERY_NOT_FOUND` (that of this module's server) or `PersistedQueryNotFound`, or whose message is `PersistedQueryNotFound`, the client automatically registers the full document in a single retry and uses hash-only requests thereafter. APQ works with both HTTP `POST` and HTTP `GET` queries. A subscription always sends its full document, over Server-Sent Events and over WebSocket alike.
 
 == Results and `@defer` incremental delivery
 

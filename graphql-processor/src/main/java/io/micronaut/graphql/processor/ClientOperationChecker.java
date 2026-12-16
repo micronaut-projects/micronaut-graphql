@@ -307,12 +307,15 @@ final class ClientOperationChecker {
         // to the second level that grows them, below which the levels repeat the same checks. A
         // type with several type arguments may pass a grown one on to another at each level, as
         // Link<B, C, List<String>> next does, so that it takes a level for each of the others to
-        // reach the first: as many more levels are checked. Type arguments that do not grow, such
-        // as those of Link<Link<Integer>> next, which unwraps one at every level, are of a finite
-        // number, so they are all checked
+        // reach the first: as many more levels are checked. A level that wraps a type argument in a
+        // list, as Link<List<T>> next does, adds a dimension to a value, which a field that is a list
+        // of lists in the schema still takes, so as many more levels are checked as the deepest list
+        // of the input type's fields has dimensions. Type arguments that do not grow, such as those
+        // of Link<Link<Integer>> next, which unwraps one at every level, are of a finite number, so
+        // they are all checked
         String generic = inputType.getName() + "|" + type.getName();
         Deque<Integer> active = activeInputs.computeIfAbsent(generic, key -> new ArrayDeque<>());
-        int depth = MAX_GENERIC_DEPTH + Math.max(0, type.getTypeArguments().size() - 1);
+        int depth = MAX_GENERIC_DEPTH + Math.max(0, type.getTypeArguments().size() - 1) + listDepth(inputType);
         if (!active.isEmpty() && described.length() > active.peekLast() && growing(active) >= depth) {
             return;
         }
@@ -332,6 +335,24 @@ final class ClientOperationChecker {
                 activeInputs.remove(generic);
             }
         }
+    }
+
+    /**
+     * @return how many lists the deepest list among the fields of an input type nests, such as 2
+     * for a field of the type {@code [[String]]}
+     */
+    private static int listDepth(GraphQLInputObjectType inputType) {
+        int deepest = 0;
+        for (GraphQLInputObjectField field : inputType.getFieldDefinitions()) {
+            int depth = 0;
+            GraphQLType type = GraphQLTypeUtil.unwrapNonNull(field.getType());
+            while (type instanceof GraphQLList list) {
+                depth++;
+                type = GraphQLTypeUtil.unwrapNonNull(list.getWrappedType());
+            }
+            deepest = Math.max(deepest, depth);
+        }
+        return deepest;
     }
 
     /**
