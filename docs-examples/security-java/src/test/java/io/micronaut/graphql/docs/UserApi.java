@@ -60,8 +60,8 @@ public class UserApi {
         if (payload == null) { // a request over HTTP
             return authentication == null ? null : authentication.getName();
         }
-        String token = (String) payload.get("token"); // the token of the connection's connection_init message
-        return tokens.user(token);
+        // the token of the connection's connection_init message, which the client may send as any value
+        return payload.get("token") instanceof String token ? tokens.user(token) : null;
     }
     // end::me[]
 

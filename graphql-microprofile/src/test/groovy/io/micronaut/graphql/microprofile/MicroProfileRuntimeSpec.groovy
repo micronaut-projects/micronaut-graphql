@@ -218,6 +218,18 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         !context.getBean(GraphQLHttpConfiguration).legacyStatusCodes
         !context.containsBean(GraphQLSchemaController)
 
+        when: "the file of MicroProfile Config says otherwise instead"
+        Files.delete(config.resolve("application.properties"))
+        Files.createDirectories(config.resolve("META-INF"))
+        Files.writeString(config.resolve("META-INF/microprofile-config.properties"),
+            "graphql.http.legacy-status-codes=false\ngraphql.schema.printer.enabled=false\n")
+        context.close()
+        context = start([:], api, config)
+
+        then:
+        !context.getBean(GraphQLHttpConfiguration).legacyStatusCodes
+        !context.containsBean(GraphQLSchemaController)
+
         cleanup:
         context.close()
     }
