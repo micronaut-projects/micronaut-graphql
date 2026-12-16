@@ -128,7 +128,10 @@ class GraphQLModulesSpec extends Specification {
         Map<String, String> libraryFiles = ["graphql/lib/schema.graphqls": "type Book { title: String }"]
         if (files == "and a file of the same name as the application's, with other content") {
             libraryFiles["graphql/app/schema.graphqls"] = "type Shelf { name: String }"
+        } else if (files == "only a copy of the application's file") {
+            libraryFiles = ["graphql/app/schema.graphqls": "type Query { books: [Book] }"]
         }
+        boolean tie = files == "only a copy of the application's file"
         List<GraphQLModules> modules = [module("library", libraryFiles, [], "graphql"),
                                         module("app", ["graphql/app/schema.graphqls": "type Query { books: [Book] }"], [], "graphql/app")]
         libraryFiles.each { path, content ->
@@ -148,20 +151,24 @@ class GraphQLModulesSpec extends Specification {
                 new ResourceResolver([ClassPathResourceLoader.defaultLoader(loader)]), new GraphQLSchemaConfiguration(), false)
 
         then: "the application starts"
-        registry.getTypeOrNull("Book") != null
+        tie || registry.getTypeOrNull("Book") != null
+        registry.getTypeOrNull("Query") != null
         registry.getTypeOrNull("Demo") == null
 
         when: "a file is added to the library's own schema directory"
         Files.writeString(library.resolve("graphql/extra.graphqls"), "type Extra { name: String }")
-        GraphQLApiFactory.typeDefinitions(loader, modules, new ResourceResolver([ClassPathResourceLoader.defaultLoader(loader)]), new GraphQLSchemaConfiguration(), false)
+        ConfigurationException failure = null
+        try {
+            GraphQLApiFactory.typeDefinitions(loader, modules, new ResourceResolver([ClassPathResourceLoader.defaultLoader(loader)]), new GraphQLSchemaConfiguration(), false)
+        } catch (ConfigurationException e) {
+            failure = e
+        }
 
-        then: "that is reported"
-        def e = thrown(ConfigurationException)
-        e.message.contains("graphql/extra.graphqls, at file:")
-        !e.message.contains("demo.graphqls")
+        then: "that is reported, unless the library's entry cannot be told from the application's, which hold as many of its files"
+        tie ? failure == null : failure.message.contains("graphql/extra.graphqls, at file:") && !failure.message.contains("demo.graphqls")
 
         where:
-        files << ["of its own", "and a file of the same name as the application's, with other content"]
+        files << ["of its own", "and a file of the same name as the application's, with other content", "only a copy of the application's file"]
     }
 
     void "an application whose SDL files are those it compiled with starts, as does one that does not check them"() {
