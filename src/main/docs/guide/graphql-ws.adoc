@@ -42,12 +42,16 @@ The `connection_init` message is passed to every api:graphql.ws.GraphQLWsConnect
 
 snippet::io.micronaut.graphql.docs.TokenInterceptor[project-base="docs-examples/guide", tags="clazz"]
 
-The interceptor keeps nothing in the `WebSocketSession`: with Micronaut Session, its attributes are those of the HTTP session, which every connection of a browser shares (see <<graphql-ws-operations, Operations>>), so a user put there by one connection would be seen by the others. What identifies the client of a connection is in the connection's own `connection_init` payload instead. The payload map is in the `GraphQLContext` of every operation of the connection, under the key `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY` (an empty map when the client sent none), so that a resolver parameter can take it with `@ContextValue`, read the token from it and resolve the user:
+The interceptor keeps nothing in the `WebSocketSession`: with Micronaut Session, its attributes are those of the HTTP session, which every connection of a browser shares (see <<graphql-ws-operations, Operations>>), so a user put there by one connection would be seen by the others. What identifies the client of a connection is in the connection's own `connection_init` payload instead. The payload map is in the `GraphQLContext` of every operation of the connection, under the key `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY` (an empty map when the client sent none), so that a resolver parameter can take it with `@ContextValue`, read the token from it and resolve the user. A request over HTTP has no `connection_init` payload, so the parameter is `null` for it, and the user of an HTTP request is its principal instead:
 
 [source,java]
 ----
 @Query
-String me(@ContextValue(GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY) Map<String, Object> payload) {
+@Nullable String me(@Nullable @ContextValue(GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY) Map<String, Object> payload,
+                    @Nullable Authentication authentication) {
+    if (payload == null) { // a request over HTTP
+        return authentication == null ? null : authentication.getName();
+    }
     String token = (String) payload.get("token"); // the token that TokenInterceptor validated
     return users.byToken(token).name();
 }

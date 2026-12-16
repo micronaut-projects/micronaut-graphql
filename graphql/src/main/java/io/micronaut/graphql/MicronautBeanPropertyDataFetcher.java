@@ -188,7 +188,10 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
                 blocked.add(property.getName());
             }
             PropertyAccess access = PropertyAccess.of(property.getAnnotationMetadata(), introspection.getAnnotationMetadata());
-            if (access == null && PropertyAccess.isRestricted(type, property.getName())) {
+            // the introspection decides it, by a rule that permits everyone, or as the annotation
+            // processor checked, so nothing is to be looked for by reflection
+            if (access == null && !PropertyAccess.isDecided(property.getAnnotationMetadata(), introspection.getAnnotationMetadata())
+                    && isRestricted(type, property.getName())) {
                 access = denied(type, property.getName(), "its introspection does not carry the annotation");
             }
             (explicit != null ? fields : plain).putIfAbsent(name,
@@ -196,6 +199,22 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
         }
         plain.forEach(fields::putIfAbsent);
         return new IntrospectedFields(Map.copyOf(fields), Set.copyOf(blocked), true, new ConcurrentHashMap<>());
+    }
+
+    /**
+     * @return whether an access annotation that the introspection may not carry restricts the
+     * property, which is looked for by reflection. A native image that does not allow it for the
+     * type has the reflection metadata of no annotation for it either, so it finds none
+     */
+    private static boolean isRestricted(Class<?> type, String propertyName) {
+        try {
+            return PropertyAccess.isRestricted(type, propertyName);
+        } catch (LinkageError e) {
+            LOG.warn("The access annotations of the property {} of {} that its introspection may not carry cannot be looked for,"
+                    + " as {} is not registered for reflection: only those of its introspection are checked. Compile the type"
+                    + " with micronaut-graphql-processor, which checks them at compile time", propertyName, type.getName(), type.getName());
+            return false;
+        }
     }
 
     /**
@@ -258,7 +277,7 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
          */
         @Nullable PropertyAccess denied(Class<?> type, String propertyName) {
             // the fields of a schema bound the map
-            return unresolved.computeIfAbsent(propertyName, name -> PropertyAccess.isRestricted(type, name)
+            return unresolved.computeIfAbsent(propertyName, name -> isRestricted(type, name)
                     ? Optional.of(MicronautBeanPropertyDataFetcher.denied(type, name, introspected ? "its introspection does not include the property" : "it is not introspected"))
                     : Optional.empty()).orElse(null);
         }

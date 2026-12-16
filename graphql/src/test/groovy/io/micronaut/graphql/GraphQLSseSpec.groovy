@@ -25,6 +25,7 @@ import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Replaces
 import io.micronaut.context.annotation.Requires
 import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
@@ -41,12 +42,14 @@ import spock.lang.Specification
 
 import java.time.Duration
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class GraphQLSseSpec extends Specification {
 
     static volatile CountDownLatch OPEN_CANCELLED = new CountDownLatch(1)
+    static final Queue<String> DECODED = new ConcurrentLinkedQueue<>()
 
     @AutoCleanup
     EmbeddedServer embeddedServer
@@ -287,6 +290,29 @@ class GraphQLSseSpec extends Specification {
         "a query for the subscription sent" | "S"  | "Q"      | GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON | '"hello":"world"'
     }
 
+    void "a client that accepts text/event-stream as much as JSON has its body decoded once: #description"() {
+        given:
+        start(["graphql.http.batching.enabled": true])
+        String marker = "decode-once-" + UUID.randomUUID()
+        DECODED.clear()
+
+        when:
+        HttpResponse<String> response = httpClient.toBlocking().exchange(HttpRequest.POST("/graphql", body.replace("MARKER", marker))
+                .contentType("application/json")
+                .accept("application/graphql-response+json, application/json, text/event-stream"), String)
+
+        then:
+        response.contentType.get().name == contentType
+        response.body().contains(content)
+        DECODED.findAll { it.contains(marker) }.size() == 1
+
+        where:
+        description      | body                                                                                        | contentType                                        | content
+        "a query"        | '{"query":"{ hello }","extensions":{"m":"MARKER"}}'                                         | GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON | '"hello":"world"'
+        "a subscription" | '{"query":"subscription { ticks }","extensions":{"m":"MARKER"}}'                            | "text/event-stream"                                | '"ticks":3'
+        "a batch"        | '[{"query":"{ hello }","extensions":{"m":"MARKER"}},{"query":"{ hello }"}]'                 | GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON | '[{"data":{"hello":"world"}},{"data":{"hello":"world"}}]'
+    }
+
     void "event streams can be turned off"() {
         when:
         start(["graphql.http.sse.enabled": false])
@@ -392,6 +418,31 @@ class GraphQLSseSpec extends Specification {
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
             Object switchTo = request.extensions?.get("switchTo")
             return chain.proceed(switchTo instanceof String ? request.mutate().operationName(switchTo).build() : request)
+        }
+    }
+
+    /**
+     * Records each JSON document it decodes.
+     */
+    @Singleton
+    @Replaces(JacksonGraphQLJsonSerializer)
+    @Requires(property = "spec.name", value = "GraphQLSseSpec")
+    static class RecordingSerializer extends JacksonGraphQLJsonSerializer {
+
+        RecordingSerializer(JsonMapper jsonMapper) {
+            super(jsonMapper)
+        }
+
+        @Override
+        <T> T deserialize(byte[] json, Class<T> requiredType) {
+            DECODED.add(new String(json, java.nio.charset.StandardCharsets.UTF_8))
+            return super.deserialize(json, requiredType)
+        }
+
+        @Override
+        <T> T deserialize(String json, Class<T> requiredType) {
+            DECODED.add(json)
+            return super.deserialize(json, requiredType)
         }
     }
 

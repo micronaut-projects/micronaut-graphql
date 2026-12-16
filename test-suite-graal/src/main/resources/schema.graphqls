@@ -8,6 +8,7 @@ type Book {
     name: String
     pageCount: Int
     author: Author
+    imprint: Imprint
 }
 
 type Author {
@@ -31,4 +32,8 @@ type PageInfo {
     hasPreviousPage: Boolean!
     startCursor: String
     endCursor: String
+}
+
+type Imprint {
+    name: String
 }

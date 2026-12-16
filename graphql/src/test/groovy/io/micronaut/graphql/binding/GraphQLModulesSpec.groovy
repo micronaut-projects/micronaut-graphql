@@ -121,14 +121,20 @@ class GraphQLModulesSpec extends Specification {
         e.message.contains("was added since the module compiled")
     }
 
-    void "a module's schema directory is scanned only in the classpath entry that holds its files, though another module's contains it"() {
+    void "a module's schema directory is scanned only in the classpath entry that holds its files, though another module's contains it: #files"() {
         given: "a library whose schema directory is graphql, and an application whose schema directory is graphql/app, in other classpath entries"
         Path library = dir.resolve("library")
         Path app = dir.resolve("app")
-        List<GraphQLModules> modules = [module("library", ["graphql/lib/schema.graphqls": "type Book { title: String }"], [], "graphql"),
+        Map<String, String> libraryFiles = ["graphql/lib/schema.graphqls": "type Book { title: String }"]
+        if (files == "and a file of the same name as the application's, with other content") {
+            libraryFiles["graphql/app/schema.graphqls"] = "type Shelf { name: String }"
+        }
+        List<GraphQLModules> modules = [module("library", libraryFiles, [], "graphql"),
                                         module("app", ["graphql/app/schema.graphqls": "type Query { books: [Book] }"], [], "graphql/app")]
-        Files.createDirectories(library.resolve("graphql/lib"))
-        Files.writeString(library.resolve("graphql/lib/schema.graphqls"), "type Book { title: String }")
+        libraryFiles.each { path, content ->
+            Files.createDirectories(library.resolve(path).parent)
+            Files.writeString(library.resolve(path), content)
+        }
         Files.createDirectories(app.resolve("graphql/app"))
         Files.writeString(app.resolve("graphql/app/schema.graphqls"), "type Query { books: [Book] }")
 
@@ -153,6 +159,9 @@ class GraphQLModulesSpec extends Specification {
         def e = thrown(ConfigurationException)
         e.message.contains("graphql/extra.graphqls, at file:")
         !e.message.contains("demo.graphqls")
+
+        where:
+        files << ["of its own", "and a file of the same name as the application's, with other content"]
     }
 
     void "an application whose SDL files are those it compiled with starts, as does one that does not check them"() {
