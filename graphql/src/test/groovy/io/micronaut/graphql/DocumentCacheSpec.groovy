@@ -159,8 +159,8 @@ class DocumentCacheSpec extends Specification {
             new PreparsedDocumentEntry(Parser.parse(input.query))
         }
         // the schema that the instrumentation records for the request
-        ExecutionInput input = ExecutionInput.newExecutionInput().query(document)
-                .graphQLContext([(CachingPreparsedDocumentProvider.SCHEMA_KEY): new CachingPreparsedDocumentProvider.RecordedSchema(null, SCHEMA)]).build()
+        ExecutionInput input = recorded(ExecutionInput.newExecutionInput().query(document)
+                .build(), SCHEMA)
         cache.getDocumentAsync(input, parse).join()
     }
 
@@ -180,4 +180,13 @@ class DocumentCacheSpec extends Specification {
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         }
     }
+
+    /**
+     * Records the schema for the input as the instrumentation does for an execution.
+     */
+    static ExecutionInput recorded(ExecutionInput input, GraphQLSchema schema) {
+        input.graphQLContext.put(CachingPreparsedDocumentProvider.SCHEMA_KEY, new CachingPreparsedDocumentProvider.RecordedSchema(input, schema))
+        return input
+    }
+
 }
