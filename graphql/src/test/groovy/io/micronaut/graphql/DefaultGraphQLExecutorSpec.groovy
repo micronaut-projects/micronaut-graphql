@@ -286,7 +286,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
         GraphQLSchema schema = new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse("type Query { hello: String }"), RuntimeWiring.MOCKED_WIRING)
         def input = { Map<Object, Object> context ->
             // with the schema that the instrumentation records for the request
-            ExecutionInput.newExecutionInput().query("{ hello }").graphQLContext(context + [(CachingPreparsedDocumentProvider.SCHEMA_KEY): new CachingPreparsedDocumentProvider.RecordedSchema(null, schema)]).build()
+            recorded(ExecutionInput.newExecutionInput().query("{ hello }").graphQLContext(context).build(), schema)
         }
 
         when:
@@ -333,18 +333,18 @@ class DefaultGraphQLExecutorSpec extends Specification {
         GraphQLSchema schema = new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse("type Query { hello: String }"), RuntimeWiring.MOCKED_WIRING)
 
         when:
-        cache.getDocumentAsync(ExecutionInput.newExecutionInput().query("{ hello }")
-                .graphQLContext([(ParserOptions): p1, (QueryComplexityLimits.KEY): l1, (CachingPreparsedDocumentProvider.SCHEMA_KEY): new CachingPreparsedDocumentProvider.RecordedSchema(null, schema)]).build(), parse).join()
-        cache.getDocumentAsync(ExecutionInput.newExecutionInput().query("{ hello }")
-                .graphQLContext([(ParserOptions): p2, (QueryComplexityLimits.KEY): l2, (CachingPreparsedDocumentProvider.SCHEMA_KEY): new CachingPreparsedDocumentProvider.RecordedSchema(null, schema)]).build(), parse).join()
+        cache.getDocumentAsync(recorded(ExecutionInput.newExecutionInput().query("{ hello }")
+                .graphQLContext([(ParserOptions): p1, (QueryComplexityLimits.KEY): l1]).build(), schema), parse).join()
+        cache.getDocumentAsync(recorded(ExecutionInput.newExecutionInput().query("{ hello }")
+                .graphQLContext([(ParserOptions): p2, (QueryComplexityLimits.KEY): l2]).build(), schema), parse).join()
 
         then:
         parses.get() == 1
         cache.size() == 1
 
         when:
-        cache.getDocumentAsync(ExecutionInput.newExecutionInput().query("{ hello hello hello hello }")
-                .graphQLContext([(CachingPreparsedDocumentProvider.SCHEMA_KEY): new CachingPreparsedDocumentProvider.RecordedSchema(null, schema)]).build(), parse).join()
+        cache.getDocumentAsync(recorded(ExecutionInput.newExecutionInput().query("{ hello hello hello hello }")
+                .build(), schema), parse).join()
 
         then:
         parses.get() == 2
@@ -564,4 +564,13 @@ class DefaultGraphQLExecutorSpec extends Specification {
             return Publishers.just(executionInput)
         }
     }
+
+    /**
+     * Records the schema for the input as the instrumentation does for an execution.
+     */
+    static ExecutionInput recorded(ExecutionInput input, GraphQLSchema schema) {
+        input.graphQLContext.put(CachingPreparsedDocumentProvider.SCHEMA_KEY, new CachingPreparsedDocumentProvider.RecordedSchema(input, schema))
+        return input
+    }
+
 }

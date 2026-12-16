@@ -180,6 +180,30 @@ class DocumentCacheSchemaSpec extends Specification {
         laterEntry.hasErrors()
     }
 
+    void "an execution with the execution id of another that shares its context does not take its schema"() {
+        given: "a document cached for the full schema"
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false)
+        GraphQLSchema full = new SchemaGenerator().makeExecutableSchema(
+                new SchemaParser().parse("type Query { secret: String, open: String }"), RuntimeWiring.newRuntimeWiring().build())
+        GraphQLSchema restricted = restrictedSchema()
+        ExecutionInput first = ExecutionInput.newExecutionInput("{ secret open }").build()
+        cache.schemas().instrumentSchema(full, new InstrumentationExecutionParameters(first, full), null)
+        cache.getDocumentAsync(first, { validate(full, it) }).get()
+
+        and: "two inputs with one execution id and one context"
+        ExecutionInput recording = ExecutionInput.newExecutionInput("{ secret open }").executionId(ExecutionId.from("shared")).build()
+        ExecutionInput other = recording.transform { it.executionId(ExecutionId.from("shared")) }
+
+        when: "one records the full schema, and the other, against the restricted schema, which records none, asks first"
+        cache.schemas().instrumentSchema(full, new InstrumentationExecutionParameters(recording, full), null)
+        PreparsedDocumentEntry entry = cache.getDocumentAsync(other, { validate(restricted, it) }).get()
+
+        then: "the other validates the document against its own schema"
+        other.graphQLContext.is(recording.graphQLContext)
+        cache.size() == 1
+        entry.hasErrors()
+    }
+
     private static PreparsedDocumentEntry validate(GraphQLSchema schema, ExecutionInput input) {
         ParseAndValidateResult result = ParseAndValidate.parseAndValidate(schema, input)
         return result.failure ? new PreparsedDocumentEntry(result.errors) : new PreparsedDocumentEntry(result.document)
