@@ -190,9 +190,8 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             PropertyAccess access = PropertyAccess.of(property.getAnnotationMetadata(), introspection.getAnnotationMetadata());
             // the introspection decides it, by a rule that permits everyone, or as the annotation
             // processor checked, so nothing is to be looked for by reflection
-            if (access == null && !PropertyAccess.isDecided(property.getAnnotationMetadata(), introspection.getAnnotationMetadata())
-                    && isRestricted(type, property.getName())) {
-                access = denied(type, property.getName(), "its introspection does not carry the annotation");
+            if (access == null && !PropertyAccess.isDecided(property.getAnnotationMetadata(), introspection.getAnnotationMetadata())) {
+                access = restricted(type, property.getName(), "its introspection does not carry the annotation");
             }
             (explicit != null ? fields : plain).putIfAbsent(name,
                     new IntrospectedField((BeanProperty<Object, Object>) property, access, formatting(property, argument)));
@@ -202,18 +201,19 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
     }
 
     /**
-     * @return whether an access annotation that the introspection may not carry restricts the
-     * property, which is looked for by reflection. A native image that does not allow it for the
-     * type has the reflection metadata of no annotation for it either, so it finds none
+     * @return the rule that denies the property to every user if an access annotation that the
+     * introspection may not carry restricts it, which is looked for by reflection, or if that
+     * cannot be told, as the reflection metadata of the type is missing; otherwise {@code null}
      */
-    private static boolean isRestricted(Class<?> type, String propertyName) {
+    private static @Nullable PropertyAccess restricted(Class<?> type, String propertyName, String reason) {
         try {
-            return PropertyAccess.isRestricted(type, propertyName);
+            return PropertyAccess.isRestricted(type, propertyName) ? denied(type, propertyName, reason) : null;
         } catch (LinkageError e) {
-            LOG.warn("The access annotations of the property {} of {} that its introspection may not carry cannot be looked for,"
-                    + " as {} is not registered for reflection: only those of its introspection are checked. Compile the type"
-                    + " with micronaut-graphql-processor, which checks them at compile time", propertyName, type.getName(), type.getName());
-            return false;
+            LOG.warn("The property {} of {} may have an access annotation that its introspection does not carry, which cannot be"
+                    + " looked for as {} is not registered for reflection: it is denied to every user. Compile the type with"
+                    + " micronaut-graphql-processor, which checks the annotations at compile time, or register it for reflection",
+                    propertyName, type.getName(), type.getName());
+            return PropertyAccess.denyAll();
         }
     }
 
@@ -277,9 +277,8 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
          */
         @Nullable PropertyAccess denied(Class<?> type, String propertyName) {
             // the fields of a schema bound the map
-            return unresolved.computeIfAbsent(propertyName, name -> isRestricted(type, name)
-                    ? Optional.of(MicronautBeanPropertyDataFetcher.denied(type, name, introspected ? "its introspection does not include the property" : "it is not introspected"))
-                    : Optional.empty()).orElse(null);
+            return unresolved.computeIfAbsent(propertyName, name -> Optional.ofNullable(restricted(type, name,
+                    introspected ? "its introspection does not include the property" : "it is not introspected"))).orElse(null);
         }
     }
 

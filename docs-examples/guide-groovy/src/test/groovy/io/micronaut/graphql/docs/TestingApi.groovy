@@ -22,10 +22,11 @@ import groovy.transform.CompileStatic
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Subscription
+import org.jspecify.annotations.Nullable
 import reactor.core.publisher.Flux
 
 /**
- * The fields the examples of the testing page use.
+ * The fields the examples of the testing and errors pages use.
  */
 @GraphQLApi
 @CompileStatic
@@ -39,6 +40,11 @@ class TestingApi {
                         .errorType(ErrorType.DataFetchingException)
                         .build())
                 .build()
+    }
+
+    @Query
+    @Nullable Book invalidBook() {
+        throw new InvalidBookException(["The title is blank", "The pages are negative"])
     }
 
     @Subscription

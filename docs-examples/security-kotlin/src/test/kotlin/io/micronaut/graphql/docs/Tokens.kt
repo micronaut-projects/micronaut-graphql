@@ -24,6 +24,12 @@ import jakarta.inject.Singleton
 class Tokens {
 
     private val roles = mapOf("token-root" to listOf("ADMIN"), "token-alice" to listOf("USER"))
+    private val users = mapOf("token-root" to "root", "token-alice" to "alice")
 
     fun roles(token: String): Collection<String>? = roles[token]
+
+    /**
+     * @return the name of the user whose token it is, if any
+     */
+    fun user(token: String?): String? = users[token]
 }
