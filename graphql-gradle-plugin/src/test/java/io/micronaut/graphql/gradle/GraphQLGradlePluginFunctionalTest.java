@@ -651,6 +651,9 @@ class GraphQLGradlePluginFunctionalTest {
         }
         List<String> arguments = new ArrayList<>(List.of(args));
         arguments.add("--stacktrace");
+        // the tests change files right before a build: Gradle reads them again, rather than rely on the file system
+        // events of a watcher that may come after the build started
+        arguments.add("--no-watch-fs");
         return GradleRunner.create()
             .withProjectDir(projectDir.toFile())
             .withArguments(arguments)
