@@ -3,10 +3,13 @@ package io.micronaut.graphql
 import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.ParseAndValidate
+import graphql.ParseAndValidateResult
 import graphql.execution.ExecutionId
 import graphql.execution.instrumentation.InstrumentationState
 import graphql.execution.instrumentation.SimplePerformantInstrumentation
 import graphql.execution.instrumentation.parameters.InstrumentationExecutionParameters
+import graphql.execution.preparsed.PreparsedDocumentEntry
 import graphql.schema.DataFetcher
 import graphql.schema.GraphQLSchema
 import graphql.schema.idl.RuntimeWiring
@@ -147,6 +150,63 @@ class DocumentCacheSchemaSpec extends Specification {
 
         where:
         input << ["again", "with its execution id"]
+    }
+
+    void "executions that share a context and overlap do not take each other's schema"() {
+        given:
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false)
+        GraphQLSchema full = new SchemaGenerator().makeExecutableSchema(
+                new SchemaParser().parse("type Query { secret: String, open: String }"), RuntimeWiring.newRuntimeWiring().build())
+        GraphQLSchema restricted = restrictedSchema()
+        ExecutionInput input = ExecutionInput.newExecutionInput("{ secret open }").executionId(ExecutionId.from("shared")).build()
+
+        when: "an execution against each schema records it before either takes it"
+        cache.schemas().instrumentSchema(full, new InstrumentationExecutionParameters(input, full), null)
+        cache.schemas().instrumentSchema(restricted, new InstrumentationExecutionParameters(input, restricted), null)
+        PreparsedDocumentEntry fullEntry = cache.getDocumentAsync(input, { validate(full, it) }).get()
+        PreparsedDocumentEntry restrictedEntry = cache.getDocumentAsync(input, { validate(restricted, it) }).get()
+
+        then: "each validates the document against its own schema, and neither caches it"
+        !fullEntry.hasErrors()
+        restrictedEntry.hasErrors()
+        cache.size() == 0
+
+        when: "a later execution against the restricted schema sends the document"
+        ExecutionInput later = ExecutionInput.newExecutionInput("{ secret open }").build()
+        cache.schemas().instrumentSchema(restricted, new InstrumentationExecutionParameters(later, restricted), null)
+        PreparsedDocumentEntry laterEntry = cache.getDocumentAsync(later, { validate(restricted, it) }).get()
+
+        then: "it is validated against that schema"
+        laterEntry.hasErrors()
+    }
+
+    void "an execution with the execution id of another that shares its context does not take its schema"() {
+        given: "a document cached for the full schema"
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false)
+        GraphQLSchema full = new SchemaGenerator().makeExecutableSchema(
+                new SchemaParser().parse("type Query { secret: String, open: String }"), RuntimeWiring.newRuntimeWiring().build())
+        GraphQLSchema restricted = restrictedSchema()
+        ExecutionInput first = ExecutionInput.newExecutionInput("{ secret open }").build()
+        cache.schemas().instrumentSchema(full, new InstrumentationExecutionParameters(first, full), null)
+        cache.getDocumentAsync(first, { validate(full, it) }).get()
+
+        and: "two inputs with one execution id and one context"
+        ExecutionInput recording = ExecutionInput.newExecutionInput("{ secret open }").executionId(ExecutionId.from("shared")).build()
+        ExecutionInput other = recording.transform { it.executionId(ExecutionId.from("shared")) }
+
+        when: "one records the full schema, and the other, against the restricted schema, which records none, asks first"
+        cache.schemas().instrumentSchema(full, new InstrumentationExecutionParameters(recording, full), null)
+        PreparsedDocumentEntry entry = cache.getDocumentAsync(other, { validate(restricted, it) }).get()
+
+        then: "the other validates the document against its own schema"
+        other.graphQLContext.is(recording.graphQLContext)
+        cache.size() == 1
+        entry.hasErrors()
+    }
+
+    private static PreparsedDocumentEntry validate(GraphQLSchema schema, ExecutionInput input) {
+        ParseAndValidateResult result = ParseAndValidate.parseAndValidate(schema, input)
+        return result.failure ? new PreparsedDocumentEntry(result.errors) : new PreparsedDocumentEntry(result.document)
     }
 
     private static GraphQLSchema restrictedSchema() {

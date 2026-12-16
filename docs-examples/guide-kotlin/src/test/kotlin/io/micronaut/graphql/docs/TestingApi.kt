@@ -24,7 +24,7 @@ import io.micronaut.graphql.annotation.Subscription
 import reactor.core.publisher.Flux
 
 /**
- * The fields the examples of the testing page use.
+ * The fields the examples of the testing and errors pages use.
  */
 @GraphQLApi
 class TestingApi {
@@ -37,6 +37,9 @@ class TestingApi {
                 .errorType(ErrorType.DataFetchingException)
                 .build())
             .build()
+
+    @Query
+    fun invalidBook(): Book? = throw InvalidBookException(listOf("The title is blank", "The pages are negative"))
 
     @Subscription
     fun ticks(): Flux<Int> = Flux.range(1, 5)

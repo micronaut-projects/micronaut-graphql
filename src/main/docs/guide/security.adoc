@@ -43,18 +43,7 @@ IMPORTANT: Over `graphql-ws`, authentication runs on connection establishment/up
 
 A resolver method can take Micronaut Security's `Authentication`, or another `java.security.Principal`, of the request's user. As for a controller, it is the user principal of the HTTP request (for `graphql-ws`, the request that opened the connection), and it is not a field argument:
 
-[source,java]
-----
-@Query
-public Account account(Authentication authentication) { // <1>
-    return accountRepository.findByOwner(authentication.getName());
-}
-
-@Query
-public String greeting(@Nullable Authentication authentication) { // <2>
-    return authentication == null ? "Hello" : "Hello " + authentication.getName();
-}
-----
+snippet::io.micronaut.graphql.docs.UserApi[project-base="docs-examples/security", tags="user"]
 <1> The field needs an authenticated request: without one, it is `null`, with an error classified `UNAUTHORIZED`.
 <2> `null` for a request that is not authenticated. An `Optional<Authentication>` is empty instead.
 
@@ -65,18 +54,7 @@ The principal is the one Micronaut Security found for the HTTP request, not one 
 
 A field that no resolver method resolves is read from a property of its object. Annotate the property's getter, a record's accessor, or the type itself with the same annotations: an annotation on a property takes precedence over one on its type, and an annotation on a type applies to the properties a resolver method does not resolve.
 
-[source,java]
-----
-@Introspected
-public record Account(String owner, @Nullable Integer balance) {
-
-    @Override
-    @RolesAllowed("ADMIN") // <1>
-    public @Nullable Integer balance() {
-        return balance;
-    }
-}
-----
+snippet::io.micronaut.graphql.docs.Account[project-base="docs-examples/security", tags="clazz"]
 <1> Only a user with the `ADMIN` role may read the `balance` of an account. The rest of the account is resolved as usual.
 
 Property rules are checked like those of a resolver method, each time the field resolves: a user who may not read it gets `null` for it and an error. They are read through bean introspection, so the type must be annotated with `@Introspected` or `@Serdeable`. The annotation processor fails the build when an access annotation would have no effect: on a type that is not introspected, or one of its properties, and on a property whose field a `@Field` method resolves, since the method's rules apply to the field instead. Without a `GraphQLRolesResolver` bean, a property with an access annotation that does not permit everyone is denied to every user. The rules are checked by the default property fetcher, so a `GraphQL` bean with a default data fetcher of its own does not check them. An access annotation that the introspection of a type does not carry, such as one on a getter that an interface or a superclass declares, is looked for by reflection, and a property it restricts is denied to every user, rather than read unchecked. The annotation processor marks each introspected type whose introspection carries every access annotation of the type and its properties, whose properties are then read without that reflection, as a native image needs. In a native image, a type compiled without the annotation processor is checked only for the annotations that its introspection carries, unless it is registered for reflection.

@@ -55,4 +55,22 @@ class CatalogApiTest extends Specification {
             .execute()
             .path("addBook.genre").entity(String).isEqualTo("SCIENCE_FICTION")
     }
+
+    void "a batched field resolves the books of a selection at once"() {
+        expect:
+        tester.document("{ books { title salesRank } }")
+            .execute()
+            .path("books[1].salesRank").entity(Integer).isEqualTo(1)
+    }
+
+    void "the documentation comments describe the schema"() {
+        when:
+        String sdl = getClass().classLoader.getResourceAsStream("META-INF/micronaut/graphql/generated/codeFirst/schema.graphqls").withCloseable { it.text }
+
+        then:
+        sdl.contains('"""\nA published novel.\n\nNovels are immutable.\n"""\ntype Novel {\n  "the title, such as `\\"Dune\\"`"\n  title: String!\n}')
+        tester.document("{ novels { title } }")
+            .execute()
+            .path("novels[0].title").entity(String).isEqualTo("Dune")
+    }
 }
