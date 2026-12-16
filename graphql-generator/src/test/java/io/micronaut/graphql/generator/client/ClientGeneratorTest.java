@@ -10,6 +10,7 @@ import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.lang.reflect.RecordComponent;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -477,34 +478,46 @@ class ClientGeneratorTest {
             Object document = loader.loadClass("example.client.EchoQuery").getField("DOCUMENT").get(null);
             assertEquals("query Echo{String:echo(text:\"" + text + "\") java:echo}", document);
         }
-        // the chunks are joined in a balanced tree, each copied by a concat at each of its levels: a chain would copy
-        // the joined chunks again for each one
+        // the chunks are joined in a balanced tree, each copied by the concat calls above it: a chain would copy the
+        // joined chunks again for each one
         String source = Files.readString(dir.resolve("out/example/client/EchoQuery.java"));
         String initializer = source.substring(source.indexOf("DOCUMENT = ") + "DOCUMENT = ".length());
-        initializer = initializer.substring(0, initializer.indexOf(";\n"));
-        int chunks = 0;
-        int chained = 0;
-        int depth = 0;
-        for (int i = 0; i < initializer.length(); i++) {
-            char c = initializer.charAt(i);
-            if (c == '"') {
-                chunks++;
-                for (i++; initializer.charAt(i) != '"'; i++) {
-                    if (initializer.charAt(i) == '\\') {
-                        i++;
-                    }
-                }
-            } else if (c == '(') {
-                if (depth == 0 && initializer.startsWith(".concat", i - ".concat".length())) {
-                    chained++;
-                }
-                depth++;
-            } else if (c == ')') {
-                depth--;
+        int[] position = {0};
+        int[] chunks = {0};
+        int depth = concatDepth(initializer, position, chunks);
+        assertEquals(";", initializer.substring(position[0], position[0] + 1));
+        assertEquals(8, chunks[0]);
+        assertEquals(3, depth, "the most concat calls above a chunk, one for each level of the tree");
+    }
+
+    /**
+     * Reads a literal followed by concat calls, {@code "a".concat("b".concat("c")).concat("d")}.
+     *
+     * @return the most concat calls above one of its literals
+     */
+    private static int concatDepth(String expression, int[] position, int[] chunks) {
+        assertEquals('"', expression.charAt(position[0]));
+        for (position[0]++; expression.charAt(position[0]) != '"'; position[0]++) {
+            if (expression.charAt(position[0]) == '\\') {
+                position[0]++;
             }
         }
-        assertEquals(8, chunks, initializer.substring(0, 200));
-        assertEquals(3, chained, "the concat calls on the first chunk, one for each level of the tree");
+        position[0]++;
+        chunks[0]++;
+        // the receiver of each call is under the calls after it, and so is the argument of each but the first
+        List<Integer> depths = new ArrayList<>(List.of(0));
+        while (expression.startsWith(".concat(", position[0])) {
+            position[0] += ".concat(".length();
+            depths.add(concatDepth(expression, position, chunks));
+            assertEquals(')', expression.charAt(position[0]));
+            position[0]++;
+        }
+        int calls = depths.size() - 1;
+        int depth = depths.get(0) + calls;
+        for (int i = 1; i < depths.size(); i++) {
+            depth = Math.max(depth, depths.get(i) + calls - i + 1);
+        }
+        return depth;
     }
 
     @Test
