@@ -29,8 +29,10 @@ import io.micronaut.inject.visitor.VisitorContext;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -74,9 +76,11 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
         if (!access(element.getAnnotationMetadata()).containsAll(typeAccess)) {
             return;
         }
-        Set<ClassElement> hierarchy = hierarchy(element);
+        Map<String, Set<String>> methodAccess = new HashMap<>();
+        Map<String, Set<String>> fieldAccess = new HashMap<>();
+        index(hierarchy(element), methodAccess, fieldAccess);
         for (PropertyElement property : element.getBeanProperties()) {
-            if (!access(property.getAnnotationMetadata()).containsAll(declaredAccess(hierarchy, property.getName()))) {
+            if (!access(property.getAnnotationMetadata()).containsAll(declaredAccess(methodAccess, fieldAccess, property.getName()))) {
                 return;
             }
         }
@@ -84,28 +88,38 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
     }
 
     /**
-     * @return the access annotations of the getters, record accessors and fields of a property in
-     * a hierarchy, as the fetcher finds them by reflection
+     * Indexes, once for a type, the access annotations of the methods without parameters and of
+     * the fields declared in its hierarchy by their names.
      */
-    private static Set<String> declaredAccess(Set<ClassElement> hierarchy, String propertyName) {
-        String capitalized = propertyName.isEmpty() ? propertyName
-                : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
-        Set<String> accessors = Set.of("get" + capitalized, "is" + capitalized, propertyName);
-        Set<String> found = new HashSet<>();
+    private static void index(Set<ClassElement> hierarchy, Map<String, Set<String>> methodAccess,
+                              Map<String, Set<String>> fieldAccess) {
         for (ClassElement current : hierarchy) {
             for (MethodElement method : current.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared())) {
-                if (method.getParameters().length == 0 && accessors.contains(method.getName())) {
-                    found.addAll(access(method.getDeclaredMetadata()));
+                if (method.getParameters().length == 0) {
+                    methodAccess.computeIfAbsent(method.getName(), name -> new HashSet<>()).addAll(access(method.getDeclaredMetadata()));
                 }
             }
             if (!current.isInterface()) {
                 for (FieldElement field : current.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyDeclared())) {
-                    if (field.getName().equals(propertyName)) {
-                        found.addAll(access(field.getDeclaredMetadata()));
-                    }
+                    fieldAccess.computeIfAbsent(field.getName(), name -> new HashSet<>()).addAll(access(field.getDeclaredMetadata()));
                 }
             }
         }
+    }
+
+    /**
+     * @return the access annotations of the getters, record accessors and fields of a property in
+     * a hierarchy, as the fetcher finds them by reflection
+     */
+    private static Set<String> declaredAccess(Map<String, Set<String>> methodAccess, Map<String, Set<String>> fieldAccess,
+                                              String propertyName) {
+        String capitalized = propertyName.isEmpty() ? propertyName
+                : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
+        Set<String> found = new HashSet<>();
+        for (String accessor : Set.of("get" + capitalized, "is" + capitalized, propertyName)) {
+            found.addAll(methodAccess.getOrDefault(accessor, Set.of()));
+        }
+        found.addAll(fieldAccess.getOrDefault(propertyName, Set.of()));
         return found;
     }
 

@@ -29,6 +29,8 @@ tasks.named("compileTestGroovy") {
     // the Groovy compiler has no annotation processor options: Micronaut reads them from its system properties.
     // The module has no SDL files, and its name names the directory of its generated schema
     groovyOptions.forkOptions.jvmArgs += ["-Dmicronaut.graphql.schema.mode=code-first", "-Dmicronaut.graphql.module=codeFirst"]
+    // keeps the Groovydoc of the sources, which describes the generated schema
+    groovyOptions.optimizationOptions.groovydoc = true
 }
 
 tasks.withType(Test).configureEach {

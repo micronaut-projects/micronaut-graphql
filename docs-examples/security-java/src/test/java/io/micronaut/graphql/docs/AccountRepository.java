@@ -26,4 +26,8 @@ public class AccountRepository {
     public int count() {
         return 42;
     }
+
+    public Account findByOwner(String owner) {
+        return new Account(owner, 100);
+    }
 }

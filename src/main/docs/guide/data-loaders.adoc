@@ -4,14 +4,7 @@ GraphQL resolvers often fetch related data for lists of parent objects, which ca
 
 For `@GraphQLApi` beans, annotating a `@Field` resolver with `@Batched` is the simplest way to batch field resolution. Micronaut GraphQL creates a per-request `DataLoader` for the field automatically and invokes the method with the full list of `@Source` instances for that selection level:
 
-[source,java]
-----
-@Field
-@Batched(maxBatchSize = 50)
-public Map<Book, Author> author(@Source List<Book> books) {
-    ...
-}
-----
+snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-first", tags="batched"]
 
 See <<annotated-resolvers, Batched fields>> for full return type and ordering rules.
 
