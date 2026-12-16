@@ -88,7 +88,7 @@ With https://micronaut-projects.github.io/micronaut-tracing/latest/guide/[Micron
 
 A span that failed with an exception has the attribute `exception.type`, the class name of the exception, and the status `ERROR`, without a description. The message and the stack trace of the exception are not recorded, nor any span event, as they can hold data of the request, such as the values of its arguments.
 
-Set `graphql.tracing.data-fetchers` to `false` to record only the operation spans. The data fetchers and batch loaders then run with the operation's span current.
+Set `graphql.tracing.data-fetchers` to `false` to record only the operation spans. The data fetchers then run with the operation's span current, and so do the batch loaders, unless `micronaut.propagation` is `scoped-value`, for the reason above: a batch loader then runs in the context it is called in, so the spans of the calls it makes are children of the operation only if a context it carries itself makes them so.
 
 Set `graphql.tracing.enabled` to `false` to turn the spans off.
 
