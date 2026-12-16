@@ -134,7 +134,7 @@ Every operation — HTTP, SSE, and `graphql-ws` — now executes through api:gra
 | Still supported (runs after interceptors), though `GraphQLInterceptor` is preferred
 |===
 
-An interceptor runs for every transport. Check `request.getTransport()` to limit it to one, and note that `request.getHttpRequest()` is `null` for a request executed programmatically, and `request.getHttpResponse()` is `null` for a request that does not arrive over HTTP.
+An interceptor runs for every transport. Check `request.getTransport()` to limit it to one, and note that `request.getHttpRequest()` and `request.getHttpResponse()` are `null` for a request executed programmatically whose caller leaves the builder's `httpRequest(...)` or `httpResponse(...)` unset, or sets it to `null`, and `request.getHttpResponse()` is also `null` for a request that does not arrive over HTTP.
 
 [[migration-invocation]]
 === A custom invocation
