@@ -17,6 +17,7 @@ package io.micronaut.graphql.docs
 
 import io.micronaut.graphql.test.GraphQLTester
 import io.micronaut.http.HttpRequest
+import io.micronaut.core.type.Argument
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.json.JsonMapper
@@ -68,8 +69,8 @@ class UserApiTest extends Specification {
         query("alice", "{ me }").contains('"me":"alice"')
         query(null, "{ me }").contains('"me":null')
         operation("token-alice", "{ me }").contains('"me":"alice"')
-        operation("token-unknown", "{ me }").contains('"me":null')
-        operation(42, "{ me }").contains('"me":null')
+        noUser(operation("token-unknown", "{ me }"))
+        noUser(operation(42, "{ me }"))
     }
 
     void "the tester runs requests as a user"() {
@@ -112,5 +113,13 @@ class UserApiTest extends Specification {
                 ws.next()
             }
         }
+    }
+
+    /**
+     * @return whether a message has no user for me, and no errors, as a failed resolver would also give null
+     */
+    private boolean noUser(String message) {
+        Map payload = json.readValue(message, Argument.of(Map)).payload as Map
+        return payload.data.me == null && !payload.containsKey("errors")
     }
 }

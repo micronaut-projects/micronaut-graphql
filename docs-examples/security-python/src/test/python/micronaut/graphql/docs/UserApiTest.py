@@ -1,3 +1,4 @@
+import json as json_module
 from contextlib import closing
 from typing import Annotated
 
@@ -44,8 +45,8 @@ class UserApiTest:
         assert "\"me\":\"alice\"" in self._query("alice", "{ me }")
         assert "\"me\":null" in self._query(None, "{ me }")
         assert "\"me\":\"alice\"" in self._operation("token-alice", "{ me }")
-        assert "\"me\":null" in self._operation("token-unknown", "{ me }")
-        assert "\"me\":null" in self._operation(42, "{ me }")
+        self._assert_no_user(self._operation("token-unknown", "{ me }"))
+        self._assert_no_user(self._operation(42, "{ me }"))
 
     @Test
     def test_the_tester_runs_requests_as_a_user(self) -> None:
@@ -71,6 +72,13 @@ class UserApiTest:
         if user is not None:
             request.basicAuth(user, "secret")
         return self.client.toBlocking().retrieve(request)
+
+    @staticmethod
+    def _assert_no_user(message: str) -> None:
+        # no user for me, and no errors, as a failed resolver would also give null
+        payload = json_module.loads(str(message))["payload"]
+        assert payload["data"]["me"] is None, message
+        assert "errors" not in payload, message
 
     def _operation(self, token: object, query: str) -> str:
         """Returns the first message the server answers an operation with, on a new graphql-ws connection."""
