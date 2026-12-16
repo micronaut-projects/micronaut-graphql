@@ -265,8 +265,66 @@ class ClientGeneratorTest {
         GraphQLSourceException e = assertThrows(GraphQLSourceException.class, () -> ClientGenerator.generate(config(false, Map.of())));
 
         assertEquals(1, e.getProblems().size(), e.getMessage());
-        assertTrue(e.getMessage().contains("The record WideQuery.Wide would have 255 components"), e.getMessage());
+        assertTrue(e.getMessage().contains("The record WideQuery.Wide would need 255 constructor parameter slots for its 255 components"),
+            e.getMessage());
+        assertTrue(e.getMessage().contains("select fewer fields in this selection set"), e.getMessage());
         assertFalse(Files.exists(dir.resolve("out")), "nothing was written");
+    }
+
+    @Test
+    void oversizedVariablesAndInputObjectsGetTheirOwnAdvice() throws Exception {
+        StringBuilder input = new StringBuilder("input Wide {\n");
+        for (int i = 1; i <= 255; i++) {
+            input.append("  f").append(i).append(": String\n");
+        }
+        Fixtures.write(dir, "schema.graphqls", "type Query {\n  find(filter: Wide): String\n  count(n: Long!): Int\n}\nscalar Long\n"
+            + input.append("}\n"));
+        // 128 long variables take 256 slots, while the 128 Integer fields that use them take 128
+        StringBuilder variables = new StringBuilder();
+        StringBuilder fields = new StringBuilder();
+        for (int i = 1; i <= 128; i++) {
+            variables.append(i == 1 ? "" : ", ").append("$n").append(i).append(": Long!");
+            fields.append(" c").append(i).append(": count(n: $n").append(i).append(")");
+        }
+        Fixtures.write(dir, "ops/ops.graphql", "query Find($filter: Wide) { find(filter: $filter) }\n"
+            + "query Count(" + variables + ") {" + fields + " }\n");
+
+        GraphQLSourceException e = assertThrows(GraphQLSourceException.class,
+            () -> ClientGenerator.generate(config(false, Map.of("Long", "long"))));
+
+        assertEquals(2, e.getProblems().size(), e.getMessage());
+        assertTrue(e.getMessage().contains("The record CountQuery.Variables would need 256 constructor parameter slots for its 128"
+            + " components"), e.getMessage());
+        assertTrue(e.getMessage().contains("declare fewer variables in the operation"), e.getMessage());
+        assertTrue(e.getMessage().contains("The record Wide would need 255 constructor parameter slots"), e.getMessage());
+        assertTrue(e.getMessage().contains("so Wide needs fewer fields in the schema"), e.getMessage());
+    }
+
+    @Test
+    void listsOfAScalarMappedToAPrimitiveHoldItsWrapper() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              ids(after: [Long!]): [Long!]!
+              total(min: Long!): Long!
+            }
+            scalar Long
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query Ids($after: [Long!], $min: Long!) { ids(after: $after) total(min: $min) }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of("Long", "long")));
+
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            Class<?> query = loader.loadClass("example.client.IdsQuery");
+            assertEquals(List.of("java.util.List<java.lang.Long>", "long"),
+                Arrays.stream(query.getRecordComponents()).map(c -> c.getGenericType().getTypeName()).toList());
+            Class<?> variables = loader.loadClass("example.client.IdsQuery$Variables");
+            assertEquals(List.of("java.util.List<java.lang.Long>", "long"),
+                Arrays.stream(variables.getRecordComponents()).map(c -> c.getGenericType().getTypeName()).toList());
+        }
     }
 
     @Test

@@ -420,6 +420,7 @@ public final class ClientGenerator {
             AstPrinter.printAstCompact(operationDocument(operation))));
         if (!operation.getVariableDefinitions().isEmpty()) {
             RecordModel variables = new RecordModel(VARIABLES);
+            variables.oversizedAdvice = "declare fewer variables in the operation, for example with an input object";
             variables.javadoc = "The variables of the {@code " + operation.getName() + "} " + kind + ".";
             Set<String> used = new HashSet<>();
             for (VariableDefinition variable : operation.getVariableDefinitions()) {
@@ -534,7 +535,7 @@ public final class ClientGenerator {
             return javaType(nonNull.getWrappedType(), nestedName);
         }
         if (type instanceof GraphQLList list) {
-            return listType + "<" + javaType(list.getWrappedType(), nestedName) + ">";
+            return listType + "<" + boxed(javaType(list.getWrappedType(), nestedName)) + ">";
         }
         if (type instanceof GraphQLScalarType scalar) {
             return scalarType(scalar.getName());
@@ -558,9 +559,26 @@ public final class ClientGenerator {
             return javaType(nonNull.getType());
         }
         if (type instanceof ListType list) {
-            return listType + "<" + javaType(list.getType()) + ">";
+            return listType + "<" + boxed(javaType(list.getType())) + ">";
         }
         return javaType(schema.getType(((TypeName) type).getName()), null);
+    }
+
+    /**
+     * @return the type itself, or the wrapper type of a primitive, which a type argument cannot be
+     */
+    private String boxed(String javaType) {
+        return switch (javaType) {
+            case "boolean" -> langType("Boolean");
+            case "byte" -> langType("Byte");
+            case "short" -> langType("Short");
+            case "char" -> langType("Character");
+            case "int" -> langType("Integer");
+            case "long" -> langType("Long");
+            case "float" -> langType("Float");
+            case "double" -> langType("Double");
+            default -> javaType;
+        };
     }
 
     private String scalarType(String scalar) {
@@ -646,6 +664,8 @@ public final class ClientGenerator {
 
     private String inputSource(GraphQLInputObjectType input) {
         RecordModel model = new RecordModel(typeNames.get(input.getName()));
+        model.oversizedAdvice = "the record of an input object has a component for each field it declares in the schema,"
+            + " whatever the operations set, so " + input.getName() + " needs fewer fields in the schema";
         model.javadoc = input.getDescription() == null ? "The {@code " + input.getName() + "} input." : input.getDescription();
         Set<String> used = new HashSet<>();
         for (GraphQLInputObjectField field : input.getFieldDefinitions()) {
@@ -691,9 +711,9 @@ public final class ClientGenerator {
             slots += "long".equals(component.javaType()) || "double".equals(component.javaType()) ? 2 : 1;
         }
         if (slots > MAX_CONSTRUCTOR_SLOTS) {
-            oversized.add(new Problem(null, 0, 0, "The record " + qualifiedName + " would have " + model.components.size()
-                + " components, more parameters than the JVM allows a constructor (" + MAX_CONSTRUCTOR_SLOTS
-                + " slots, two for a long or a double): select fewer fields in this selection set"));
+            oversized.add(new Problem(null, 0, 0, "The record " + qualifiedName + " would need " + slots
+                + " constructor parameter slots for its " + model.components.size() + " components, more than the "
+                + MAX_CONSTRUCTOR_SLOTS + " the JVM allows (two for a long or a double): " + model.oversizedAdvice));
         }
         for (RecordModel nested : model.nested) {
             checkConstructorSize(nested, qualifiedName + "." + nested.name);
@@ -866,6 +886,7 @@ public final class ClientGenerator {
         private final List<Component> components = new ArrayList<>();
         private final List<Constant> constants = new ArrayList<>();
         private final List<RecordModel> nested = new ArrayList<>();
+        private String oversizedAdvice = "select fewer fields in this selection set";
 
         private RecordModel(String name) {
             this.name = name;
