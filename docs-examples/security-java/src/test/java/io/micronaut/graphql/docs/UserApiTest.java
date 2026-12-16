@@ -17,6 +17,7 @@ package io.micronaut.graphql.docs;
 
 import io.micronaut.graphql.test.GraphQLTester;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.core.type.Argument;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.json.JsonMapper;
@@ -31,6 +32,8 @@ import reactor.core.publisher.Mono;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @MicronautTest
@@ -69,8 +72,8 @@ class UserApiTest {
         assertTrue(query("alice", "{ me }").contains("\"me\":\"alice\""));
         assertTrue(query(null, "{ me }").contains("\"me\":null"));
         assertTrue(operation("token-alice", "{ me }").contains("\"me\":\"alice\""));
-        assertTrue(operation("token-unknown", "{ me }").contains("\"me\":null"));
-        assertTrue(operation(42, "{ me }").contains("\"me\":null"));
+        assertNoUser(operation("token-unknown", "{ me }"));
+        assertNoUser(operation(42, "{ me }"));
     }
 
     @Test
@@ -99,6 +102,18 @@ class UserApiTest {
             request.basicAuth(user, "secret");
         }
         return client.toBlocking().retrieve(request);
+    }
+
+    /**
+     * Asserts that a message has no user for {@code me}, and no errors, as a failed resolver would
+     * also give {@code null}.
+     */
+    @SuppressWarnings("unchecked")
+    private void assertNoUser(String message) throws Exception {
+        Map<String, Object> next = json.readValue(message, Argument.mapOf(String.class, Object.class));
+        Map<String, Object> payload = (Map<String, Object>) next.get("payload");
+        assertNull(((Map<String, Object>) payload.get("data")).get("me"), message);
+        assertFalse(payload.containsKey("errors"), message);
     }
 
     /**
