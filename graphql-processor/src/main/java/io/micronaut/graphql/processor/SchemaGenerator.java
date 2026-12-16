@@ -878,10 +878,21 @@ final class SchemaGenerator {
                 }
             }
         }
+        Map<String, String> propertiesByField = new HashMap<>();
         for (PropertyElement property : type.getBeanProperties()) {
-            String fieldName = JavaTypes.graphQLName(property, property.getName());
             if (property.isReadOnly() || constructedJavaNames.contains(property.getName())
-                    || property.hasAnnotation(GraphQLIgnore.class) || fields.containsKey(fieldName)) {
+                    || property.hasAnnotation(GraphQLIgnore.class)) {
+                continue;
+            }
+            String fieldName = JavaTypes.graphQLName(property, property.getName());
+            String parameter = parametersByField.get(fieldName);
+            String previous = parameter == null ? propertiesByField.putIfAbsent(fieldName, property.getName()) : null;
+            if (parameter != null || previous != null) {
+                // the binder would set both from the one input field
+                fail("The input field " + name + "." + fieldName + " is named by both the "
+                        + (parameter != null ? "constructor parameter " + parameter : "property " + previous)
+                        + " and the property " + property.getName() + " of " + type.getName()
+                        + ". Give one of them another name with @GraphQLName", property);
                 continue;
             }
             String ref = inputRef(property.getGenericType(), property, "The input field " + name + "." + fieldName);
