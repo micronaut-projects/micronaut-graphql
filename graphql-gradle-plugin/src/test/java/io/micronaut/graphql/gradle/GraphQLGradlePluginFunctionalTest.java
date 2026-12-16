@@ -341,7 +341,8 @@ class GraphQLGradlePluginFunctionalTest {
         BuildResult fromCache = run("--configuration-cache", "--build-cache", "clean", "check", "compileJava");
         assertEquals(TaskOutcome.FROM_CACHE, fromCache.task(":graphqlValidate").getOutcome());
         assertEquals(TaskOutcome.FROM_CACHE, fromCache.task(":graphqlDiff").getOutcome());
-        assertEquals(TaskOutcome.FROM_CACHE, fromCache.task(":graphqlGenerateClient").getOutcome());
+        // not cacheable: see theBuildCacheKeepsTheSourcesTheTaskDidNotWrite
+        assertEquals(TaskOutcome.SUCCESS, fromCache.task(":graphqlGenerateClient").getOutcome());
     }
 
     @Test
@@ -359,8 +360,8 @@ class GraphQLGradlePluginFunctionalTest {
         run("--build-cache", "compileJava");
         assertTrue(Files.isRegularFile(generated));
 
-        // back to the inputs of the first build, with a source that replaces a generated file: Gradle does not
-        // restore the cached, empty, output directory over a file the task did not write, but runs the task
+        // back to the inputs of the first build, with a source that replaces a generated file: the task runs,
+        // rather than Gradle restoring the cached, empty, output directory over it
         write("build/generated/sources/graphql-client/example/client/GetBookQuery.java",
             "package example.client;\n\npublic record GetBookQuery(String id) {\n}\n");
         delete("src/main/graphql/book.graphql");

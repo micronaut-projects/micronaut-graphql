@@ -20,7 +20,6 @@ import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.DirectoryProperty;
 import org.gradle.api.provider.MapProperty;
 import org.gradle.api.provider.Property;
-import org.gradle.api.tasks.CacheableTask;
 import org.gradle.api.tasks.IgnoreEmptyDirectories;
 import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.InputFiles;
@@ -28,6 +27,7 @@ import org.gradle.api.tasks.OutputDirectory;
 import org.gradle.api.tasks.PathSensitive;
 import org.gradle.api.tasks.PathSensitivity;
 import org.gradle.api.tasks.TaskAction;
+import org.gradle.work.DisableCachingByDefault;
 
 /**
  * Generates Java records for the client operations: a record per operation with nested records for its
@@ -35,9 +35,13 @@ import org.gradle.api.tasks.TaskAction;
  * files it generates nothing and deletes the sources it generated before, the files that start with the
  * generator's marker, keeping any other file of the output directory.
  *
+ * <p>Not cacheable: a restore from the build cache replaces the whole output directory, and Gradle keeps the
+ * sources it did not write, such as one that replaces a generated file, only when its file system snapshot has
+ * seen them.</p>
+ *
  * @since 6.0.0
  */
-@CacheableTask
+@DisableCachingByDefault(because = "The output directory may hold sources that the generator did not write")
 public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
 
     /**

@@ -43,7 +43,7 @@ The plugin adds these tasks:
 |Generates Java records for the client operations into `build/generated/sources/graphql-client`, a source directory of the `main` source set, so `compileJava` runs it first. When the operations or the client schema files are removed, it deletes the sources it generated before and keeps the other files of the directory.
 |===
 
-All the tasks are lazily configured, declare their inputs and outputs (so they are up to date when nothing changed), support the configuration cache, and are cacheable except `graphqlUpdateBaseline`, which writes into the source tree. They run the generator in an isolated worker: see <<build-plugins-generator-classpath, the generator class path>>.
+All the tasks are lazily configured, declare their inputs and outputs (so they are up to date when nothing changed), support the configuration cache, and are cacheable except `graphqlUpdateBaseline`, which writes into the source tree, and `graphqlGenerateClient`, whose output directory may hold sources that replace generated files, which a restore from the build cache could remove. They run the generator in an isolated worker: see <<build-plugins-generator-classpath, the generator class path>>.
 
 Configure the plugin with the `graphql` extension. The values shown are the defaults:
 
