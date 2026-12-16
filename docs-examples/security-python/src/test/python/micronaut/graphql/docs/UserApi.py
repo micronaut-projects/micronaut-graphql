@@ -36,8 +36,9 @@ class UserApi:
            authentication: Authentication | None) -> str | None:
         if payload is None:  # a request over HTTP
             return None if authentication is None else authentication.getName()
-        token = payload.get("token")  # the token of the connection's connection_init message
-        return self._tokens.user(token)
+        # the token of the connection's connection_init message, which the client may send as any value
+        token = payload.get("token")
+        return self._tokens.user(token) if isinstance(token, str) else None
     # end::me[]
 
     @Query
