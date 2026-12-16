@@ -65,6 +65,12 @@ public class ValidateMojo extends AbstractGraphQLMojo {
         List<Path> schema = schemaSources();
         if (!hasSchemaFiles(schema)) {
             getLog().info("No GraphQL schema files in " + schema + ", skipping the validation");
+            // the report of a previous run, without clean, would show the counts and problems of the removed schema
+            try {
+                Files.deleteIfExists(reportFile.toPath());
+            } catch (IOException e) {
+                throw new MojoExecutionException("Unable to delete " + reportFile + ": " + e.getMessage(), e);
+            }
             return;
         }
         GraphQLValidator.Result result = GraphQLValidator.validate(schema, List.of(operationsDirectory.toPath()), baseDirectory());

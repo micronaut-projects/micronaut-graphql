@@ -77,6 +77,19 @@ class GraphQLMojoTest {
     }
 
     @Test
+    void validateRemovesTheReportOfAPreviousRunWhenTheSchemaIsRemoved() throws Exception {
+        ValidateMojo mojo = validate();
+        mojo.execute();
+        assertTrue(Files.readString(dir.resolve("target/graphql/validation.txt")).contains("1 schema file(s)"));
+
+        // the next run, without clean
+        Files.delete(dir.resolve("src/main/resources/graphql/schema.graphqls"));
+        validate().execute();
+
+        assertFalse(Files.exists(dir.resolve("target/graphql/validation.txt")), "the counts of the previous run");
+    }
+
+    @Test
     void validateReadsTheGeneratedSchemaInCodeFirstMode() throws Exception {
         Files.delete(dir.resolve("src/main/resources/graphql/schema.graphqls"));
         ValidateMojo mojo = validate();
