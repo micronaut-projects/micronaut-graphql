@@ -245,20 +245,16 @@ public class GraphQLController {
         // cancelling the response cancels the reading of the body, or the execution once it has started
         return composeCancellable(readBody(httpRequest), body -> {
             try {
-                Object json;
-                try {
-                    json = graphQLJsonSerializer.deserialize(body, Object.class);
-                } catch (RuntimeException e) {
-                    throw new GraphQLRequestException(BAD_REQUEST, "Invalid JSON in GraphQL request body");
-                }
+                // the body is decoded once, here, for both the choice of the response and the execution
+                Object json = decodeBody(body);
                 if (!(json instanceof Map<?, ?> map)) {
                     // a batch, or not a request at all: answered as a request for a JSON response
-                    return (CompletionStage) executeJson(body, httpRequest, responseType);
+                    return (CompletionStage) executeJson(json, httpRequest, responseType);
                 }
                 MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
                 // the transport is a guess, from the document, that an interceptor may prove wrong
                 GraphQLRequest request = fromJson(map, SSE_OPERATIONS,
-                        isSubscription(body) ? GraphQLRequest.Transport.SSE : GraphQLRequest.Transport.HTTP,
+                        isSubscription(map) ? GraphQLRequest.Transport.SSE : GraphQLRequest.Transport.HTTP,
                         httpRequest, httpResponse);
                 CompletionStage<ExecutionResult> execution = executeSafely(request);
                 CompletableFuture<MutableHttpResponse<?>> response = execution.<MutableHttpResponse<?>>handle((result, e) -> {
@@ -280,15 +276,15 @@ public class GraphQLController {
     }
 
     /**
-     * Whether the body of a JSON request holds a subscription: the operation of its document that
-     * its operation name selects is one. The document is parsed under the limits of the execution,
+     * Whether the decoded body of a JSON request holds a subscription: the operation of its
+     * document that its operation name selects is one. The document is parsed under the limits of the execution,
      * its maximum length and the parser options that its maximum number of tokens sets, so that it
      * is parsed here only if the execution would parse it. It only says which transport the
      * request reports to interceptors: the operation that executes decides the response.
      */
-    private boolean isSubscription(byte[] body) {
+    private boolean isSubscription(Map<?, ?> map) {
         try {
-            if (graphQLJsonSerializer.deserialize(body, Object.class) instanceof Map<?, ?> map && map.get(QUERY) instanceof String document) {
+            if (map.get(QUERY) instanceof String document) {
                 String name = map.get(OPERATION_NAME) instanceof String operationName && !operationName.isEmpty() ? operationName : null;
                 if (maxDocumentLength != null && document.length() > maxDocumentLength) {
                     return false;
@@ -346,7 +342,7 @@ public class GraphQLController {
         return composeCancellable(readBody.get(), body -> {
             try {
                 if (json) {
-                    return executeJson(body, httpRequest, responseType);
+                    return executeJson(decodeBody(body), httpRequest, responseType);
                 }
                 MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
                 String document = query != null ? query : new String(body, StandardCharsets.UTF_8);
@@ -375,13 +371,7 @@ public class GraphQLController {
             MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
             GraphQLRequest request;
             try {
-                Object json;
-                try {
-                    json = graphQLJsonSerializer.deserialize(body, Object.class);
-                } catch (RuntimeException e) {
-                    throw new GraphQLRequestException(BAD_REQUEST, "Invalid JSON in GraphQL request body");
-                }
-                if (!(json instanceof Map<?, ?> map)) {
+                if (!(decodeBody(body) instanceof Map<?, ?> map)) {
                     throw new GraphQLRequestException(BAD_REQUEST, "The GraphQL request body must be a JSON object");
                 }
                 request = fromJson(map, SSE_OPERATIONS, GraphQLRequest.Transport.SSE, httpRequest, httpResponse);
@@ -624,13 +614,18 @@ public class GraphQLController {
         return result;
     }
 
-    private CompletionStage<MutableHttpResponse<byte[]>> executeJson(byte[] body, HttpRequest<?> httpRequest, MediaType responseType) {
-        Object json;
+    private @Nullable Object decodeBody(byte[] body) {
         try {
-            json = graphQLJsonSerializer.deserialize(body, Object.class);
+            return graphQLJsonSerializer.deserialize(body, Object.class);
         } catch (RuntimeException e) {
             throw new GraphQLRequestException(BAD_REQUEST, "Invalid JSON in GraphQL request body");
         }
+    }
+
+    /**
+     * Executes the decoded body of a JSON request: a batch, if batching is enabled, or a single request.
+     */
+    private CompletionStage<MutableHttpResponse<byte[]>> executeJson(@Nullable Object json, HttpRequest<?> httpRequest, MediaType responseType) {
         if (json instanceof List<?> batch) {
             return executeBatch(batch, httpRequest, responseType);
         }

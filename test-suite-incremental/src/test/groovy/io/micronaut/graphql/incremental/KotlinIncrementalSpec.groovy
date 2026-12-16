@@ -372,7 +372,8 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
     String generatedSchema() {
         // the processor's output, and its copies in the compiler's output
         Set<String> schemas = Files.walk(projectDir.resolve("build"))
-                .filter { it.toString().contains("META-INF/micronaut/graphql/generated/") && it.fileName.toString() == "schema.graphqls" }
+                // a path on Windows separates its names with backslashes
+                .filter { it.toString().replace('\\', '/').contains("META-INF/micronaut/graphql/generated/") && it.fileName.toString() == "schema.graphqls" }
                 .filter { !it.toString().contains("kspCaches") }
                 .collect { Files.readString(it) } as Set
         assert schemas.size() == 1: schemas

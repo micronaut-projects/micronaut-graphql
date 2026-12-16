@@ -160,7 +160,7 @@ class DocumentCacheSpec extends Specification {
         }
         // the schema that the instrumentation records for the request
         ExecutionInput input = ExecutionInput.newExecutionInput().query(document)
-                .graphQLContext([(CachingPreparsedDocumentProvider.SCHEMA_KEY): SCHEMA]).build()
+                .graphQLContext([(CachingPreparsedDocumentProvider.SCHEMA_KEY): new CachingPreparsedDocumentProvider.RecordedSchema(null, SCHEMA)]).build()
         cache.getDocumentAsync(input, parse).join()
     }
 
