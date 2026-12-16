@@ -40,6 +40,7 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         type Library { book(id: ID!): Book }
         type Mutation {
             addBook(input: BookInput!): Book!
+            tagBooks(tags: TagsInput, label: LabelInput): [Book!]!
         }
         type Subscription {
             ticks(count: Int!): Int!
@@ -56,6 +57,8 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         type Author { name: String! }
         enum Genre { FICTION HISTORY }
         input BookInput { title: String! pages: Int genre: Genre! }
+        input TagsInput { values: [String] }
+        input LabelInput { values: String }
         '''
 
     static final String TYPES = '''
@@ -360,6 +363,46 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
         then:
         prepared(definition, "addString")
+    }
+
+    void "a property whose type is an array of a type variable is checked as an array of the type argument: #input"() {
+        when:
+        BeanDefinition<?> definition = build('@io.micronaut.serde.annotation.Serdeable record Batch<T>(T[] values) {}\n'
+                + "@GraphQLOperation(\"mutation (\$input: $input) { tagBooks($argument: \$input) { title } }\") java.util.List<Title> tag(Batch<String> input);")
+
+        then:
+        prepared(definition, "tag")
+
+        where:
+        input       | argument
+        "TagsInput" | "tags"
+    }
+
+    void "a property whose type is an array of a type variable fails the build for a scalar input field"() {
+        when:
+        build('@io.micronaut.serde.annotation.Serdeable record Batch<T>(T[] values) {}\n'
+                + '@GraphQLOperation("mutation ($input: LabelInput) { tagBooks(label: $input) { title } }") java.util.List<Title> label(Batch<String> input);')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("LabelInput.values")
+    }
+
+    @Unroll
+    void "two parameters of one operation, of one generic input type with an array type argument and another, are each checked: #order"() {
+        when:
+        build('@io.micronaut.serde.annotation.Serdeable record Box<T>(T values) {}\n'
+                + """@GraphQLOperation("mutation (\$a: LabelInput, \$b: LabelInput) { tagBooks(label: \$a) { title } other: tagBooks(label: \$b) { title } }")
+            java.util.List<Title> both(Box<$first> a, Box<$second> b);""")
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("LabelInput.values")
+
+        where:
+        order            | first      | second
+        "String first"   | "String"   | "String[]"
+        "String[] first" | "String[]" | "String"
     }
 
     static final String TITLE_BOX = '@io.micronaut.serde.annotation.Serdeable record TitleBox<T>(T title, Integer pages, Genre genre) {}\n'

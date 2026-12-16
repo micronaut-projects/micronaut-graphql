@@ -296,7 +296,7 @@ final class ClientOperationChecker {
             return;
         }
         // the type with its type arguments, as the properties of Box<String> and of Box<Integer> differ
-        if (!checkedInputs.add(inputType.getName() + "|" + typeKey(type, 0))) {
+        if (!checkedInputs.add(inputType.getName() + "|" + JavaTypes.describe(type))) {
             return;
         }
         if (!isSerializable(type)) {
@@ -340,32 +340,28 @@ final class ClientOperationChecker {
             return propertyType;
         }
         if (propertyType instanceof GenericPlaceholderElement placeholder) {
-            return arguments.getOrDefault(placeholder.getVariableName(), propertyType);
+            return substituted(placeholder, arguments);
         }
         if (propertyType.getTypeArguments().isEmpty()) {
             // not generic, such as an enum, which a copy would not keep as one
             return propertyType;
         }
         return propertyType.foldBoundGenericTypes(t -> t instanceof GenericPlaceholderElement placeholder
-            && arguments.containsKey(placeholder.getVariableName()) ? arguments.get(placeholder.getVariableName()) : t);
+            ? substituted(placeholder, arguments) : t);
     }
 
     /**
-     * @return the name of a type with those of its type arguments, as deep as is needed short of a
-     * type that refers to itself
+     * @return the type argument of a type variable, with the array dimensions that the property
+     * declares on the variable, so that the property {@code T[] values} of {@code Batch<String>}
+     * is checked as a {@code String[]}
      */
-    private static String typeKey(ClassElement type, int depth) {
-        Map<String, ClassElement> arguments = type.getTypeArguments();
-        if (arguments.isEmpty() || depth > 8) {
-            return type.getName();
+    private static ClassElement substituted(GenericPlaceholderElement placeholder, Map<String, ClassElement> arguments) {
+        ClassElement argument = arguments.get(placeholder.getVariableName());
+        if (argument == null) {
+            return placeholder;
         }
-        StringBuilder key = new StringBuilder(type.getName()).append('<');
-        String separator = "";
-        for (ClassElement argument : arguments.values()) {
-            key.append(separator).append(typeKey(argument, depth + 1));
-            separator = ",";
-        }
-        return key.append('>').toString();
+        int dimensions = placeholder.getArrayDimensions();
+        return dimensions == 0 ? argument : argument.withArrayDimensions(argument.getArrayDimensions() + dimensions);
     }
 
     private static String inputFieldNames(GraphQLInputObjectType type) {
