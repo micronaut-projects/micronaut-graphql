@@ -9,8 +9,9 @@ from .Book import Book
 from .BookInput import BookInput
 from .BookRepository import BookRepository
 from .Genre import Genre
-from .Novel import Novel
 # end::imports[]
+# the novels resolver, which the quick start leaves out, returns the novels of a later section
+from .Novel import Novel
 
 
 # tag::clazz[]

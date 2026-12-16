@@ -47,7 +47,8 @@ class UserApi(private val accountRepository: AccountRepository, private val toke
         if (payload == null) { // a request over HTTP
             return authentication?.name
         }
-        val token = payload["token"] as String? // the token of the connection's connection_init message
+        // the token of the connection's connection_init message, which the client may send as any value
+        val token = payload["token"] as? String ?: return null
         return tokens.user(token)
     }
     // end::me[]

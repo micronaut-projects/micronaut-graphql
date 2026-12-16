@@ -61,8 +61,9 @@ class UserApi {
         if (payload == null) { // a request over HTTP
             return authentication?.name
         }
-        String token = (String) payload.token // the token of the connection's connection_init message
-        tokens.user(token)
+        // the token of the connection's connection_init message, which the client may send as any value
+        Object token = payload.token
+        token instanceof String ? tokens.user(token) : null
     }
     // end::me[]
 
