@@ -309,7 +309,7 @@ class DocumentCacheSchemaSpec extends Specification {
     private static ExecutionResult completeElsewhere(CompletableFuture<ExecutionResult> execution, CompletableFuture<Object> value) {
         ExecutorService other = Executors.newSingleThreadExecutor()
         try {
-            other.submit({ value.complete("hello") } as Runnable).get()
+            other.submit({ value.complete("hello") } as Runnable).get(10, TimeUnit.SECONDS)
             return execution.get(10, TimeUnit.SECONDS)
         } finally {
             other.shutdownNow()
