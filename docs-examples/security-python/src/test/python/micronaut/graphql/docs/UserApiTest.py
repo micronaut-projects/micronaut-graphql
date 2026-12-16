@@ -45,6 +45,7 @@ class UserApiTest:
         assert "\"me\":null" in self._query(None, "{ me }")
         assert "\"me\":\"alice\"" in self._operation("token-alice", "{ me }")
         assert "\"me\":null" in self._operation("token-unknown", "{ me }")
+        assert "\"me\":null" in self._operation(42, "{ me }")
 
     @Test
     def test_the_tester_runs_requests_as_a_user(self) -> None:
@@ -71,7 +72,7 @@ class UserApiTest:
             request.basicAuth(user, "secret")
         return self.client.toBlocking().retrieve(request)
 
-    def _operation(self, token: str, query: str) -> str:
+    def _operation(self, token: object, query: str) -> str:
         """Returns the first message the server answers an operation with, on a new graphql-ws connection."""
         with (closing(self.server.getApplicationContext().createBean(WebSocketClient, self.server.getURI())) as client,
               closing(Mono.from_(client.connect(GraphQLWsTestClient, "/graphql-ws")).block()) as ws):

@@ -66,6 +66,7 @@ class UserApiTest {
         assertTrue(query(null, "{ me }").contains("\"me\":null"))
         assertTrue(operation("token-alice", "{ me }").contains("\"me\":\"alice\""))
         assertTrue(operation("token-unknown", "{ me }").contains("\"me\":null"))
+        assertTrue(operation(42, "{ me }").contains("\"me\":null"))
     }
 
     @Test
@@ -99,7 +100,7 @@ class UserApiTest {
     /**
      * @return the first message the server answers an operation with, on a new graphql-ws connection
      */
-    private fun operation(token: String, query: String): String =
+    private fun operation(token: Any, query: String): String =
         server.applicationContext.createBean(WebSocketClient::class.java, server.uri).use { client ->
             Mono.from(client.connect(GraphQLWsTestClient::class.java, "/graphql-ws")).block()!!.use { ws ->
                 ws.send(json.writeValueAsString(mapOf("type" to "connection_init", "payload" to mapOf("token" to token))))
