@@ -37,14 +37,16 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Does the same API cost more, to build or per query, schema first or code first? Both are bound
- * by the annotation processor; code first, it also generates the SDL, which the runtime parses
- * like a written one. {@code hand-written} is the schema-first SDL wired with {@code DataFetcher}s,
- * as a baseline without annotated resolvers.
+ * by the annotation processor, which, code first, also generates the SDL, and both build their
+ * type definitions from the class generated for their module, without parsing SDL at runtime.
+ * {@code hand-written} is the schema-first SDL wired with {@code DataFetcher}s, as a baseline
+ * without annotated resolvers, which parses the SDL every time it builds.
  *
  * <ul>
- *     <li>{@code buildGraphQL}: a new {@link GraphQL} bean, in a warm JVM: reading and parsing the
- *     SDL, binding the resolvers, building the executable schema, and the bean listener that adds
- *     the instrumentation and the document cache. {@link StartupBenchmark} measures a cold JVM.</li>
+ *     <li>{@code buildGraphQL}: a new {@link GraphQL} bean, in a warm JVM: the type definitions,
+ *     from the generated class or, {@code hand-written}, by reading and parsing the SDL, then
+ *     binding the resolvers, building the executable schema, and the bean listener that adds the
+ *     instrumentation and the document cache. {@link StartupBenchmark} measures a cold JVM.</li>
  *     <li>{@code query}: the query of {@link ResolverBindingBenchmark}, through the executor.</li>
  * </ul>
  */
