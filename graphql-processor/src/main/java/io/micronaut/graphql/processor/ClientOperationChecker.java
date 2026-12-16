@@ -76,6 +76,7 @@ final class ClientOperationChecker {
     private static final String JSON_VALUE = "com.fasterxml.jackson.annotation.JsonValue";
     private static final Set<String> BUILT_IN_SCALARS = Set.of("Int", "Float", "String", "Boolean", "ID");
     private static final String JSON_NODE = "io.micronaut.json.tree.JsonNode";
+    private static final int MAX_GENERIC_DEPTH = 2;
 
     private final VisitorContext context;
     private final @Nullable GraphQLSchema schema;
@@ -84,6 +85,9 @@ final class ClientOperationChecker {
     private final SerdeImports serdeImports;
     private final boolean serde;
     private final Set<String> checkedInputs = new HashSet<>();
+    // how many times each input type is being checked against each generic class on the
+    // validation path
+    private final Map<String, Integer> activeInputs = new HashMap<>();
     private final ClientSelectionChecker selectionChecker;
     private boolean failed;
 
@@ -295,10 +299,26 @@ final class ClientOperationChecker {
                 + " is not a class with properties");
             return;
         }
+        // a recursive type whose properties wrap its type argument, such as
+        // List<Tree<List<T>>> children, has other type arguments at every level: it is checked to
+        // the second level of the validation path, below which the levels repeat the same checks
+        String generic = inputType.getName() + "|" + type.getName();
+        if (activeInputs.getOrDefault(generic, 0) >= MAX_GENERIC_DEPTH) {
+            return;
+        }
         // the type with its type arguments, as the properties of Box<String> and of Box<Integer> differ
         if (!checkedInputs.add(inputType.getName() + "|" + JavaTypes.describe(type))) {
             return;
         }
+        activeInputs.merge(generic, 1, Integer::sum);
+        try {
+            checkInputProperties(inputType, type, what);
+        } finally {
+            activeInputs.computeIfPresent(generic, (key, count) -> count == 1 ? null : count - 1);
+        }
+    }
+
+    private void checkInputProperties(GraphQLInputObjectType inputType, ClassElement type, String what) {
         if (!isSerializable(type)) {
             requireImport(type, what + " has the input type " + inputType.getName() + ", whose value " + type.getName()
                 + " the client writes with Micronaut Serialization, but it is not annotated with @Serdeable");
@@ -360,8 +380,12 @@ final class ClientOperationChecker {
         if (argument == null) {
             return placeholder;
         }
+        // the dimensions of the placeholder may include those of the type argument it resolves to,
+        // such as String[] for the T of Box<String[]>: only those it declares itself are added
+        int declared = placeholder.getArrayDimensions()
+            - placeholder.getResolved().map(ClassElement::getArrayDimensions).orElse(0);
         ClassElement substituted = argument;
-        for (int i = 0; i < placeholder.getArrayDimensions(); i++) {
+        for (int i = 0; i < declared; i++) {
             substituted = substituted.toArray();
         }
         return substituted;

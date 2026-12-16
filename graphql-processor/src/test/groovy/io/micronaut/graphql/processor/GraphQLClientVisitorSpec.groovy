@@ -378,6 +378,76 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         "TagsInput" | "tags"
     }
 
+    void "a property whose type is a type variable bound to an array is checked as that array: #description"() {
+        given:
+        Files.writeString(clientDir.resolve("arrays.graphqls"), SCHEMA + '''
+            input MatrixInput { values: [[String]] }
+            extend type Mutation { fill(matrix: MatrixInput, tags: TagsInput): [Book!]! }
+            ''')
+
+        when:
+        def definition = buildBeanDefinition('test.ArraysClient$Intercepted', """
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+
+            @Serdeable
+            record Title(String title) {}
+
+            @Serdeable
+            record Box<T>(T values) {}
+
+            @Serdeable
+            record Batch<T>(T[] values) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "arrays.graphqls")
+            interface ArraysClient {
+                @GraphQLOperation("mutation (\$input: $input) { fill($argument: \$input) { title } }")
+                java.util.List<Title> fill($parameter input);
+            }
+            """)
+
+        then:
+        prepared(definition, "fill")
+
+        where:
+        description                     | parameter         | input         | argument
+        "a variable bound to String[]"  | "Box<String[]>"   | "TagsInput"   | "tags"
+        "an array of String[]"          | "Batch<String[]>" | "MatrixInput" | "matrix"
+    }
+
+    void "a recursive input type whose properties wrap its type argument is checked without exhausting the compiler"() {
+        given:
+        Files.writeString(clientDir.resolve("tree.graphqls"), SCHEMA + '''
+            input TreeInput { value: String children: [TreeInput] }
+            extend type Mutation { plant(tree: TreeInput): [Book!]! }
+            ''')
+
+        when:
+        def definition = buildBeanDefinition('test.TreeClient$Intercepted', '''
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+
+            @Serdeable
+            record Title(String title) {}
+
+            @Serdeable
+            record Tree<T>(String value, java.util.List<Tree<java.util.List<T>>> children) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "tree.graphqls")
+            interface TreeClient {
+                @GraphQLOperation("mutation ($tree: TreeInput) { plant(tree: $tree) { title } }")
+                java.util.List<Title> plant(Tree<String> tree);
+            }
+            ''')
+
+        then:
+        prepared(definition, "plant")
+    }
+
     void "a property whose type is an array of a type variable fails the build for a scalar input field"() {
         when:
         build('@io.micronaut.serde.annotation.Serdeable record Batch<T>(T[] values) {}\n'
