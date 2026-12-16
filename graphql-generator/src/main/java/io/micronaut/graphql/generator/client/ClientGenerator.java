@@ -152,10 +152,10 @@ public final class ClientGenerator {
             .filter(type -> !type.contains("."))
             .map(type -> type.replaceAll("<.*", "").strip())
             .forEach(reservedNames::add);
+        // the introspection enums included, such as __TypeKind, which an operation reaches through __schema
         List<String> generatedTypes = schema.getAllTypesAsList().stream()
             .filter(type -> type instanceof GraphQLEnumType || type instanceof GraphQLInputObjectType)
             .map(GraphQLNamedType::getName)
-            .filter(name -> !name.startsWith("__"))
             .sorted()
             .toList();
         // the sources qualify java.lang, java.util, Serdeable, JsonProperty, scalar types and the Variables of the

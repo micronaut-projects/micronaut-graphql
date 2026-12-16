@@ -259,6 +259,33 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void introspectionEnumsAreGeneratedLikeTheOthers() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              hello: String
+            }
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query Kinds {
+              __schema { types { name kind } directives { locations } }
+            }
+            """);
+
+        ClientGenerator.Result result = ClientGenerator.generate(config(false, Map.of()));
+
+        assertEquals(List.of("KindsQuery.java", "__DirectiveLocation.java", "__TypeKind.java"),
+            result.files().stream().map(f -> f.getFileName().toString()).toList());
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            Class<?> types = loader.loadClass("example.client.KindsQuery$Schema$Types");
+            assertEquals(List.of("java.lang.String", "example.client.__TypeKind"),
+                Arrays.stream(types.getRecordComponents()).map(c -> c.getType().getName()).toList());
+            assertTrue(loader.loadClass("example.client.__TypeKind").isEnum());
+        }
+    }
+
+    @Test
     void namesThatStartWithAnUnderscoreAndADigitKeepAnUnderscore() throws Exception {
         Fixtures.write(dir, "schema.graphqls", """
             type Query {
