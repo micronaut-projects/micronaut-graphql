@@ -262,6 +262,46 @@ class DocumentCacheSchemaSpec extends Specification {
         CachingPreparsedDocumentProvider.recordedOnThread() == null
     }
 
+    void "an input executed again through the cache does not take the schema that its execution through another document provider recorded"() {
+        given:
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false)
+        def wiring = RuntimeWiring.newRuntimeWiring()
+                .type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("open", {
+                    CompletableFuture.supplyAsync({ Thread.sleep(50); "hello" })
+                } as DataFetcher))
+                .build()
+        GraphQLSchema restricted = new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse("type Query { open: String }"), wiring)
+        GraphQLSchema full = new SchemaGenerator().makeExecutableSchema(
+                new SchemaParser().parse("type Query { secret: String, open: String }"), RuntimeWiring.newRuntimeWiring().build())
+        GraphQL recording = GraphQL.newGraphQL(restricted).instrumentation(cache.schemas()).build()
+        GraphQL caching = GraphQL.newGraphQL(full).preparsedDocumentProvider(cache).build()
+        ExecutionInput input = ExecutionInput.newExecutionInput("{ open }").executionId(ExecutionId.from("reused")).build()
+
+        when: "the input's execution records the restricted schema, asks another provider for its document, and completes on another thread"
+        ExecutionResult first = recording.execute(input)
+
+        and: "it is executed again on this thread, through the cache, against the full schema, without a recording"
+        ExecutionResult second = caching.execute(input)
+
+        then: "its document is not cached for the restricted schema"
+        first.errors.isEmpty()
+        second.errors.isEmpty()
+        cache.size() == 0
+    }
+
+    void "an execution whose document another provider gives leaves no recording on the thread"() {
+        given:
+        CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false)
+        GraphQL graphQL = GraphQL.newGraphQL(restrictedSchema()).instrumentation(cache.schemas()).build()
+
+        when:
+        ExecutionResult result = graphQL.execute(ExecutionInput.newExecutionInput("{ open }").build())
+
+        then:
+        result.errors.isEmpty()
+        CachingPreparsedDocumentProvider.recordedOnThread() == null
+    }
+
     void "a document validated without good-faith introspection is not served to a request that has it"() {
         given:
         CachingPreparsedDocumentProvider cache = new CachingPreparsedDocumentProvider(100, 100_000, 65_536, false)
