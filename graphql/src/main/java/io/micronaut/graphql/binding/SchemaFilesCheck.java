@@ -53,7 +53,8 @@ import java.util.stream.Stream;
  * jar, has the content of that module. A file is new when it is in the schema directory of a module,
  * the root of the classpath included, in the classpath entry that holds the module's files, and no
  * module indexes its path: a directory of the same name in another entry, such as that of another
- * module whose schema directory contains it, is not the module's. A file is deleted when no
+ * module whose schema directory contains it, is not the module's, and when several entries hold
+ * as many of the module's files, none is scanned. A file is deleted when no
  * resource has its path, though another file of the same module is on the classpath.</p>
  *
  * @since 6.0.0
@@ -128,7 +129,10 @@ final class SchemaFilesCheck {
      * @return the directories of the classpath entries that hold the files of a module, as it
      * compiled them, in a directory: a directory of the same name in another entry holds the files of
      * another module, or none, and another module may index a file of the same name with other
-     * content. Of several entries, those that hold the most of its files
+     * content. Of several entries, the one that holds the most of its files, or none when several
+     * hold as many, as when another module packages a copy of the module's only file: which of
+     * them is the module's cannot be told, and scanning another module's would take its files
+     * for added ones
      */
     private static List<Path> ownEntries(ClassLoader classLoader, GraphQLModules module, String dir) {
         List<Path> entries = new ArrayList<>();
@@ -155,7 +159,7 @@ final class SchemaFilesCheck {
                 entries.add(root);
             }
         }
-        return entries;
+        return entries.size() == 1 ? entries : List.of();
     }
 
     private static String modules(Set<String> ids) {
