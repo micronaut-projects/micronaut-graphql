@@ -179,7 +179,7 @@ The runtime builds the schema that the module was compiled with, so an applicati
 
 ==== How the schema is loaded
 
-For each module, the processor generates a class, `io.micronaut.graphql.generated.GraphQLSchema_<module>`, that builds the definitions of the module's SDL files, as GraphQL Java parses them, and lists the resolver methods of its `@GraphQLApi` classes with the fields they resolve. When the application starts, it merges the definitions of every module's class, without parsing any SDL file, and binds the listed methods by looking up their beans and finding each listed signature among their executable methods. That skips the annotation-based discovery of the resolver methods: the annotations of the methods are not read, nor their fields worked out from them. A large schema is split over several methods and classes, so that a schema of any size compiles.
+For each module, the processor generates a class, `io.micronaut.graphql.generated.GraphQLSchema_<module>`, that builds the definitions of the module's SDL files, as GraphQL Java parses them, and lists the resolver methods of its `@GraphQLApi` classes with the fields they resolve. When the application starts, it merges the definitions of every module's class, without parsing any SDL file, and binds the listed methods by looking up their beans and finding each listed signature among their executable methods. That skips the discovery of the resolver methods from their annotations: which methods resolve which fields is read from the generated class, rather than worked out from the annotations of every method of every `@GraphQLApi` bean. A large schema is split over several methods and classes, so that a schema of any size compiles.
 
 The application parses SDL files only when:
 
