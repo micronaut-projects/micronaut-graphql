@@ -62,6 +62,36 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         query('{ plain(plain: null) }', api) == [plain: "null"]
     }
 
+    void "a JSON number of a list default may be zero, or start with zero before a fraction or an exponent, and a list default may be null"() {
+        when:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import java.util.List;
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String numbers(@DefaultValue("[0, 0.5, -0.25, 0e1, 10]") List<Double> numbers) {
+                    return numbers.toString();
+                }
+
+                @Query
+                public String none(@DefaultValue("null") String[] none) {
+                    return String.valueOf(none);
+                }
+            }
+            ''')
+
+        then:
+        schema(api).contains('numbers(numbers: [Float] = [0, 0.5, -0.25, 0E+1, 10]): String')
+        schema(api).contains('none(none: [String] = null): String')
+
+        expect:
+        query('{ numbers none }', api) == [numbers: "[0.0, 0.5, -0.25, 0.0, 10.0]", none: "null"]
+    }
+
     void "a JSON array default of a String array is a list of its strings, which a resolver receives one by one"() {
         when:
         Path api = compile("test.Api", '''
@@ -104,6 +134,11 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
                 public List<Integer> codes(@DefaultValue("[\\"001\\", \\"012\\"]") List<@NumberFormat("000") Integer> codes) {
                     return codes;
                 }
+
+                @Query
+                public List<Integer> agents(@DefaultValue("[\\"007\\"]") List<@NumberFormat("000") Integer> agents) {
+                    return agents;
+                }
             }
             ''')
 
@@ -113,9 +148,11 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         AstPrinter.printAst(argument(registry, "code", "code").defaultValue) == '"007"'
         AstPrinter.printAst(argument(registry, "codes", "codes").type) == "[String]"
         AstPrinter.printAst(argument(registry, "codes", "codes").defaultValue) == '["001", "012"]'
+        AstPrinter.printAst(argument(registry, "agents", "agents").type) == "[String]"
+        AstPrinter.printAst(argument(registry, "agents", "agents").defaultValue) == '["007"]'
 
         expect:
-        query('{ code codes }', api) == [code: 7, codes: [1, 12]]
+        query('{ code codes agents }', api) == [code: 7, codes: [1, 12], agents: [7]]
         query('{ code(code: "012") }', api) == [code: 12]
     }
 
