@@ -148,30 +148,35 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
             if (PropertyAccess.isDecided(beanProperty.getAnnotationMetadata(), introspection.getAnnotationMetadata())) {
                 return property;
             }
-            if (isRestricted(type, beanProperty.getName())) {
-                return denied(type, beanProperty.getName(), "its introspection does not carry the annotation");
+            DeniedProperty denied = restricted(type, beanProperty.getName(), "its introspection does not carry the annotation");
+            if (denied != null) {
+                return denied;
             }
-        } else if (property == UNRESOLVED && isRestricted(type, propertyName)) {
+        } else if (property == UNRESOLVED) {
             // read otherwise without the introspection, which would not check the annotation
-            return denied(type, propertyName, introspection == null ? "it is not introspected"
+            DeniedProperty denied = restricted(type, propertyName, introspection == null ? "it is not introspected"
                     : "its introspection does not include the property");
+            if (denied != null) {
+                return denied;
+            }
         }
         return property;
     }
 
     /**
-     * @return whether an access annotation that the introspection may not carry restricts the
-     * property, which is looked for by reflection. A native image that does not allow it for the
-     * type has the reflection metadata of no annotation for it either, so it finds none
+     * @return the property denied to every user if an access annotation that the introspection may
+     * not carry restricts it, which is looked for by reflection, or if that cannot be told, as the
+     * reflection metadata of the type is missing; otherwise {@code null}
      */
-    private static boolean isRestricted(Class<?> type, String propertyName) {
+    private static @Nullable DeniedProperty restricted(Class<?> type, String propertyName, String reason) {
         try {
-            return PropertyAccess.isRestricted(type, propertyName);
+            return PropertyAccess.isRestricted(type, propertyName) ? denied(type, propertyName, reason) : null;
         } catch (LinkageError e) {
-            LOG.warn("The access annotations of the property {} of {} that its introspection may not carry cannot be looked for,"
-                    + " as {} is not registered for reflection: only those of its introspection are checked. Compile the type"
-                    + " with micronaut-graphql-processor, which checks them at compile time", propertyName, type.getName(), type.getName());
-            return false;
+            LOG.warn("The property {} of {} may have an access annotation that its introspection does not carry, which cannot be"
+                    + " looked for as {} is not registered for reflection: it is denied to every user. Compile the type with"
+                    + " micronaut-graphql-processor, which checks the annotations at compile time, or register it for reflection",
+                    propertyName, type.getName(), type.getName());
+            return new DeniedProperty(PropertyAccess.denyAll());
         }
     }
 
