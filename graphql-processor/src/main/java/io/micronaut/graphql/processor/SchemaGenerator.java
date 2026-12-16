@@ -44,6 +44,7 @@ import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -120,14 +121,10 @@ final class SchemaGenerator {
 
     private static final Set<String> BUILT_IN_SCALARS = Set.of("String", "Int", "Float", "Boolean", "ID");
 
-    private static final String PAGE_INFO = """
-            type PageInfo {
-              hasNextPage: Boolean!
-              hasPreviousPage: Boolean!
-              startCursor: String
-              endCursor: String
-            }
-            """;
+    /**
+     * The fields of the {@code PageInfo} type, by their types.
+     */
+    private static final Map<String, String> PAGE_INFO_FIELDS = pageInfoFields();
 
     private final VisitorContext context;
     private final List<ResolverBinding> bindings;
@@ -731,6 +728,15 @@ final class SchemaGenerator {
         return name;
     }
 
+    private static Map<String, String> pageInfoFields() {
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put("hasNextPage", "Boolean!");
+        fields.put("hasPreviousPage", "Boolean!");
+        fields.put("startCursor", "String");
+        fields.put("endCursor", "String");
+        return Collections.unmodifiableMap(fields);
+    }
+
     private @Nullable String connection(ClassElement type, Element at, String what) {
         ClassElement node = type.getFirstTypeArgument().orElse(null);
         if (node == null || JavaTypes.isUntyped(node)) {
@@ -782,7 +788,21 @@ final class SchemaGenerator {
             objects.put(edge, edgeType);
         }
         if (claim("PageInfo", "the Connection page information", at, what) == Claim.NEW) {
-            definitions.put("PageInfo", PAGE_INFO);
+            // with the fields that @Field methods add to it, as to the other connection types
+            ObjectType pageInfo = new ObjectType("PageInfo", "", "");
+            Map<String, ResolverBinding> pageInfoBindings = fieldBindings.getOrDefault("PageInfo", Map.of());
+            PAGE_INFO_FIELDS.forEach((name, fieldType) -> pageInfo.fields.add(generatedField("PageInfo", name, fieldType, pageInfoBindings)));
+            for (ResolverBinding binding : pageInfoBindings.values()) {
+                if (PAGE_INFO_FIELDS.containsKey(binding.fieldName())) {
+                    // the resolver replaces the generated field, which stays declared once
+                    continue;
+                }
+                String field = bindingField("PageInfo", binding);
+                if (field != null) {
+                    pageInfo.fields.add(field);
+                }
+            }
+            objects.put("PageInfo", pageInfo);
         }
         return connection;
     }
