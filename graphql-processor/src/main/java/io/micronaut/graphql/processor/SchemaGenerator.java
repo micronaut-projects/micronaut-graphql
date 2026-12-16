@@ -795,9 +795,10 @@ final class SchemaGenerator {
         String edge = nodeName + "Edge";
         if (claim(connection, "the Connection of " + nodeName, at, what) == Claim.NEW) {
             ObjectType connectionType = new ObjectType(connection, "", "");
-            connectionType.fields.add("  edges: [" + edge + "!]!");
-            connectionType.fields.add("  pageInfo: PageInfo!");
-            for (ResolverBinding binding : fieldBindings.getOrDefault(connection, Map.of()).values()) {
+            Map<String, ResolverBinding> connectionBindings = fieldBindings.getOrDefault(connection, Map.of());
+            connectionType.fields.add(generatedField(connection, "edges", "[" + edge + "!]!", connectionBindings));
+            connectionType.fields.add(generatedField(connection, "pageInfo", "PageInfo!", connectionBindings));
+            for (ResolverBinding binding : connectionBindings.values()) {
                 if (binding.fieldName().equals("edges") || binding.fieldName().equals("pageInfo")) {
                     // the resolver replaces the generated field, which stays declared once
                     continue;
@@ -811,9 +812,10 @@ final class SchemaGenerator {
         }
         if (claim(edge, "the Connection of " + nodeName, at, what) == Claim.NEW) {
             ObjectType edgeType = new ObjectType(edge, "", "");
-            edgeType.fields.add("  node: " + nodeName + "!");
-            edgeType.fields.add("  cursor: String!");
-            for (ResolverBinding binding : fieldBindings.getOrDefault(edge, Map.of()).values()) {
+            Map<String, ResolverBinding> edgeBindings = fieldBindings.getOrDefault(edge, Map.of());
+            edgeType.fields.add(generatedField(edge, "node", nodeName + "!", edgeBindings));
+            edgeType.fields.add(generatedField(edge, "cursor", "String!", edgeBindings));
+            for (ResolverBinding binding : edgeBindings.values()) {
                 if (binding.fieldName().equals("node") || binding.fieldName().equals("cursor")) {
                     // the resolver replaces the generated field, which stays declared once
                     continue;
@@ -829,6 +831,20 @@ final class SchemaGenerator {
             definitions.put("PageInfo", PAGE_INFO);
         }
         return connection;
+    }
+
+    /**
+     * A field of a generated Connection type, with the type the connection types declare it with,
+     * and the description, arguments and directives of the resolver that replaces it, if any.
+     */
+    private String generatedField(String typeName, String name, String type, Map<String, ResolverBinding> bindings) {
+        ResolverBinding binding = bindings.get(name);
+        if (binding == null) {
+            return "  " + name + ": " + type;
+        }
+        MethodElement method = binding.method();
+        return SchemaFormatting.description(descriptions.of(method), "  ") + "  " + name + arguments(typeName, binding) + ": " + type
+                + SchemaFormatting.deprecated(method) + SchemaFormatting.directives(method);
     }
 
     private @Nullable String inputRef(ClassElement declared, Element element, String what) {
