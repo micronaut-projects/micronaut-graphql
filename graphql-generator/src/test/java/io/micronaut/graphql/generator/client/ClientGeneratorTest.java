@@ -351,6 +351,7 @@ class ClientGeneratorTest {
               book: Book
               node: BookNode
               other: Book
+              split: Book
             }
             type Book {
               id: Long!
@@ -383,6 +384,8 @@ class ClientGeneratorTest {
               node { ... on Node { id } }
               other @include(if: $a) { id pages }
               other @include(if: $b) { id }
+              split { id }
+              split @include(if: $details) { author { id } author { age } }
             }
             """);
 
@@ -401,6 +404,10 @@ class ClientGeneratorTest {
             book.getDeclaredConstructors()[0].newInstance(1L, 2L, 3L, author.getDeclaredConstructors()[0].newInstance(4L, null), null);
             Class<?> node = loader.loadClass("example.client.MergeQuery$Node");
             assertEquals(List.of("long"), Arrays.stream(node.getRecordComponents()).map(c -> c.getType().getName()).toList());
+            // the two selections of the author of split have the same condition: an author has both fields
+            Class<?> splitAuthor = loader.loadClass("example.client.MergeQuery$Split$Author");
+            assertEquals(List.of("long", "long"),
+                Arrays.stream(splitAuthor.getRecordComponents()).map(c -> c.getType().getName()).toList());
             Class<?> other = loader.loadClass("example.client.MergeQuery$Other");
             assertEquals(List.of("long", "java.lang.Long"),
                 Arrays.stream(other.getRecordComponents()).map(c -> c.getType().getName()).toList());

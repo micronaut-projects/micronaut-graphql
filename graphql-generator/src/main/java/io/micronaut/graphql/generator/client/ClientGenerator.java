@@ -70,6 +70,7 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -139,6 +140,9 @@ public final class ClientGenerator {
     private final ClientGeneratorConfig config;
     private final GraphQLSchema schema;
     private final Map<String, FragmentDefinition> fragments;
+    // a number for each fragment with a type condition that does not hold for every value, the selection being the
+    // condition: AST nodes compare by their content
+    private final Map<Selection<?>, Integer> typeConditions = new IdentityHashMap<>();
     private final Set<String> reservedNames = new HashSet<>();
     // the Java names of the enums and input objects of the schema, by GraphQL name
     private final Map<String, String> typeNames = new TreeMap<>();
@@ -416,7 +420,7 @@ public final class ClientGenerator {
             case SUBSCRIPTION -> schema.getSubscriptionType();
         };
         String kind = operation.getOperation().name().toLowerCase(Locale.ROOT);
-        RecordModel model = record(className, rootType, List.of(new TypedSelectionSet(rootType, operation.getSelectionSet(), false)),
+        RecordModel model = record(className, rootType, List.of(new TypedSelectionSet(rootType, operation.getSelectionSet(), Set.of())),
             new ArrayDeque<>(), Set.of(VARIABLES), OPERATION_CONSTANTS);
         model.javadoc = "The data of the {@code " + operation.getName() + "} " + kind + ".";
         model.constants.add(new Constant("OPERATION_NAME", "The name of the operation.", operation.getName()));
@@ -463,42 +467,16 @@ public final class ClientGenerator {
     private RecordModel record(String name, GraphQLNamedType type, List<TypedSelectionSet> selectionSets,
                                Deque<String> enclosing, Set<String> reservedNested, Set<String> reservedComponents) {
         Map<String, FieldGroup> groups = new LinkedHashMap<>();
-        // the fields of each selection of the field that are there whenever the selection is
-        List<Set<String>> present = new ArrayList<>();
         for (TypedSelectionSet selectionSet : selectionSets) {
-            Map<String, FieldGroup> selected = new LinkedHashMap<>();
-            collect(selectionSet.selectionSet(), selectionSet.type(), selectionSet.type(), false, selected);
-            // the value may come without this selection, and so without the selections nested in it: with
-            // book { author { id } } book @include(if: $details) { author { age } }, an author without age
-            boolean absent = selectionSets.size() > 1 && selectionSet.conditional();
-            Set<String> keys = new HashSet<>();
-            for (FieldGroup group : selected.values()) {
-                FieldGroup merged = groups.computeIfAbsent(group.key,
-                    key -> new FieldGroup(key, group.type, group.description, true));
-                for (TypedSelectionSet nested : group.selectionSets) {
-                    merged.selectionSets.add(absent
-                        ? new TypedSelectionSet(nested.type(), nested.selectionSet(), true)
-                        : nested);
-                }
-                if (!group.conditional) {
-                    keys.add(group.key);
-                }
-            }
-            present.add(keys);
+            collect(selectionSet.selectionSet(), selectionSet.type(), selectionSet.type(), selectionSet.conditions(), groups);
         }
-        // merged with other selections of the field, the fields of a conditional one may be absent from the value:
-        // with book { id } book @include(if: $details) { pages }, a book without pages. A field is there when an
-        // unconditional selection has it, or when every selection has it: book @include(if: $a) { id }
-        // book @include(if: $b) { id } is a book with its id, whichever selection is there
+        // the value comes with the selections whose conditions hold, at least one of them. A field is there whatever
+        // they are when each selection implies one with the field: one under no more conditions than it. With
+        // book { id } book @include(if: $details) { pages }, a book may come without pages; with
+        // book @include(if: $a) { id } book @include(if: $b) { id }, every book has its id
         for (FieldGroup group : groups.values()) {
-            boolean inUnconditional = false;
-            boolean inEvery = true;
-            for (int i = 0; i < selectionSets.size(); i++) {
-                boolean has = present.get(i).contains(group.key);
-                inUnconditional |= has && (selectionSets.size() == 1 || !selectionSets.get(i).conditional());
-                inEvery &= has;
-            }
-            group.conditional = !(inUnconditional || inEvery);
+            group.conditional = !selectionSets.stream().allMatch(selectionSet -> group.occurrences.stream()
+                .anyMatch(selectionSet.conditions()::containsAll));
         }
         RecordModel model = new RecordModel(name);
         model.javadoc = "The selection of {@code " + type.getName() + "}.";
@@ -524,52 +502,64 @@ public final class ClientGenerator {
     }
 
     /**
-     * Collects the fields of a selection set into the groups of a record of a type, noting whether each may be
-     * absent from a response: selected only under a type condition that not every value of the type meets, or
-     * under {@code @include} or {@code @skip}.
+     * Collects the fields of a selection set into the groups of a record of a type, with the conditions under which
+     * each is selected: the {@code @include} and {@code @skip} directives and the type conditions that not every
+     * value of the type meets, of the selection and of the selections it is nested in.
      */
     private void collect(SelectionSet selectionSet, GraphQLNamedType parentType, GraphQLNamedType recordType,
-                         boolean conditional, Map<String, FieldGroup> groups) {
+                         Set<String> conditions, Map<String, FieldGroup> groups) {
         for (Selection<?> selection : selectionSet.getSelections()) {
             if (selection instanceof Field field) {
                 GraphQLFieldDefinition definition = fieldDefinition(parentType, field.getName());
-                boolean fieldConditional = conditional || isConditional(field.getDirectives());
+                Set<String> fieldConditions = with(conditions, field.getDirectives(), null);
                 FieldGroup group = groups.computeIfAbsent(field.getResultKey(),
-                    key -> new FieldGroup(key, definition.getType(), definition.getDescription(), fieldConditional));
-                // selected unconditionally once, it is always there
-                group.conditional &= fieldConditional;
+                    key -> new FieldGroup(key, definition.getType(), definition.getDescription()));
+                group.occurrences.add(fieldConditions);
                 if (field.getSelectionSet() != null) {
                     group.selectionSets.add(new TypedSelectionSet(
                         (GraphQLNamedType) GraphQLTypeUtil.unwrapAll(definition.getType()), field.getSelectionSet(),
-                        fieldConditional));
+                        fieldConditions));
                 }
             } else if (selection instanceof InlineFragment inline) {
                 GraphQLNamedType condition = inline.getTypeCondition() == null
                     ? parentType
                     : (GraphQLNamedType) schema.getType(inline.getTypeCondition().getName());
                 collect(inline.getSelectionSet(), condition, recordType,
-                    conditional || isConditional(inline.getDirectives()) || !covers(condition, recordType), groups);
+                    with(conditions, inline.getDirectives(), covers(condition, recordType) ? null : inline), groups);
             } else if (selection instanceof FragmentSpread spread) {
                 FragmentDefinition fragment = fragments.get(spread.getName());
                 GraphQLNamedType condition = (GraphQLNamedType) schema.getType(fragment.getTypeCondition().getName());
                 collect(fragment.getSelectionSet(), condition, recordType,
-                    conditional || isConditional(spread.getDirectives()) || !covers(condition, recordType), groups);
+                    with(conditions, spread.getDirectives(), covers(condition, recordType) ? null : spread), groups);
             }
         }
     }
 
     /**
-     * @return whether {@code @include} or {@code @skip} may leave the selection out: not with the literal
-     * {@code @include(if: true)} or {@code @skip(if: false)}, which always select it
+     * @return the conditions with those of a selection: its {@code @include} and {@code @skip} directives, the same
+     * wherever the same directive is, and the type condition of a fragment, if it does not hold for every value
      */
-    private static boolean isConditional(List<Directive> directives) {
-        return directives.stream().anyMatch(directive -> switch (directive.getName()) {
+    private Set<String> with(Set<String> conditions, List<Directive> directives, @Nullable Selection<?> typeCondition) {
+        Set<String> result = new HashSet<>(conditions);
+        directives.stream().filter(ClientGenerator::isConditional).map(AstPrinter::printAst).forEach(result::add);
+        if (typeCondition != null) {
+            result.add("type condition " + typeConditions.computeIfAbsent(typeCondition, key -> typeConditions.size()));
+        }
+        return result;
+    }
+
+    /**
+     * @return whether a directive is {@code @include} or {@code @skip} that may leave the selection out: not the
+     * literal {@code @include(if: true)} or {@code @skip(if: false)}, which always select it
+     */
+    private static boolean isConditional(Directive directive) {
+        return switch (directive.getName()) {
             case "include" -> !(directive.getArgument("if") != null
                 && directive.getArgument("if").getValue() instanceof BooleanValue value && value.isValue());
             case "skip" -> !(directive.getArgument("if") != null
                 && directive.getArgument("if").getValue() instanceof BooleanValue value && !value.isValue());
             default -> false;
-        });
+        };
     }
 
     /**
@@ -961,10 +951,10 @@ public final class ClientGenerator {
      *
      * @param type the type
      * @param selectionSet the selection set
-     * @param conditional whether the field was selected under a condition, so that its other selections may be there
+     * @param conditions the conditions under which the field is selected, so that its other selections may be there
      * without this one
      */
-    private record TypedSelectionSet(GraphQLNamedType type, SelectionSet selectionSet, boolean conditional) {
+    private record TypedSelectionSet(GraphQLNamedType type, SelectionSet selectionSet, Set<String> conditions) {
     }
 
     private record Component(String javaName, String graphQLName, String javaType, @Nullable String description) {
@@ -978,13 +968,14 @@ public final class ClientGenerator {
         private final GraphQLType type;
         private final @Nullable String description;
         private final List<TypedSelectionSet> selectionSets = new ArrayList<>();
+        // the conditions of each selection of the field
+        private final List<Set<String>> occurrences = new ArrayList<>();
         private boolean conditional;
 
-        private FieldGroup(String key, GraphQLType type, @Nullable String description, boolean conditional) {
+        private FieldGroup(String key, GraphQLType type, @Nullable String description) {
             this.key = key;
             this.type = type;
             this.description = description;
-            this.conditional = conditional;
         }
     }
 
