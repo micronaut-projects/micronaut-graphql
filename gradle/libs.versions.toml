@@ -28,6 +28,8 @@ micronaut-validation = "5.2.1"
 micronaut-data = "5.2.5"
 micronaut-micrometer = "6.1.0"
 micronaut-tracing = "8.3.0"
+# the Logback of both benchmark runs, 6.0 and 5.x, so that they log alike
+logback = "1.5.29"
 
 [libraries]
 # Managed
@@ -57,6 +59,7 @@ opentelemetry-api = { module = "io.opentelemetry:opentelemetry-api" }
 opentelemetry-sdk = { module = "io.opentelemetry:opentelemetry-sdk" }
 opentelemetry-sdk-testing = { module = "io.opentelemetry:opentelemetry-sdk-testing" }
 jakarta-cdi-api = { module = "jakarta.enterprise:jakarta.enterprise.cdi-api", version.ref = "jakarta-cdi" }
+logback-classic = { module = "ch.qos.logback:logback-classic", version.ref = "logback" }
 
 # Gradle plugins
 shadow-plugin = { module = "com.gradleup.shadow:com.gradleup.shadow.gradle.plugin", version.ref = "shadow" }

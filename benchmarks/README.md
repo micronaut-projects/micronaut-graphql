@@ -180,7 +180,8 @@ response of a JVM depends on the free cores, and the RSS on the memory.
 
 `benchmarks/scripts/record.sh` runs a part of the suite and writes its results as JSON to
 `benchmarks/results/<yyyy-mm-dd>-<label>-<part>.json`, with the commit, the OS, the processors
-and the JDK of the run in `<...>.env.json` next to it:
+and the JDK of the run in `<...>.env.json` next to it, which it writes with `jq`, so `jq` must be
+on the `PATH`:
 
 ```
 benchmarks/scripts/record.sh suite baseline            # every JMH benchmark, with its annotations' settings

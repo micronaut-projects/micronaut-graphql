@@ -35,7 +35,8 @@ dependencies {
     implementation(projects.benchmarksSchemaFirst)
     implementation(projects.benchmarksCodeFirst)
     implementation(mnSerde.micronaut.serde.jackson)
-    runtimeOnly(mnLogging.logback.classic)
+    // the version of the repository catalog, which the 5.x run (benchmarks/v5) takes too
+    runtimeOnly(libs.logback.classic)
     // the API modules refer to Blackhole, the simulated cost of a backend call, which is off here
     runtimeOnly(libs.jmh.core)
 }

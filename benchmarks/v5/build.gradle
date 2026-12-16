@@ -13,7 +13,7 @@ repositories {
     mavenCentral()
 }
 
-// the Micronaut core, serde and JMH versions are those of the repository's catalog, which
+// the Micronaut core, serde, JMH and Logback versions are those of the repository's catalog, which
 // settings.gradle imports, so that only Micronaut GraphQL and GraphQL Java differ from the 6.0 run
 dependencies {
     def core = platform(libs.micronaut.core)
@@ -28,7 +28,7 @@ dependencies {
     implementation('io.micronaut:micronaut-http-client')
     implementation('io.micronaut.serde:micronaut-serde-jackson')
     implementation(libs.jmh.core)
-    runtimeOnly('ch.qos.logback:logback-classic:1.5.18')
+    runtimeOnly(libs.logback.classic)
 }
 
 sourceSets {

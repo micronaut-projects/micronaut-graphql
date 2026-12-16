@@ -45,20 +45,19 @@ fi
 
 environment() {
     local out=$1
-    local java_version
-    java_version=$(java -version 2>&1 | head -1 | sed 's/"/\\"/g')
-    cat > "$out" <<JSON
-{
-  "label": "$label",
-  "what": "$what",
-  "date": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-  "commit": "$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)",
-  "os": "$(uname -srm)",
-  "processors": $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0),
-  "java": "$java_version",
-  "smoke": $([[ -n "${SMOKE:-}" ]] && echo true || echo false)
-}
-JSON
+    # jq encodes each value, so that a label or a version with a quote or a backslash in it is
+    # recorded as it is
+    jq -n \
+        --arg label "$label" \
+        --arg what "$what" \
+        --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --arg commit "$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)" \
+        --arg os "$(uname -srm)" \
+        --argjson processors "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)" \
+        --arg java "$(java -version 2>&1 | head -1)" \
+        --argjson smoke "$([[ -n "${SMOKE:-}" ]] && echo true || echo false)" \
+        '{label: $label, what: $what, date: $date, commit: $commit, os: $os, processors: $processors, java: $java, smoke: $smoke}' \
+        > "$out"
 }
 
 # the archive that :benchmarks:jmhJar writes, with the fixed name that benchmarks/build.gradle gives it
