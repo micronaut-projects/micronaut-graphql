@@ -23,6 +23,7 @@ import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.BeanProvider
+import io.micronaut.core.propagation.PropagatedContextConfiguration
 import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutionConfiguration
 import io.micronaut.graphql.GraphQLInterceptor
@@ -330,8 +331,9 @@ class PersistedDocumentInterceptorSpec extends Specification {
         proceeded.isEmpty()
     }
 
-    void "a store asked after another store's lookup completed on another thread runs in the request's context"() {
+    void "a store asked after another store's lookup completed on another thread runs in the request's context: #mode"() {
         given:
+        PropagatedContextConfiguration.set(mode)
         TestContextElement seen = null
         CompletableFuture<String> firstLookup = new CompletableFuture<>()
         def interceptor = interceptor([
@@ -352,6 +354,12 @@ class PersistedDocumentInterceptorSpec extends Specification {
         then: "the first lookup completed on another thread after intercept returned"
         future.get(5, TimeUnit.SECONDS).data == [hello: "world"]
         seen?.value == "request"
+
+        cleanup:
+        PropagatedContextConfiguration.reset()
+
+        where:
+        mode << PropagatedContextConfiguration.Mode.values()
     }
 
     void "the first store that has a document gives it"() {
