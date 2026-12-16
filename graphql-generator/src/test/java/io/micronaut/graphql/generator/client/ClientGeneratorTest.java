@@ -357,6 +357,11 @@ class ClientGeneratorTest {
               pages: Long!
               words: Long!
               chapters: Long!
+              author: Author!
+            }
+            type Author {
+              id: Long!
+              age: Long!
             }
             interface Node {
               id: Long!
@@ -373,8 +378,8 @@ class ClientGeneratorTest {
         // every BookNode is a Node; every selection of other has its id, whichever of them selects the book
         Fixtures.write(dir, "ops/ops.graphql", """
             query Merge($details: Boolean!, $a: Boolean!, $b: Boolean!) {
-              book { id words @include(if: true) chapters @skip(if: false) }
-              book @include(if: $details) { pages }
+              book { id words @include(if: true) chapters @skip(if: false) author { id } }
+              book @include(if: $details) { pages author { age } }
               node { ... on Node { id } }
               other @include(if: $a) { id pages }
               other @include(if: $b) { id }
@@ -387,10 +392,13 @@ class ClientGeneratorTest {
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
         try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
             Class<?> book = loader.loadClass("example.client.MergeQuery$Book");
-            assertEquals(List.of("long", "long", "long", "java.lang.Long"),
+            assertEquals(List.of("long", "long", "long", "example.client.MergeQuery$Book$Author", "java.lang.Long"),
                 Arrays.stream(book.getRecordComponents()).map(c -> c.getType().getName()).toList());
-            // a false $details: the book has its id, without pages
-            book.getDeclaredConstructors()[0].newInstance(1L, 2L, 3L, null);
+            // a false $details: the book has its id, without pages, and its author has an id without age
+            Class<?> author = loader.loadClass("example.client.MergeQuery$Book$Author");
+            assertEquals(List.of("long", "java.lang.Long"),
+                Arrays.stream(author.getRecordComponents()).map(c -> c.getType().getName()).toList());
+            book.getDeclaredConstructors()[0].newInstance(1L, 2L, 3L, author.getDeclaredConstructors()[0].newInstance(4L, null), null);
             Class<?> node = loader.loadClass("example.client.MergeQuery$Node");
             assertEquals(List.of("long"), Arrays.stream(node.getRecordComponents()).map(c -> c.getType().getName()).toList());
             Class<?> other = loader.loadClass("example.client.MergeQuery$Other");

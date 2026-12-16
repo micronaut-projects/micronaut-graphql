@@ -468,11 +468,18 @@ public final class ClientGenerator {
         for (TypedSelectionSet selectionSet : selectionSets) {
             Map<String, FieldGroup> selected = new LinkedHashMap<>();
             collect(selectionSet.selectionSet(), selectionSet.type(), selectionSet.type(), false, selected);
+            // the value may come without this selection, and so without the selections nested in it: with
+            // book { author { id } } book @include(if: $details) { author { age } }, an author without age
+            boolean absent = selectionSets.size() > 1 && selectionSet.conditional();
             Set<String> keys = new HashSet<>();
             for (FieldGroup group : selected.values()) {
                 FieldGroup merged = groups.computeIfAbsent(group.key,
                     key -> new FieldGroup(key, group.type, group.description, true));
-                merged.selectionSets.addAll(group.selectionSets);
+                for (TypedSelectionSet nested : group.selectionSets) {
+                    merged.selectionSets.add(absent
+                        ? new TypedSelectionSet(nested.type(), nested.selectionSet(), true)
+                        : nested);
+                }
                 if (!group.conditional) {
                     keys.add(group.key);
                 }
