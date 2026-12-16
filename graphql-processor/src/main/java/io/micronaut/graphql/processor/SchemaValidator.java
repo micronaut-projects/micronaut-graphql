@@ -632,6 +632,17 @@ final class SchemaValidator {
                         + " has no property " + field.getName() + ", and no @Field method resolves it", type, field);
                 continue;
             }
+            boolean included = introspected && !excludes.contains(property.getName())
+                    && (includes.isEmpty() || includes.contains(property.getName()));
+            if (!property.getName().equals(field.getName()) && !included) {
+                // without the introspection, the fetcher looks for a property by the field's name
+                fail("The field " + coordinate + " reads the property " + property.getName() + " of " + type.getName()
+                        + ", which @GraphQLName names " + field.getName() + ", but a property is read by that name only through"
+                        + " bean introspection, and " + (introspected ? "the introspection of " + type.getName()
+                        + " does not include the property" : type.getName() + " is not annotated with @Introspected or @Serdeable"),
+                        property, field);
+                continue;
+            }
             if (!introspected && JavaTypes.hasAccessAnnotation(property)) {
                 fail(accessNotChecked("The property " + property.getName() + " of " + type.getName(), type), property, field);
             } else if (introspected && JavaTypes.hasAccessAnnotation(property)) {

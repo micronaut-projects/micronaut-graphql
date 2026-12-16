@@ -266,6 +266,49 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         module(files).bindings() as Set == ["@query.books", "@query.book", "@mutation.addBook", "Book.author", "@query.shelf"] as Set
     }
 
+    void "a field that a renamed constructor parameter names needs the introspection that reads it by that name: #description"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        Throwable failure = null
+        try {
+            buildBeanDefinition('test.Api', """
+            package test;
+
+            ${annotation}
+            class Book {
+                private final String title;
+
+                Book(@io.micronaut.graphql.annotation.GraphQLName("label") String title) {
+                    this.title = title;
+                }
+
+                public String getTitle() {
+                    return title;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+        } catch (Throwable e) {
+            failure = e
+        }
+
+        then:
+        message == null ? failure == null : failure?.message?.contains(message)
+
+        where:
+        description             | annotation                                                  | message
+        "introspected"          | "@io.micronaut.core.annotation.Introspected"                | null
+        "not introspected"      | ""                                                          | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and test.Book is not annotated with @Introspected or @Serdeable"
+        "introspected without it" | '@io.micronaut.core.annotation.Introspected(excludes = "title")' | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and the introspection of test.Book does not include the property"
+    }
+
     void "the class generated for the module builds the definitions of its SDL files and lists its resolver methods"() {
         given:
         String sdl = SCHEMA.replace("author: String!", "author: String!\n            excerpt: String")
