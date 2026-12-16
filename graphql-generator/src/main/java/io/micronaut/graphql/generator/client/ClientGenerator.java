@@ -927,15 +927,23 @@ public final class ClientGenerator {
      * time, since a class file holds at most 65,535 bytes of modified UTF-8 in a literal, up to 3 for a character,
      * and the compiler folds a concatenation of literals into one. They are joined with {@link String#concat}, a
      * method of the literals, as a type or package name could be a record component, such as {@code String} or
-     * {@code java} for an alias
+     * {@code java} for an alias, in a balanced tree, so that each character is copied once for each level of the
+     * tree rather than once for each chunk after it
      */
     private static String constantValue(String value) {
-        StringBuilder expression = new StringBuilder();
+        List<String> chunks = new ArrayList<>();
         for (int start = 0; start < value.length() || start == 0; start += MAX_LITERAL_CHARS) {
-            String chunk = literal(value.substring(start, Math.min(value.length(), start + MAX_LITERAL_CHARS)));
-            expression.append(start == 0 ? chunk : ".concat(" + chunk + ")");
+            chunks.add(literal(value.substring(start, Math.min(value.length(), start + MAX_LITERAL_CHARS))));
         }
-        return expression.toString();
+        return joined(chunks);
+    }
+
+    private static String joined(List<String> chunks) {
+        if (chunks.size() == 1) {
+            return chunks.get(0);
+        }
+        int middle = (chunks.size() + 1) / 2;
+        return joined(chunks.subList(0, middle)) + ".concat(" + joined(chunks.subList(middle, chunks.size())) + ")";
     }
 
     private static String literal(String value) {

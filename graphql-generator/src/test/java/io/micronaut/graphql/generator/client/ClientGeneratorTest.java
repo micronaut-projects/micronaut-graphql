@@ -464,9 +464,9 @@ class ClientGeneratorTest {
               echo(text: String): String
             }
             """);
-        // 40,000 characters of two bytes each in the modified UTF-8 of a class file, which holds at most 65,535 in
+        // 170,000 characters of two bytes each in the modified UTF-8 of a class file, which holds at most 65,535 in
         // a string literal; the components named String and java hide the type and the package in the record
-        String text = "\u00e9".repeat(40_000);
+        String text = "\u00e9".repeat(170_000);
         Fixtures.write(dir, "ops/ops.graphql", "query Echo { String: echo(text: \"" + text + "\") java: echo }\n");
 
         ClientGenerator.generate(config(false, Map.of()));
@@ -477,6 +477,34 @@ class ClientGeneratorTest {
             Object document = loader.loadClass("example.client.EchoQuery").getField("DOCUMENT").get(null);
             assertEquals("query Echo{String:echo(text:\"" + text + "\") java:echo}", document);
         }
+        // the chunks are joined in a balanced tree, each copied by a concat at each of its levels: a chain would copy
+        // the joined chunks again for each one
+        String source = Files.readString(dir.resolve("out/example/client/EchoQuery.java"));
+        String initializer = source.substring(source.indexOf("DOCUMENT = ") + "DOCUMENT = ".length());
+        initializer = initializer.substring(0, initializer.indexOf(";\n"));
+        int chunks = 0;
+        int chained = 0;
+        int depth = 0;
+        for (int i = 0; i < initializer.length(); i++) {
+            char c = initializer.charAt(i);
+            if (c == '"') {
+                chunks++;
+                for (i++; initializer.charAt(i) != '"'; i++) {
+                    if (initializer.charAt(i) == '\\') {
+                        i++;
+                    }
+                }
+            } else if (c == '(') {
+                if (depth == 0 && initializer.startsWith(".concat", i - ".concat".length())) {
+                    chained++;
+                }
+                depth++;
+            } else if (c == ')') {
+                depth--;
+            }
+        }
+        assertEquals(8, chunks, initializer.substring(0, 200));
+        assertEquals(3, chained, "the concat calls on the first chunk, one for each level of the tree");
     }
 
     @Test
