@@ -92,11 +92,17 @@ public class NPlusOneBenchmark {
 
     @Setup
     public void setup() {
+        // checked before the context starts, so that a misspelt resolver fails the run rather
+        // than record the score of another under its name
+        String field = switch (resolver) {
+            case "batched" -> "books";
+            case "naive" -> "booksNaive";
+            default -> throw new IllegalArgumentException("The resolver is batched or naive, not " + resolver);
+        };
+        callsPerQuery = "batched".equals(resolver) ? 1 : 100;
         context = Apps.start(Apps.SCHEMA_FIRST, Map.of());
         executor = context.getBean(GraphQLExecutor.class);
-        String field = "batched".equals(resolver) ? "books" : "booksNaive";
         document = Queries.authorsWithBooks(field);
-        callsPerQuery = "batched".equals(resolver) ? 1 : 100;
         Library.setCallCost(callCost);
         Apps.check(resolver, query(new Calls()), Queries.authorsWithBooksData(field));
     }
