@@ -48,7 +48,7 @@ environment() {
     # jq encodes each value, so that a label or a version with a quote or a backslash in it is
     # recorded as it is
     jq -n \
-        --arg label "$label" \
+        --arg run_label "$label" \
         --arg what "$what" \
         --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         --arg commit "$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)" \
@@ -56,7 +56,7 @@ environment() {
         --argjson processors "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)" \
         --arg java "$(java -version 2>&1 | head -1)" \
         --argjson smoke "$([[ -n "${SMOKE:-}" ]] && echo true || echo false)" \
-        '{label: $label, what: $what, date: $date, commit: $commit, os: $os, processors: $processors, java: $java, smoke: $smoke}' \
+        '{label: $run_label, what: $what, date: $date, commit: $commit, os: $os, processors: $processors, java: $java, smoke: $smoke}' \
         > "$out"
 }
 

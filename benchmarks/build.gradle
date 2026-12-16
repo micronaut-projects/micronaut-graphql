@@ -42,7 +42,7 @@ dependencies {
     implementation(mn.micronaut.http.client)
     implementation(mnSerde.micronaut.serde.jackson)
     implementation(mnMicrometer.micrometer.core)
-    runtimeOnly(mnLogging.logback.classic)
+    runtimeOnly(libs.logback.classic)
 
     jmh(libs.jmh.core)
     jmhAnnotationProcessor(libs.jmh.generator.annprocess)
