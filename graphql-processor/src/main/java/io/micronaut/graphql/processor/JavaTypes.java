@@ -59,7 +59,7 @@ final class JavaTypes {
      * The annotations whose access rules are checked for resolver methods, and for the properties
      * that the default property fetcher reads through bean introspection.
      */
-    private static final List<String> ACCESS_ANNOTATIONS = List.of(
+    static final List<String> ACCESS_ANNOTATIONS = List.of(
             "io.micronaut.security.annotation.Secured",
             "jakarta.annotation.security.RolesAllowed",
             "jakarta.annotation.security.PermitAll",

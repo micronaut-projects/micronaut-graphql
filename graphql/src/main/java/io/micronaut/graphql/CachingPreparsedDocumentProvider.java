@@ -19,6 +19,7 @@ import graphql.ExecutionInput;
 import graphql.ExecutionResult;
 import graphql.GraphQLContext;
 import graphql.ParseAndValidate;
+import graphql.execution.ExecutionId;
 import graphql.execution.instrumentation.Instrumentation;
 import graphql.execution.instrumentation.InstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationState;
@@ -72,7 +73,8 @@ import java.util.function.Function;
 final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvider {
 
     /**
-     * The {@link GraphQLContext} key of the schema that a request executes against.
+     * The {@link GraphQLContext} key of the schema that a request executes against, with the
+     * execution it was recorded for.
      */
     static final String SCHEMA_KEY = CachingPreparsedDocumentProvider.class.getName() + ".schema";
 
@@ -141,7 +143,7 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
                                                                       Function<ExecutionInput, PreparsedDocumentEntry> parseAndValidateFunction) {
         GraphQLContext context = executionInput.getGraphQLContext();
         String query = executionInput.getQuery();
-        GraphQLSchema schema = context.get(SCHEMA_KEY);
+        GraphQLSchema schema = recordedSchema(executionInput);
         if (schema == null || query.length() > maximumDocumentLength
                 || context.hasKey(ParseAndValidate.INTERNAL_VALIDATION_PREDICATE_HINT)) {
             // a document validated against an unknown schema, or under rules chosen for this request,
@@ -235,6 +237,23 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
     }
 
     /**
+     * @return the schema recorded for this execution of the input, which is taken from its
+     * context, or {@code null} if none was: a context that is used again, for another execution,
+     * may still have the schema recorded for an earlier one, by a {@link graphql.GraphQL} with
+     * another schema
+     */
+    private static @Nullable GraphQLSchema recordedSchema(ExecutionInput executionInput) {
+        GraphQLContext context = executionInput.getGraphQLContext();
+        RecordedSchema recorded = context.get(SCHEMA_KEY);
+        if (recorded == null) {
+            return null;
+        }
+        context.delete(SCHEMA_KEY);
+        ExecutionId executionId = executionInput.getExecutionId();
+        return Objects.equals(executionId, recorded.executionId()) ? recorded.schema() : null;
+    }
+
+    /**
      * A document and the settings it was parsed and validated under.
      *
      * @param document the document
@@ -293,16 +312,26 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
     }
 
     /**
+     * The schema that an execution executes against.
+     *
+     * @param executionId the execution
+     * @param schema      its schema
+     */
+    record RecordedSchema(@Nullable ExecutionId executionId, GraphQLSchema schema) {
+    }
+
+    /**
      * Records the schema that a request executes against: that of the {@link graphql.GraphQL} that
      * executes it, which may be derived from the bean for another schema, or the one another
-     * instrumentation selected.
+     * instrumentation selected. It is recorded for the execution, which takes it before it
+     * parses the document.
      */
     private static final class SchemaRecording extends SimplePerformantInstrumentation {
 
         @Override
         public GraphQLSchema instrumentSchema(GraphQLSchema schema, InstrumentationExecutionParameters parameters,
                                               @Nullable InstrumentationState state) {
-            parameters.getGraphQLContext().put(SCHEMA_KEY, schema);
+            parameters.getGraphQLContext().put(SCHEMA_KEY, new RecordedSchema(parameters.getExecutionInput().getExecutionId(), schema));
             ExecutionSchema.record(parameters.getGraphQLContext(), schema);
             return schema;
         }
