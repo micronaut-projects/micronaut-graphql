@@ -573,6 +573,16 @@ final class SchemaValidator {
         }
     }
 
+    private static Map<String, List<PropertyElement>> restrictedProperties(ClassElement type) {
+        Map<String, List<PropertyElement>> restricted = new HashMap<>();
+        for (PropertyElement property : JavaTypes.beanProperties(type)) {
+            if (!JavaTypes.isIgnoredOutput(property) && !property.isWriteOnly() && JavaTypes.hasAccessAnnotation(property)) {
+                restricted.computeIfAbsent(JavaTypes.graphQLName(property, property.getName()), name -> new ArrayList<>()).add(property);
+            }
+        }
+        return restricted;
+    }
+
     private void checkObject(String typeName, ClassElement type) {
         if (JavaTypes.isMap(type) || !checkedOutputs.add(typeName + "|" + type.getName())) {
             return;
@@ -591,20 +601,22 @@ final class SchemaValidator {
         }
         Set<String> includes = Set.of(type.stringValues(JavaTypes.INTROSPECTED, "includes"));
         Set<String> excludes = Set.of(type.stringValues(JavaTypes.INTROSPECTED, "excludes"));
+        // the readable properties with an access annotation, by the field each is named for,
+        // shadowed ones too, found once for the fields that @Field methods resolve
+        Map<String, List<PropertyElement>> restricted = null;
         for (FieldDefinition field : fields(typeName).values()) {
             String coordinate = typeName + "." + field.getName();
             PropertyElement property = properties.get(field.getName());
             if (resolvedFields.contains(coordinate)) {
+                if (restricted == null) {
+                    restricted = restrictedProperties(type);
+                }
                 // every property named for the field, not only the one the fetcher would read: none
                 // of them is read for it
-                for (PropertyElement named : JavaTypes.beanProperties(type)) {
-                    if (!JavaTypes.isIgnoredOutput(named) && !named.isWriteOnly()
-                            && JavaTypes.graphQLName(named, named.getName()).equals(field.getName())
-                            && JavaTypes.hasAccessAnnotation(named)) {
-                        fail("The property " + named.getName() + " of " + type.getName() + " has an access annotation,"
-                                + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
-                                + " method instead", named, field);
-                    }
+                for (PropertyElement named : restricted.getOrDefault(field.getName(), List.of())) {
+                    fail("The property " + named.getName() + " of " + type.getName() + " has an access annotation,"
+                            + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
+                            + " method instead", named, field);
                 }
                 continue;
             }
