@@ -806,11 +806,17 @@ final class SchemaValidator {
         checkValue(field, byNameType, byName, coordinate);
         if (problems.size() == before.problems()) {
             // the named element, which an introspection that another class declares reads, may
-            // bind enum values that the runtime needs too: its bindings are kept if it fits
+            // bind enum values that the runtime needs too. Whether it fits is checked on its own,
+            // so that a conflict with the bindings of the element of the field's name is not taken
+            // for a misfit: an element that fits is checked again with those bindings, as the
+            // runtime may read either, and a value that the two bind to different constants is an error
             Checked fitting = checked();
+            before.restore(this);
             checkValue(field, namedType, named, coordinate);
-            if (problems.size() != fitting.problems()) {
-                fitting.restore(this);
+            boolean namedFits = problems.size() == before.problems();
+            fitting.restore(this);
+            if (namedFits) {
+                checkValue(field, namedType, named, coordinate);
             }
             return;
         }
