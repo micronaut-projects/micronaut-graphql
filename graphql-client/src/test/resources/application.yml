@@ -1,0 +1,6 @@
+graphql:
+  graphql-ws:
+    enabled: true
+  client:
+    max-buffered-events: 32
+    max-event-size: 65536

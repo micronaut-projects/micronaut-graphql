@@ -1,0 +1,165 @@
+The `micronaut-graphql-client` module provides a declarative GraphQL client backed by interfaces annotated with api:graphql.client.annotation.GraphQLClient[]. Each method declares a GraphQL operation. The annotation processor validates every document against your service schema at build time, verifies variable bindings against method parameters, and checks that your return types match the selected fields — failing the build on any mismatch.
+
+At runtime, the client sends the precompiled document and reads responses with Micronaut Serialization without parsing or reflection, making it fully compatible with GraalVM native images.
+
+== Setup
+
+Add the client library and the GraphQL annotation processor:
+
+dependency:micronaut-graphql-client[groupId="io.micronaut.graphql"]
+
+dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql", scope="annotationProcessor"]
+
+Because `micronaut-graphql-client` depends only on the HTTP client API, your application also needs a Micronaut HTTP client implementation (such as Netty) and a `JsonMapper` (such as Micronaut Serialization):
+
+dependency:micronaut-http-client[groupId="io.micronaut"]
+
+dependency:micronaut-serde-jackson[groupId="io.micronaut.serde"]
+
+dependency:micronaut-serde-processor[groupId="io.micronaut.serde", scope="annotationProcessor"]
+
+Subscriptions over `graphql-transport-ws` also require `io.micronaut:micronaut-websocket` on the classpath.
+
+The client does not need the GraphQL server module, `micronaut-graphql`: it reads `application/graphql-response+json` and `application/json` responses itself, so an application that only calls a GraphQL service needs no more than the dependencies above.
+
+Declare a client interface with operations:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="clazz"]
+<1> The service URL or service ID configured under `micronaut.http.services`, just like a declarative HTTP client. `path` configures the GraphQL HTTP endpoint path (`/graphql` by default).
+<2> api:graphql.client.annotation.GraphQLOperation[] supplies the query, mutation, or subscription document.
+<3> Method parameters bind operation variables by matching name.
+
+Inject and invoke the client like any Micronaut bean:
+
+snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples/client", tags="clazz"]
+<1> `@GraphQLClient` interfaces are registered as singleton beans.
+
+By default, queries and mutations are sent via HTTP `POST` accepting `application/graphql-response+json` and `application/json`, inheriting Micronaut HTTP client configuration, service discovery, and HTTP client filters.
+
+CAUTION: Synchronous blocking methods throw an `IllegalStateException` if invoked on a non-blocking Netty event-loop thread. Return `Mono`, `Flux`, `Publisher`, or `CompletionStage` (or use Kotlin `suspend` functions) when calling from reactive handlers.
+
+== Schema validation
+
+At compile time, `micronaut-graphql-processor` validates every client document against `src/main/resources/graphql-client/schema.graphqls` (or `.graphqls` files in a configured directory). Set `@GraphQLClient(schema = "...")` to point to a different file or subdirectory, or `@GraphQLClient(schema = "")` to validate without a service schema.
+
+Without a schema, the processor still:
+
+* verifies parameter-to-variable bindings and rejects nullable parameters bound to non-null variables without defaults;
+* verifies `@GraphQLPath` selections and rejects subscription methods that do not return a `Publisher`;
+* rejects cyclic fragment spreads.
+
+With a schema, the processor additionally verifies that:
+
+* every property on your `@Serdeable` (or `@SerdeImport`) return DTO is selected by the operation;
+* input DTO properties exist on the schema input type and all required fields are provided;
+* scalar, list, enum, and nullability types match Java parameter and return types;
+* the Java types of results hold every value of their scalar: an `Int` read into a `short`, a `Float` into an `int` or `long`, or an `ID` (which a service writes as a string) into an `int` or `Integer` fails the build, and a type that holds only some of its values, such as a `float` for a `Float`, a `long` for an `ID`, or a number for a `String`, is reported as a warning;
+* fields under `@skip`, `@include`, or `@defer` map to nullable types unless guaranteed by all branches.
+
+For example, forgetting to select `pages` when `Book` defines a `pages` property fails compilation immediately:
+
+[source]
+----
+The property pages of io.micronaut.graphql.docs.Book is not selected: the operation of LibraryClient.books selects no field pages of Book, only id, title. Select it, or remove the property
+----
+
+Use the `micronaut.graphql.client.dir` processor option to override the default `src/main/resources/graphql-client` location, and declare the directory as a task input so schema or `.graphql` edits trigger recompilation:
+
+.build.gradle
+[source,groovy]
+----
+tasks.named("compileJava") {
+    inputs.dir("src/main/resources/graphql-client")
+}
+----
+
+Use `compileGroovy` for Groovy sources or `kaptKotlin` for Kotlin kapt.
+
+Java, kapt and KSP read the option only from the compiler's processor options, so a system property of the build, which another compilation in the same JVM may have set, does not change the directory. The Groovy compiler has no processor options: pass `-Dmicronaut.graphql.client.dir=...` in the JVM arguments of its compiler daemon (`groovyOptions.forkOptions.jvmArgs`).
+
+== Documents and variables
+
+Operations can be stored in `.graphql` or `.gql` files (such as `src/main/resources/graphql-client/bookById.graphql`) instead of inline strings:
+
+[source,graphql]
+.src/main/resources/graphql-client/bookById.graphql
+----
+query BookById($id: ID!) {
+    book(id: $id) {
+        id
+        title
+        pages
+    }
+}
+----
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="document"]
+<1> The document filename without extension. If the file defines multiple operations, specify `operationName`.
+<2> api:graphql.client.annotation.GraphQLVariable[] maps a parameter to a variable with a different name.
+
+Passing `null` sends `null` as the variable value, unless the operation defines a GraphQL default value — in which case the variable is omitted so the server applies its default. `Optional`, `OptionalInt`, `OptionalLong`, and `OptionalDouble` parameters follow the same rule when empty.
+
+Variables are sent exactly as given. With Micronaut Serialization, whose default inclusion (`NON_EMPTY`) would leave out the properties of an input object that are null, empty strings, or empty collections, the client writes its requests with every property included, so an input meant to clear a list or set a field to `null` sends `[]` or `null`; an empty `Optional` property is sent as `null`. An inclusion declared on a property itself, such as `@JsonInclude(NON_NULL)`, still applies. With Jackson Databind, the inclusion configured with `jackson.serialization-inclusion` applies.
+
+== Request customization and HTTP GET
+
+Static and dynamic HTTP headers are supported through standard `@Header` annotations on the client interface, operation methods, or method parameters (`@Header("X-Tenant") String tenant`), as well as api:graphql.client.GraphQLClientHeaderProvider[] beans applied to both HTTP requests and WebSocket handshakes. Parameter-level `@Header` arguments are automatically excluded from GraphQL variable binding.
+
+Query operations can also be sent over HTTP `GET` — useful for CDN or HTTP caching — either globally via `graphql.client.use-get-for-queries: true` or per operation with `@GraphQLOperation(value = "...", useGet = true)`. Mutations and subscriptions always use `POST` or streaming transports; setting `useGet = true` on a mutation or subscription fails compilation.
+
+== Automatic Persisted Queries
+
+Enable Automatic Persisted Queries (APQ) for queries and mutations with `graphql.client.automatic-persisted-queries: true`. The processor precomputes the SHA-256 hash of each operation at compile time. At runtime, the client sends only the hash extension of a query or a mutation first; if the server replies with an error whose `extensions.code` is `PERSISTED_QUERY_NOT_FOUND` (that of this module's server) or `PersistedQueryNotFound`, or whose message is `PersistedQueryNotFound`, the client automatically registers the full document in a single retry and uses hash-only requests thereafter. It retries only a response that has no `data` key and whose matching error has no `path`, as the server could not find the document and so ran nothing: a response with `data`, even `null`, or a field error named `PersistedQueryNotFound` comes from an execution, and is returned to the caller, so a mutation is never sent twice. APQ works with both HTTP `POST` and HTTP `GET` queries. A subscription always sends its full document, over Server-Sent Events and over WebSocket alike.
+
+== Results and `@defer` incremental delivery
+
+Client methods extract the single root field (or nested key named by api:graphql.client.annotation.GraphQLPath[]) and deserialize it into `@Serdeable` (or `@SerdeImport`) DTOs, lists, scalars, enums, or raw `JsonNode`:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="path"]
+
+Mutations pass `@Serdeable` input objects just like scalars:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="mutation"]
+
+snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/client", tags="clazz"]
+
+Return types may be synchronous values, `CompletionStage` / `CompletableFuture`, `Publisher` / `Mono` / `Flux`, or Kotlin `suspend` functions:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="async"]
+
+Queries containing `@defer` or `@stream` directives can return `Flux<T>` or `Flux<GraphQLResponse<T>>`. The client negotiates `multipart/mixed` or `text/event-stream`, merges incoming incremental patches by response path, and emits progressively enriched snapshots. Make fields selected solely inside `@defer` fragments nullable on your DTOs.
+
+== Error handling
+
+Methods returning the data directly throw api:graphql.client.GraphQLClientException[] when any GraphQL error is returned. Return api:graphql.client.GraphQLResponse[] to inspect partial data alongside errors and extensions without throwing:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="response"]
+<1> Throws `GraphQLClientException` if any errors are returned.
+<2> Returns partial data together with errors and extensions.
+
+snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples/client", tags="exception"]
+<1> Accesses each error's message, locations, path, and extensions.
+
+snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples/client", tags="errors"]
+<1> Reads successful fields even when another field failed.
+
+Non-GraphQL HTTP failures (such as a `404 Not Found`) raise `HttpClientResponseException`.
+
+== Subscriptions
+
+Subscriptions return a `Publisher` or `Flux` of event values:
+
+snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="subscription"]
+
+snippet::io.micronaut.graphql.docs.LibraryClientTest[project-base="docs-examples/client", tags="subscription"]
+
+By default, subscriptions run over WebSockets using the `graphql-transport-ws` protocol at `webSocketPath` (`/graphql-ws` by default):
+
+* **Multiplexing**: Concurrent subscriptions to the same endpoint share a `graphql-transport-ws` connection, correlated by unique operation IDs, when they open it the same way: with the same headers and the same `connection_init` payload. Subscriptions with other headers or another payload, such as those of another user, get a connection of their own, so that no subscription runs with another caller's credentials. A subscription whose `subscribe` message cannot be written, such as one with a variable that the `JsonMapper` cannot serialize, fails alone; the others on its connection go on. When no active operations remain, the idle connection closes cleanly.
+* **Authentication**: Register a api:graphql.client.GraphQLWsConnectionParams[] bean to supply the `connection_init` payload. It is called for each subscription, in its context, and the payload it gives decides the connection that the subscription may share.
+* **Keep-alive & Reconnect**: Configure `graphql.client.web-socket-keep-alive` to send periodic client `ping` frames and `graphql.client.web-socket-reconnect-attempts` / `graphql.client.web-socket-reconnect-delay` to automatically re-establish and re-subscribe after unexpected disconnects. Each reconnection resolves the headers (of `@Header` and the api:graphql.client.GraphQLClientHeaderProvider[] beans) and the `connection_init` payload again, so a refreshed token is sent rather than the one the connection was first opened with; subscriptions that resolve different headers or payloads then reconnect on connections of their own.
+* **Server-Sent Events**: Set `@GraphQLClient(subscriptionTransport = SSE)` to stream subscriptions over HTTP SSE (`distinct connections` mode) instead of WebSockets.
+
+Incoming WebSocket events are bounded by `graphql.client.max-buffered-events` (1024 by default), and SSE events, and each part of a `multipart/mixed` incremental response, are bounded by `graphql.client.max-event-size` (16 MiB by default).
+
+include::{includedir}configurationProperties/io.micronaut.graphql.client.GraphQLClientConfiguration.adoc[]

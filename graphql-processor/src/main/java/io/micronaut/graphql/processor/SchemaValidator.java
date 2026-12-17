@@ -1380,17 +1380,25 @@ final class SchemaValidator {
     }
 
     private void checkScalar(String scalar, ClassElement type, Element at, Node<?> definition, String what) {
+        if (!isScalarCompatible(scalar, type)) {
+            fail(what + " has the type " + scalar + " in the schema, which " + type.getName() + " does not map to", at, definition);
+        }
+    }
+
+    /**
+     * @param scalar the name of a scalar of the schema
+     * @param type   a Java type
+     * @return whether values of the scalar map to the type: a custom scalar maps to any type
+     */
+    static boolean isScalarCompatible(String scalar, ClassElement type) {
         String name = type.getName();
-        boolean compatible = switch (scalar) {
+        return switch (scalar) {
             case "Int" -> INTEGRAL.contains(name);
             case "Float" -> INTEGRAL.contains(name) || FLOATING.contains(name);
             case "Boolean" -> BOOLEAN.contains(name);
             case "String", "ID" -> !JavaTypes.isMap(type) && !BOOLEAN.contains(name);
             default -> true;
         };
-        if (!compatible) {
-            fail(what + " has the type " + scalar + " in the schema, which " + name + " does not map to", at, definition);
-        }
     }
 
     private Map<String, FieldDefinition> fields(String typeName) {

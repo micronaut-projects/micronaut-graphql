@@ -1,0 +1,39 @@
+type Query {
+    books: [Book!]!
+    book(id: ID!): Book
+    search(title: String, genre: Genre = FICTION): [Book!]!
+    fail: String
+}
+
+type Mutation {
+    addBook(input: BookInput!): Book!
+}
+
+type Subscription {
+    ticks(count: Int!): Int!
+    failing: Int!
+    burst(count: Int!): Int!
+}
+
+type Book {
+    id: ID!
+    title: String!
+    pages: Int!
+    genre: Genre!
+    author: Author!
+}
+
+type Author {
+    name: String!
+}
+
+enum Genre {
+    FICTION
+    HISTORY
+}
+
+input BookInput {
+    title: String!
+    pages: Int!
+    genre: Genre!
+}
