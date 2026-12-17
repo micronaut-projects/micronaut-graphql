@@ -94,6 +94,7 @@ Setting `graphql.tracing.data-fetchers` to `false` suppresses child field and Da
 
 include::{includedir}configurationProperties/io.micronaut.graphql.tracing.GraphQLTracingConfiguration.adoc[]
 
+[[observability-instrumentations]]
 == Custom instrumentations and DataLoader registries
 
 Every `graphql.execution.instrumentation.Instrumentation` bean is registered in `Ordered` order (deduplicating against custom `GraphQL` builders and `ChainedInstrumentation` wrappers). Likewise, every `org.dataloader.instrumentation.DataLoaderInstrumentation` bean instruments per-request `DataLoaderRegistry` instances automatically, in order, with batch tracing last. If one fails to begin or end a batch, the others that began still end, last first, so the context a batch loader ran in is always restored.

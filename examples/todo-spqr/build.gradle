@@ -1,7 +1,0 @@
-plugins {
-    id("micronaut-graphql.example-conventions")
-}
-
-dependencies {
-    implementation libs.managed.graphql.spqr
-}
