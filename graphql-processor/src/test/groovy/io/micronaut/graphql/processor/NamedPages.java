@@ -67,6 +67,30 @@ public final class NamedPages {
     }
 
     /**
+     * A page that has no introspection of its own, which another class may declare: that
+     * introspection reads the int count for the field total, and the fetcher without it the String
+     * total.
+     *
+     * @param items the items of the page
+     * @param count how many items there are in all
+     * @param total the total as text
+     * @param <T>   the type of the items
+     */
+    public record ExternallyNamed<T>(List<T> items, int count, String total) {
+        @Override
+        @GraphQLName("total")
+        public int count() {
+            return count;
+        }
+
+        @Override
+        @GraphQLName("quantity")
+        public String total() {
+            return total;
+        }
+    }
+
+    /**
      * A page whose accessors alone name its components, which its introspection, generated without
      * annotation metadata, does not carry: the field total reads the component total.
      *
