@@ -54,6 +54,19 @@ public final class NamedPages {
     }
 
     /**
+     * A named component that the introspection excludes, so that the field is read from the
+     * component of its name.
+     *
+     * @param items the items of the page
+     * @param count the count, as text, named {@code total}
+     * @param total how many items there are in all
+     * @param <T>   the type of the items
+     */
+    @Introspected(excludes = "count")
+    public record NamedExcluded<T>(List<T> items, @GraphQLName("total") String count, int total) {
+    }
+
+    /**
      * Two components named for the same field.
      *
      * @param items the items of the page
