@@ -754,6 +754,52 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         e.message.contains("The field Query.tagged is not a list in the schema, but org.reactivestreams.Publisher publishes several values")
     }
 
+    void "a resolver that returns a subtype of Mono gives a custom scalar the one value it emits"() {
+        given:
+        schema('scalar Tags\ntype Query { tagged: Tags! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            abstract class TagsResult extends reactor.core.publisher.Mono<java.util.List<String>> {
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                TagsResult tagged() { return null; }
+            }
+            ''')
+
+        then:
+        noExceptionThrown()
+    }
+
+    void "a JDK Flow publisher of several values does not bind to a custom scalar either"() {
+        given:
+        schema('scalar Tags\ntype Query { tagged: Tags! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                java.util.concurrent.SubmissionPublisher<String> tagged() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.tagged is not a list in the schema, but java.util.concurrent.SubmissionPublisher publishes several values")
+    }
+
     void "the GraphQLQuery alias binds to the query type"() {
         given:
         schema('type Query { greeting: String! }')
