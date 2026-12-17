@@ -1072,6 +1072,65 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
      */
     private Class<?> lastModuleClass
 
+    void "the generated module classes do not depend on the order in which the compiler visits the API classes"() {
+        given:
+        schema('''
+            type Query { genre: Genre shelf: Shelf }
+            type Mutation { rename(title: String!): String }
+            enum Genre { NOVEL HISTORY }
+            enum Shelf { TOP BOTTOM }
+            ''')
+        String header = '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            enum JavaGenre { @GraphQLName("NOVEL") FICTION, HISTORY }
+
+            enum JavaShelf { @GraphQLName("TOP") UPPER, BOTTOM }
+            '''
+        String genres = '''
+            @GraphQLApi
+            class GenreApi {
+                @Query
+                JavaGenre genre() { return null; }
+
+                @Mutation
+                String rename(String title) { return title; }
+            }
+            '''
+        String shelves = '''
+            @GraphQLApi
+            class ShelfApi {
+                @Query
+                JavaShelf shelf() { return null; }
+            }
+            '''
+
+        when:
+        Map<String, String> first = generatedModuleClasses(newJavaParser().generate('test.GenreApi', header + genres + shelves))
+        Map<String, String> second = generatedModuleClasses(newJavaParser().generate('test.GenreApi', header + shelves + genres))
+
+        then:
+        !first.isEmpty()
+        first == second
+    }
+
+    /**
+     * @return the classes generated for the module of a compilation, by name, as hexadecimal bytes
+     */
+    private static Map<String, String> generatedModuleClasses(Iterable<? extends JavaFileObject> files) {
+        String prefix = "mem:///CLASS_OUTPUT/io/micronaut/graphql/generated/" + GeneratedModuleWriter.CLASS_PREFIX
+        Map<String, String> classes = new TreeMap<>()
+        for (JavaFileObject file : files) {
+            String uri = file.toUri().toString()
+            if (uri.startsWith(prefix) && uri.endsWith(".class")) {
+                classes[uri] = file.openInputStream().withCloseable { it.readAllBytes() }.encodeHex().toString()
+            }
+        }
+        return classes
+    }
+
     private void schema(String sdl) {
         Files.writeString(schemaDir.resolve("schema.graphqls"), sdl)
     }
