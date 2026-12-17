@@ -104,11 +104,23 @@ class GraphQLMojoTest {
         assertFalse(Files.exists(admin.getReportFile().toPath()));
         assertNotEquals(api.getReportFile(), admin.getReportFile());
         assertEquals(dir.resolve("target/graphql").toFile(), api.getReportFile().getParentFile());
-        // the default execution keeps the documented report
-        ValidateMojo unnamed = validateExecution("default", "src/main/resources/graphql");
-        unnamed.execute();
-        assertEquals(dir.resolve("target/graphql/validation.txt").toFile(), unnamed.getReportFile());
+        // the ids Maven gives the goal keep the documented report: the execution without an id, of the command line
+        // and of a packaging
+        for (String id : List.of("default", "default-cli", "default-validate")) {
+            ValidateMojo unnamed = validateExecution(id, "src/main/resources/graphql");
+            unnamed.execute();
+            assertEquals(dir.resolve("target/graphql/validation.txt").toFile(), unnamed.getReportFile(), id);
+        }
         assertTrue(Files.exists(api.getReportFile().toPath()));
+
+        // named executions whose ids only start like those of Maven
+        ValidateMojo defaultApi = validateExecution("default-api", "src/main/resources/graphql");
+        ValidateMojo defaultAdmin = validateExecution("default-admin", "src/admin/graphql");
+        defaultApi.execute();
+        defaultAdmin.execute();
+        assertTrue(Files.readString(defaultApi.getReportFile().toPath()).contains("1 schema file(s)"));
+        assertNotEquals(defaultApi.getReportFile(), defaultAdmin.getReportFile());
+        assertNotEquals(dir.resolve("target/graphql/validation.txt").toFile(), defaultApi.getReportFile());
     }
 
     private ValidateMojo validateExecution(String id, String schemaDirectory) {

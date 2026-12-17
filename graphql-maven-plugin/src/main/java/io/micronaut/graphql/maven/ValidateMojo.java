@@ -28,6 +28,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Validates the SDL files of the schema and the client operations against the schema, failing with the
@@ -38,6 +39,8 @@ import java.util.List;
  */
 @Mojo(name = "validate", defaultPhase = LifecyclePhase.PROCESS_CLASSES, threadSafe = true)
 public class ValidateMojo extends AbstractGraphQLMojo {
+
+    private static final Set<String> MAVEN_EXECUTION_IDS = Set.of("default", "default-cli", "default-validate");
 
     /**
      * The directory of the client operation documents ({@code .graphql} and {@code .gql}).
@@ -114,8 +117,9 @@ public class ValidateMojo extends AbstractGraphQLMojo {
             return reportFile;
         }
         String id = mojoExecution == null ? null : mojoExecution.getExecutionId();
-        // the execution without an id, of the command line or of a packaging has the documented report
-        boolean named = id != null && !id.isBlank() && !"default".equals(id) && !id.startsWith("default-");
+        // the ids Maven gives the goal have the documented report: the execution without an id, of the command line
+        // and of a packaging; a configured id that only starts like them is named
+        boolean named = id != null && !id.isBlank() && !MAVEN_EXECUTION_IDS.contains(id);
         return new File(project.getBuild().getDirectory(), "graphql/"
             + (named ? "validation-" + executionName(id) + ".txt" : "validation.txt"));
     }
