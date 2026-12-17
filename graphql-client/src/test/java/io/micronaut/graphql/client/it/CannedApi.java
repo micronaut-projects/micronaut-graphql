@@ -25,8 +25,11 @@ import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.QueryValue;
 import io.micronaut.json.JsonMapper;
+import reactor.core.publisher.Flux;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.io.UncheckedIOException;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -52,7 +55,7 @@ public class CannedApi {
     }
 
     @Get(produces = {MediaType.APPLICATION_JSON, MediaType.TEXT_EVENT_STREAM})
-    HttpResponse<String> getRespond(@Nullable @QueryValue String query,
+    HttpResponse<?> getRespond(@Nullable @QueryValue String query,
                                     @Nullable @QueryValue String operationName,
                                     @Nullable @QueryValue String variables,
                                     @Nullable @QueryValue String extensions,
@@ -74,7 +77,7 @@ public class CannedApi {
     }
 
     @Post(consumes = MediaType.APPLICATION_JSON, produces = {MediaType.APPLICATION_JSON, MediaType.TEXT_EVENT_STREAM})
-    HttpResponse<String> respond(@Body Map<String, Object> body, HttpHeaders headers) {
+    HttpResponse<?> respond(@Body Map<String, Object> body, HttpHeaders headers) {
         return handle(body, headers, "POST");
     }
 
@@ -89,7 +92,7 @@ public class CannedApi {
         return apqLog;
     }
 
-    private HttpResponse<String> handle(Map<String, Object> body, HttpHeaders headers, String httpMethod) {
+    private HttpResponse<?> handle(Map<String, Object> body, HttpHeaders headers, String httpMethod) {
         if (body.get("extensions") instanceof Map<?, ?> ext
             && ext.get("persistedQuery") instanceof Map<?, ?> pq) {
             apqRequests.incrementAndGet();
@@ -154,6 +157,26 @@ public class CannedApi {
                         + "--graphql\r\nContent-Type: application/json\r\n\r\n"
                         + "{\"incremental\":[{\"data\":{\"detail\":")
                 .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
+            case "defer-multipart-split" -> {
+                // a boundary, a line break and a two-byte character each split between two chunks
+                byte[] parts = ("--graphql\r\nContent-Type: application/json\r\n\r\n"
+                    + "{\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\r\n"
+                    + "--graphql\r\nContent-Type: application/json\r\n\r\n"
+                    + "{\"incremental\":[{\"data\":{\"detail\":\"M\u00e9lange\"},\"path\":[]}],\"hasNext\":false}\r\n"
+                    + "--graphql--\r\n").getBytes(StandardCharsets.UTF_8);
+                int second = indexOf(parts, "--graphql\r\nContent", 1) + 5;
+                int accent = indexOf(parts, "M", 0) + 2;
+                int lineBreak = indexOf(parts, "\r\n--graphql--", 0) + 1;
+                yield HttpResponse.ok(Flux.just(
+                        slice(parts, 0, second), slice(parts, second, accent), slice(parts, accent, lineBreak), slice(parts, lineBreak, parts.length))
+                        .delayElements(Duration.ofMillis(20)))
+                    .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
+            }
+            case "defer-multipart-oversized" -> HttpResponse.ok(
+                    "--graphql\r\nContent-Type: application/json\r\n\r\n"
+                        + "{\"data\":{\"id\":\"" + "x".repeat(200_000) + "\"},\"hasNext\":false}\r\n"
+                        + "--graphql--\r\n")
+                .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
             case "secret" -> json("{\"data\":{\"value\":{\"secret\":\"s3cr3t-payload\"}}}");
             case "empty-event" -> events("event: next\ndata: {}\n\n");
             case "empty-errors-event" -> events("event: next\ndata: {\"errors\":[]}\n\n");
@@ -186,6 +209,19 @@ public class CannedApi {
 
     private static HttpResponse<String> json(String json) {
         return HttpResponse.ok(json).contentType(MediaType.APPLICATION_JSON_TYPE);
+    }
+
+    private static int indexOf(byte[] bytes, String text, int occurrence) {
+        String body = new String(bytes, StandardCharsets.ISO_8859_1);
+        int index = -1;
+        for (int i = 0; i <= occurrence; i++) {
+            index = body.indexOf(text, index + 1);
+        }
+        return index;
+    }
+
+    private static byte[] slice(byte[] bytes, int from, int to) {
+        return java.util.Arrays.copyOfRange(bytes, from, to);
     }
 
     private static HttpResponse<String> events(String events) {

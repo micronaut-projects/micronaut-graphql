@@ -30,7 +30,12 @@ import io.micronaut.http.body.CloseableAvailableByteBody;
 import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.RawHttpClient;
+import io.micronaut.http.client.sse.EventStreamDecoder;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.http.exceptions.ContentLengthExceededException;
+import io.micronaut.http.form.MalformedMultipartException;
+import io.micronaut.http.form.MultipartReader;
+import io.micronaut.http.sse.Event;
 import io.micronaut.http.uri.UriBuilder;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
@@ -38,11 +43,17 @@ import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SynchronousSink;
+import reactor.core.scheduler.Scheduler;
+import reactor.core.scheduler.Schedulers;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -66,6 +77,12 @@ public final class HttpGraphQLClientTransport {
 
     private static final Argument<JsonNode> RESPONSE = Argument.of(JsonNode.class);
     private static final Argument<byte[]> BYTES = Argument.of(byte[].class);
+    /**
+     * Reads a multipart response, which {@link MultipartReader} reads blocking, on a virtual
+     * thread of its own.
+     */
+    private static final Scheduler MULTIPART_READER = Schedulers.fromExecutor(
+        task -> Thread.ofVirtual().name("graphql-client-multipart").start(task), true);
     private static final ByteBodyFactory BODIES = ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE);
     private static final MediaType GRAPHQL_RESPONSE = MediaType.of(GraphQLResponses.APPLICATION_GRAPHQL_RESPONSE_JSON);
     private static final MediaType MULTIPART_MIXED = MediaType.of("multipart/mixed");
@@ -267,12 +284,8 @@ public final class HttpGraphQLClientTransport {
         ByteBody body = bodyResponse.byteBody();
         boolean stream = response.getContentType().map(MediaType.TEXT_EVENT_STREAM_TYPE::matches).orElse(false);
         if (stream && response.getStatus().getCode() < 300) {
-            ServerSentEventParser parser = new ServerSentEventParser(maxEventSize);
-            return Flux.from(body.toByteArrayPublisher())
-                .concatMapIterable(parser::feed)
-                .takeWhile(event -> !"complete".equals(event.name()))
-                .filter(event -> "next".equals(event.name()))
-                .map(event -> read(event.data(), false))
+            return events(body)
+                .map(data -> read(data, false))
                 .doFinally(signal -> bodyResponse.close());
         }
         return singleJsonResult(response, bodyResponse, body, false);
@@ -287,30 +300,84 @@ public final class HttpGraphQLClientTransport {
         if (response.getStatus().getCode() < 300 && contentType.isPresent()) {
             MediaType mediaType = contentType.get();
             if (MediaType.TEXT_EVENT_STREAM_TYPE.matches(mediaType)) {
-                ServerSentEventParser parser = new ServerSentEventParser(maxEventSize);
-                return Flux.from(body.toByteArrayPublisher())
-                    .concatMapIterable(parser::feed)
-                    .takeWhile(event -> !"complete".equals(event.name()))
-                    .filter(event -> "next".equals(event.name()))
-                    .map(event -> readAndMerge(event.data(), accumulated))
+                return events(body)
+                    .map(data -> readAndMerge(data, accumulated))
                     .doFinally(signal -> bodyResponse.close());
             }
             if (MULTIPART_MIXED.matches(mediaType)) {
                 String boundary = mediaType.getParameters().get("boundary").orElse("");
                 if (!boundary.isEmpty()) {
-                    MultipartMixedParser parser = new MultipartMixedParser(boundary, maxEventSize);
-                    return Flux.from(body.toByteArrayPublisher())
-                        .concatMapIterable(parser::feed)
-                        // a body that ends before the closing delimiter was cut off, as within a part
-                        .concatWith(Mono.defer(() -> parser.isFinished() ? Mono.<String>empty()
-                            : Mono.error(new IllegalStateException("The incremental GraphQL response ended before its closing"
-                                + " multipart delimiter"))))
+                    return parts(body, boundary)
                         .map(payload -> readAndMerge(payload, accumulated))
                         .doFinally(signal -> bodyResponse.close());
                 }
             }
         }
         return singleJsonResult(response, bodyResponse, body, response.getStatus().getCode() < 300);
+    }
+
+    /**
+     * @param body the body of an event stream
+     * @return the data of each {@code next} event, up to the {@code complete} event
+     */
+    private Flux<String> events(ByteBody body) {
+        EventStreamDecoder decoder = new EventStreamDecoder(maxEventSize);
+        return Flux.from(body.toByteArrayPublisher())
+            .concatMapIterable(chunk -> decode(decoder, chunk))
+            .takeWhile(event -> !"complete".equals(event.getName()))
+            .filter(event -> "next".equals(event.getName()))
+            .map(event -> new String(event.getData(), StandardCharsets.UTF_8));
+    }
+
+    private List<Event<byte[]>> decode(EventStreamDecoder decoder, byte[] chunk) {
+        try {
+            return decoder.decode(chunk);
+        } catch (io.micronaut.http.client.exceptions.ContentLengthExceededException e) {
+            throw new IllegalStateException("A server-sent event of the GraphQL subscription is longer than " + maxEventSize
+                + " bytes, the maximum that graphql.client.max-event-size sets", e);
+        }
+    }
+
+    /**
+     * @param body     the body of a {@code multipart/mixed} response
+     * @param boundary its boundary
+     * @return the body of each part, as it is complete
+     */
+    private Flux<String> parts(ByteBody body, String boundary) {
+        // a part may be as large as an event, and there may be any number of them
+        MultipartReader.Limits limits = new MultipartReader.Limits(-1, maxEventSize, maxEventSize, -1);
+        return Flux.<String, MultipartReader>using(
+                () -> MultipartReader.of(body.toInputStream(), boundary, limits),
+                reader -> Flux.generate(sink -> nextPart(reader, sink)),
+                reader -> {
+                    try {
+                        reader.close();
+                    } catch (IOException e) {
+                        // the response is closed as well, whatever the reader leaves
+                    }
+                })
+            .subscribeOn(MULTIPART_READER);
+    }
+
+    private void nextPart(MultipartReader reader, SynchronousSink<String> sink) {
+        try {
+            MultipartReader.Part part = reader.next();
+            if (part == null) {
+                sink.complete();
+                return;
+            }
+            try (InputStream content = part.body()) {
+                sink.next(new String(content.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        } catch (ContentLengthExceededException e) {
+            sink.error(new IllegalStateException("An incremental GraphQL multipart part exceeds " + maxEventSize
+                + " bytes, the maximum that graphql.client.max-event-size sets", e));
+        } catch (MalformedMultipartException e) {
+            // such as a response that ends within a part, before its closing delimiter
+            sink.error(new IllegalStateException("The incremental GraphQL multipart response is malformed: " + e.getMessage(), e));
+        } catch (IOException e) {
+            sink.error(new UncheckedIOException(e));
+        }
     }
 
     private Mono<JsonNode> singleJsonResult(HttpResponse<?> response,

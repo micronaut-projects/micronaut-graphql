@@ -565,7 +565,30 @@ class GraphQLClientSpec extends Specification {
         signals.size() == 2
         signals[0].get() == new CannedClient.DeferredBook("1", "Initial", null)
         signals[1].isOnError()
-        signals[1].throwable.message.contains("ended before its closing multipart delimiter")
+        signals[1].throwable instanceof IllegalStateException
+        signals[1].throwable.message.startsWith("The incremental GraphQL multipart response is malformed: ")
+        signals[1].throwable.cause instanceof io.micronaut.http.form.MalformedMultipartException
+    }
+
+    void "client @defer reads multipart/mixed parts whose boundaries, line breaks and characters are split between chunks"() {
+        when:
+        List<CannedClient.DeferredBook> books = server.applicationContext.getBean(CannedClient)
+            .deferred("defer-multipart-split").collectList().block(Duration.ofSeconds(10))
+
+        then:
+        books == [
+            new CannedClient.DeferredBook("1", "Initial", null),
+            new CannedClient.DeferredBook("1", "Initial", "M\u00e9lange")
+        ]
+    }
+
+    void "a part of a multipart/mixed response longer than the maximum fails the operation"() {
+        when:
+        server.applicationContext.getBean(CannedClient).deferred("defer-multipart-oversized").collectList().block(Duration.ofSeconds(10))
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "An incremental GraphQL multipart part exceeds 65536 bytes, the maximum that graphql.client.max-event-size sets"
     }
 
     void "synchronous client call fails fast on non-blocking event-loop threads"() {

@@ -90,10 +90,9 @@ public class GraphQLClientConfiguration {
     }
 
     /**
-     * The most bytes of a server-sent event of a subscription over server-sent events: those of
-     * all its lines, comments included, without their line breaks. A longer event fails the
-     * subscription. It also bounds each part of a {@code multipart/mixed} incremental response:
-     * its headers and body. Default 16 MiB.
+     * The most bytes of a server-sent event of a subscription over server-sent events: of each of
+     * its lines, and of its data. A longer event fails the subscription. It also bounds each part
+     * of a {@code multipart/mixed} incremental response: its headers, and its body. Default 16 MiB.
      *
      * @param maxEventSize the most bytes of an event, at least 1
      */
