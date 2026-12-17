@@ -561,7 +561,13 @@ final class SchemaValidator {
         }
         String name = ((TypeName) schemaType).getName();
         TypeDefinition<?> typeDefinition = registry.getTypeOrNull(name);
-        if ((JavaTypes.isCollection(type) || JavaTypes.isMulti(type))
+        if (JavaTypes.isMulti(type)) {
+            // a publisher of several values gives a field that is not a list only its first value,
+            // even a custom scalar's, which a collection can fill
+            fail(what + " is not a list in the schema, but " + type.getName() + " publishes several values", at, definition);
+            return;
+        }
+        if (JavaTypes.isCollection(type)
                 && (!(typeDefinition instanceof ScalarTypeDefinition) || BUILT_IN_SCALARS.contains(name))) {
             fail(what + " is not a list in the schema, but " + type.getName() + " is a collection", at, definition);
             return;
@@ -637,6 +643,15 @@ final class SchemaValidator {
             return element;
         }
         PropertyElement byName = javaProperty(type, field.getName());
+        String renamed = byName != null && introspected ? introspectedName(type, byName, metadata, includes, excludes) : null;
+        if (renamed != null && !renamed.equals(byName.getName())) {
+            // the introspection reads it by its other name, and blocks its name in Java
+            fail("The field " + coordinate + " reads the property " + javaName + " of " + type.getName() + ", which @GraphQLName"
+                    + " names " + field.getName() + ", but a property is read by that name only through bean introspection, and"
+                    + " the introspection of " + type.getName() + " names the property " + byName.getName()
+                    + " of that name in Java " + renamed + ", so the field is always null", element, field);
+            return null;
+        }
         if (byName != null) {
             return byName;
         }
@@ -727,12 +742,19 @@ final class SchemaValidator {
                 if (read == null) {
                     continue;
                 }
+                // the property that @GraphQLName names for the field, which an introspection that
+                // another class declares reads in place of the property of the field's name in Java
+                PropertyElement named = !introspected && read != property ? property : null;
                 property = (PropertyElement) read;
                 if (JavaTypes.hasAccessAnnotation(property)) {
                     checkAccess("The property " + property.getName() + " of " + type.getName(), property.getName(), type,
                             introspected, metadata, includes, excludes, property, field);
                 }
-                checkValue(field, property.getGenericType(), property, coordinate);
+                if (named == null) {
+                    checkValue(field, property.getGenericType(), property, coordinate);
+                } else {
+                    checkEither(field, property, named, type, coordinate);
+                }
                 continue;
             }
             if (accessor != null) {
@@ -763,6 +785,51 @@ final class SchemaValidator {
             fail("No resolver method or property resolves the field " + coordinate + ": " + type.getName()
                     + " has no property " + field.getName() + ", and no @Field method resolves it", type, field);
         }
+    }
+
+    /**
+     * Checks a field that the fetcher reads as the property of its name in Java, unless an
+     * introspection that another class declares reads the property that {@code @GraphQLName}
+     * names for it: the field is wrong only if neither fits it.
+     */
+    private void checkEither(FieldDefinition field, PropertyElement byName, PropertyElement named, ClassElement type, String coordinate) {
+        Checked before = new Checked(problems.size(), Set.copyOf(checkedOutputs), Set.copyOf(checkedEnums), Set.copyOf(enumValues));
+        checkValue(field, byName.getGenericType(), byName, coordinate);
+        if (problems.size() == before.problems()) {
+            return;
+        }
+        before.restore(this);
+        checkValue(field, named.getGenericType(), named, coordinate);
+        if (problems.size() == before.problems()) {
+            context.warn("The field " + coordinate + " is read as the property " + named.getName() + " of " + type.getName()
+                    + ", which @GraphQLName names " + field.getName() + ", only if another class introspects " + type.getName()
+                    + " with @Introspected(classes = ...): otherwise the property " + byName.getName()
+                    + " is read, which does not fit the field", byName);
+        } else {
+            // neither fits: the error is that of the property read without an introspection
+            before.restore(this);
+            checkValue(field, byName.getGenericType(), byName, coordinate);
+        }
+    }
+
+    /**
+     * @return the name that a type's own introspection reads a property by, if the introspection
+     * includes it and names it with {@code @GraphQLName}, of the property or, as without annotation
+     * metadata, of the primary constructor's parameter of its name; otherwise {@code null}
+     */
+    private static @Nullable String introspectedName(ClassElement type, PropertyElement property, boolean metadata,
+                                                     Set<String> includes, Set<String> excludes) {
+        if (excludes.contains(property.getName()) || !includes.isEmpty() && !includes.contains(property.getName())) {
+            return null;
+        }
+        if (metadata) {
+            String own = property.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(null);
+            if (own != null) {
+                return own;
+            }
+        }
+        String name = constructorName(type, property.getName());
+        return name.equals(property.getName()) ? null : name;
     }
 
     private void checkValue(FieldDefinition field, ClassElement valueType, Element element, String coordinate) {
@@ -1382,5 +1449,23 @@ final class SchemaValidator {
      * @param element the element
      */
     private record Problem(String message, @Nullable Element element) {
+    }
+
+    /**
+     * What the checks of the output types have recorded, to undo the check of a property that the
+     * fetcher may not read.
+     *
+     * @param problems   how many problems were recorded
+     * @param outputs    the output types that were checked
+     * @param enums      the enum types that were checked
+     * @param enumValues the enum values that were bound
+     */
+    private record Checked(int problems, Set<String> outputs, Set<String> enums, Set<String> enumValues) {
+        void restore(SchemaValidator validator) {
+            validator.problems.subList(problems, validator.problems.size()).clear();
+            validator.checkedOutputs.retainAll(outputs);
+            validator.checkedEnums.retainAll(enums);
+            validator.enumValues.retainAll(enumValues);
+        }
     }
 }

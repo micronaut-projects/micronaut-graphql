@@ -49,6 +49,7 @@ import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 import spock.lang.TempDir
+import spock.util.concurrent.PollingConditions
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -458,7 +459,11 @@ class PersistedDocumentsSpec extends Specification {
         answer.body.errors*.extensions.classification == ["TIMEOUT"]
         !answer.body.containsKey("data")
         HangingStore.LOOKUPS.size() == 1
-        HangingStore.LOOKUPS[0].isCancelled()
+
+        and: "the lookup is cancelled as the request completes, which may be after the answer reached the client"
+        new PollingConditions(timeout: 5).eventually {
+            assert HangingStore.LOOKUPS[0].isCancelled()
+        }
     }
 
     void "a store lookup and the execution of its document share the deadline of graphql.execution.timeout"() {

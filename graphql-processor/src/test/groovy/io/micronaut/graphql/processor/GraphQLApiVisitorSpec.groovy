@@ -316,7 +316,53 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "not introspected, with a property of the field's name" | ""                                                  | "public String getLabel() { return title; }"       | ""                                                                            | null
         "introspected without it, with a property of the field's name" | '@io.micronaut.core.annotation.Introspected(excludes = "title")' | "public String getLabel() { return title; }" | ""                                                                    | null
         "introspected without it"                    | '@io.micronaut.core.annotation.Introspected(excludes = "title")' | ""                                                 | ""                                                                            | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and the introspection of test.Book does not include the property"
+        "introspected without it, with a property of the field's name that it renames" | '@io.micronaut.core.annotation.Introspected(excludes = "title")' | '@io.micronaut.graphql.annotation.GraphQLName("caption") public String getLabel() { return title; }' | "" | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and the introspection of test.Book names the property label of that name in Java caption, so the field is always null"
         "introspected without annotation metadata, which keeps a constructor's" | "@io.micronaut.core.annotation.Introspected(annotationMetadata = false)" | "" | ""                                                              | null
+    }
+
+    void "a field of a type that another class may introspect is checked against the getter of its name, or the one renamed for it: label: #fieldType"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: ${fieldType} }")
+
+        when:
+        Throwable failure = null
+        try {
+            buildBeanDefinition('test.Api', '''
+            package test;
+
+            class Book {
+                @io.micronaut.graphql.annotation.GraphQLName("label")
+                public java.util.List<String> getTitles() {
+                    return null;
+                }
+
+                public String getLabel() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.core.annotation.Introspected(classes = Book.class)
+            class BookIntrospection {
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+        } catch (Throwable e) {
+            failure = e
+        }
+
+        then:
+        message == null ? failure == null : failure?.message?.contains(message)
+
+        where:
+        fieldType  | message
+        "String"   | null
+        "[String]" | null
+        "Int"      | "The field Book.label"
     }
 
     void "a field that a renamed getter names needs an introspection that carries the name: #description"() {
@@ -931,6 +977,28 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         then:
         definition.getExecutableMethods().first().methodName == "tagged"
+    }
+
+    void "a publisher of several values does not bind to a custom scalar, of which the field would take only the first value"() {
+        given:
+        schema('scalar Tags\ntype Query { tagged: Tags! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                org.reactivestreams.Publisher<String> tagged() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.tagged is not a list in the schema, but org.reactivestreams.Publisher publishes several values")
     }
 
     void "the GraphQLQuery alias binds to the query type"() {
