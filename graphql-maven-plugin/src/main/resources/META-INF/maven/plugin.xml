@@ -76,7 +76,7 @@
           <type>java.io.File</type>
           <required>false</required>
           <editable>true</editable>
-          <description>The report of the validation: by default ${project.build.directory}/graphql/validation.txt, and validation-&lt;execution id&gt;-&lt;digest&gt;.txt in the same directory for a named execution.</description>
+          <description>The report of the validation: by default ${project.build.directory}/graphql/validation.txt for the execution ids Maven gives the goal, default, default-cli and default-validate, which share it, and validation-&lt;execution id&gt;-&lt;digest&gt;.txt in the same directory for any other id.</description>
         </parameter>
         <parameter>
           <name>mojoExecution</name>

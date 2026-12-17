@@ -228,7 +228,7 @@ The parameters mirror the Gradle extension, with Maven paths:
 |`validate`, `generate-client`
 
 |`reportFile` (`graphql.validationReport`)
-|`${project.build.directory}/graphql/validation.txt`, and `validation-<execution id>-<digest>.txt` in the same directory for a named execution, so that executions do not replace or delete the report of another
+|`${project.build.directory}/graphql/validation.txt` for the execution ids Maven gives the goal, `default` (an execution without an id), `default-cli` (the command line) and `default-validate` (a packaging), and `validation-<execution id>-<digest>.txt` in the same directory for any other id, so that executions do not replace or delete the report of another. Those three share `validation.txt`: to run more than one of them and keep each report, set a `reportFile` for each
 |`validate`
 
 |`baselineFile` (`graphql.baselineFile`)

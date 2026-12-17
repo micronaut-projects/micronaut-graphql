@@ -49,9 +49,10 @@ public class ValidateMojo extends AbstractGraphQLMojo {
     File operationsDirectory;
 
     /**
-     * The report of the validation: by default {@code ${project.build.directory}/graphql/validation.txt}, and for a
-     * named execution {@code validation-<execution id>-<digest>.txt} in the same directory, so that executions do
-     * not replace or delete the report of another.
+     * The report of the validation: by default {@code ${project.build.directory}/graphql/validation.txt} for the
+     * execution ids Maven gives the goal, {@code default}, {@code default-cli} and {@code default-validate}, which
+     * share it, and {@code validation-<execution id>-<digest>.txt} in the same directory for any other id, so that
+     * executions do not replace or delete the report of another.
      */
     @Parameter(property = "graphql.validationReport")
     File reportFile;
