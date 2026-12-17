@@ -8,7 +8,7 @@ Micronaut GraphQL ships a Gradle plugin and a Maven plugin that check your Graph
 
 Apply the `io.micronaut.graphql` plugin:
 
-[source,groovy,subs="attributes"]
+[source,groovy,subs="attributes+"]
 .build.gradle
 ----
 plugins {
@@ -16,7 +16,7 @@ plugins {
 }
 ----
 
-[source,kotlin,subs="attributes"]
+[source,kotlin,subs="attributes+"]
 .build.gradle.kts
 ----
 plugins {
@@ -109,7 +109,7 @@ graphql {
 
 The tasks run the generator in a Gradle worker with class loader isolation, so GraphQL Java never lands on the class path of the build, where it could clash with other plugins. The worker class path is the `graphqlGenerator` configuration, which holds `io.micronaut.graphql:micronaut-graphql-generator` of the version of the plugin, resolved from the repositories of the project (Maven Central for a Micronaut project). Declare the generator in the configuration to use another version, or declare only GraphQL Java to use another GraphQL Java version with the default generator:
 
-[source,groovy,subs="attributes"]
+[source,groovy,subs="attributes+"]
 .build.gradle
 ----
 dependencies {
@@ -151,7 +151,7 @@ The baseline is the SDL of the whole schema with its types sorted by name, so it
 
 Add the plugin to the `pom.xml` and bind the goals you need:
 
-[source,xml,subs="attributes"]
+[source,xml,subs="attributes+"]
 .pom.xml
 ----
 <plugin>
@@ -326,7 +326,7 @@ public record GetBookQuery(
 * Enums and input objects used by the operations become top-level types of the package.
 * Scalars map to `String` (`ID`, `String`), `Integer` (`Int`), `Double` (`Float`) and `Boolean` (`Boolean`). Map custom scalars with `scalars` (for example `Date` to `java.time.LocalDate`); those without mapping are generated as `Object`, with a warning.
 * With `serdeable` enabled, the types are annotated with `@Serdeable`, and fields whose name is a Java keyword get a `@JsonProperty` with the GraphQL name; the project then needs `micronaut-serde-api` (and the `micronaut-serde-processor` annotation processor) on its classpath.
-* Names that Java does not accept get a `_` suffix: fields and enum values named like a Java keyword, and enums and input objects named like a keyword or a restricted identifier (`record`, `var`, `yield`, `sealed`, `permits`). The suffix is repeated when the name is taken, so the inputs `class` and `class_` become `class__` and `class_`. Enums and input objects named like the first identifier of a qualified name the generated sources use (`java`, `io`, `com`, or that of `packageName` or of a scalar mapping) get the suffix too, since they would hide that package.
+* Names that Java does not accept get a `+_+` suffix: fields and enum values named like a Java keyword, and enums and input objects named like a keyword or a restricted identifier (`record`, `var`, `yield`, `sealed`, `permits`). The suffix is repeated when the name is taken, so the inputs `class` and `+class_+` become `+class__+` and `+class_+`. Enums and input objects named like the first identifier of a qualified name the generated sources use (`java`, `io`, `com`, or that of `packageName` or of a scalar mapping) get the suffix too, since they would hide that package.
 * When an enum or input object has the name of a type the sources use (such as `Integer`, `Double`, `Object`, `List` or `Serdeable`), the sources qualify that type (`java.lang.Integer`). An input object or enum named `Variables` is referred to by its qualified name in operations, where `Variables` is the nested record.
 * Operations must be named, and all the operation files form one document, so a fragment declared in one file can be used in another.
 * The output is deterministic: the same schema and operations always generate the same files. Files the generator wrote before are deleted from the generated package first, and the plugins delete those of a package generated before, so removed operations leave no stale sources.
