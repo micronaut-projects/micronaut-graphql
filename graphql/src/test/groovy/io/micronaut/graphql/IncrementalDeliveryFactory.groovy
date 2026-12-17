@@ -25,6 +25,7 @@ import org.reactivestreams.Publisher
 import graphql.incremental.IncrementalExecutionResult
 import graphql.incremental.IncrementalExecutionResultImpl
 import reactor.core.publisher.Flux
+import reactor.core.publisher.Mono
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import graphql.schema.Coercing
 import graphql.schema.GraphQLScalarType
@@ -168,6 +169,23 @@ class IncrementalDeliveryFactory {
         @Override
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
             chain.proceed(request).thenApply { result -> ExecutionResult.newExecutionResult().data([replaced: true]).build() }
+        }
+    }
+
+    /**
+     * Replaces each subscription result it intercepts with a plain result of its first event,
+     * having subscribed to the events and cancelled them after it.
+     */
+    @Singleton
+    @Requires(property = "spec.incremental-taking-first", value = "true")
+    static class TakingFirstInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
+            chain.proceed(request).thenCompose { result ->
+                Mono.from((Publisher<ExecutionResult>) result.data).toFuture().thenApply { ExecutionResult first ->
+                    ExecutionResult.newExecutionResult().data([first: first.data]).build()
+                }
+            }
         }
     }
 

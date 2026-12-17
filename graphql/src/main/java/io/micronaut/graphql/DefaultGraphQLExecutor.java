@@ -1282,7 +1282,15 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                 if (delivered != null) {
                     discards.remove(delivered);
                 }
-                dropped = new ArrayList<>(discards.values());
+                dropped = new ArrayList<>();
+                discards.forEach((payloads, discard) -> {
+                    // payloads that an interceptor subscribed to, as one that took the first event,
+                    // are its own to end: subscribing again would run the source a second time
+                    AtomicBoolean subscribed = subscriptions.get(payloads);
+                    if (subscribed == null || !subscribed.get()) {
+                        dropped.add(discard);
+                    }
+                });
                 discards.clear();
                 subscriptions.clear();
             }

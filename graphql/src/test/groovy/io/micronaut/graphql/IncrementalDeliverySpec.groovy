@@ -59,6 +59,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class IncrementalDeliverySpec extends Specification {
 
@@ -1131,6 +1132,26 @@ class IncrementalDeliverySpec extends Specification {
         then: "no one subscribes to the events: they are cancelled, and the registry released"
         result.data == [replaced: true]
         eventually { state.inputs[0].isCancelled() && state.ticksCancelled && state.registries[0].closed && executor.inFlight.isEmpty() }
+    }
+
+    void "a subscription whose first event an interceptor takes as a plain result is subscribed to once"() {
+        given:
+        start(true, ["spec.incremental-taking-first": "true"])
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        CompletableFuture<ExecutionResult> stage = executor.execute(GraphQLRequest.builder("subscription { ticks }").build()).toCompletableFuture()
+        AtomicInteger subscriptions = new AtomicInteger()
+
+        when: "the interceptor subscribes to the events, takes the first and cancels them"
+        state.ticks.complete(Flux.defer {
+            subscriptions.incrementAndGet()
+            Flux.just(1).concatWith(Flux.<Integer>never())
+        })
+        ExecutionResult result = stage.get(10, TimeUnit.SECONDS)
+
+        then: "the request completing does not subscribe to them again, and the registry is released"
+        result.data == [first: [ticks: 1]]
+        eventually { state.registries[0].closed && executor.inFlight.isEmpty() }
+        subscriptions.get() == 1
     }
 
     void "a subscription whose result is cancelled the moment its execution finishes is cancelled and its registry released"() {
