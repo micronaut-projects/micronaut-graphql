@@ -19,6 +19,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -87,6 +88,36 @@ class GraphQLMojoTest {
         validate().execute();
 
         assertFalse(Files.exists(dir.resolve("target/graphql/validation.txt")), "the counts of the previous run");
+    }
+
+    @Test
+    void namedValidateExecutionsWriteReportsOfTheirOwn() throws Exception {
+        write("src/admin/graphql/.keep", "");
+        ValidateMojo api = validateExecution("api", "src/main/resources/graphql");
+        ValidateMojo admin = validateExecution("admin", "src/admin/graphql");
+
+        api.execute();
+        // without schema files, the admin execution skips, and deletes its own report
+        admin.execute();
+
+        assertTrue(Files.readString(api.getReportFile().toPath()).contains("1 schema file(s)"));
+        assertFalse(Files.exists(admin.getReportFile().toPath()));
+        assertNotEquals(api.getReportFile(), admin.getReportFile());
+        assertEquals(dir.resolve("target/graphql").toFile(), api.getReportFile().getParentFile());
+        // the default execution keeps the documented report
+        ValidateMojo unnamed = validateExecution("default", "src/main/resources/graphql");
+        unnamed.execute();
+        assertEquals(dir.resolve("target/graphql/validation.txt").toFile(), unnamed.getReportFile());
+        assertTrue(Files.exists(api.getReportFile().toPath()));
+    }
+
+    private ValidateMojo validateExecution(String id, String schemaDirectory) {
+        ValidateMojo mojo = new ValidateMojo();
+        configure(mojo);
+        mojo.schemaDirectory = dir.resolve(schemaDirectory).toFile();
+        mojo.operationsDirectory = dir.resolve("src/main/graphql").toFile();
+        mojo.mojoExecution = new MojoExecution(new MojoDescriptor(), id);
+        return mojo;
     }
 
     @Test

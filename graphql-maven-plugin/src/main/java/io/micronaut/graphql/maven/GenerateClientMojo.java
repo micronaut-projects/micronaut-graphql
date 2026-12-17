@@ -29,12 +29,8 @@ import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -152,13 +148,7 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
      * name cannot hold get files of their own, also on a case-insensitive file system
      */
     static String generatedListName(String executionId) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(executionId.getBytes(StandardCharsets.UTF_8));
-            return GENERATED_LIST_PREFIX + executionId.replaceAll("[^A-Za-z0-9._-]", "_") + "-"
-                + HexFormat.of().formatHex(digest, 0, 8) + GENERATED_LIST_SUFFIX;
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is not available", e);
-        }
+        return GENERATED_LIST_PREFIX + executionName(executionId) + GENERATED_LIST_SUFFIX;
     }
 
     private List<Path> generatedByOtherExecutions(Path generatedList) {

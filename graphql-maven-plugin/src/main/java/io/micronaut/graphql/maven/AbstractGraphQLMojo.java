@@ -23,10 +23,14 @@ import org.apache.maven.project.MavenProject;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -201,5 +205,20 @@ public abstract class AbstractGraphQLMojo extends AbstractMojo {
             return GENERATED_SCHEMAS_DIRECTORY + id + "/schema.graphqls";
         }
         return DEFAULT_GENERATED_SCHEMA_PATH;
+    }
+
+    /**
+     * @param executionId the id of an execution
+     * @return the part of a file name that names the execution: the readable part of the id and a digest of the
+     * whole id, lowercase, so that ids that differ only in case or in characters a file name cannot hold get files
+     * of their own, also on a case-insensitive file system
+     */
+    static String executionName(String executionId) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(executionId.getBytes(StandardCharsets.UTF_8));
+            return executionId.replaceAll("[^A-Za-z0-9._-]", "_") + "-" + HexFormat.of().formatHex(digest, 0, 8);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
     }
 }

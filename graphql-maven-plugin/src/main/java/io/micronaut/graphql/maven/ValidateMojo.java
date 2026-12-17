@@ -16,6 +16,7 @@
 package io.micronaut.graphql.maven;
 
 import io.micronaut.graphql.generator.GraphQLValidator;
+import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.LifecyclePhase;
@@ -45,10 +46,18 @@ public class ValidateMojo extends AbstractGraphQLMojo {
     File operationsDirectory;
 
     /**
-     * The report of the validation.
+     * The report of the validation: by default {@code ${project.build.directory}/graphql/validation.txt}, and for a
+     * named execution {@code validation-<execution id>-<digest>.txt} in the same directory, so that executions do
+     * not replace or delete the report of another.
      */
-    @Parameter(property = "graphql.validationReport", defaultValue = "${project.build.directory}/graphql/validation.txt")
+    @Parameter(property = "graphql.validationReport")
     File reportFile;
+
+    /**
+     * The execution, whose id names the default report of a named execution.
+     */
+    @Parameter(defaultValue = "${mojoExecution}", readonly = true)
+    MojoExecution mojoExecution;
 
     /**
      * Validates the schema and the operations.
@@ -58,6 +67,7 @@ public class ValidateMojo extends AbstractGraphQLMojo {
      */
     @Override
     public void execute() throws MojoExecutionException, MojoFailureException {
+        File report = getReportFile();
         if (skip) {
             getLog().info("Skipping the GraphQL validation");
             return;
@@ -67,18 +77,18 @@ public class ValidateMojo extends AbstractGraphQLMojo {
             getLog().info("No GraphQL schema files in " + schema + ", skipping the validation");
             // the report of a previous run, without clean, would show the counts and problems of the removed schema
             try {
-                Files.deleteIfExists(reportFile.toPath());
+                Files.deleteIfExists(report.toPath());
             } catch (IOException e) {
-                throw new MojoExecutionException("Unable to delete " + reportFile + ": " + e.getMessage(), e);
+                throw new MojoExecutionException("Unable to delete " + report + ": " + e.getMessage(), e);
             }
             return;
         }
         GraphQLValidator.Result result = GraphQLValidator.validate(schema, List.of(operationsDirectory.toPath()), baseDirectory());
         try {
-            Files.createDirectories(reportFile.toPath().toAbsolutePath().getParent());
-            Files.writeString(reportFile.toPath(), result.toReport());
+            Files.createDirectories(report.toPath().toAbsolutePath().getParent());
+            Files.writeString(report.toPath(), result.toReport());
         } catch (IOException e) {
-            throw new MojoExecutionException("Unable to write " + reportFile + ": " + e.getMessage(), e);
+            throw new MojoExecutionException("Unable to write " + report + ": " + e.getMessage(), e);
         }
         if (!result.isValid()) {
             result.problems().forEach(problem -> getLog().error(problem.format()));
@@ -97,9 +107,16 @@ public class ValidateMojo extends AbstractGraphQLMojo {
     }
 
     /**
-     * @return the report of the validation
+     * @return the report of the validation, the configured one or the default one of the execution
      */
     public File getReportFile() {
-        return reportFile;
+        if (reportFile != null) {
+            return reportFile;
+        }
+        String id = mojoExecution == null ? null : mojoExecution.getExecutionId();
+        // the execution without an id, of the command line or of a packaging has the documented report
+        boolean named = id != null && !id.isBlank() && !"default".equals(id) && !id.startsWith("default-");
+        return new File(project.getBuild().getDirectory(), "graphql/"
+            + (named ? "validation-" + executionName(id) + ".txt" : "validation.txt"));
     }
 }

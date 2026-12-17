@@ -76,7 +76,14 @@
           <type>java.io.File</type>
           <required>false</required>
           <editable>true</editable>
-          <description>The report of the validation.</description>
+          <description>The report of the validation: by default ${project.build.directory}/graphql/validation.txt, and validation-&lt;execution id&gt;-&lt;digest&gt;.txt in the same directory for a named execution.</description>
+        </parameter>
+        <parameter>
+          <name>mojoExecution</name>
+          <type>org.apache.maven.plugin.MojoExecution</type>
+          <required>false</required>
+          <editable>false</editable>
+          <description>The execution, whose id names the default report of a named execution.</description>
         </parameter>
         <parameter>
           <name>project</name>
@@ -93,7 +100,8 @@
         <generatedSchemaPath implementation="java.lang.String">${graphql.generatedSchemaPath}</generatedSchemaPath>
         <skip implementation="boolean" default-value="false">${graphql.skip}</skip>
         <operationsDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/graphql">${graphql.operationsDirectory}</operationsDirectory>
-        <reportFile implementation="java.io.File" default-value="${project.build.directory}/graphql/validation.txt">${graphql.validationReport}</reportFile>
+        <reportFile implementation="java.io.File">${graphql.validationReport}</reportFile>
+        <mojoExecution implementation="org.apache.maven.plugin.MojoExecution" default-value="${mojoExecution}" />
         <project implementation="org.apache.maven.project.MavenProject" default-value="${project}" />
       </configuration>
     </mojo>
