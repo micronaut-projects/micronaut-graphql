@@ -1,0 +1,3 @@
+query Books($min: Int) {
+  books(minPages: $min) { title pages }
+}

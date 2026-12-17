@@ -30,6 +30,7 @@ include "graphql"
 include "graphql-annotations"
 include "graphql-processor"
 include "graphql-bom"
+include "graphql-test"
 
 include 'docs-examples:hello-world-java'
 include 'docs-examples:hello-world-groovy'
