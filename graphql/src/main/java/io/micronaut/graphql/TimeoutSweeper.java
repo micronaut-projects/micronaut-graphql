@@ -27,12 +27,14 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.function.LongConsumer;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -155,6 +157,11 @@ final class TimeoutSweeper implements AutoCloseable {
      */
     private final Object lock = new Object();
     private volatile boolean closed;
+    /**
+     * Completes once the operations that closing handed to the shutdown completer are ended, set
+     * by the drain.
+     */
+    private volatile @Nullable CompletableFuture<Void> ended;
     private volatile long tick = MAX_TICK;
     private long pendingTick = MAX_TICK;
     private @Nullable ScheduledFuture<?> scheduled;
@@ -336,10 +343,13 @@ final class TimeoutSweeper implements AutoCloseable {
     /**
      * Stops the sweeper for good. The operations still in flight are completed with an error
      * classified {@link GraphQLErrorType#UNAVAILABLE}, rather than as timeouts, and cancelled, as
-     * are those registered after.
+     * are those registered after. Closing waits, for the close wait at most, until they are ended,
+     * so that what ending them releases, such as an operation's data loader registry, which the
+     * application context destroys, is released while the context still runs.
      */
     @Override
     public void close() {
+        long deadline = System.nanoTime() + closeWait;
         synchronized (lock) {
             if (closed) {
                 return;
@@ -361,7 +371,16 @@ final class TimeoutSweeper implements AutoCloseable {
         try {
             if (!scheduler.awaitTermination(closeWait, TimeUnit.NANOSECONDS)) {
                 LOG.debug("A sweep was still running when the timeouts of operations closed: the operations in flight are ended once it ends");
+                return;
             }
+            CompletableFuture<Void> ending = ended;
+            if (ending != null) {
+                ending.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+            }
+        } catch (TimeoutException e) {
+            LOG.debug("The operations in flight were still being ended when the timeouts of operations closed");
+        } catch (ExecutionException e) {
+            // ending an operation completes its future whatever happens
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -560,6 +579,8 @@ final class TimeoutSweeper implements AutoCloseable {
         Entry entry = head;
         // the operations that no thread could be started to end
         List<Runnable> undispatched = new ArrayList<>();
+        // the operations handed to the shutdown completer, which closing waits for
+        List<CompletableFuture<Void>> ending = new ArrayList<>();
         while (entry != last) {
             Entry next = entry.next();
             int spins = 0;
@@ -576,8 +597,16 @@ final class TimeoutSweeper implements AutoCloseable {
             }
             Runnable shutDown = shutDown(next);
             if (shutDown != null) {
+                CompletableFuture<Void> done = new CompletableFuture<>();
                 try {
-                    shutdownCompleter.execute(shutDown);
+                    shutdownCompleter.execute(() -> {
+                        try {
+                            shutDown.run();
+                        } finally {
+                            done.complete(null);
+                        }
+                    });
+                    ending.add(done);
                 } catch (RuntimeException | Error e) {
                     // such as a thread that could not be created: the others are still ended
                     LOG.warn("An operation could not be ended on a thread of its own as the timeouts of operations closed", e);
@@ -587,6 +616,7 @@ final class TimeoutSweeper implements AutoCloseable {
             entry = next;
         }
         head = last;
+        ended = CompletableFuture.allOf(ending.toArray(CompletableFuture[]::new));
         // last, on this thread, once every other operation is handed over: their callbacks may
         // wait, but none of the operations is left running
         for (Runnable shutDown : undispatched) {
@@ -595,7 +625,9 @@ final class TimeoutSweeper implements AutoCloseable {
     }
 
     /**
-     * Lets go of an operation that closing ends, unless it is finished.
+     * Lets go of an operation that closing ends, unless it is finished, and has the stopper stop
+     * it, as a timeout does, before it is completed: what completing it runs may wait for what
+     * stopping it ends, such as a resolver that blocks.
      *
      * @return what completes it with an error and cancels it, or {@code null} if it is finished
      */
@@ -605,8 +637,28 @@ final class TimeoutSweeper implements AutoCloseable {
         }
         CompletableFuture<ExecutionResult> future = entry.result;
         ExecutionInput input = entry.input;
+        Runnable stop = entry.stop;
         entry.done();
-        return future == null ? null : () -> end(future, input, GraphQLErrorType.UNAVAILABLE, SHUTDOWN_MESSAGE);
+        if (future == null) {
+            return null;
+        }
+        stopOperation(stop);
+        return () -> end(future, input, GraphQLErrorType.UNAVAILABLE, SHUTDOWN_MESSAGE);
+    }
+
+    /**
+     * Has the stopper stop an operation that the sweeper ends, if it has what stops it.
+     */
+    private void stopOperation(@Nullable Runnable stop) {
+        if (stop == null) {
+            return;
+        }
+        try {
+            stopper.execute(stop);
+        } catch (RuntimeException | Error e) {
+            // such as a thread that could not be created: the completion stops it too
+            LOG.warn("An operation that the sweeper ended could not be stopped on a thread of its own", e);
+        }
     }
 
     /**
@@ -650,14 +702,7 @@ final class TimeoutSweeper implements AutoCloseable {
         if (future == null) {
             return;
         }
-        if (stop != null) {
-            try {
-                stopper.execute(stop);
-            } catch (RuntimeException | Error e) {
-                // such as a thread that could not be created: the completion stops it too
-                LOG.warn("An operation that timed out could not be stopped on a thread of its own", e);
-            }
-        }
+        stopOperation(stop);
         GraphQLErrorType type = outcome == Entry.SHUT_DOWN ? GraphQLErrorType.UNAVAILABLE : GraphQLErrorType.TIMEOUT;
         Runnable timeOut = () -> end(future, input, type, message);
         try {

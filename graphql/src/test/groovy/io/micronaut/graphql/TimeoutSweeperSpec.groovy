@@ -198,6 +198,66 @@ class TimeoutSweeperSpec extends Specification {
         }
     }
 
+    void "closing waits for the operations in flight to be ended, so that what ending them releases is released before it returns"() {
+        given: "a shutdown completer that ends each operation a while after it is handed over"
+        CompletableFuture<ExecutionResult> result = new CompletableFuture<>()
+        sweeper.register(result, null, Duration.ofSeconds(30))
+        sweeper.shutdownCompleter = { Runnable task ->
+            Thread.ofVirtual().start {
+                Thread.sleep(300)
+                task.run()
+            }
+        } as Executor
+
+        when:
+        sweeper.close()
+
+        then:
+        result.done
+        result.get().errors[0].message == TimeoutSweeper.SHUTDOWN_MESSAGE
+    }
+
+    void "closing waits for the operations in flight no longer than the close wait"() {
+        given: "a shutdown completer that never ends the operations"
+        TimeoutSweeper waiting = new TimeoutSweeper(Duration.ofMillis(50), TimeoutSweeper.defaultCompleter(), Duration.ofMillis(200))
+        CompletableFuture<ExecutionResult> result = new CompletableFuture<>()
+        waiting.register(result, null, Duration.ofSeconds(30))
+        waiting.shutdownCompleter = { Runnable task -> } as Executor
+
+        when:
+        long started = System.nanoTime()
+        waiting.close()
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+
+        then:
+        elapsed < 2000
+        !result.done
+    }
+
+    void "closing stops each operation in flight, as a timeout does, before ending it"() {
+        given: "a stopper that holds what it is given, and a shutdown completer that never ends the operations"
+        Queue<Runnable> stops = new ConcurrentLinkedQueue<>()
+        TimeoutSweeper stopping = new TimeoutSweeper(Duration.ofMillis(50), TimeoutSweeper.defaultCompleter(), Duration.ofMillis(100),
+                { Runnable task -> stops.add(task) } as Executor)
+        stopping.shutdownCompleter = { Runnable task -> } as Executor
+        CompletableFuture<ExecutionResult> result = new CompletableFuture<>()
+        AtomicInteger stopped = new AtomicInteger()
+        stopping.register(result, null, Duration.ofSeconds(30), { stopped.incrementAndGet() } as Runnable)
+
+        when:
+        stopping.close()
+
+        then: "the operation is handed to the stopper, though it is not ended yet"
+        stops.size() == 1
+        !result.done
+
+        when:
+        stops.poll().run()
+
+        then:
+        stopped.get() == 1
+    }
+
     void "an operation whose completion blocks does not hold up the timeout of another"() {
         given:
         TimeoutSweeper sweeper = new TimeoutSweeper(Duration.ofMillis(50), TimeoutSweeper.defaultCompleter())
