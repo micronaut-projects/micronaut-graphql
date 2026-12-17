@@ -640,6 +640,11 @@ final class SchemaValidator {
         if (byName != null) {
             return byName;
         }
+        // a precompiled generic record seen from Groovy has no bean properties, only its accessors
+        MethodElement byAccessor = recordAccessor(type, field.getName());
+        if (byAccessor != null) {
+            return byAccessor;
+        }
         String reads = "The field " + coordinate + " reads the property " + javaName + " of " + type.getName()
                 + ", which @GraphQLName names " + field.getName() + ", but a property is read by that name only through"
                 + " bean introspection, and ";
@@ -734,6 +739,10 @@ final class SchemaValidator {
                 Element read = readable(coordinate, field, accessor.getName(), accessor, type, introspected, metadata, includes, excludes);
                 if (read == null) {
                     continue;
+                }
+                if (read instanceof MethodElement byAccessor) {
+                    // the accessor of the component of the field's name, which the fetcher reads instead
+                    accessor = byAccessor;
                 }
                 if (read instanceof PropertyElement byName) {
                     // the property of the field's name, which the fetcher reads instead
@@ -873,6 +882,29 @@ final class SchemaValidator {
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
             if (property.getName().equals(name) && !JavaTypes.isIgnoredOutput(property) && !property.isWriteOnly()) {
                 return property;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return the accessor of the component of a record that has a name in Java, which the fetcher
+     * reads by that name without bean introspection, unless {@code @GraphQLName} names it for
+     * another field or it is ignored for output, or {@code null}
+     */
+    private static @Nullable MethodElement recordAccessor(ClassElement type, String name) {
+        if (!type.isRecord()) {
+            return null;
+        }
+        for (FieldElement component : type.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyInstance().onlyDeclared().named(name))) {
+            MethodElement accessor = type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAccessible().named(name))
+                    .stream()
+                    .filter(method -> method.getParameters().length == 0)
+                    .findFirst()
+                    .orElse(null);
+            if (accessor != null && !JavaTypes.isIgnoredOutput(accessor) && !JavaTypes.isIgnoredOutput(component)
+                    && JavaTypes.graphQLName(accessor, JavaTypes.graphQLName(component, name)).equals(name)) {
+                return accessor;
             }
         }
         return null;
