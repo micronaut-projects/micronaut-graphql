@@ -459,6 +459,38 @@ type Book {
         page << ["NamedExcluded", "AccessorNamed"]
     }
 
+    void "a field of a precompiled generic record that another class may introspect is checked against the component named for it, too"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { page: BookPage! }
+            type BookPage { items: [Book!]! total: Int! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', """
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.processor.NamedPages
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                NamedPages.ExternallyNamed<Book> page() { null }
+            }
+            """)
+
+        then: "the String total does not fit the field, but the int count that an introspection of another class reads does"
+        definition != null
+    }
+
     void "the access annotation of a component of a precompiled generic record is checked as that of a property: #description"() {
         given:
         Files.writeString(schemaDir.resolve("schema.graphqls"), '''

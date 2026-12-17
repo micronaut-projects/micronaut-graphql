@@ -753,7 +753,7 @@ final class SchemaValidator {
                 if (named == null) {
                     checkValue(field, property.getGenericType(), property, coordinate);
                 } else {
-                    checkEither(field, property, named, type, coordinate);
+                    checkEither(field, property, property.getGenericType(), named, named.getGenericType(), type, coordinate);
                 }
                 continue;
             }
@@ -762,8 +762,12 @@ final class SchemaValidator {
                 if (read == null) {
                     continue;
                 }
+                // the accessor named for the field, which an introspection that another class declares
+                // reads in place of the accessor of the field's name
+                MethodElement named = null;
                 if (read instanceof MethodElement byAccessor) {
                     // the accessor of the component of the field's name, which the fetcher reads instead
+                    named = !introspected && byAccessor != accessor ? accessor : null;
                     accessor = byAccessor;
                 }
                 if (read instanceof PropertyElement byName) {
@@ -779,7 +783,11 @@ final class SchemaValidator {
                     checkAccess("The component " + accessor.getName() + " of " + type.getName(), accessor.getName(), type,
                             introspected, metadata, includes, excludes, accessor, field);
                 }
-                checkValue(field, accessor.getGenericReturnType(), accessor, coordinate);
+                if (named == null) {
+                    checkValue(field, accessor.getGenericReturnType(), accessor, coordinate);
+                } else {
+                    checkEither(field, accessor, accessor.getGenericReturnType(), named, named.getGenericReturnType(), type, coordinate);
+                }
                 continue;
             }
             fail("No resolver method or property resolves the field " + coordinate + ": " + type.getName()
@@ -792,23 +800,25 @@ final class SchemaValidator {
      * introspection that another class declares reads the property that {@code @GraphQLName}
      * names for it: the field is wrong only if neither fits it.
      */
-    private void checkEither(FieldDefinition field, PropertyElement byName, PropertyElement named, ClassElement type, String coordinate) {
+    private void checkEither(FieldDefinition field, Element byName, ClassElement byNameType, Element named, ClassElement namedType,
+                             ClassElement type, String coordinate) {
         Checked before = new Checked(problems.size(), Set.copyOf(checkedOutputs), Set.copyOf(checkedEnums), Set.copyOf(enumValues));
-        checkValue(field, byName.getGenericType(), byName, coordinate);
+        checkValue(field, byNameType, byName, coordinate);
         if (problems.size() == before.problems()) {
             return;
         }
         before.restore(this);
-        checkValue(field, named.getGenericType(), named, coordinate);
+        checkValue(field, namedType, named, coordinate);
+        String kind = named instanceof MethodElement ? "the component " : "the property ";
         if (problems.size() == before.problems()) {
-            context.warn("The field " + coordinate + " is read as the property " + named.getName() + " of " + type.getName()
+            context.warn("The field " + coordinate + " is read as " + kind + named.getName() + " of " + type.getName()
                     + ", which @GraphQLName names " + field.getName() + ", only if another class introspects " + type.getName()
-                    + " with @Introspected(classes = ...): otherwise the property " + byName.getName()
+                    + " with @Introspected(classes = ...): otherwise " + kind + byName.getName()
                     + " is read, which does not fit the field", byName);
         } else {
-            // neither fits: the error is that of the property read without an introspection
+            // neither fits: the error is that of the element read without an introspection
             before.restore(this);
-            checkValue(field, byName.getGenericType(), byName, coordinate);
+            checkValue(field, byNameType, byName, coordinate);
         }
     }
 
