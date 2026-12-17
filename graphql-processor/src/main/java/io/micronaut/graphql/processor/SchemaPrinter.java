@@ -34,6 +34,8 @@ import graphql.language.ScalarTypeDefinition;
 import graphql.language.StringValue;
 import graphql.language.TypeName;
 import graphql.language.UnionTypeDefinition;
+import graphql.parser.InvalidSyntaxException;
+import graphql.parser.Parser;
 import graphql.util.TraversalControl;
 import graphql.util.TraverserContext;
 import graphql.util.TreeTransformerUtil;
@@ -86,6 +88,14 @@ final class SchemaPrinter {
             protected TraversalControl visitNode(Node node, TraverserContext<Node> context) {
                 if (node instanceof DescribedNode<?> described && described.getDescription() != null
                         && described.getDescription().isMultiLine()) {
+                    String content = described.getDescription().getContent();
+                    if (!survivesBlockString(content)) {
+                        // reading a block string drops its leading and trailing blank lines and the
+                        // indentation its lines share, and blanks a line of spaces: an escaped string
+                        // keeps such a description as it is
+                        Node<?> escaped = describe(node, new Description(content, null, false));
+                        return escaped != node ? TreeTransformerUtil.changeNode(context, escaped) : TraversalControl.CONTINUE;
+                    }
                     String placeholder = descriptionPrefix + blocks.size();
                     Node<?> replaced = describe(node, new Description(placeholder, null, false));
                     if (replaced != node) {
@@ -113,11 +123,32 @@ final class SchemaPrinter {
             }
             String indent = line.substring(0, line.length() - line.stripLeading().length());
             expanded.append(indent).append("\"\"\"\n");
-            block.replace("\"\"\"", "\\\"\"\"").lines()
-                    .forEach(text -> expanded.append(text.isBlank() ? "" : indent + text).append('\n'));
+            blockLines(block).forEach(text -> expanded.append(text.isEmpty() ? "" : indent + text).append('\n'));
             expanded.append(indent).append("\"\"\"\n");
         }
         return expanded.substring(0, expanded.length() - 1);
+    }
+
+    /**
+     * @return the lines of a description printed as a block string, unindented, with its triple
+     * quotes escaped and its blank lines empty
+     */
+    private static List<String> blockLines(String content) {
+        return content.replace("\"\"\"", "\\\"\"\"").lines().map(text -> text.isBlank() ? "" : text).toList();
+    }
+
+    /**
+     * @return whether a description printed as a block string reads back as it is
+     */
+    private static boolean survivesBlockString(String content) {
+        StringBuilder block = new StringBuilder("\"\"\"\n");
+        blockLines(content).forEach(text -> block.append(text).append('\n'));
+        block.append("\"\"\"");
+        try {
+            return Parser.parseValue(block.toString()) instanceof StringValue value && content.equals(value.getValue());
+        } catch (InvalidSyntaxException e) {
+            return false;
+        }
     }
 
     /**
