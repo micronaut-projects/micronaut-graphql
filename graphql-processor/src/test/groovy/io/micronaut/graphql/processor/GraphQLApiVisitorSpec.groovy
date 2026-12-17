@@ -365,6 +365,134 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "Int"      | "The field Book.label"
     }
 
+    void "a property's empty @GraphQLName keeps its name in Java, whatever its constructor parameter names it"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            @io.micronaut.core.annotation.Introspected(excludes = "title")
+            class Book {
+                private final String title;
+                private final String label;
+
+                Book(@GraphQLName("label") String title, @GraphQLName("caption") String label) {
+                    this.title = title;
+                    this.label = label;
+                }
+
+                public String getTitle() {
+                    return title;
+                }
+
+                @GraphQLName("")
+                public String getLabel() {
+                    return label;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        noExceptionThrown()
+    }
+
+    void "the enum of the getter renamed for a field is bound when the getter of the field's name fits it too"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { status: Status }\nenum Status { UNPUBLISHED PUBLISHED }")
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            enum State {
+                @GraphQLName("UNPUBLISHED") DRAFT,
+                PUBLISHED
+            }
+
+            class Book {
+                @GraphQLName("status")
+                public State getState() {
+                    return null;
+                }
+
+                public Object getStatus() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.core.annotation.Introspected(classes = Book.class)
+            class BookIntrospection {
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        module(files).enumValues().contains("Status.UNPUBLISHED=DRAFT")
+    }
+
+    void "the enum of a getter that does not fit a field leaves no binding behind for the getter renamed for it"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { phase: Phase }\nenum Phase { READY DONE }")
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            enum OldPhase {
+                @GraphQLName("READY") OLD
+            }
+
+            enum NewPhase {
+                READY,
+                DONE
+            }
+
+            class Book {
+                @GraphQLName("phase")
+                public NewPhase getCurrent() {
+                    return null;
+                }
+
+                public OldPhase getPhase() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.core.annotation.Introspected(classes = Book.class)
+            class BookIntrospection {
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        module(files).enumValues().contains("Phase.READY=READY")
+        !module(files).enumValues().contains("Phase.READY=OLD")
+    }
+
     void "a field that a renamed getter names needs an introspection that carries the name: #description"() {
         given:
         schema("type Query { book: Book }\ntype Book { label: String }")

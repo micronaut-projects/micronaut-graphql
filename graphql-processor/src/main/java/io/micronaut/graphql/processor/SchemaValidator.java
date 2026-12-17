@@ -692,9 +692,16 @@ final class SchemaValidator {
             }
             // the fetcher reads the property of the field's name in Java, unless an introspection that
             // another class declares reads the named one: the field is wrong only if neither fits it
-            Checked before = new Checked(problems.size(), Set.copyOf(checkedOutputs), Set.copyOf(checkedEnums), Set.copyOf(enumValues));
+            Checked before = checked();
             checkPropertyOutput(field, property, coordinate);
             if (problems.size() == before.problems()) {
+                // the named property, which an introspection that another class declares reads, may
+                // bind enum values that the runtime needs too: its bindings are kept if it fits
+                Checked fitting = checked();
+                checkPropertyOutput(field, named, coordinate);
+                if (problems.size() != fitting.problems()) {
+                    fitting.restore(this);
+                }
                 continue;
             }
             before.restore(this);
@@ -710,6 +717,25 @@ final class SchemaValidator {
                 checkPropertyOutput(field, property, coordinate);
             }
         }
+    }
+
+    /**
+     * @return what the checks of the output types have recorded so far, to restore after a check
+     * of a property that the fetcher may not read
+     */
+    private Checked checked() {
+        return new Checked(problems.size(), Set.copyOf(checkedOutputs), Set.copyOf(checkedEnums), Set.copyOf(enumValues),
+                copy(enumConstants));
+    }
+
+    private static Map<String, Map<String, List<EnumBinding>>> copy(Map<String, Map<String, List<EnumBinding>>> constants) {
+        Map<String, Map<String, List<EnumBinding>>> copy = new HashMap<>();
+        constants.forEach((enumName, values) -> {
+            Map<String, List<EnumBinding>> valuesCopy = new HashMap<>();
+            values.forEach((value, bindings) -> valuesCopy.put(value, new ArrayList<>(bindings)));
+            copy.put(enumName, valuesCopy);
+        });
+        return copy;
     }
 
     private void checkPropertyOutput(FieldDefinition field, PropertyElement property, String coordinate) {
@@ -741,11 +767,10 @@ final class SchemaValidator {
         if (excludes.contains(property.getName()) || !includes.isEmpty() && !includes.contains(property.getName())) {
             return null;
         }
-        if (metadata) {
-            String own = property.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(null);
-            if (own != null) {
-                return own;
-            }
+        if (metadata && property.hasAnnotation(GraphQLName.class)) {
+            // the property's own @GraphQLName wins over its constructor parameter's, and an empty
+            // one keeps its name in Java, as the fetcher reads it
+            return property.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(null);
         }
         return type.getPrimaryConstructor().stream()
                 .flatMap(constructor -> java.util.Arrays.stream(constructor.getParameters()))
@@ -1237,13 +1262,17 @@ final class SchemaValidator {
      * @param outputs    the output types that were checked
      * @param enums      the enum types that were checked
      * @param enumValues the enum values that were bound
+     * @param constants  the constants that the values of each schema enum were bound to
      */
-    private record Checked(int problems, Set<String> outputs, Set<String> enums, Set<String> enumValues) {
+    private record Checked(int problems, Set<String> outputs, Set<String> enums, Set<String> enumValues,
+                           Map<String, Map<String, List<EnumBinding>>> constants) {
         void restore(SchemaValidator validator) {
             validator.problems.subList(problems, validator.problems.size()).clear();
             validator.checkedOutputs.retainAll(outputs);
             validator.checkedEnums.retainAll(enums);
             validator.enumValues.retainAll(enumValues);
+            validator.enumConstants.clear();
+            validator.enumConstants.putAll(copy(constants));
         }
     }
 }
