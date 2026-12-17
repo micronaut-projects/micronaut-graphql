@@ -48,6 +48,9 @@ final class DefaultValueConverter {
      */
     private static final Pattern JSON_NUMBER = Pattern.compile("-?(0|[1-9]\\d*)(\\.\\d+)?([eE][-+]?\\d+)?");
 
+    private static final Set<String> PRIMITIVE_OPTIONALS = Set.of(
+        "java.util.OptionalInt", "java.util.OptionalLong", "java.util.OptionalDouble");
+
     private static final Set<String> STRING_SCALARS = Set.of(
         "java.util.UUID",
         "java.net.URI",
@@ -103,8 +106,11 @@ final class DefaultValueConverter {
         boolean formatted = "String".equals(parameter.stringValue(GraphQLScalar.class).orElse(null));
         // a list or an input object is read as JSON, so its null is surrounded only by the whitespace of JSON
         boolean jsonValue = isListLike(type) || !type.isPrimitive() && !isScalar(type) && !type.isEnum();
+        // an OptionalInt, OptionalLong or OptionalDouble is empty for null, though its value is a primitive
+        boolean optionalPrimitive = PRIMITIVE_OPTIONALS.contains(parameter.getGenericType().getName());
         // a list, even an array of strings or of primitives, which are assignable to their component type, may be null
-        if ("null".equals(jsonValue ? json : stripped) && (isListLike(type) || !type.isPrimitive() && !isStringScalar(type))) {
+        if ("null".equals(jsonValue ? json : stripped)
+            && (isListLike(type) || optionalPrimitive || !type.isPrimitive() && !isStringScalar(type))) {
             return "null";
         }
         if (isListLike(type)) {
