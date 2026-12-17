@@ -39,8 +39,10 @@ class LibraryApi {
     private val lastId = AtomicInteger(2)
 
     @Query // <2>
-    fun books(first: Int?): List<Book> =
-        books.values.sortedBy { it.id }.take(first ?: Int.MAX_VALUE)
+    fun books(first: Int?): List<Book> {
+        require(first == null || first >= 0) { "first cannot be negative" }
+        return books.values.sortedBy { it.id }.take(first ?: Int.MAX_VALUE)
+    }
 
     @Query
     fun book(id: String): Book? = books[id]
@@ -62,16 +64,19 @@ class LibraryApi {
     // tag::patch[]
     @Mutation
     fun updateBook(id: String, patch: BookPatch): Book {
-        val book = books[id] ?: throw BookNotFoundException(id)
         if (patch.title.isNull || patch.pages.isNull) {
             throw IllegalArgumentException("A book's title and pages cannot be null: omit them to keep them")
         }
-        val updated = Book(id,
-            patch.title.orElse(book.title)!!, // an omitted value keeps the current one
-            patch.pages.orElse(book.pages)!!,
-            book.authorId)
-        books[id] = updated
-        return updated
+        // atomically, so that a concurrent patch of the other field is not lost
+        return books.compute(id) { _, book ->
+            if (book == null) {
+                throw BookNotFoundException(id)
+            }
+            Book(id,
+                patch.title.orElse(book.title)!!, // an omitted value keeps the current one
+                patch.pages.orElse(book.pages)!!,
+                book.authorId)
+        }!!
     }
     // end::patch[]
 // tag::clazz[]

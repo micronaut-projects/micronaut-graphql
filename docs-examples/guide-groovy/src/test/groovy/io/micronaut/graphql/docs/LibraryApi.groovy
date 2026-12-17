@@ -44,6 +44,9 @@ class LibraryApi {
 
     @Query // <2>
     List<Book> books(@Nullable Integer first) {
+        if (first != null && first < 0) {
+            throw new IllegalArgumentException("first cannot be negative")
+        }
         def sorted = books.values().toSorted { it.id() }
         first == null ? sorted : sorted.take(first)
     }
@@ -73,19 +76,19 @@ class LibraryApi {
     // tag::patch[]
     @Mutation
     Book updateBook(String id, BookPatch patch) {
-        def book = books[id]
-        if (book == null) {
-            throw new BookNotFoundException(id)
-        }
         if (patch.title().isNull() || patch.pages().isNull()) {
             throw new IllegalArgumentException("A book's title and pages cannot be null: omit them to keep them")
         }
-        def updated = new Book(id,
-                patch.title().orElse(book.title()), // an omitted value keeps the current one
-                patch.pages().orElse(book.pages()),
-                book.authorId())
-        books[id] = updated
-        updated
+        // atomically, so that a concurrent patch of the other field is not lost
+        books.compute(id) { String key, Book book ->
+            if (book == null) {
+                throw new BookNotFoundException(id)
+            }
+            new Book(id,
+                    patch.title().orElse(book.title()), // an omitted value keeps the current one
+                    patch.pages().orElse(book.pages()),
+                    book.authorId())
+        }
     }
     // end::patch[]
 // tag::clazz[]

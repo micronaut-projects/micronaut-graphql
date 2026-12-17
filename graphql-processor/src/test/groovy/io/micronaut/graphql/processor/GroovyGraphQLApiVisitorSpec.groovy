@@ -424,7 +424,7 @@ type Book {
         "NamedTwice" | 'The components count and sum of io.micronaut.graphql.processor.NamedPages$NamedTwice are both named total with @GraphQLName, so which of them the field BookPage.total reads would depend on their order'
     }
 
-    void "a field of a precompiled generic record whose introspection excludes the component named for it is checked against the component of its name"() {
+    void "a field of a precompiled generic record whose introspection does not read the component named for it is checked against the component of its name: #page"() {
         given:
         Files.writeString(schemaDir.resolve("schema.graphqls"), '''
             type Query { page: BookPage! }
@@ -448,12 +448,15 @@ type Book {
             @GraphQLApi
             class GroovyApi {
                 @Query
-                NamedPages.NamedExcluded<Book> page() { null }
+                NamedPages.${page}<Book> page() { null }
             }
             """)
 
-        then: "the excluded count, a String, is not read; the int total is"
+        then: "the count, a String, is not read for the field; the int total is"
         definition != null
+
+        where:
+        page << ["NamedExcluded", "AccessorNamed"]
     }
 
     void "the access annotation of a component of a precompiled generic record is checked as that of a property: #description"() {
