@@ -912,7 +912,7 @@ final class SchemaGenerator {
     private @Nullable String inputObject(ClassElement type, Element at, String what) {
         String name = type.stringValue(GraphQLName.class)
                 .filter(s -> !s.isEmpty())
-                .orElseGet(() -> type.getSimpleName().endsWith("Input") ? type.getSimpleName() : type.getSimpleName() + "Input");
+                .orElseGet(() -> JavaTypes.simpleName(type).endsWith("Input") ? JavaTypes.simpleName(type) : JavaTypes.simpleName(type) + "Input");
         Claim claim = claim(name, "the input class " + JavaTypes.describe(type), at, what);
         if (claim != Claim.NEW) {
             return claim == Claim.EXISTING ? name : null;
@@ -986,14 +986,14 @@ final class SchemaGenerator {
 
     private @Nullable String customScalarName(@Nullable Element at, ClassElement type) {
         if (at != null && at.hasAnnotation(GraphQLScalar.class)) {
-            return at.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+            return at.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(JavaTypes.simpleName(type));
         }
         if (type.getTypeAnnotationMetadata().hasAnnotation(GraphQLScalar.class)) {
             return type.getTypeAnnotationMetadata().stringValue(GraphQLScalar.class)
-                    .filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+                    .filter(s -> !s.isBlank()).orElse(JavaTypes.simpleName(type));
         }
         if (type.hasAnnotation(GraphQLScalar.class)) {
-            return type.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+            return type.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(JavaTypes.simpleName(type));
         }
         return configuredScalars.get(type.getName());
     }
@@ -1020,7 +1020,7 @@ final class SchemaGenerator {
         if (declaration == null || !declaration.hasDeclaredAnnotation(GraphQLScalar.class)) {
             return null;
         }
-        return declaration.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(declaration.getSimpleName());
+        return declaration.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(JavaTypes.simpleName(declaration));
     }
 
     private static boolean isId(Element at, ClassElement type) {

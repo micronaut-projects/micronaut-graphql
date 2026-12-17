@@ -1193,6 +1193,40 @@ directive @key(fields: String!) repeatable on OBJECT | INTERFACE
         buildSchema(sdl).getObjectType("Product").getAppliedDirective("key") != null
     }
 
+    void "a nested class is named by its own simple name, as the runtime resolves it, not by its binary name"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            class Library {
+                @Introspected
+                record Shelf(String label, Genre genre) {}
+
+                enum Genre { NOVEL, POETRY }
+
+                @Introspected
+                record Filter(String label) {}
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Library.Shelf shelf(Library.Filter filter) { return null; }
+            }
+            ''')
+
+        then:
+        !sdl.contains('$')
+        sdl.contains("shelf(filter: FilterInput): Shelf")
+        sdl.contains("type Shelf {")
+        sdl.contains("genre: Genre")
+        sdl.contains("enum Genre {")
+        sdl.contains("input FilterInput {")
+    }
+
     void "a directive that is applied but not declared fails the build"() {
         when:
         generate('''
