@@ -256,11 +256,11 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         if (response == null || !response.isObject()) {
             return false;
         }
-        JsonNode data = response.get("data");
-        if (data != null && !data.isNull()) {
-            // the operation ran, at least in part: a field error of that name is the operation's
-            // own, and sending it again could run a mutation twice. A document the server does not
-            // have fails before execution, without data
+        if (response.get("data") != null) {
+            // the operation ran, at least in part, even with a data of null, which a failed non-null
+            // field may leave after a mutation's side effect: a field error of that name is the
+            // operation's own, and sending it again could run a mutation twice. A document the
+            // server does not have fails before execution, without data
             return false;
         }
         JsonNode errors = response.get("errors");
@@ -268,7 +268,8 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             return false;
         }
         for (JsonNode error : errors.values()) {
-            if (!error.isObject()) {
+            if (!error.isObject() || error.get("path") != null) {
+                // the error of a field, which only an execution has
                 continue;
             }
             JsonNode msg = error.get("message");

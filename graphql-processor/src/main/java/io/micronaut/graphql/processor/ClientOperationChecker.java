@@ -343,15 +343,30 @@ final class ClientOperationChecker {
      * for a field whose input type has one
      */
     private static int listDepth(GraphQLInputObjectType inputType) {
-        return listDepth(inputType, new HashSet<>());
+        return listDepth(inputType, new HashMap<>(), new HashMap<>()).depth();
     }
 
-    private static int listDepth(GraphQLInputObjectType inputType, Set<String> visiting) {
-        if (!visiting.add(inputType.getName())) {
-            // a recursive input type: its lists are counted where it first appears
-            return 0;
+    /**
+     * @param stack the input types on the path to this one, by their position on it
+     * @param done  the depths of the input types whose depth does not depend on the path, as none
+     *              of the input types they hold leads back to the path above them: an input type that
+     *              several fields share is counted once
+     */
+    private static ListDepth listDepth(GraphQLInputObjectType inputType, Map<String, Integer> stack, Map<String, Integer> done) {
+        String name = inputType.getName();
+        Integer known = done.get(name);
+        if (known != null) {
+            return new ListDepth(known, Integer.MAX_VALUE);
         }
+        Integer onPath = stack.get(name);
+        if (onPath != null) {
+            // a recursive input type: its lists are counted where it first appears
+            return new ListDepth(0, onPath);
+        }
+        int position = stack.size();
+        stack.put(name, position);
         int deepest = 0;
+        int reaches = Integer.MAX_VALUE;
         for (GraphQLInputObjectField field : inputType.getFieldDefinitions()) {
             int depth = 0;
             GraphQLType type = GraphQLTypeUtil.unwrapNonNull(field.getType());
@@ -360,12 +375,18 @@ final class ClientOperationChecker {
                 type = GraphQLTypeUtil.unwrapNonNull(list.getWrappedType());
             }
             if (type instanceof GraphQLInputObjectType nested) {
-                depth += listDepth(nested, visiting);
+                ListDepth held = listDepth(nested, stack, done);
+                depth += held.depth();
+                reaches = Math.min(reaches, held.reaches());
             }
             deepest = Math.max(deepest, depth);
         }
-        visiting.remove(inputType.getName());
-        return deepest;
+        stack.remove(name);
+        if (reaches >= position) {
+            done.put(name, deepest);
+            return new ListDepth(deepest, Integer.MAX_VALUE);
+        }
+        return new ListDepth(deepest, reaches);
     }
 
     /**
@@ -740,5 +761,13 @@ final class ClientOperationChecker {
                 default -> null;
             };
         }
+    }
+
+    /**
+     * @param depth   how many lists the deepest list of an input type nests
+     * @param reaches the highest position on the path that one of the input types it holds leads
+     *                back to, or {@link Integer#MAX_VALUE} if none does
+     */
+    private record ListDepth(int depth, int reaches) {
     }
 }

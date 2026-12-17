@@ -105,6 +105,10 @@ public class CannedApi {
             } else if (!registeredHashes.contains(hash) && isKind(body, "apq-partial")) {
                 // an operation that ran in part, with a field error that has the name of a missing document
                 return json("{\"data\":{\"value\":\"v\"},\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"path\":[\"value\"]}]}");
+            } else if (!registeredHashes.contains(hash) && isKind(body, "apq-null")) {
+                // a mutation whose non-null field failed after its side effect, with a data of null
+                return json("{\"data\":null,\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"path\":[\"value\"],"
+                    + "\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}");
             } else if (!registeredHashes.contains(hash)) {
                 return json("{\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PersistedQueryNotFound\"}}]}");
             }

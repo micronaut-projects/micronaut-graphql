@@ -21,6 +21,7 @@ import io.micronaut.graphql.client.interceptor.PreparedOperation
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.inject.ExecutableMethod
 import spock.lang.TempDir
+import spock.lang.Timeout
 import spock.lang.Unroll
 
 import java.nio.file.Files
@@ -579,6 +580,40 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         then: "the box of the fourth link sends a list of three dimensions for the list of two of its value field"
         def e = thrown(RuntimeException)
         e.message.contains("The input field BoxInput.value element element is not a list in the schema")
+    }
+
+    @Timeout(30)
+    void "an input type that several fields share is counted once, so a chain of shared input types is checked in linear time"() {
+        given: "40 input types, each held by two fields of the one before it, which a rescan of each would visit 2^40 times"
+        String chain = (0..<40).collect { "input Level${it}Input { left: Level${it + 1}Input, right: Level${it + 1}Input }" }.join("\n")
+        Files.writeString(clientDir.resolve("shared.graphqls"), SCHEMA + chain + '''
+            input Level40Input { values: [[String]] }
+            input HoldInput { title: String, chain: Level0Input }
+            extend type Mutation { hold(input: HoldInput): [Book!]! }
+            ''')
+
+        when:
+        buildBeanDefinition('test.HoldClient$Intercepted', '''
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+
+            @Serdeable
+            record Title(String title) {}
+
+            @Serdeable
+            record Hold(String title) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "shared.graphqls")
+            interface HoldClient {
+                @GraphQLOperation("mutation ($input: HoldInput) { hold(input: $input) { title } }")
+                java.util.List<Title> hold(Hold input);
+            }
+            ''')
+
+        then:
+        noExceptionThrown()
     }
 
     void "a property whose type is an array of a type variable fails the build for a scalar input field"() {
