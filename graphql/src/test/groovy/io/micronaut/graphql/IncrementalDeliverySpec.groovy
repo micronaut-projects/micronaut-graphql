@@ -1118,6 +1118,21 @@ class IncrementalDeliverySpec extends Specification {
         state?.release?.countDown()
     }
 
+    void "a subscription whose result an interceptor replaces with a plain result is cancelled and its registry released"() {
+        given:
+        start(true, ["spec.incremental-replacing": "true"])
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        CompletableFuture<ExecutionResult> stage = executor.execute(GraphQLRequest.builder("subscription { ticks }").build()).toCompletableFuture()
+
+        when: "the execution gives its events, which the interceptor drops"
+        state.ticks.complete(Flux.<Integer>never().doOnCancel { state.ticksCancelled = true })
+        ExecutionResult result = stage.get(10, TimeUnit.SECONDS)
+
+        then: "no one subscribes to the events: they are cancelled, and the registry released"
+        result.data == [replaced: true]
+        eventually { state.inputs[0].isCancelled() && state.ticksCancelled && state.registries[0].closed && executor.inFlight.isEmpty() }
+    }
+
     void "a subscription whose result is cancelled the moment its execution finishes is cancelled and its registry released"() {
         given:
         start(true, ["spec.incremental-cancelling": "true"])

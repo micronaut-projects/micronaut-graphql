@@ -800,13 +800,21 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                 } else if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
                     // cancelling a pending fetch completes it, and GraphQL Java may then give
                     // an event as the subscription is cancelled, which is not delivered
+                    AtomicBoolean subscribed = new AtomicBoolean();
                     Flux<?> cancellable = Flux.from(events)
+                            .doOnSubscribe(subscription -> subscribed.set(true))
                             .doOnCancel(() -> cancel(executionInput))
                             .filter(event -> !isCancelled(executionInput))
                             .doFinally(signal -> {
                                 inFlight.remove(executionInput);
                                 release.run();
                             });
+                    if (pending != null) {
+                        // events that no one subscribes to, because an interceptor replaced the
+                        // result, are subscribed to and cancelled once the request completes, which
+                        // cancels the execution and releases its registry
+                        pending.add(cancellable, subscribed, () -> cancelUnsubscribed(cancellable));
+                    }
                     mapped = mapped.transform(builder -> builder.data(cancellable));
                 } else {
                     inFlight.remove(executionInput);
@@ -1212,24 +1220,37 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
          * @return the result the caller gets
          */
         ExecutionResult deliver(ExecutionResult result) {
-            if (result instanceof IncrementalExecutionResult incremental) {
-                Publisher<?> delivered = incremental.getIncrementalItemPublisher();
-                boolean own;
-                synchronized (this) {
-                    own = delivered != null && !discards.containsKey(delivered) && !discards.isEmpty();
-                    if (own) {
-                        finished = true;
-                    }
-                }
+            Publisher<?> delivered = publisher(result);
+            boolean own;
+            synchronized (this) {
+                own = delivered != null && !discards.containsKey(delivered) && !discards.isEmpty();
                 if (own) {
+                    finished = true;
+                }
+            }
+            if (own) {
+                if (result instanceof IncrementalExecutionResult incremental) {
                     Publisher<DelayedIncrementalPartialResult> items = incremental.getIncrementalItemPublisher();
                     return IncrementalExecutionResultImpl.fromIncrementalExecutionResult(incremental)
                             .incrementalItemPublisher(Flux.from(items).doFinally(signal -> discardUnsubscribed()))
                             .build();
                 }
+                Flux<?> events = Flux.from(delivered).doFinally(signal -> discardUnsubscribed());
+                return result.transform(builder -> builder.data(events));
             }
             discardUnlessDelivered(result);
             return result;
+        }
+
+        /**
+         * @return the incremental payloads or the subscription events that a result delivers, or
+         * {@code null}
+         */
+        private static @Nullable Publisher<?> publisher(@Nullable ExecutionResult result) {
+            if (result instanceof IncrementalExecutionResult incremental) {
+                return incremental.getIncrementalItemPublisher();
+            }
+            return result != null && result.isDataPresent() && result.getData() instanceof Publisher<?> events ? events : null;
         }
 
         private void discardUnsubscribed() {
@@ -1256,12 +1277,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             List<Runnable> dropped;
             synchronized (this) {
                 finished = true;
-                if (result instanceof IncrementalExecutionResult incremental) {
-                    Publisher<?> delivered = incremental.getIncrementalItemPublisher();
-                    // a result without a payload publisher delivers none of them
-                    if (delivered != null) {
-                        discards.remove(delivered);
-                    }
+                Publisher<?> delivered = publisher(result);
+                // a result without a payload or event publisher delivers none of them
+                if (delivered != null) {
+                    discards.remove(delivered);
                 }
                 dropped = new ArrayList<>(discards.values());
                 discards.clear();
