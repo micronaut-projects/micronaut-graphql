@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
@@ -230,6 +231,11 @@ final class JavaTypes {
         for (String supertype : ELEMENT_SUPERTYPES) {
             if (type.isAssignable(supertype)) {
                 ClassElement element = type.getTypeArguments(supertype).values().stream().findFirst().orElse(null);
+                // a type parameter of the type, such as the T of interface Events<M, T> extends
+                // Publisher<T>, is a placeholder resolved to the type argument it is given
+                if (element instanceof GenericPlaceholderElement placeholder) {
+                    element = placeholder.getResolved().orElse(null);
+                }
                 if (element != null && !isUntyped(element)) {
                     return element;
                 }
