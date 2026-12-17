@@ -28,6 +28,8 @@ import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
 import org.jspecify.annotations.Nullable;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -125,15 +127,58 @@ final class JavaTypes {
      */
     private static final String PRINCIPAL = "java.security.Principal";
 
+    private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
+
     private JavaTypes() {
     }
 
+    /**
+     * @param type a type
+     * @return whether it gives one value later: a single-value type, or a subtype of one, such as
+     * a class that extends {@code Mono}
+     */
     static boolean isSingle(ClassElement type) {
-        return SINGLE.contains(type.getName());
+        return singleType(type) != null;
     }
 
+    /**
+     * @param type a type
+     * @return whether it publishes any number of values: a multi-value type, or a type that
+     * implements the Reactive Streams or the JDK {@code Publisher}, and is not single-valued
+     */
     static boolean isMulti(ClassElement type) {
-        return MULTI.contains(type.getName()) || type.isAssignable("org.reactivestreams.Publisher") && !isSingle(type);
+        return MULTI.contains(type.getName())
+                || (type.isAssignable("org.reactivestreams.Publisher") || type.isAssignable(FLOW_PUBLISHER)
+                        || type.isAssignable("java.util.concurrent.Flow$Publisher"))
+                && !isSingle(type);
+    }
+
+    /**
+     * @param type a single-value type, or a subtype of one
+     * @return the type of the value it gives, as the single-value type that it is or extends declares
+     * it, or {@code null} if that is not declared
+     */
+    static @Nullable ClassElement singleValue(ClassElement type) {
+        String single = singleType(type);
+        if (single == null) {
+            return null;
+        }
+        if (single.equals(type.getName())) {
+            return type.getFirstTypeArgument().orElse(null);
+        }
+        return type.getTypeArguments(single).values().stream().findFirst().orElse(null);
+    }
+
+    private static @Nullable String singleType(ClassElement type) {
+        if (SINGLE.contains(type.getName())) {
+            return type.getName();
+        }
+        for (String single : SINGLE) {
+            if (type.isAssignable(single)) {
+                return single;
+            }
+        }
+        return null;
     }
 
     static boolean isMap(ClassElement type) {
