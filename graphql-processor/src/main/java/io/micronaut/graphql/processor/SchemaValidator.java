@@ -641,7 +641,7 @@ final class SchemaValidator {
             return byName;
         }
         // a precompiled generic record seen from Groovy has no bean properties, only its accessors
-        MethodElement byAccessor = recordAccessor(type, field.getName());
+        MethodElement byAccessor = recordAccessor(type, field.getName(), introspected, metadata, includes, excludes);
         if (byAccessor != null) {
             return byAccessor;
         }
@@ -889,10 +889,13 @@ final class SchemaValidator {
 
     /**
      * @return the accessor of the component of a record that has a name in Java, which the fetcher
-     * reads by that name without bean introspection, unless {@code @GraphQLName} names it for
-     * another field or it is ignored for output, or {@code null}
+     * reads by that name without bean introspection, unless it is ignored for output or the
+     * introspection of the record names it for another field, with the {@code @GraphQLName} of the
+     * accessor or the component, or only of the primary constructor's parameter when it is
+     * generated without annotation metadata; or {@code null}
      */
-    private static @Nullable MethodElement recordAccessor(ClassElement type, String name) {
+    private static @Nullable MethodElement recordAccessor(ClassElement type, String name, boolean introspected, boolean metadata,
+                                                          Set<String> includes, Set<String> excludes) {
         if (!type.isRecord()) {
             return null;
         }
@@ -902,12 +905,33 @@ final class SchemaValidator {
                     .filter(method -> method.getParameters().length == 0)
                     .findFirst()
                     .orElse(null);
-            if (accessor != null && !JavaTypes.isIgnoredOutput(accessor) && !JavaTypes.isIgnoredOutput(component)
-                    && JavaTypes.graphQLName(accessor, JavaTypes.graphQLName(component, name)).equals(name)) {
+            if (accessor == null || JavaTypes.isIgnoredOutput(accessor) || JavaTypes.isIgnoredOutput(component)) {
+                continue;
+            }
+            // a property that its introspection does not include, or a record with no introspection,
+            // is read by its name in Java, whatever it is named
+            boolean read = introspected && !excludes.contains(name) && (includes.isEmpty() || includes.contains(name));
+            String alias = !read ? name
+                    : metadata ? JavaTypes.graphQLName(accessor, JavaTypes.graphQLName(component, name))
+                    : constructorName(type, name);
+            if (alias.equals(name)) {
                 return accessor;
             }
         }
         return null;
+    }
+
+    /**
+     * @return the {@code @GraphQLName} of the primary constructor's parameter of a name, which an
+     * introspection generated without annotation metadata keeps, or else the name
+     */
+    private static String constructorName(ClassElement type, String name) {
+        return type.getPrimaryConstructor().stream()
+                .flatMap(constructor -> java.util.Arrays.stream(constructor.getParameters()))
+                .filter(parameter -> parameter.getName().equals(name))
+                .findFirst()
+                .map(parameter -> JavaTypes.graphQLName(parameter, name))
+                .orElse(name);
     }
 
     private static String accessNotCarried(String what, ClassElement type, String reason) {
