@@ -240,6 +240,7 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
         "a form feed between JSON array elements" | '@Query public String ids(@DefaultValue("[1,\\f2]") java.util.List<Integer> ids) { return ""; }' | "@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter ids"
         "a form feed after a JSON array" | '@Query public String ids(@DefaultValue("[1]\\f") java.util.List<Integer> ids) { return ""; }' | "@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter ids"
         "a form feed before a JSON array" | '@Query public String ids(@DefaultValue("\\f[1]") java.util.List<Integer> ids) { return ""; }' | "@DefaultValue of MicroProfile GraphQL is not a JSON array for the list parameter ids"
+        "a form feed before the null of an input object" | '@Query public String books(@DefaultValue("\\fnull") Book book) { return ""; }' | "@DefaultValue of MicroProfile GraphQL is not valid for parameter book"
         "a default value on a method" | '@Query @DefaultValue("1") public String one() { return ""; }'                     | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only"
     }
 
