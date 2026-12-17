@@ -36,9 +36,14 @@ mkdir -p "$results"
 results=$(cd "$results" && pwd)
 prefix="$results/$(date +%Y-%m-%d)-$label-$what"
 gradle=("$root/gradlew" -q -p "$root")
+# only SMOKE=1 selects the short run: SMOKE=0, or no SMOKE, records a full one
+smoke=false
+if [[ "${SMOKE:-}" == "1" ]]; then
+    smoke=true
+fi
 jmh_smoke=()
 harness_smoke=()
-if [[ -n "${SMOKE:-}" ]]; then
+if [[ "$smoke" == "true" ]]; then
     jmh_smoke=(-f 1 -wi 1 -i 1 -w 1s -r 1s)
     harness_smoke=(--runs 2 --discard 0 --load 10)
 fi
@@ -66,7 +71,7 @@ environment() {
         --argjson processors "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)" \
         --arg java "$java" \
         --arg jvm "$jvm" \
-        --argjson smoke "$([[ -n "${SMOKE:-}" ]] && echo true || echo false)" \
+        --argjson smoke "$smoke" \
         '{label: $run_label, what: $what, date: $date, commit: $commit, os: $os, processors: $processors, java: $java}
             + (if $jvm == "" then {} else {jvm: $jvm} end) + {smoke: $smoke}' \
         > "$out"
