@@ -200,12 +200,14 @@ final class Descriptions {
         }
         List<Element> candidates = new ArrayList<>();
         candidates.add(element);
+        ClassElement owner = null;
         if (element instanceof PropertyElement property) {
+            owner = property.getOwningType();
             property.getField().ifPresent(candidates::add);
             property.getReadMethod().ifPresent(candidates::add);
         }
         for (Element candidate : candidates) {
-            Doc doc = doc(candidate);
+            Doc doc = owner != null ? memberDoc(candidate, owner) : doc(candidate);
             String reason = doc == null ? null : doc.tag("deprecated");
             if (reason != null) {
                 return reason;
@@ -228,7 +230,7 @@ final class Descriptions {
         property.getReadMethod().ifPresent(candidates::add);
         property.getWriteMethod().ifPresent(candidates::add);
         for (Element candidate : candidates) {
-            Doc doc = doc(candidate);
+            Doc doc = memberDoc(candidate, owner);
             if (doc != null) {
                 String text = doc.main() != null || !(candidate instanceof MethodElement) ? doc.main() : doc.tag("return");
                 if (text != null) {
@@ -253,13 +255,33 @@ final class Descriptions {
     }
 
     private @Nullable Doc doc(Element element) {
+        String raw = comment(element);
+        return raw == null ? null : parse(raw, isKotlin(element));
+    }
+
+    /**
+     * @param member a property of the class, or its field or accessor
+     * @param owner  the class
+     * @return the comment of the member, if it has one that is not that of the class: Groovy gives
+     * the comment of a record to the field of its first component as well, which the {@code @param}
+     * tag of the record describes instead
+     */
+    private @Nullable Doc memberDoc(Element member, ClassElement owner) {
+        String raw = comment(member);
+        if (raw == null || owner.isRecord() && raw.equals(comment(owner))) {
+            return null;
+        }
+        return parse(raw, isKotlin(member));
+    }
+
+    private @Nullable String comment(Element element) {
         String raw = documentation(element);
         if (raw == null && element instanceof ClassElement type) {
             // a use of a class, such as a type argument, may not have the comment of its declaration,
             // as in Groovy
             raw = context.getClassElement(type.getName()).map(Descriptions::documentation).orElse(null);
         }
-        return raw == null ? null : parse(raw, isKotlin(element));
+        return raw;
     }
 
     private static @Nullable String documentation(Element element) {

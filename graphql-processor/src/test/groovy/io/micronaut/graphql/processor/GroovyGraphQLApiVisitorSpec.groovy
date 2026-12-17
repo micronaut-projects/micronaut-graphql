@@ -103,6 +103,106 @@ type Book {
         groovydoc << [false, true]
     }
 
+    void "the @param tags of the Groovydoc of a Groovy record describe the fields of its components, as of a Java record"() {
+        given:
+        System.setProperty(SchemaFiles.MODE_OPTION, SchemaFiles.CODE_FIRST)
+
+        when:
+        String sdl = generatedSchema('''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            /**
+             * A published book.
+             *
+             * @param title the title of the book
+             * @param pages the number of pages
+             */
+            @Introspected
+            record Book(String title, Integer pages) {}
+
+            /**
+             * A filter of books.
+             *
+             * @param prefix the start of the titles
+             */
+            @Introspected
+            record BookFilter(String prefix) {}
+
+            /**
+             * A magazine, whose comment is not that of its first component.
+             *
+             * @deprecated a reason of the record, not of its component
+             */
+            @Introspected
+            record Magazine(@Deprecated String issue) {}
+
+            /**
+             * A shelf, a class whose properties have comments of their own.
+             */
+            @Introspected
+            class Shelf {
+                String name
+
+                /** The number of books on the shelf. */
+                Integer size
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<Book> books(BookFilter filter) { [] }
+
+                @Query
+                Magazine magazine() { null }
+
+                @Query
+                Shelf shelf() { null }
+            }
+            ''')
+
+        then: "the comment of a record, which Groovy gives to the field of its first component too, describes the record alone"
+        sdl.contains('''"""A published book."""
+type Book {
+  """the title of the book"""
+  title: String
+  """the number of pages"""
+  pages: Int
+}''')
+        sdl.contains('''"""A filter of books."""
+input BookFilterInput {
+  "the start of the titles" prefix: String
+}''')
+        sdl.contains('''type Magazine {
+  issue: String @deprecated
+}''')
+
+        and: "a property of a Groovy class is described by its own comment alone"
+        sdl.contains('''"""A shelf, a class whose properties have comments of their own."""
+type Shelf {
+  name: String
+  """The number of books on the shelf."""
+  size: Int
+}''')
+    }
+
+    /**
+     * @return the schema that the processor generates for the Groovy source, compiled with its Groovydoc
+     */
+    String generatedSchema(String source) {
+        Path classes = Files.createDirectory(schemaDir.resolve("classes"))
+        CompilerConfiguration configuration = new CompilerConfiguration()
+        configuration.targetDirectory = classes.toFile()
+        configuration.optimizationOptions.put(CompilerConfiguration.GROOVYDOC, true)
+        CompilationUnit unit = new CompilationUnit(configuration, null, new GroovyClassLoader(getClass().classLoader))
+        unit.addSource("GroovyApi.groovy", source)
+        unit.compile()
+        Path file = Files.walk(classes).toList().find { it.toString().endsWith("schema.graphqls") && it.toString().contains("generated") }
+        return Files.readString(file)
+    }
+
     void "Groovy resolvers are bound to the schema"() {
         when:
         BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', '''
