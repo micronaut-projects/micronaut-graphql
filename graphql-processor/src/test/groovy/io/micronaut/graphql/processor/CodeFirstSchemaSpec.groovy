@@ -1524,6 +1524,74 @@ interface Titled {
         schema.queryType.getFieldDefinition("books").getArgument("first").description == "the number of books"
     }
 
+    void "Java's @Deprecated takes its reason from the @deprecated tag of the documentation comment: descriptions #option"() {
+        given:
+        options[Descriptions.OPTION] = option
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            enum Genre {
+                FICTION,
+                /**
+                 * Stories of the past.
+                 *
+                 * @deprecated Use FICTION
+                 */
+                @Deprecated
+                HISTORY
+            }
+
+            @Introspected
+            record Book(String title, int pages) {
+                /**
+                 * @return the pages
+                 * @deprecated Count the words
+                 */
+                @Override
+                @Deprecated
+                public int pages() {
+                    return pages;
+                }
+            }
+
+            @GraphQLApi
+            class Api {
+                /**
+                 * Lists the books.
+                 *
+                 * @return the books
+                 * @deprecated Use {@code books}, which pages them
+                 */
+                @Query
+                @Deprecated
+                java.util.List<Book> allBooks() { return null; }
+
+                @Query
+                @Deprecated
+                Genre genre() { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains("allBooks: [Book] @deprecated${reason('Use `books`, which pages them')}")
+        sdl.contains("genre: Genre @deprecated\n")
+        sdl.contains("HISTORY @deprecated${reason('Use FICTION')}")
+        sdl.contains("pages: Int! @deprecated${reason('Count the words')}")
+        buildSchema(sdl).queryType.getFieldDefinition("allBooks").deprecated
+
+        where:
+        option << [Descriptions.JAVADOC, Descriptions.NONE]
+    }
+
+    private String reason(String text) {
+        options[Descriptions.OPTION] == Descriptions.NONE ? "" : "(reason: \"${text}\")"
+    }
+
     void "@GraphQLDescription takes precedence over the documentation comment"() {
         when:
         String sdl = generate('''

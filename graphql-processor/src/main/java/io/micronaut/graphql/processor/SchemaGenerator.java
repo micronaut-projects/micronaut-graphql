@@ -409,7 +409,7 @@ final class SchemaGenerator {
             return null;
         }
         return SchemaFormatting.description(descriptions.of(method), "  ") + "  " + binding.fieldName() + arguments(typeName, binding) + ": " + ref
-                + SchemaFormatting.deprecated(method) + SchemaFormatting.directives(method);
+                + deprecated(method) + SchemaFormatting.directives(method);
     }
 
     /**
@@ -441,7 +441,7 @@ final class SchemaGenerator {
                     "The argument " + argument.name() + " of " + typeName + "." + binding.fieldName());
             if (ref != null) {
                 arguments.add(SchemaFormatting.inlineDescription(descriptions.ofArgument(parameter, binding.method())) + argument.name() + ": " + ref
-                        + SchemaFormatting.deprecated(parameter) + SchemaFormatting.directives(parameter));
+                        + deprecated(parameter) + SchemaFormatting.directives(parameter));
             }
         }
         return "(" + String.join(", ", arguments) + ")";
@@ -581,7 +581,7 @@ final class SchemaGenerator {
                     property, "The field " + typeName + "." + name);
             if (ref != null) {
                 fields.add(SchemaFormatting.description(descriptions.ofProperty(property, type), "  ") + "  " + name + ": " + ref
-                        + SchemaFormatting.deprecated(property) + SchemaFormatting.directives(property));
+                        + deprecated(property) + SchemaFormatting.directives(property));
             }
         }
         for (ResolverBinding binding : resolved.values()) {
@@ -680,7 +680,7 @@ final class SchemaGenerator {
                     method, "The field " + typeName + "." + name);
             if (ref != null) {
                 fields.add(SchemaFormatting.description(descriptions.of(method), "  ") + "  " + name + ": " + ref
-                        + SchemaFormatting.deprecated(method) + SchemaFormatting.directives(method));
+                        + deprecated(method) + SchemaFormatting.directives(method));
             }
         }
         return fields;
@@ -725,7 +725,7 @@ final class SchemaGenerator {
             for (EnumConstantElement constant : enumElement.elements()) {
                 sdl.append(SchemaFormatting.description(descriptions.of(constant), "  ")).append("  ")
                         .append(constant.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(constant.getName()))
-                        .append(SchemaFormatting.deprecated(constant))
+                        .append(deprecated(constant))
                         .append(SchemaFormatting.directives(constant)).append('\n');
             }
         }
@@ -840,7 +840,7 @@ final class SchemaGenerator {
         }
         MethodElement method = binding.method();
         return SchemaFormatting.description(descriptions.of(method), "  ") + "  " + name + arguments(typeName, binding) + ": " + type
-                + SchemaFormatting.deprecated(method) + SchemaFormatting.directives(method);
+                + deprecated(method) + SchemaFormatting.directives(method);
     }
 
     private @Nullable String inputRef(ClassElement declared, Element element, String what) {
@@ -945,7 +945,7 @@ final class SchemaGenerator {
                 String ref = inputRef(parameter.getGenericType(), parameter, "The input field " + name + "." + fieldName);
                 if (ref != null) {
                     fields.put(fieldName, SchemaFormatting.inlineDescription(descriptions.ofConstructorParameter(parameter, constructor, type))
-                            + fieldName + ": " + ref + SchemaFormatting.deprecated(parameter) + SchemaFormatting.directives(parameter));
+                            + fieldName + ": " + ref + deprecated(parameter) + SchemaFormatting.directives(parameter));
                 }
             }
         }
@@ -969,7 +969,7 @@ final class SchemaGenerator {
             String ref = inputRef(property.getGenericType(), property, "The input field " + name + "." + fieldName);
             if (ref != null) {
                 fields.put(fieldName, SchemaFormatting.inlineDescription(descriptions.ofProperty(property, type)) + fieldName + ": " + ref
-                        + SchemaFormatting.deprecated(property) + SchemaFormatting.directives(property));
+                        + deprecated(property) + SchemaFormatting.directives(property));
             }
         }
         if (fields.isEmpty()) {
@@ -1052,6 +1052,13 @@ final class SchemaGenerator {
                 + " already maps to. Give one of them another name with @GraphQLName"
                 + (owner.contains("<") ? ", or use a subclass of the generic class for each type argument" : ""), at);
         return Claim.CONFLICT;
+    }
+
+    /**
+     * @return the {@code @deprecated} directive of an element, if it is deprecated
+     */
+    private String deprecated(Element element) {
+        return SchemaFormatting.deprecated(element, element.hasAnnotation(Deprecated.class) ? descriptions.deprecation(element) : null);
     }
 
     private void fail(String message, Element at) {
