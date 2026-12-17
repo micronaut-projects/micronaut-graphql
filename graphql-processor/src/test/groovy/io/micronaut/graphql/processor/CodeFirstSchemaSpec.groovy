@@ -979,7 +979,8 @@ enum Genre {
 
         then:
         sdl.count('type PageInfo') == 1
-        sdl.contains('  pageInfo: PageInfo!')
+        def query = new SchemaParser().parse(sdl).getType('Query').get() as graphql.language.ObjectTypeDefinition
+        graphql.language.AstPrinter.printAst(query.fieldDefinitions.find { it.name == 'pageInfo' }.type) == 'PageInfo'
         sdl =~ /type PageInfo \{[^}]*hasNextPage: Boolean![^}]*}/
     }
 
