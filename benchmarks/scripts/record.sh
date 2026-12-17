@@ -45,6 +45,16 @@ fi
 
 environment() {
     local out=$1
+    # the JVM that produced the scores, which JMH records in each of its results: a forked JVM, or
+    # the JDK of a Gradle JavaExec, may not be the java on the PATH
+    local jmh_result=${2:-}
+    local java jvm=""
+    if [[ -n "$jmh_result" && -s "$jmh_result" ]] && jq -e 'type == "array" and length > 0' "$jmh_result" > /dev/null 2>&1; then
+        java=$(jq -r '.[0] | [.vmName, .jdkVersion, .vmVersion] | map(select(. != null)) | join(" ")' "$jmh_result")
+        jvm=$(jq -r '.[0].jvm // ""' "$jmh_result")
+    else
+        java=$(java -version 2>&1 | head -1)
+    fi
     # jq encodes each value, so that a label or a version with a quote or a backslash in it is
     # recorded as it is
     jq -n \
@@ -54,9 +64,11 @@ environment() {
         --arg commit "$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)" \
         --arg os "$(uname -srm)" \
         --argjson processors "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)" \
-        --arg java "$(java -version 2>&1 | head -1)" \
+        --arg java "$java" \
+        --arg jvm "$jvm" \
         --argjson smoke "$([[ -n "${SMOKE:-}" ]] && echo true || echo false)" \
-        '{label: $run_label, what: $what, date: $date, commit: $commit, os: $os, processors: $processors, java: $java, smoke: $smoke}' \
+        '{label: $run_label, what: $what, date: $date, commit: $commit, os: $os, processors: $processors, java: $java}
+            + (if $jvm == "" then {} else {jvm: $jvm} end) + {smoke: $smoke}' \
         > "$out"
 }
 
@@ -69,7 +81,7 @@ run_jmh() {
     # a step of its own, so that a failed build stops the script before it runs an older archive
     "${gradle[@]}" :benchmarks:jmhJar
     java -jar "$jmh_jar" -foe true -rf json -rff "$out" ${jmh_smoke[@]+"${jmh_smoke[@]}"} "$@"
-    environment "${out%.json}.env.json"
+    environment "${out%.json}.env.json" "$out"
     echo "Wrote $out"
 }
 
@@ -98,7 +110,7 @@ case $what in
         printf '%s\n' HttpEndToEnd -p api=graphql-bean -p accept=application/json -foe true -rf json \
             ${jmh_smoke[@]+"${jmh_smoke[@]}"} "$@" > "$v5_args_file"
         "$root/gradlew" -q -p "$root/benchmarks/v5" jmh -Pjmh.argsFile="$v5_args_file" -Pjmh.resultFile="$prefix-5.x.json"
-        environment "$prefix-5.x.env.json"
+        environment "$prefix-5.x.env.json" "$prefix-5.x.json"
         echo "Wrote $prefix-5.x.json"
         ;;
     startup-jvm)
