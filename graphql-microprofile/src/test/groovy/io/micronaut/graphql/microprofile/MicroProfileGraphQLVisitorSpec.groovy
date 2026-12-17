@@ -1138,7 +1138,6 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
 
         where:
         annotation                | message
-        '@DefaultValue("x")'      | "@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only, not on the fields of an input type"
         '@DateFormat("yyyy")'     | "@DateFormat of MicroProfile GraphQL formats a LocalDate"
         '@NumberFormat("#.0")'    | "@NumberFormat of MicroProfile GraphQL formats a number"
     }

@@ -401,11 +401,11 @@ final class SchemaGenerator {
      * @return the value, or {@code null} if it is not one constant GraphQL value, which has then
      * been reported
      */
-    private @Nullable Value<?> parseDefaultValue(String value, ParameterElement parameter, String what) {
+    private @Nullable Value<?> parseDefaultValue(String value, Element element, String what) {
         try {
             return new Parser().parseValue(value);
         } catch (RuntimeException e) {
-            fail("The default value of " + what + " is not a GraphQL value: " + value, parameter);
+            fail("The default value of " + what + " is not a GraphQL value: " + value, element);
             return null;
         }
     }
@@ -1002,9 +1002,12 @@ final class SchemaGenerator {
                 }
                 Type<?> ref = inputRef(parameter.getGenericType(), parameter, "The input field " + name + "." + fieldName);
                 if (ref != null) {
-                    fields.put(fieldName, inputField(fieldName, ref,
+                    InputValueDefinition field = inputField(fieldName, ref,
                             SchemaFormatting.description(descriptions.ofConstructorParameter(parameter, constructor, type)),
-                            directives(parameter)));
+                            directives(parameter), parameter, name);
+                    if (field != null) {
+                        fields.put(fieldName, field);
+                    }
                 }
             }
         }
@@ -1027,9 +1030,12 @@ final class SchemaGenerator {
             }
             Type<?> ref = inputRef(property.getGenericType(), property, "The input field " + name + "." + fieldName);
             if (ref != null) {
-                fields.put(fieldName, inputField(fieldName, ref,
+                InputValueDefinition field = inputField(fieldName, ref,
                         SchemaFormatting.description(descriptions.ofProperty(property, type)),
-                        directives(property)));
+                        directives(property), property, name);
+                if (field != null) {
+                    fields.put(fieldName, field);
+                }
             }
         }
         if (fields.isEmpty()) {
@@ -1146,14 +1152,30 @@ final class SchemaGenerator {
         return FieldDefinition.newFieldDefinition().name(name).type(type).build();
     }
 
-    private static InputValueDefinition inputField(String name, Type<?> type, @Nullable Description description,
-                                                   List<Directive> directives) {
-        return InputValueDefinition.newInputValueDefinition()
+    /**
+     * An input field, with the default value that Micronaut GraphQL for MicroProfile gives an
+     * element with the {@code @DefaultValue} of MicroProfile GraphQL: the field is then nullable,
+     * as MicroProfile GraphQL makes it, so that a client may leave it out for the default.
+     *
+     * @return the field, or {@code null} if its default value is not a GraphQL value, which has
+     * been reported
+     */
+    private @Nullable InputValueDefinition inputField(String name, Type<?> type, @Nullable Description description,
+                                                      List<Directive> directives, Element element, String typeName) {
+        InputValueDefinition.Builder field = InputValueDefinition.newInputValueDefinition()
                 .name(name)
                 .type(type)
                 .description(description)
-                .directives(directives)
-                .build();
+                .directives(directives);
+        String defaultValue = JavaTypes.inputDefaultValue(element);
+        if (defaultValue != null) {
+            Value<?> parsed = parseDefaultValue(defaultValue, element, "the input field " + typeName + "." + name);
+            if (parsed == null) {
+                return null;
+            }
+            field.type(type instanceof NonNullType nonNull ? nonNull.getType() : type).defaultValue(parsed);
+        }
+        return field.build();
     }
 
     private static ObjectTypeDefinition objectDefinition(String name, FieldDefinition... fields) {

@@ -18,6 +18,7 @@ package io.micronaut.graphql.processor;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
+import io.micronaut.graphql.annotation.GraphQLInputDefault;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -357,6 +358,16 @@ final class JavaTypes {
      */
     static boolean isIgnoredInput(Element property) {
         return property.hasAnnotation(GraphQLIgnore.class) && property.booleanValue(GraphQLIgnore.class, "input").orElse(true);
+    }
+
+    /**
+     * @param element the constructor parameter or the property of an input field
+     * @return the default value, as a constant GraphQL value, that Micronaut GraphQL for
+     * MicroProfile gives an input field with the {@code @DefaultValue} of MicroProfile GraphQL, or
+     * {@code null} for none
+     */
+    static @Nullable String inputDefaultValue(Element element) {
+        return element.stringValue(GraphQLInputDefault.class).orElse(null);
     }
 
     /**

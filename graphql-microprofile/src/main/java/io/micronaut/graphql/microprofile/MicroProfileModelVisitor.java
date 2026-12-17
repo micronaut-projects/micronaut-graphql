@@ -17,6 +17,7 @@ package io.micronaut.graphql.microprofile;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
+import io.micronaut.graphql.annotation.GraphQLInputDefault;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -27,6 +28,7 @@ import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 
+import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 
@@ -51,6 +53,11 @@ import java.util.Set;
  *     or with Micronaut Serialization the {@code @JsonFormat} of Jackson, on its field or its
  *     accessors, a {@code String}, formatted and parsed with the pattern and the locale of the
  *     annotation;</li>
+ *     <li>gives an input field with {@code @DefaultValue}, on its field, its setter or the
+ *     parameter of its setter, or on its constructor parameter, the default value, as
+ *     {@code @GraphQLInputDefault}, which makes it nullable in the input type; a {@code @NonNull}
+ *     on the setter of such a property, which MicroProfile GraphQL applies to the input type only,
+ *     where the default value makes the field nullable, is left out;</li>
  *     <li>fails the build for an annotation where MicroProfile GraphQL does not allow it, rather than
  *     ignoring what it changes.</li>
  * </ul>
@@ -68,6 +75,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
     private static final String IGNORE = PACKAGE + "Ignore";
     private static final String QUERY = PACKAGE + "Query";
     private static final String DEFAULT_VALUE = PACKAGE + "DefaultValue";
+    private static final String NON_NULL = PACKAGE + "NonNull";
     private static final String JSONB_PROPERTY = "jakarta.json.bind.annotation.JsonbProperty";
     private static final String JSONB_TRANSIENT = "jakarta.json.bind.annotation.JsonbTransient";
     private static final String JSON_FORMAT = "com.fasterxml.jackson.annotation.JsonFormat";
@@ -139,24 +147,110 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
         }
         ParameterElement[] constructor = element.getPrimaryConstructor().map(MethodElement::getParameters)
             .orElse(new ParameterElement[0]);
+        Set<String> constructed = new HashSet<>();
+        for (ParameterElement parameter : constructor) {
+            constructed.add(parameter.getName());
+        }
         for (PropertyElement property : element.getBeanProperties()) {
             name(property);
             ignore(property);
             FormatMapping.map(property, constructor, graphQL, context);
+            if (!constructed.contains(property.getName())) {
+                defaultValue(property, context);
+            }
+        }
+        for (ParameterElement parameter : constructor) {
+            defaultValue(element, parameter, context);
         }
     }
 
     /**
-     * Fails the build for an annotation of a model class where MicroProfile GraphQL does not allow it.
+     * Gives a property that a setter sets the default value of its {@code @DefaultValue}: on the
+     * parameter of its setter, on its setter, or on its field, in that order.
+     */
+    private static void defaultValue(PropertyElement property, VisitorContext context) {
+        Optional<MethodElement> setter = property.getWriteMethod();
+        if (setter.isEmpty()) {
+            // not an input field, unless a constructor parameter sets it
+            return;
+        }
+        Optional<String> value = declaredDefaultValue(property);
+        if (value.isEmpty()) {
+            return;
+        }
+        // after FormatMapping, whose String scalar makes the default of a formatted value its text
+        String literal = DefaultValueConverter.toGraphQLLiteral(value.get(), property, context);
+        if (literal == null) {
+            return;
+        }
+        Optional<? extends Element> field = property.getField();
+        Element at = field.isPresent() ? field.get() : setter.get();
+        at.annotate(GraphQLInputDefault.class, builder -> builder.value(literal));
+        // as MicroProfile GraphQL reads it, @NonNull on a setter makes the field non-null in the
+        // input type only, where the default value makes it nullable: it changes nothing, so that
+        // it must not make the field of the object type non-null
+        if (setter.get().hasDeclaredAnnotation(NON_NULL)) {
+            setter.get().removeAnnotation(NON_NULL);
+        }
+    }
+
+    /**
+     * Gives a constructor parameter the default value of its {@code @DefaultValue}, or else of
+     * that of the property of the same name, as a record component gives it.
+     */
+    private static void defaultValue(ClassElement type, ParameterElement parameter, VisitorContext context) {
+        Optional<String> value = parameter.findDeclaredAnnotation(DEFAULT_VALUE).flatMap(annotation -> annotation.stringValue());
+        if (value.isEmpty()) {
+            value = type.getBeanProperties().stream()
+                .filter(property -> property.getName().equals(parameter.getName()))
+                .findFirst()
+                .flatMap(MicroProfileModelVisitor::declaredDefaultValue);
+        }
+        if (value.isEmpty()) {
+            return;
+        }
+        String literal = DefaultValueConverter.toGraphQLLiteral(value.get(), parameter, context);
+        if (literal != null) {
+            parameter.annotate(GraphQLInputDefault.class, builder -> builder.value(literal));
+        }
+    }
+
+    /**
+     * @return the value of the {@code @DefaultValue} of a property: on the parameter of its
+     * setter, on its setter, or on its field, in that order
+     */
+    private static Optional<String> declaredDefaultValue(PropertyElement property) {
+        Optional<MethodElement> setter = property.getWriteMethod();
+        return setter.filter(s -> s.getParameters().length == 1)
+            .flatMap(s -> defaultValueOf(s.getParameters()[0]))
+            .or(() -> setter.flatMap(MicroProfileModelVisitor::defaultValueOf))
+            .or(() -> property.getField().flatMap(MicroProfileModelVisitor::defaultValueOf));
+    }
+
+    private static Optional<String> defaultValueOf(Element element) {
+        return element.findDeclaredAnnotation(DEFAULT_VALUE).flatMap(annotation -> annotation.stringValue());
+    }
+
+    /**
+     * Fails the build for an annotation of a model class where MicroProfile GraphQL does not allow
+     * it: a {@code @DefaultValue} on a method of a model class but a setter, such as a getter, or
+     * the accessor of a record component, which the component gives it.
      */
     private static void model(Element member, VisitorContext context) {
         if (!IdTypes.check(member, context)) {
             return;
         }
-        if (member.hasAnnotation(DEFAULT_VALUE)) {
-            context.fail("@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only, not on the"
-                + " fields of an input type", member);
+        if (member instanceof MethodElement method && method.hasDeclaredAnnotation(DEFAULT_VALUE)
+            && !isSetter(method) && !method.getOwningType().isRecord()) {
+            context.fail("@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method, and on the field, the"
+                + " setter or the parameter of the setter of an input type, not on the method " + method.getName(), member);
         }
+    }
+
+    private static boolean isSetter(MethodElement method) {
+        String name = method.getName();
+        return method.getParameters().length == 1 && name.length() > 3 && name.startsWith("set")
+            && Character.isUpperCase(name.charAt(3));
     }
 
     /**

@@ -61,6 +61,9 @@ snippet::io.micronaut.graphql.docs.HeroApi[project-base="docs-examples/microprof
 |`@DefaultValue` on argument
 |`@Argument(defaultValue = ...)`, and a nullable argument
 
+|`@DefaultValue` on the field, setter, or setter's parameter of an input type
+|The default value of the input field in the generated schema, and a nullable input field
+
 |`@DateFormat`, `@NumberFormat` on a method, parameter, field, getter, setter or its parameter, or on their types or element types
 |A `String` described by the format, formatted and parsed by Micronaut's `@Format` in the locale of `@GraphQLFormatLocale`
 
@@ -72,7 +75,9 @@ A value with `@DateFormat` or `@NumberFormat` is a `String` in the schema, whose
 
 When Micronaut Serialization's annotation processor (`micronaut-serde-processor`) is on the annotation processor path, its mapping of these annotations is read, so a value is formatted in GraphQL as in JSON: the pattern and locale it maps from `@JsonbDateFormat`, `@JsonbNumberFormat` and the `@JsonFormat` of Jackson format a date or a number by the value's type, and the properties it ignores for `@JsonbTransient` and `@JsonIgnore` are left out. A format of JSON-B or Jackson on another type, such as an `Instant`, is left to Micronaut Serialization: the value keeps its GraphQL type, and the compiler warns of it when the value belongs to a `@GraphQLApi` or one of its models. Micronaut Serialization gives a number format of JSON-B without a locale the `en-US` locale, which then follows the pattern in the description. Without it, as in an application that uses Jackson Databind, the annotations of JSON-B are read themselves, and those of Jackson are not.
 
-`@Id` on another type, a date or number format of MicroProfile GraphQL on a type it does not format, a JSON `@DefaultValue` that is not valid JSON (including an unescaped control character in a string), and `@DefaultValue` placed outside resolver arguments (such as on input object fields) fail compilation, since ignoring them would change the schema. Other CDI parts of MicroProfile, such as `javax` `@Inject`, are not mapped: use Jakarta Inject (`jakarta.inject.*`). The MicroProfile GraphQL API has no `@Subscription`: SmallRye GraphQL's is mapped, for a method that returns a `Publisher`.
+An input field with `@DefaultValue` on its field, its setter, or its setter's parameter (or on its constructor parameter or record component) has that default value in the input type, converted as the default of an argument is: `@DefaultValue("false")` on a `boolean` gives `supernatural: Boolean = false`, and a JSON object gives an input object. As in MicroProfile GraphQL, the input field is nullable, even a primitive or `@NonNull` one, so a client may omit it, or send `null`, for the default; this holds for an input object that is itself the default of an argument, whose missing fields take their defaults. A `@NonNull` on the field or getter still makes the field non-null in the object type, and a `@NonNull` on the setter, which applies to the input type only, changes nothing. When an SDL file declares the input type, the schema validator checks that it gives the field the same default value. Micronaut GraphQL's own annotations give an input field no default value: `@Argument(defaultValue = ...)` applies to arguments only.
+
+`@Id` on another type, a date or number format of MicroProfile GraphQL on a type it does not format, a JSON `@DefaultValue` that is not valid JSON (including an unescaped control character in a string), and `@DefaultValue` on a method of a model class other than a setter, such as a getter, fail compilation, since ignoring them would change the schema. Other CDI parts of MicroProfile, such as `javax` `@Inject`, are not mapped: use Jakarta Inject (`jakarta.inject.*`). The MicroProfile GraphQL API has no `@Subscription`: SmallRye GraphQL's is mapped, for a method that returns a `Publisher`.
 
 == Feature support matrix
 
@@ -94,9 +99,9 @@ The table below summarizes what is supported and how it differs from a full CDI/
 |Supported
 |Supports field-, getter-, and setter-level placement; nested classes omit enclosing names
 
-|`@DefaultValue` on resolver arguments
+|`@DefaultValue` on resolver arguments and input object fields
 |Supported
-|Strings, numbers, booleans, enums, temporal/UUID scalars, and JSON arrays/objects
+|Strings, numbers, booleans, enums, temporal/UUID scalars, and JSON arrays/objects; an input field with a default value is nullable in the input type
 
 |`@DateFormat`, `@NumberFormat`, `@JsonbDateFormat`, `@JsonbNumberFormat`
 |Supported
@@ -113,10 +118,6 @@ The table below summarizes what is supported and how it differs from a full CDI/
 |`GraphQLException` partial results, error messages, `META-INF/microprofile-config.properties`
 |Supported
 |See <<microprofile-runtime, Runtime behavior>>
-
-|`@DefaultValue` on input object fields
-|Not supported (fails build)
-|Rejected at compile time so schemas never silently diverge from runtime behavior
 
 |`long` and `LocalDateTime` scalars
 |Micronaut GraphQL scalars

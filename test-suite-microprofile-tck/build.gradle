@@ -75,9 +75,7 @@ dependencies {
 
 // The harness compiles the TCK's applications as they are, but for a few changes that the
 // TckSourcePatches class below lists and checks: each makes a class into what Micronaut needs where
-// CDI or JSON-B would use reflection or scanning, or removes an annotation that Micronaut GraphQL
-// rejects at build time, rather than ignore, so that the rest of the TCK can run. The tests that depend on what
-// a change removes are listed in src/test/resources/tck-known-failures.properties.
+// CDI or JSON-B would use reflection or scanning.
 def tckApps = layout.buildDirectory.dir("generated/tck-apps")
 def unpackTckApps = tasks.register("unpackTckApps", Sync) {
     from(zipTree(configurations.tckSources.singleFile)) {
@@ -198,14 +196,6 @@ class TckSourcePatches {
              pattern: /public interface BasicInterface \{/, replacement: 'public sealed interface BasicInterface permits BasicInput, BasicType {'],
             [name: "implementations of sealed interfaces", expected: 4,
              pattern: /public class (\w+) implements (Character|BasicInterface) \{/, replacement: 'public non-sealed class $1 implements $2 {'],
-            // removals: what Micronaut GraphQL rejects at build time, rather than ignore it
-            [name: "default values of fields", expected: 3, files: MODEL,
-             pattern: /@DefaultValue\([^)]*\)\s*/, replacement: ''],
-            // a JSON object default is supported, but this one has no description, which ItemInput
-            // requires once the patch above removes the default value of its @NonNull description:
-            // the schema with it is invalid
-            [name: "default value as a JSON object", expected: 1,
-             pattern: /@DefaultValue\(Item\.CAPE\)\s*/, replacement: ''],
     ]
 
     private final Map<String, Integer> applied = [:].withDefault { 0 }

@@ -16,16 +16,22 @@
 package io.micronaut.graphql.processor;
 
 import graphql.GraphQLError;
+import graphql.language.ArrayValue;
+import graphql.language.AstPrinter;
 import graphql.language.EnumTypeDefinition;
+import graphql.language.FloatValue;
 import graphql.language.EnumValueDefinition;
 import graphql.language.FieldDefinition;
 import graphql.language.InputObjectTypeDefinition;
 import graphql.language.InputValueDefinition;
+import graphql.language.IntValue;
 import graphql.language.InterfaceTypeDefinition;
 import graphql.language.ListType;
 import graphql.language.Node;
 import graphql.language.NonNullType;
 import graphql.language.NullValue;
+import graphql.language.ObjectField;
+import graphql.language.ObjectValue;
 import graphql.language.ObjectTypeDefinition;
 import graphql.language.OperationTypeDefinition;
 import graphql.language.ScalarTypeDefinition;
@@ -34,7 +40,9 @@ import graphql.language.Type;
 import graphql.language.TypeDefinition;
 import graphql.language.TypeName;
 import graphql.language.UnionTypeDefinition;
+import graphql.language.Value;
 import graphql.parser.MultiSourceReader;
+import graphql.parser.Parser;
 import graphql.schema.idl.RuntimeWiring;
 import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
@@ -54,6 +62,7 @@ import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -1370,9 +1379,96 @@ final class SchemaValidator {
             }
             setFrom(typeName, type, field.getName(), target.getName());
             ClassElement targetType = targetTypes.get(field.getName());
-            checkInput(field.getType(), targetType, target, field,
-                    "The input field " + typeName + "." + field.getName());
+            String inputField = "The input field " + typeName + "." + field.getName();
+            checkDefaultValue(field, target, inputField);
+            Type<?> schemaType = field.getType();
+            if (field.getDefaultValue() != null && !(field.getDefaultValue() instanceof NullValue)
+                    && !(schemaType instanceof NonNullType) && targetType.isPrimitive() && !targetType.isArray()) {
+                // the runtime binds the default value for an explicit null, as for an argument; a
+                // default of null is no value for a primitive
+                schemaType = NonNullType.newNonNullType(schemaType).build();
+            }
+            checkInput(schemaType, targetType, target, field, inputField);
         }
+    }
+
+    /**
+     * Checks the default value that the {@code @DefaultValue} of MicroProfile GraphQL gives an
+     * input field against the default value of the schema, which a schema file gives, as a
+     * generated schema does.
+     */
+    private void checkDefaultValue(InputValueDefinition field, Element target, String what) {
+        String declared = JavaTypes.inputDefaultValue(target);
+        if (declared == null) {
+            return;
+        }
+        Value<?> expected;
+        try {
+            expected = new Parser().parseValue(declared);
+        } catch (RuntimeException e) {
+            // the generated schema reports it
+            return;
+        }
+        Value<?> actual = field.getDefaultValue();
+        if (actual == null) {
+            fail(what + " has no default value in the schema, but the @DefaultValue of " + target.getName() + " gives it "
+                    + AstPrinter.printAst(expected) + ". Give the field this default value in the schema file", target, field);
+        } else if (!sameValue(expected, actual)) {
+            fail(what + " has the default value " + AstPrinter.printAst(actual) + " in the schema, but the @DefaultValue of "
+                    + target.getName() + " gives it " + AstPrinter.printAst(expected), target, field);
+        }
+    }
+
+    /**
+     * @return whether two constant GraphQL values are the same: the fields of an object in any
+     * order, and a number whatever its notation
+     */
+    private static boolean sameValue(Value<?> left, Value<?> right) {
+        if (left instanceof ObjectValue leftObject && right instanceof ObjectValue rightObject) {
+            Map<String, Value<?>> fields = new HashMap<>();
+            for (ObjectField field : rightObject.getObjectFields()) {
+                fields.put(field.getName(), field.getValue());
+            }
+            if (fields.size() != leftObject.getObjectFields().size()) {
+                return false;
+            }
+            for (ObjectField field : leftObject.getObjectFields()) {
+                Value<?> other = fields.get(field.getName());
+                if (other == null || !sameValue(field.getValue(), other)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (left instanceof ArrayValue leftArray && right instanceof ArrayValue rightArray) {
+            List<Value> leftValues = leftArray.getValues();
+            List<Value> rightValues = rightArray.getValues();
+            if (leftValues.size() != rightValues.size()) {
+                return false;
+            }
+            for (int i = 0; i < leftValues.size(); i++) {
+                if (!sameValue(leftValues.get(i), rightValues.get(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        BigDecimal leftNumber = number(left);
+        BigDecimal rightNumber = number(right);
+        if (leftNumber != null && rightNumber != null) {
+            return leftNumber.compareTo(rightNumber) == 0;
+        }
+        return AstPrinter.printAst(left).equals(AstPrinter.printAst(right));
+    }
+
+    private static @Nullable BigDecimal number(Value<?> value) {
+        if (value instanceof IntValue intValue) {
+            return new BigDecimal(intValue.getValue());
+        }
+        if (value instanceof FloatValue floatValue) {
+            return floatValue.getValue();
+        }
+        return null;
     }
 
     private void checkEnum(EnumTypeDefinition enumType, ClassElement type, Element at, Node<?> definition, String what) {

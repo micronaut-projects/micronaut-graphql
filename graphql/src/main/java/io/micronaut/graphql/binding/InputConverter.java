@@ -15,7 +15,9 @@
  */
 package io.micronaut.graphql.binding;
 
+import graphql.GraphQLContext;
 import graphql.GraphqlErrorException;
+import graphql.execution.ValuesResolver;
 import graphql.schema.GraphQLInputObjectField;
 import graphql.schema.GraphQLInputObjectType;
 import graphql.schema.GraphQLInputType;
@@ -33,6 +35,7 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.GenericPlaceholder;
 import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
+import io.micronaut.graphql.annotation.GraphQLInputDefault;
 import io.micronaut.graphql.annotation.GraphQLName;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -52,6 +55,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -406,7 +410,8 @@ final class InputConverter {
                 }
                 arguments[i] = omittedConstructorValue(argType);
             } else {
-                Object converted = field(name, values.get(name), argType, fieldType(objectType, name), depth);
+                Object value = nullOrDefault(values.get(name), objectType, name, argType, argPlan.argument.getAnnotationMetadata());
+                Object converted = field(name, value, argType, fieldType(objectType, name), depth);
                 arguments[i] = converted == null && argType.isPrimitive() ? defaultPrimitiveValue(argType.getType()) : converted;
             }
         }
@@ -430,13 +435,33 @@ final class InputConverter {
                 continue;
             }
             if (values.containsKey(name)) {
-                propPlan.property.set(bean, field(name, values.get(name), propType, fieldType(objectType, name), depth));
+                Object value = nullOrDefault(values.get(name), objectType, name, propType, propPlan.property.getAnnotationMetadata());
+                propPlan.property.set(bean, field(name, value, propType, fieldType(objectType, name), depth));
             } else if (InputValue.class.equals(propPlan.property.getType())) {
                 // an omitted field is told apart from an explicit null, as for a constructor parameter
                 propPlan.property.set(bean, InputValue.omitted());
             }
         }
         return bean;
+    }
+
+    /**
+     * The value of an input field, which may have been sent as an explicit null: a primitive,
+     * which cannot be null, and a field with the {@code @DefaultValue} of MicroProfile GraphQL then
+     * take the default value of the field, as an argument does; any other field is null, as
+     * GraphQL sends it.
+     */
+    private static @Nullable Object nullOrDefault(@Nullable Object value, @Nullable GraphQLInputObjectType objectType, String name,
+                                                  Argument<?> target, AnnotationMetadata annotationMetadata) {
+        if (value != null || objectType == null || !target.isPrimitive() && !annotationMetadata.hasAnnotation(GraphQLInputDefault.class)) {
+            return value;
+        }
+        GraphQLInputObjectField field = objectType.getField(name);
+        if (field == null || !field.hasSetDefaultValue()) {
+            return null;
+        }
+        return ValuesResolver.valueToInternalValue(field.getInputFieldDefaultValue(), field.getType(), GraphQLContext.getDefault(),
+                Locale.getDefault());
     }
 
     private static @Nullable GraphQLInputType fieldType(@Nullable GraphQLInputObjectType objectType, String name) {
