@@ -22,6 +22,7 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ReturnType;
 import io.micronaut.core.util.KotlinUtils;
+import io.micronaut.graphql.OperationPropagatedContext;
 import io.micronaut.inject.ExecutableMethod;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.FlowAdapters;
@@ -135,6 +136,7 @@ final class ResolverMethod {
      * @return the result, or a {@link CompletionStage} of it
      */
     @Nullable Object invoke(Object[] arguments, ResultAdapter adapter, @Nullable PropagatedContext propagatedContext) {
+        propagatedContext = OperationPropagatedContext.withCurrent(propagatedContext);
         if (executor == null) {
             if (propagatedContext == null) {
                 return adaptInvocation(call(arguments), adapter);
