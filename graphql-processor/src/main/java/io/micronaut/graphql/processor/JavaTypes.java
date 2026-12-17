@@ -26,10 +26,10 @@ import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
-
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -67,6 +67,9 @@ final class JavaTypes {
             "jakarta.annotation.security.RolesAllowed",
             "jakarta.annotation.security.PermitAll",
             "jakarta.annotation.security.DenyAll");
+
+    private static final String GRAPHQL_ANNOTATIONS = "io.micronaut.graphql.annotation.";
+    private static final String KOTLIN_CLASS_ELEMENT = "io.micronaut.kotlin.processing.visitor.KotlinClassElement";
 
     /**
      * Types that give one value later.
@@ -274,11 +277,46 @@ final class JavaTypes {
     }
 
     /**
+     * The bean properties of a class, each with the GraphQL annotations of the primary constructor's
+     * parameter of the same name. Kotlin puts an annotation that a parameter may have, such as
+     * {@code @GraphQLId} on a {@code val} of a data class, on the constructor parameter only, where
+     * the annotations of the property would otherwise miss it.
+     *
+     * @param type a class
+     * @return its bean properties
+     */
+    static List<PropertyElement> beanProperties(ClassElement type) {
+        List<PropertyElement> properties = type.getBeanProperties();
+        Map<String, ParameterElement> parameters = new HashMap<>();
+        type.getPrimaryConstructor().ifPresent(constructor -> {
+            for (ParameterElement parameter : constructor.getParameters()) {
+                parameters.put(parameter.getName(), parameter);
+            }
+        });
+        if (parameters.isEmpty()) {
+            return properties;
+        }
+        for (PropertyElement property : properties) {
+            ParameterElement parameter = parameters.get(property.getName());
+            if (parameter == null) {
+                continue;
+            }
+            for (String annotation : parameter.getAnnotationNames()) {
+                if (annotation.startsWith(GRAPHQL_ANNOTATIONS) && !property.hasAnnotation(annotation)) {
+                    parameter.findAnnotation(annotation).ifPresent(property::annotate);
+                }
+            }
+        }
+        return properties;
+    }
+
+    /**
      * @param type a class
      * @param name the name of one of its properties or record components
      * @return whether the property is left out of the input type of the class
      */
     static boolean isIgnored(ClassElement type, String name) {
+        // @GraphQLIgnore cannot target a constructor parameter, so the properties themselves have it
         for (PropertyElement property : type.getBeanProperties()) {
             if (property.getName().equals(name)) {
                 return isIgnoredInput(property);
@@ -412,7 +450,7 @@ final class JavaTypes {
      * @return whether a nullable annotation marks the type
      */
     static boolean isNullableType(ClassElement type) {
-        return isNullable(type.getTypeAnnotationMetadata());
+        return isNullable(type.getTypeAnnotationMetadata()) || "NULLABLE".equals(kotlinNullability(type));
     }
 
     /**
@@ -436,7 +474,40 @@ final class JavaTypes {
      * @return whether a non-null annotation marks the type
      */
     static boolean isNonNullType(ClassElement type) {
-        return hasNonNullAnnotation(type.getTypeAnnotationMetadata());
+        return hasNonNullAnnotation(type.getTypeAnnotationMetadata()) || "NOT_NULL".equals(kotlinNullability(type));
+    }
+
+    /**
+     * The nullability that a Kotlin type declares, when KSP compiles it. Kotlin compiles no
+     * nullability annotation onto a type argument, such as the {@code Book} of {@code List<Book>},
+     * but KSP gives its type, whose nullability Micronaut's element of it does not expose. A type
+     * that Java declares has the platform nullability, which says nothing, as a Java type without
+     * annotations does.
+     *
+     * @param type a type
+     * @return {@code NULLABLE}, {@code NOT_NULL} or {@code PLATFORM} for a type that KSP compiles,
+     * otherwise {@code null}
+     */
+    private static @Nullable String kotlinNullability(ClassElement type) {
+        if (!isKotlinClassElement(type.getClass())) {
+            return null;
+        }
+        try {
+            Object kotlinType = type.getClass().getMethod("getKotlinType").invoke(type);
+            Object nullability = KspSources.method(kotlinType, "getNullability").invoke(kotlinType);
+            return nullability == null ? null : nullability.toString();
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static boolean isKotlinClassElement(Class<?> type) {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            if (current.getName().equals(KOTLIN_CLASS_ELEMENT)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean isNullMarked(Element element) {

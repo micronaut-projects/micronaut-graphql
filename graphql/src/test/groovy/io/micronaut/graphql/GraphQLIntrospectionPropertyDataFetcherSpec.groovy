@@ -118,6 +118,35 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         dataFetcher.get(fieldDefinition("name"), new TitleOnlyBook("Micronaut GraphQL"), { null }) == null
     }
 
+    void "a field named by the GraphQL name of a constructor argument reads the property of the same name"() {
+        given:
+        def dataFetcher = dataFetcher()
+        def book = new ConstructorNamedBook("Micronaut GraphQL", "Graeme")
+
+        expect:
+        dataFetcher.get(fieldDefinition("name"), book, { null }) == "Micronaut GraphQL"
+        dataFetcher.get(fieldDefinition("author"), book, { null }) == "Graeme"
+    }
+
+    void "a write-only or ignored property does not take the name of a readable one"() {
+        given:
+        def dataFetcher = dataFetcher()
+        def book = new ShadowedBook("Micronaut GraphQL")
+
+        expect:
+        dataFetcher.get(fieldDefinition("name"), book, { null }) == "Micronaut GraphQL"
+    }
+
+    void "an empty GraphQL name on a property keeps its name, whatever its constructor argument says"() {
+        given:
+        def dataFetcher = dataFetcher()
+        def book = new EmptyNamedBook("Micronaut GraphQL")
+
+        expect:
+        dataFetcher.get(fieldDefinition("title"), book, { null }) == "Micronaut GraphQL"
+        dataFetcher.get(fieldDefinition("alias"), book, { null }) == null
+    }
+
     void "ignored and renamed introspected properties do not fall back to reflection"() {
         given:
         def dataFetcher = dataFetcher()
@@ -139,10 +168,18 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         dataFetcher.get(fieldDefinition("label"), book, { null }) == null
     }
 
+    void "a property named for a field reads it, though a plain property of that name comes first or last: #source.class.simpleName"() {
+        expect:
+        dataFetcher().get(fieldDefinition("title"), source, { null }) == "Dune (displayed)"
+
+        where:
+        source << [new PlainTitleFirstBook(), new PlainTitleLastBook()]
+    }
+
     void "an ignored or write-only property renamed to a field does not hide the readable property of the field's name"() {
         given:
         def dataFetcher = dataFetcher()
-        def book = new ShadowedBook("Dune", "DUNE-1965")
+        def book = new AliasedBook("Dune", "DUNE-1965")
 
         expect:
         dataFetcher.get(fieldDefinition("title"), book, { null }) == "Dune"
@@ -244,6 +281,71 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
         }
     }
 
+    /**
+     * Shaped as kapt compiles a Kotlin data class: the annotation is on the constructor argument only.
+     */
+    @Introspected
+    static class ConstructorNamedBook {
+        private final String title
+        private final String author
+
+        ConstructorNamedBook(@GraphQLName("name") String title, String author) {
+            this.title = title
+            this.author = author
+        }
+
+        String getTitle() {
+            return title
+        }
+
+        String getAuthor() {
+            return author
+        }
+    }
+
+    /**
+     * A write-only property and an ignored one, both named {@code name}, beside a readable {@code name}.
+     */
+    @Introspected
+    static class ShadowedBook {
+        private final String name
+
+        ShadowedBook(String name) {
+            this.name = name
+        }
+
+        @GraphQLName("name")
+        void setAlias(String alias) {
+        }
+
+        @GraphQLName("name")
+        @GraphQLIgnore
+        String getHidden() {
+            return "hidden"
+        }
+
+        String getName() {
+            return name
+        }
+    }
+
+    @Introspected(accessKind = Introspected.AccessKind.FIELD)
+    static class EmptyNamedBook {
+        @GraphQLName("")
+        public final String title
+
+        EmptyNamedBook(@GraphQLName("alias") String title) {
+            this.title = title
+        }
+
+        /**
+         * What the reflective fallback would read, so that the test sees the introspection read the field.
+         */
+        String getTitle() {
+            return "read by reflection"
+        }
+    }
+
     @Introspected(accessKind = Introspected.AccessKind.FIELD)
     static class TitleOnlyBook {
         private final String title
@@ -296,11 +398,35 @@ class GraphQLIntrospectionPropertyDataFetcherSpec extends Specification {
     }
 
     @Introspected
-    static class ShadowedBook {
+    static class PlainTitleFirstBook {
+        String getTitle() {
+            return "Dune"
+        }
+
+        @GraphQLName("title")
+        String getDisplayTitle() {
+            return "Dune (displayed)"
+        }
+    }
+
+    @Introspected
+    static class PlainTitleLastBook {
+        @GraphQLName("title")
+        String getDisplayTitle() {
+            return "Dune (displayed)"
+        }
+
+        String getTitle() {
+            return "Dune"
+        }
+    }
+
+    @Introspected
+    static class AliasedBook {
         private final String title
         private final String legacyTitle
 
-        ShadowedBook(String title, String legacyTitle) {
+        AliasedBook(String title, String legacyTitle) {
             this.title = title
             this.legacyTitle = legacyTitle
         }

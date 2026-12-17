@@ -75,16 +75,29 @@ public final class FormattedValues {
      * @return the formatted value, a list of them, or {@code null}
      */
     public static @Nullable Object format(@Nullable Object value, AnnotationMetadata annotationMetadata, ConversionService conversionService) {
+        return format(value, Formatting.of(annotationMetadata), conversionService);
+    }
+
+    /**
+     * Formats the value of a field with a format read once: a date, a time or a number, or a
+     * list, an array or an {@link Optional} of them.
+     *
+     * @param value             the value
+     * @param formatting        the format
+     * @param conversionService the conversion service, which formats dates and times
+     * @return the formatted value, a list of them, or {@code null}
+     */
+    public static @Nullable Object format(@Nullable Object value, Formatting formatting, ConversionService conversionService) {
         if (value == null || value instanceof CharSequence) {
             return value;
         }
         if (value instanceof Optional<?> optional) {
-            return format(optional.orElse(null), annotationMetadata, conversionService);
+            return format(optional.orElse(null), formatting, conversionService);
         }
         if (value instanceof Iterable<?> values) {
             List<Object> formatted = new ArrayList<>();
             for (Object element : values) {
-                formatted.add(format(element, annotationMetadata, conversionService));
+                formatted.add(format(element, formatting, conversionService));
             }
             return formatted;
         }
@@ -92,19 +105,17 @@ public final class FormattedValues {
             int length = Array.getLength(value);
             List<Object> formatted = new ArrayList<>(length);
             for (int i = 0; i < length; i++) {
-                formatted.add(format(Array.get(value, i), annotationMetadata, conversionService));
+                formatted.add(format(Array.get(value, i), formatting, conversionService));
             }
             return formatted;
         }
-        String pattern = annotationMetadata.stringValue(Format.class).orElse("");
-        Locale locale = locale(annotationMetadata);
         if (value instanceof Number number) {
-            return numberFormat(pattern, locale).format(number);
+            return numberFormat(formatting.pattern(), formatting.locale()).format(number);
         }
-        Argument<String> target = Argument.of(String.class, "value", annotationMetadata);
-        return conversionService.convert(value, ConversionContext.of(target, locale, null))
+        Argument<String> target = Argument.of(String.class, "value", formatting.annotationMetadata());
+        return conversionService.convert(value, ConversionContext.of(target, formatting.locale(), null))
             .orElseThrow(() -> new IllegalStateException("Cannot format " + value.getClass().getName()
-                + " with the pattern '" + pattern + "'"));
+                + " with the pattern '" + formatting.pattern() + "'"));
     }
 
     /**
@@ -117,7 +128,8 @@ public final class FormattedValues {
      */
     static Object parse(CharSequence value, Argument<?> target, ConversionService conversionService) {
         AnnotationMetadata annotationMetadata = target.getAnnotationMetadata();
-        Locale locale = locale(annotationMetadata);
+        Locale configured = locale(annotationMetadata);
+        Locale locale = configured != null ? configured : Locale.getDefault();
         Class<?> type = target.getWrapperType();
         if (Number.class.isAssignableFrom(type)) {
             String pattern = annotationMetadata.stringValue(Format.class).orElse("");
@@ -152,10 +164,63 @@ public final class FormattedValues {
         return pattern.isEmpty() ? NumberFormat.getInstance(locale) : new DecimalFormat(pattern, DecimalFormatSymbols.getInstance(locale));
     }
 
-    private static Locale locale(AnnotationMetadata annotationMetadata) {
+    /**
+     * @return the locale that {@link GraphQLFormatLocale} sets, or {@code null} for the default
+     * one, which is looked up whenever a value is formatted, as it can change
+     */
+    private static @Nullable Locale locale(AnnotationMetadata annotationMetadata) {
         return annotationMetadata.stringValue(GraphQLFormatLocale.class)
             .filter(tag -> !tag.isEmpty())
             .map(Locale::forLanguageTag)
-            .orElseGet(Locale::getDefault);
+            .orElse(null);
+    }
+
+    /**
+     * The format of an element: its {@link Format} and its locale, read once.
+     *
+     * @param annotationMetadata the annotation metadata of the element, with {@link Format}
+     * @param pattern            the pattern of the format
+     * @param configuredLocale   the locale that {@link GraphQLFormatLocale} sets, or
+     *                           {@code null} for the default one
+     */
+    public record Formatting(AnnotationMetadata annotationMetadata, String pattern, @Nullable Locale configuredLocale) {
+
+        /**
+         * @return the locale of the format: the one {@link GraphQLFormatLocale} sets, or else the
+         * default locale as it is now
+         */
+        public Locale locale() {
+            return configuredLocale != null ? configuredLocale : Locale.getDefault();
+        }
+
+        /**
+         * @param annotationMetadata the annotation metadata of a method, a property or a parameter,
+         *                           with {@link Format}, and {@link GraphQLFormatLocale} if the
+         *                           format has a locale
+         * @return its format, also if it has no {@link Format}
+         */
+        public static Formatting of(AnnotationMetadata annotationMetadata) {
+            return new Formatting(annotationMetadata, annotationMetadata.stringValue(Format.class).orElse(""),
+                FormattedValues.locale(annotationMetadata));
+        }
+
+        /**
+         * @param annotationMetadata the annotation metadata of a property
+         * @param fallback           the annotation metadata of the constructor's argument of the
+         *                           same name, which is where Kotlin puts the annotations of a
+         *                           {@code val} of a primary constructor
+         * @return the format of the property, whose own {@link Format} and
+         * {@link GraphQLFormatLocale} take precedence over those of the argument, or {@code null}
+         * if neither has {@link Format}
+         */
+        public static @Nullable Formatting of(AnnotationMetadata annotationMetadata, AnnotationMetadata fallback) {
+            AnnotationMetadata format = isFormatted(annotationMetadata) ? annotationMetadata
+                : isFormatted(fallback) ? fallback : null;
+            if (format == null) {
+                return null;
+            }
+            AnnotationMetadata locale = annotationMetadata.hasAnnotation(GraphQLFormatLocale.class) ? annotationMetadata : fallback;
+            return new Formatting(format, format.stringValue(Format.class).orElse(""), FormattedValues.locale(locale));
+        }
     }
 }

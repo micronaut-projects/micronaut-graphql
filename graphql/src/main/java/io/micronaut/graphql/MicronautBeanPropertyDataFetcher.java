@@ -21,10 +21,13 @@ import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.LightDataFetcher;
 import graphql.schema.PropertyDataFetcher;
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.annotation.GraphQLFormatLocale;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.binding.FormattedValues;
@@ -34,11 +37,14 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
@@ -53,16 +59,20 @@ import java.util.function.Supplier;
  */
 final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
 
-    private static final Logger LOG = LoggerFactory.getLogger(MicronautBeanPropertyDataFetcher.class);
-    private static final Object UNRESOLVED = new Object();
-    private static final Object HIDDEN = new Object();
-    // per source class, what each field name reads: the fields of a schema bound the maps
-    private static final ClassValue<Map<String, Object>> RESOLUTIONS = new ClassValue<>() {
+    /**
+     * The introspected readable fields of each class, which are none if the class has no bean
+     * introspection.
+     */
+    private static final ClassValue<IntrospectedFields> FIELDS = new ClassValue<>() {
         @Override
-        protected Map<String, Object> computeValue(Class<?> type) {
-            return new ConcurrentHashMap<>();
+        protected IntrospectedFields computeValue(Class<?> type) {
+            return BeanIntrospector.SHARED.findIntrospection(type)
+                    .map(MicronautBeanPropertyDataFetcher::fields)
+                    .orElseGet(() -> new IntrospectedFields(Map.of(), Set.of(), false, new ConcurrentHashMap<>()));
         }
     };
+    private static final Logger LOG = LoggerFactory.getLogger(MicronautBeanPropertyDataFetcher.class);
+    private static final Object UNRESOLVED = new Object();
 
     private final @Nullable GraphQLRolesResolver rolesResolver;
 
@@ -111,73 +121,91 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
      * @return the value of the property, {@link #UNRESOLVED} when the type is not introspected or
      * has no such property, or a result with the error when the user may not read it
      */
-    @SuppressWarnings("unchecked")
     private @Nullable Object readIntrospectedProperty(String propertyName, Object source,
                                                       Supplier<DataFetchingEnvironment> environmentSupplier) {
-        Object resolution = RESOLUTIONS.get(source.getClass()).computeIfAbsent(propertyName,
-                name -> resolve(source.getClass(), name));
-        if (resolution == UNRESOLVED) {
-            return UNRESOLVED;
+        IntrospectedFields introspected = FIELDS.get(source.getClass());
+        IntrospectedField field = introspected.fields().get(propertyName);
+        if (field != null) {
+            PropertyAccess access = field.access();
+            if (access != null) {
+                DataFetcherResult<Object> denied = access.check(rolesResolver, environmentSupplier.get());
+                if (denied != null) {
+                    return denied;
+                }
+            }
+            Object value = field.property().get(source);
+            // a date, a time or a number in the format of its @Format
+            FormattedValues.Formatting formatting = field.formatting();
+            return formatting != null ? FormattedValues.format(value, formatting, ConversionService.SHARED) : value;
         }
-        if (resolution == HIDDEN) {
+        if (introspected.blocked().contains(propertyName)) {
             return null;
         }
-        if (resolution instanceof RuledProperty ruled) {
-            if (ruled.access() != null) {
-                DataFetcherResult<Object> denied = ruled.access().check(rolesResolver, environmentSupplier.get());
-                if (denied != null) {
-                    return denied;
-                }
-            }
-            Object value = ruled.get(source);
-            // a date, a time or a number in the format of its @Format
-            return ruled.formatted() ? FormattedValues.format(value, ruled.property().getAnnotationMetadata(), ConversionService.SHARED) : value;
-        }
-        if (resolution instanceof DeniedProperty denied) {
-            return denied.access().check(rolesResolver, environmentSupplier.get());
-        }
-        return ((BeanProperty<Object, Object>) resolution).get(source);
+        // read otherwise without the introspection, which would not check an access annotation
+        PropertyAccess denied = introspected.denied(source.getClass(), propertyName);
+        return denied != null ? denied.check(rolesResolver, environmentSupplier.get()) : UNRESOLVED;
     }
 
     /**
-     * @return the property that the field reads, as a {@link RuledProperty} if it has an access
-     * rule or its value is formatted, {@link #HIDDEN} when the field reads nothing, or {@link #UNRESOLVED} when the type is not
-     * introspected or has no such property
+     * The readable properties of an introspection by the names of their fields, as the schema
+     * generator names them: by the {@code @GraphQLName} of the property, or else of the primary
+     * constructor's argument of the same name, which is where Kotlin puts it for a {@code val} of a
+     * data class; or else by the property's name, which an empty {@code @GraphQLName} keeps too.
+     * Write-only properties, those that {@code @GraphQLIgnore} leaves out of the object type, and
+     * the original Java names of renamed properties are recorded as blocked so they never fall back
+     * to reflection. A property named for a field with {@code @GraphQLName} takes precedence over
+     * one whose Java name is the field's. Each property keeps the access rule of its access
+     * annotations, or of the type's, if it has one, and whether its value is formatted as its
+     * {@code @Format} says.
      */
-    private static Object resolve(Class<?> type, String propertyName) {
-        BeanIntrospection<?> introspection = BeanIntrospector.SHARED.findIntrospection(type).orElse(null);
-        Object property = introspection == null ? UNRESOLVED : resolve(introspection, propertyName);
-        if (property instanceof BeanProperty<?, ?> beanProperty) {
-            PropertyAccess access = PropertyAccess.of(beanProperty.getAnnotationMetadata(), introspection.getAnnotationMetadata());
+    @SuppressWarnings("unchecked")
+    private static IntrospectedFields fields(BeanIntrospection<?> introspection) {
+        Map<String, AnnotationMetadata> arguments = new HashMap<>();
+        for (Argument<?> argument : introspection.getConstructorArguments()) {
+            AnnotationMetadata metadata = argument.getAnnotationMetadata();
+            if (metadata.hasAnnotation(GraphQLName.class) || FormattedValues.isFormatted(metadata)
+                    || metadata.hasAnnotation(GraphQLFormatLocale.class)) {
+                arguments.put(argument.getName(), metadata);
+            }
+        }
+        Class<?> type = introspection.getBeanType();
+        Map<String, IntrospectedField> fields = new HashMap<>();
+        // a property that @GraphQLName names for a field reads it, whatever property has that
+        // name in Java and in whichever order the introspection lists them
+        Map<String, IntrospectedField> plain = new HashMap<>();
+        Set<String> blocked = new HashSet<>();
+        for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
+            AnnotationMetadata argument = arguments.getOrDefault(property.getName(), AnnotationMetadata.EMPTY_METADATA);
+            AnnotationMetadata named = property.hasAnnotation(GraphQLName.class) ? property.getAnnotationMetadata() : argument;
+            String explicit = named.stringValue(GraphQLName.class).filter(value -> !value.isEmpty()).orElse(null);
+            String name = explicit != null ? explicit : property.getName();
+            if (property.isWriteOnly() || isIgnoredOutput(property)) {
+                blocked.add(property.getName());
+                blocked.add(name);
+                continue;
+            }
+            if (!name.equals(property.getName())) {
+                blocked.add(property.getName());
+            }
+            PropertyAccess access = PropertyAccess.of(property.getAnnotationMetadata(), introspection.getAnnotationMetadata());
             // the introspection decides it, by a rule that permits everyone, or as the annotation
             // processor checked, so nothing is to be looked for by reflection
-            if (access == null && !PropertyAccess.isDecided(beanProperty.getAnnotationMetadata(), introspection.getAnnotationMetadata())) {
-                DeniedProperty denied = restricted(type, beanProperty.getName(), "its introspection does not carry the annotation");
-                if (denied != null) {
-                    return denied;
-                }
+            if (access == null && !PropertyAccess.isDecided(property.getAnnotationMetadata(), introspection.getAnnotationMetadata())) {
+                access = restricted(type, property.getName(), "its introspection does not carry the annotation");
             }
-            boolean formatted = FormattedValues.isFormatted(beanProperty.getAnnotationMetadata());
-            if (access != null || formatted) {
-                return new RuledProperty(beanProperty, access, formatted);
-            }
-        } else if (property == UNRESOLVED) {
-            // read otherwise without the introspection, which would not check the annotation
-            DeniedProperty denied = restricted(type, propertyName, introspection == null ? "it is not introspected"
-                    : "its introspection does not include the property");
-            if (denied != null) {
-                return denied;
-            }
+            (explicit != null ? fields : plain).putIfAbsent(name,
+                    new IntrospectedField((BeanProperty<Object, Object>) property, access, formatting(property, argument)));
         }
-        return property;
+        plain.forEach(fields::putIfAbsent);
+        return new IntrospectedFields(Map.copyOf(fields), Set.copyOf(blocked), true, new ConcurrentHashMap<>());
     }
 
     /**
-     * @return the property denied to every user if an access annotation that the introspection may
-     * not carry restricts it, which is looked for by reflection, or if that cannot be told, as the
-     * reflection metadata of the type is missing; otherwise {@code null}
+     * @return the rule that denies the property to every user if an access annotation that the
+     * introspection may not carry restricts it, which is looked for by reflection, or if that
+     * cannot be told, as the reflection metadata of the type is missing; otherwise {@code null}
      */
-    private static @Nullable DeniedProperty restricted(Class<?> type, String propertyName, String reason) {
+    private static @Nullable PropertyAccess restricted(Class<?> type, String propertyName, String reason) {
         try {
             return PropertyAccess.isRestricted(type, propertyName) ? denied(type, propertyName, reason) : null;
         } catch (LinkageError e) {
@@ -185,7 +213,7 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
                     + " looked for as {} is not registered for reflection: it is denied to every user. Compile the type with"
                     + " micronaut-graphql-processor, which checks the annotations at compile time, or register it for reflection",
                     propertyName, type.getName(), type.getName());
-            return new DeniedProperty(PropertyAccess.denyAll());
+            return PropertyAccess.denyAll();
         }
     }
 
@@ -193,39 +221,19 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
      * A property whose access annotation the introspection does not carry is denied to every
      * user, rather than read unchecked.
      */
-    private static DeniedProperty denied(Class<?> type, String propertyName, String reason) {
+    private static PropertyAccess denied(Class<?> type, String propertyName, String reason) {
         LOG.warn("The property {} of {} has an access annotation, which cannot be checked as {}: it is denied to every user."
                 + " Introspect the type with its annotation metadata and the property", propertyName, type.getName(), reason);
-        return new DeniedProperty(PropertyAccess.denyAll());
+        return PropertyAccess.denyAll();
     }
 
-    private static Object resolve(BeanIntrospection<?> introspection, String propertyName) {
-        // a property renamed to the field comes first: the property of the field's Java name may
-        // itself be renamed to another field. An ignored or write-only property renamed to the
-        // field does not hide a readable one, but leaves the field to no reflective fallback
-        boolean hidden = false;
-        for (BeanProperty<?, Object> property : introspection.getBeanProperties()) {
-            if (propertyName.equals(property.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(null))) {
-                if (isHidden(property)) {
-                    hidden = true;
-                } else {
-                    return property;
-                }
-            }
-        }
-        BeanProperty<?, Object> direct = introspection.getProperty(propertyName).orElse(null);
-        if (direct == null) {
-            return hidden ? HIDDEN : UNRESOLVED;
-        }
-        if (isHidden(direct) || direct.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()) {
-            // never fall back to reflection when the Java property is ignored, write-only, or renamed
-            return HIDDEN;
-        }
-        return direct;
-    }
-
-    private static boolean isHidden(BeanProperty<?, Object> property) {
-        return property.isWriteOnly() || isIgnoredOutput(property);
+    /**
+     * The format of a property, read once: its own {@code @Format} and {@code @GraphQLFormatLocale},
+     * or else those of the primary constructor's argument of the same name, which is where Kotlin
+     * puts them for a {@code val} of a data class.
+     */
+    private static FormattedValues.@Nullable Formatting formatting(BeanProperty<?, ?> property, AnnotationMetadata argument) {
+        return FormattedValues.Formatting.of(property.getAnnotationMetadata(), argument);
     }
 
     private static boolean isIgnoredOutput(BeanProperty<?, ?> property) {
@@ -250,25 +258,38 @@ final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetcher<T> {
     }
 
     /**
-     * A property with an access annotation that cannot be checked, which no user may read.
+     * The fields of a class that its introspection reads.
      *
-     * @param access the rule that denies every user
+     * @param fields       the readable properties by the names of their fields
+     * @param blocked      the names that read nothing and never fall back to reflection
+     * @param introspected whether the class has a bean introspection
+     * @param unresolved   for each name of a field that the introspection does not read, the rule
+     *                     that denies it, when a property of that name has an access annotation
      */
-    private record DeniedProperty(PropertyAccess access) {
+    private record IntrospectedFields(Map<String, IntrospectedField> fields, Set<String> blocked, boolean introspected,
+                                      Map<String, Optional<PropertyAccess>> unresolved) {
+
+        /**
+         * @param type         the class
+         * @param propertyName the name of a field that the introspection does not read
+         * @return the rule that denies the field to every user, if a property of its name has an
+         * access annotation, or {@code null}
+         */
+        @Nullable PropertyAccess denied(Class<?> type, String propertyName) {
+            // the fields of a schema bound the map
+            return unresolved.computeIfAbsent(propertyName, name -> Optional.ofNullable(restricted(type, name,
+                    introspected ? "its introspection does not include the property" : "it is not introspected"))).orElse(null);
+        }
     }
 
     /**
-     * A property with an access rule, or whose value is formatted as its {@code @Format} says.
+     * A property that a field reads.
      *
-     * @param property  the property
-     * @param access    its access rule, if it has one
-     * @param formatted whether its value is formatted
+     * @param property   the property
+     * @param access     its access rule, or {@code null} if it has none
+     * @param formatting the format of its value, or {@code null} if it is not formatted
      */
-    private record RuledProperty(BeanProperty<?, ?> property, @Nullable PropertyAccess access, boolean formatted) {
-
-        @SuppressWarnings("unchecked")
-        @Nullable Object get(Object source) {
-            return ((BeanProperty<Object, Object>) property).get(source);
-        }
+    private record IntrospectedField(BeanProperty<Object, Object> property, @Nullable PropertyAccess access,
+                                     FormattedValues.@Nullable Formatting formatting) {
     }
 }

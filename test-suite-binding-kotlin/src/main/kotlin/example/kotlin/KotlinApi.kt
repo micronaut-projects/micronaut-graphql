@@ -19,12 +19,18 @@ import io.micronaut.core.annotation.Introspected
 import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.core.convert.format.Format
+import io.micronaut.graphql.annotation.GraphQLFormatLocale
+import io.micronaut.graphql.annotation.GraphQLId
+import io.micronaut.graphql.annotation.GraphQLName
 import io.micronaut.graphql.annotation.Mutation
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Source
 import io.micronaut.graphql.annotation.Subscription
 import io.micronaut.http.context.ServerRequestContext
 import io.micronaut.runtime.Micronaut
+import jakarta.validation.Valid
+import jakarta.validation.constraints.Min
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -35,6 +41,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import java.math.BigDecimal
 import java.util.concurrent.CountDownLatch
 
 fun main(args: Array<String>) {
@@ -43,6 +50,15 @@ fun main(args: Array<String>) {
 
 @Introspected
 data class Book(val title: String, val subtitle: String?)
+
+@Introspected
+data class SearchFilter(val query: String = "all", @field:Min(1) val limit: Int? = 10)
+
+@Introspected
+data class TaggedItem(@GraphQLId val id: String, @GraphQLName("label") val title: String)
+
+@Introspected
+data class Price(@Format("#,##0.00") @GraphQLFormatLocale("de") val amount: BigDecimal)
 
 @Introspected
 data class ShelfFilter(val prefix: String, val suffix: String? = " (default)", val limit: Int? = 10)
@@ -78,7 +94,16 @@ open class KotlinApi {
     open fun filtered(filter: ShelfFilter): String = "${filter.prefix}${filter.suffix ?: " (null)"} x${filter.limit}"
 
     @Query
+    open fun price(): Price = Price(BigDecimal("1234.5"))
+
+    @Query
     open fun shelf(): List<Book> = listOf(Book("Dune", null), Book("Dune Messiah", "Book two"))
+
+    @Query
+    open suspend fun search(@Valid filter: SearchFilter): TaggedItem {
+        delay(1)
+        return TaggedItem("item-1", "${filter.query}:${filter.limit}")
+    }
 
     /**
      * Counts down [started] when it runs and [cancelled] when its coroutine is cancelled.

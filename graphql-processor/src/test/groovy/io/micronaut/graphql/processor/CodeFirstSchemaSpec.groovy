@@ -312,6 +312,48 @@ enum Genre {
         e.message.find(~/META-INF\/micronaut\/graphql\/generated\/([^\/]+)\/schema\.graphqls:\d+:\d+: The GraphQL schema file META-INF\/micronaut\/graphql\/generated\/\1\/schema\.graphqls is invalid: Invalid syntax/)
     }
 
+    void "the GraphQL annotations of a primary constructor parameter apply to the property of the same name"() {
+        when: 'a class compiled as kapt compiles a Kotlin data class, whose annotations are on the constructor parameters'
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            /**
+             * A book.
+             *
+             * @param title the documented title
+             * @param isbn  the ISBN
+             */
+            @Introspected
+            final class Book {
+                private final String id;
+                private final String title;
+                private final String isbn;
+
+                public Book(@GraphQLId String id, @GraphQLName("name") @GraphQLDescription("The title") String title, String isbn) {
+                    this.id = id;
+                    this.title = title;
+                    this.isbn = isbn;
+                }
+
+                public String getId() { return id; }
+                public String getTitle() { return title; }
+                public String getIsbn() { return isbn; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then: "the @GraphQLDescription of the parameter takes precedence over the comment of the class, as on the property"
+        sdl.contains("\"A book.\"\ntype Book {\n  id: ID\n  \"The title\"\n  name: String\n  \"the ISBN\"\n  isbn: String\n}")
+    }
+
     void "a description is written so that no text in it can end it or add to the schema"() {
         when:
         String sdl = generate('''

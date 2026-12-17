@@ -621,7 +621,7 @@ final class SchemaGenerator {
     private List<FieldDefinition> outputFields(String typeName, ClassElement type, boolean withResolvers) {
         Map<String, ResolverBinding> resolved = withResolvers ? fieldBindings.getOrDefault(typeName, Map.of()) : Map.of();
         List<FieldDefinition> fields = new ArrayList<>();
-        for (PropertyElement property : type.getBeanProperties()) {
+        for (PropertyElement property : JavaTypes.beanProperties(type)) {
             if (JavaTypes.isIgnoredOutput(property) || property.isWriteOnly()) {
                 continue;
             }
@@ -1010,7 +1010,7 @@ final class SchemaGenerator {
             }
         }
         Map<String, String> propertiesByField = new HashMap<>();
-        for (PropertyElement property : type.getBeanProperties()) {
+        for (PropertyElement property : JavaTypes.beanProperties(type)) {
             if (property.isReadOnly() || constructedJavaNames.contains(property.getName())
                     || JavaTypes.isIgnoredInput(property)) {
                 continue;

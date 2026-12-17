@@ -6,6 +6,22 @@ type Query {
     filtered(filter: ShelfFilter!): String!
     shelf: [Book!]!
     slowGreeting: String!
+    search(filter: SearchFilter!): TaggedItem!
+    price: Price!
+}
+
+type Price {
+    amount: String!
+}
+
+input SearchFilter {
+    query: String! = "all"
+    limit: Int
+}
+
+type TaggedItem {
+    id: ID!
+    label: String!
 }
 
 type Subscription {

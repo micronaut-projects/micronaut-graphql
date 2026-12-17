@@ -286,6 +286,20 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         Files.writeString(buildFile, Files.readString(buildFile) + (tool == "ksp"
                 ? "\nksp { arg('micronaut.graphql.schema.mode', 'code-first') }\n"
                 : "\nkapt { arguments { arg('micronaut.graphql.schema.mode', 'code-first') } }\n"))
+        file("src/main/kotlin/app/ShelfApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @io.micronaut.core.annotation.Introspected
+            data class Shelf(val labels: List<String?>, val note: String?)
+
+            @GraphQLApi
+            open class ShelfApi {
+                @Query
+                open fun shelves(): List<Shelf?> = listOf()
+            }
+            """)
         build("compileKotlin")
         String first = generatedSchema()
 
@@ -296,15 +310,19 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
 
         then: "the schema has the root fields of both classes, before and after"
         result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
-        // Kotlin compiles no nullability annotation onto a type argument, so the elements are nullable
-        first.contains("type Query {\n  books: [Book]!\n  count: Int!\n}")
+        // Kotlin compiles no nullability annotation onto a type argument: KSP gives its nullability,
+        // but with kapt the elements are nullable
+        first.contains("type Query {\n  books: [${element}]!\n  count: Int!\n  shelves: [Shelf]!\n}")
         first.contains("type Book {\n  title: String!\n}")
+        first.contains("type Shelf {\n  labels: [String]!\n  note: String\n}")
         generatedSchema() == first
         moduleClass().contains("@query.count")
         moduleClass().contains("@query.books")
 
         where:
-        tool << ["ksp", "kapt"]
+        tool   | element
+        "ksp"  | "Book!"
+        "kapt" | "Book"
     }
 
     void "with #tool, the KDoc of a code-first module describes its generated schema"() {
@@ -358,12 +376,14 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
 
         then: "the main description of the KDoc describes a type or field, its @property tags the constructor properties, and its @param tags the arguments"
         schema.contains('"A published book."\ntype Book {\n  "the title of the book"\n  title: String!\n}')
-        schema.contains('  "Lists the Books, with `code`."\n  books(\n    "at most this many"\n    first: Int\n  ): [Book]!\n')
+        schema.contains("  \"Lists the Books, with `code`.\"\n  books(\n    \"at most this many\"\n    first: Int\n  ): [${element}]!\n")
         // KDoc's @param[name] form
         schema.contains('  "Finds a Book."\n  book(\n    "the exact title"\n    title: String!\n  ): Book\n')
 
-        where:
-        tool << ["ksp", "kapt"]
+        where: "KSP gives the nullability of a type argument, and kapt none"
+        tool   | element
+        "ksp"  | "Book!"
+        "kapt" | "Book"
     }
 
     /**
