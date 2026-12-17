@@ -944,6 +944,28 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition.getExecutableMethods().first().methodName == "tagged"
     }
 
+    void "a publisher of several values does not bind to a custom scalar, of which the field would take only the first value"() {
+        given:
+        schema('scalar Tags\ntype Query { tagged: Tags! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                org.reactivestreams.Publisher<String> tagged() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.tagged is not a list in the schema, but org.reactivestreams.Publisher publishes several values")
+    }
+
     void "the GraphQLQuery alias binds to the query type"() {
         given:
         schema('type Query { greeting: String! }')
