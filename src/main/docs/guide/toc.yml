@@ -18,5 +18,6 @@ graphql-ws: Configuring GraphQL over websockets
 graphiql: Configuring GraphiQL
 jackson: Notes on using Jackson serialization
 testing: Testing
+build-plugins: Build Plugins
 graphqlGuides: Guides
 repository: Repository
