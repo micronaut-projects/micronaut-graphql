@@ -15,6 +15,9 @@
  */
 package io.micronaut.graphql.processor;
 
+import com.github.javaparser.StaticJavaParser;
+import com.github.javaparser.javadoc.Javadoc;
+import com.github.javaparser.javadoc.JavadocBlockTag;
 import io.micronaut.graphql.annotation.GraphQLDescription;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -77,8 +80,11 @@ final class Descriptions {
     private static final Pattern HTML_TAG = Pattern.compile("</?([a-zA-Z][a-zA-Z0-9]*)\\b[^<>]*>");
     private static final Pattern ENTITY = Pattern.compile("&(#[0-9]+|#x[0-9a-fA-F]+|[a-zA-Z]+);");
     private static final Pattern KDOC_LINK = Pattern.compile("\\[([A-Za-z_][\\w.]*)](?![(\\[])");
-    private static final Pattern BLOCK_TAG = Pattern.compile("^@([a-zA-Z]+)\\b\\s*(.*)$", Pattern.DOTALL);
-    private static final Pattern DECORATION = Pattern.compile("^\\s*\\*");
+    /**
+     * KDoc's {@code @param[name]} and {@code @property[name]}, which javaparser reads as a tag of
+     * that whole name.
+     */
+    private static final Pattern BRACKETED_TAG = Pattern.compile("(param|property)\\[(.*)]");
     /**
      * Stands for a line break of the text, which the lines of a paragraph that are joined keep.
      */
@@ -183,6 +189,31 @@ final class Descriptions {
         return property != null ? documented(property, type) : classTag(type, parameter.getName());
     }
 
+    /**
+     * @param element an element that {@link Deprecated} marks
+     * @return the reason of its deprecation that the {@code @deprecated} tag of its documentation
+     * comment gives, or of the field or the getter of a property, if any
+     */
+    @Nullable String deprecation(Element element) {
+        if (!javadoc) {
+            return null;
+        }
+        List<Element> candidates = new ArrayList<>();
+        candidates.add(element);
+        if (element instanceof PropertyElement property) {
+            property.getField().ifPresent(candidates::add);
+            property.getReadMethod().ifPresent(candidates::add);
+        }
+        for (Element candidate : candidates) {
+            Doc doc = doc(candidate);
+            String reason = doc == null ? null : doc.tag("deprecated");
+            if (reason != null) {
+                return reason;
+            }
+        }
+        return null;
+    }
+
     private static @Nullable String explicit(Element element) {
         return element.stringValue(GraphQLDescription.class).orElse(null);
     }
@@ -256,7 +287,10 @@ final class Descriptions {
 
     /**
      * Parses a documentation comment, as the compiler gives it: with or without its delimiters
-     * and the leading {@code *} of its lines.
+     * and the leading {@code *} of its lines. javaparser splits it into its main description and
+     * block tags; their inline tags and HTML are turned into plain text here, from their text as it
+     * is written, as javaparser ends an inline tag at its first closing brace, which would cut
+     * {@code {@code {a}}} short.
      *
      * @param raw    the comment
      * @param kotlin whether it is KDoc
@@ -270,49 +304,23 @@ final class Descriptions {
         if (text.endsWith("*/")) {
             text = text.substring(0, text.length() - 2);
         }
-        List<String> lines = new ArrayList<>(text.lines().toList());
-        // the lines keep their leading '*' when every line but the first has one
-        boolean decorated = lines.stream().skip(1).filter(line -> !line.isBlank()).allMatch(line -> DECORATION.matcher(line).find())
-                && lines.stream().skip(1).anyMatch(line -> !line.isBlank());
-        StringBuilder main = new StringBuilder();
+        Javadoc javadoc = StaticJavaParser.parseJavadoc(text, false);
         Map<String, String> tags = new LinkedHashMap<>();
-        StringBuilder current = main;
-        String currentTag = null;
-        for (int i = 0; i < lines.size(); i++) {
-            String line = lines.get(i);
-            if (decorated || i == 0) {
-                line = DECORATION.matcher(line).replaceFirst("");
+        for (JavadocBlockTag tag : javadoc.getBlockTags()) {
+            String content = tag.getContent().toText();
+            String name = tag.getTagName();
+            Matcher bracketed = BRACKETED_TAG.matcher(name);
+            if (bracketed.matches()) {
+                name = bracketed.group(1) + ":" + bracketed.group(2).strip();
+            } else if (tag.getType() == JavadocBlockTag.Type.PARAM) {
+                name = "param:" + tag.getName().orElse("");
+            } else if (name.equals("property")) {
+                // KDoc's tag of a constructor property, which javaparser does not know
+                String[] parts = content.strip().split("\\s+", 2);
+                name = "property:" + parts[0];
+                content = parts.length > 1 ? parts[1] : "";
             }
-            Matcher tag = BLOCK_TAG.matcher(line.strip());
-            if (tag.matches()) {
-                if (currentTag != null) {
-                    tags.putIfAbsent(currentTag, current.toString());
-                }
-                String name = tag.group(1);
-                String rest = tag.group(2);
-                if (name.equals("param") || name.equals("property")) {
-                    String documented;
-                    int close = rest.indexOf(']');
-                    if (rest.startsWith("[") && close > 0) {
-                        // KDoc's @param[name] form
-                        documented = rest.substring(1, close).strip();
-                        rest = rest.substring(close + 1).strip();
-                    } else {
-                        String[] parts = rest.split("\\s+", 2);
-                        documented = parts[0];
-                        rest = parts.length > 1 ? parts[1] : "";
-                    }
-                    currentTag = name + ":" + documented;
-                } else {
-                    currentTag = name;
-                }
-                current = new StringBuilder(rest).append('\n');
-                continue;
-            }
-            current.append(line).append('\n');
-        }
-        if (currentTag != null) {
-            tags.putIfAbsent(currentTag, current.toString());
+            tags.putIfAbsent(name, content);
         }
         Map<String, String> rendered = new LinkedHashMap<>();
         tags.forEach((name, value) -> {
@@ -321,7 +329,7 @@ final class Descriptions {
                 rendered.put(name, plain);
             }
         });
-        return new Doc(plain(main.toString(), kotlin), rendered);
+        return new Doc(plain(javadoc.getDescription().toText(), kotlin), rendered);
     }
 
     /**
