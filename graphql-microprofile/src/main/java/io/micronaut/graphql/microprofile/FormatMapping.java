@@ -47,7 +47,8 @@ import java.util.stream.Stream;
  * of them or of the elements of its list. The value of the element is a {@code String} in the
  * schema, formatted and parsed by Micronaut's {@link Format} with the pattern of the annotation,
  * and in its locale by {@link GraphQLFormatLocale}, and its description is followed by the pattern, as MicroProfile GraphQL
- * describes it.
+ * describes it. A date or a time without a format, which its GraphQL scalar formats, is described
+ * by the format of the scalar, {@code ISO-8601}, the same way.
  *
  * <p>As MicroProfile GraphQL does, it maps {@code @JsonbDateFormat} and {@code @JsonbNumberFormat}
  * of JSON-B the same way, on a method, a parameter, a field, a getter or a setter or its
@@ -116,6 +117,22 @@ final class FormatMapping {
     private static final String DATES =
         "a LocalDate, a LocalTime, a LocalDateTime, an OffsetDateTime, an OffsetTime, a ZonedDateTime or a Date";
     private static final String NUMBERS = "a number (byte, short, int, long, float, double, BigInteger or BigDecimal, or their wrappers)";
+
+    /**
+     * The format of the scalars of the dates and times without a format of their own.
+     */
+    private static final String ISO_8601 = "ISO-8601";
+
+    /**
+     * The dates and times that the GraphQL scalars of Micronaut GraphQL format in ISO-8601.
+     */
+    private static final Set<String> ISO_TYPES = Set.of(
+        "java.time.LocalDate",
+        "java.time.LocalTime",
+        "java.time.LocalDateTime",
+        "java.time.OffsetDateTime",
+        "java.time.ZonedDateTime",
+        "java.time.Instant");
 
     private static final Set<String> NUMBER_TYPES = Set.of(
         "byte", "java.lang.Byte",
@@ -202,6 +219,7 @@ final class FormatMapping {
             // a format of MicroProfile GraphQL takes precedence over one of JSON-B or Jackson
             AnnotationValue<Annotation> format = serializationFormat(sources, NUMBER_TYPES.contains(leaf.getName()));
             if (format == null) {
+                describeDefaultFormat(sources, leaf, targets, describes);
                 return true;
             }
             formats.add(format);
@@ -235,9 +253,6 @@ final class FormatMapping {
         }
         String described = Stream.of(pattern, locale).filter(value -> value != null && !value.isEmpty())
             .reduce((a, b) -> a + " " + b).orElse("");
-        String description = describes.stringValue(GraphQLDescription.class).filter(value -> !value.isEmpty())
-            .map(value -> value + " (" + described + ")")
-            .orElse(described);
         for (Element target : targets) {
             target.annotate(Format.class, builder -> builder.value(pattern));
             if (locale != null) {
@@ -245,15 +260,47 @@ final class FormatMapping {
             }
             target.annotate(GraphQLScalar.class, builder -> builder.value("String"));
         }
-        if (!description.isEmpty()) {
-            for (Element source : sources) {
-                if (!(source instanceof ClassElement)) {
-                    source.removeAnnotation(GraphQLDescription.class);
-                }
-            }
-            targets.get(0).annotate(GraphQLDescription.class, builder -> builder.value(description));
-        }
+        describe(sources, targets, describes, described);
         return true;
+    }
+
+    /**
+     * Describes a date or a time that its GraphQL scalar formats, without a format of its own, by
+     * the format of the scalar, as MicroProfile GraphQL describes it: {@value #ISO_8601}, after
+     * the description of the element, if any.
+     */
+    private static void describeDefaultFormat(List<Element> sources, ClassElement leaf, List<Element> targets, Element describes) {
+        if (!ISO_TYPES.contains(leaf.getName())
+            || sources.stream().anyMatch(source -> !(source instanceof ClassElement) && source.hasAnnotation(GraphQLScalar.class))) {
+            // not a date or a time, or one with a scalar of its own, which may format it otherwise
+            return;
+        }
+        String given = describes.stringValue(GraphQLDescription.class).orElse("");
+        if (given.equals(ISO_8601) || given.endsWith("(" + ISO_8601 + ")")) {
+            // described already, as the classes of a module are, in each of its annotation processors
+            return;
+        }
+        describe(sources, targets, describes, ISO_8601);
+    }
+
+    /**
+     * Puts the description of the format of an element after its own description, if any, on the
+     * first of the targets, and removes the description of the other elements, so that the
+     * annotations of the field and the accessors of a property are not merged.
+     */
+    private static void describe(List<Element> sources, List<Element> targets, Element describes, String described) {
+        String description = describes.stringValue(GraphQLDescription.class).filter(value -> !value.isEmpty())
+            .map(value -> value + " (" + described + ")")
+            .orElse(described);
+        if (description.isEmpty()) {
+            return;
+        }
+        for (Element source : sources) {
+            if (!(source instanceof ClassElement)) {
+                source.removeAnnotation(GraphQLDescription.class);
+            }
+        }
+        targets.get(0).annotate(GraphQLDescription.class, builder -> builder.value(description));
     }
 
     /**

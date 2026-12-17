@@ -276,6 +276,51 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
 
     }
 
+    void "@Query with a name on a getter of a model class names its field in the object type, unless @Name does"() {
+        given: "no schema files, so the schema is generated"
+        String source = '''
+            package test;
+
+            import java.util.List;
+            import jakarta.json.bind.annotation.JsonbTransient;
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Hero {
+                private List<String> namesOfKnownEnemies = List.of("Whiplash");
+                private String alias = "Shellhead";
+                @Query("knownEnemies")
+                public List<String> getNamesOfKnownEnemies() { return namesOfKnownEnemies; }
+                @JsonbTransient
+                public void setNamesOfKnownEnemies(List<String> namesOfKnownEnemies) { this.namesOfKnownEnemies = namesOfKnownEnemies; }
+                @Query("ignored")
+                @Name("nickname")
+                public String getAlias() { return alias; }
+                public void setAlias(String alias) { this.alias = alias; }
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public Hero hero() { return new Hero(); }
+
+                @Mutation
+                public Hero save(Hero hero) { return hero; }
+            }
+            '''
+
+        when:
+        Path module = compile("test.Api", source)
+        String sdl = schema(module)
+
+        then:
+        sdl.contains("type Hero {\n  knownEnemies: [String]\n  nickname: String\n}")
+        sdl.contains("input HeroInput {\n  alias: String\n}")
+
+        and: "the runtime reads the field from the property"
+        query("{ hero { knownEnemies nickname } }", module) == [hero: [knownEnemies: ["Whiplash"], nickname: "Shellhead"]]
+    }
+
     @spock.lang.Unroll
     void "@Name takes precedence over @JsonbProperty when #order"() {
         given: "no schema files, so the schema is generated"

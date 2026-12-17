@@ -206,9 +206,6 @@ class TckSourcePatches {
             // the schema with it is invalid
             [name: "default value as a JSON object", expected: 1,
              pattern: /@DefaultValue\(Item\.CAPE\)\s*/, replacement: ''],
-            // a property of a type that Micronaut GraphQL does not support, left out of the schema
-            [name: "OffsetTime property", expected: 1,
-             pattern: /^(\s*)(private OffsetTime dailyStandupMeeting;)/, replacement: '$1@org.eclipse.microprofile.graphql.Ignore $2'],
     ]
 
     private final Map<String, Integer> applied = [:].withDefault { 0 }

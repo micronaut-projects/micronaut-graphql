@@ -26,6 +26,7 @@ import spock.lang.Shared
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.ExecutionException
 
 /**
  * The runtime support for MicroProfile GraphQL: its configuration, its rule for the messages of
@@ -84,6 +85,14 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
             @Query
             public CompletionStage<List<String>> partialLater() {
                 return CompletableFuture.failedFuture(new GraphQLException("Later", Arrays.asList(null, "Thor")));
+            }
+
+            @Query
+            public String havoc() { throw new OutOfMemoryError("A hero used all the memory"); }
+
+            @Query
+            public CompletionStage<String> havocLater() {
+                return CompletableFuture.failedFuture(new StackOverflowError("A hero recursed"));
             }
         }
         '''
@@ -194,6 +203,32 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         then:
         result.data == [partialLater: [null, "Thor"]]
         result.errors*.message == ["Later"]
+
+        cleanup:
+        context.close()
+    }
+
+    void "a java.lang.Error that a resolver throws, or completes its result with, fails the execution rather than its field"() {
+        given:
+        ApplicationContext context = start([:], api)
+
+        when:
+        execute(context, "{ checked havoc }")
+
+        then:
+        ExecutionException e = thrown()
+        e.cause instanceof OutOfMemoryError
+        e.cause.message == "A hero used all the memory"
+
+        when:
+        execute(context, "{ havocLater }")
+
+        then:
+        e = thrown()
+        e.cause instanceof StackOverflowError
+
+        and: "another exception is still an error of its field"
+        message(context, "unchecked") == GraphQLExecutionConfiguration.ErrorsConfiguration.DEFAULT_MESSAGE
 
         cleanup:
         context.close()

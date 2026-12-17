@@ -41,6 +41,7 @@ class MicroProfileJsonbFormatSpec extends CompilingSpec {
         import java.math.BigDecimal;
         import java.time.LocalDate;
         import java.time.LocalDateTime;
+        import java.time.OffsetTime;
         import java.util.List;
         import jakarta.json.bind.annotation.JsonbDateFormat;
         import jakarta.json.bind.annotation.JsonbNumberFormat;
@@ -59,6 +60,8 @@ class MicroProfileJsonbFormatSpec extends CompilingSpec {
             private LocalDate founded;
             @JsonbDateFormat
             private LocalDate unformatted;
+            @JsonbDateFormat(value = "HH:mm 'offset' Z", locale = "en-ZA")
+            private OffsetTime standup;
 
             public LocalDate getCheckin() { return checkin; }
             public void setCheckin(LocalDate checkin) { this.checkin = checkin; }
@@ -71,6 +74,8 @@ class MicroProfileJsonbFormatSpec extends CompilingSpec {
             public void setFounded(LocalDate founded) { this.founded = founded; }
             public LocalDate getUnformatted() { return unformatted; }
             public void setUnformatted(LocalDate unformatted) { this.unformatted = unformatted; }
+            public OffsetTime getStandup() { return standup; }
+            public void setStandup(OffsetTime standup) { this.standup = standup; }
         }
 
         @GraphQLApi
@@ -111,6 +116,7 @@ class MicroProfileJsonbFormatSpec extends CompilingSpec {
                 hero.setFans(123456789);
                 hero.setFounded(LocalDate.parse("1963-03-01"));
                 hero.setUnformatted(LocalDate.parse("2000-01-01"));
+                hero.setStandup(OffsetTime.parse("11:05+02:00"));
                 return hero;
             }
 
@@ -144,7 +150,8 @@ class MicroProfileJsonbFormatSpec extends CompilingSpec {
                     && description(registry, name, "idNumber") == "ID-00000000 en-US" && type(registry, name, "idNumber") == "String"
                     && description(registry, name, "fans") == "en-US" && type(registry, name, "fans") == "String"
                     && description(registry, name, "founded") == "dd.MM.yyyy" && type(registry, name, "founded") == "String"
-                    && description(registry, name, "unformatted") == null && type(registry, name, "unformatted") == "Date"
+                    && description(registry, name, "unformatted") == "ISO-8601" && type(registry, name, "unformatted") == "Date"
+                    && description(registry, name, "standup") == "HH:mm 'offset' Z en-ZA" && type(registry, name, "standup") == "String"
         }
     }
 
@@ -161,11 +168,12 @@ class MicroProfileJsonbFormatSpec extends CompilingSpec {
             [checkin: "2020-01-13", track: ["1.5000000"]]
 
         and: "on the properties of a model class"
-        query('{ hero { checkin idNumber fans founded unformatted } }', api) ==
-            [hero: [checkin: "09/09/2019", idNumber: "ID-12345678", fans: "123,456,789", founded: "01.03.1963", unformatted: "2000-01-01"]]
-        query('''mutation { update(hero: {checkin: "12/31/1999", idNumber: "ID-00000007", fans: "1,000", founded: "02.03.2004"}) {
-            checkin idNumber fans founded } }''', api) ==
-            [update: [checkin: "12/31/1999", idNumber: "ID-00000007", fans: "1,000", founded: "02.03.2004"]]
+        query('{ hero { checkin idNumber fans founded unformatted standup } }', api) ==
+            [hero: [checkin: "09/09/2019", idNumber: "ID-12345678", fans: "123,456,789", founded: "01.03.1963", unformatted: "2000-01-01",
+                    standup: "11:05 offset +0200"]]
+        query('''mutation { update(hero: {checkin: "12/31/1999", idNumber: "ID-00000007", fans: "1,000", founded: "02.03.2004",
+            standup: "09:30 offset +0100"}) { checkin idNumber fans founded standup } }''', api) ==
+            [update: [checkin: "12/31/1999", idNumber: "ID-00000007", fans: "1,000", founded: "02.03.2004", standup: "09:30 offset +0100"]]
     }
 
     void "a format of JSON-B or Jackson on a value that GraphQL does not format is left to Micronaut Serialization, with a warning"() {
@@ -334,7 +342,7 @@ class MicroProfileJsonbFormatSpec extends CompilingSpec {
             description(registry, name, "born") == "dd MMMM yyyy en-GB" && type(registry, name, "born") == "String"
                     && description(registry, name, "balance") == "#,##0.00 de-DE" && type(registry, name, "balance") == "String"
                     && field(registry, name, "secret") == null
-                    && description(registry, name, "plain") == null && type(registry, name, "plain") == "Date"
+                    && description(registry, name, "plain") == "ISO-8601" && type(registry, name, "plain") == "Date"
         }
 
         and:

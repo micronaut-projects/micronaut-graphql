@@ -39,7 +39,9 @@ import java.util.Set;
  *     {@code @Input}, else by {@code @Name}, else by the class name, with {@code Input}
  *     appended for the input type;</li>
  *     <li>names a property with {@code @Name} in the object type if the annotation is on its
- *     getter, in the input type if it is on its setter, and in both if it is on its field;</li>
+ *     getter, in the input type if it is on its setter, and in both if it is on its field; a
+ *     {@code @Query} with a name on its getter names it in the object type too, unless
+ *     {@code @Name} does;</li>
  *     <li>leaves a property with {@code @Ignore} or {@code @JsonbTransient} out of the object type
  *     if the annotation is on its getter, out of the input type if it is on its setter, and out of
  *     both if it is on its field; with Micronaut Serialization, which maps them, so does the
@@ -64,6 +66,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
     private static final String TYPE = PACKAGE + "Type";
     private static final String INPUT = PACKAGE + "Input";
     private static final String IGNORE = PACKAGE + "Ignore";
+    private static final String QUERY = PACKAGE + "Query";
     private static final String DEFAULT_VALUE = PACKAGE + "DefaultValue";
     private static final String JSONB_PROPERTY = "jakarta.json.bind.annotation.JsonbProperty";
     private static final String JSONB_TRANSIENT = "jakarta.json.bind.annotation.JsonbTransient";
@@ -73,7 +76,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
     @Override
     public Set<String> getSupportedAnnotationNames() {
         // the classes of the model, which javac gives the processor for their annotations
-        return Set.of(TYPE, INPUT, NAME, IGNORE, DEFAULT_VALUE, IdTypes.ID, PACKAGE + "DateFormat", PACKAGE + "NumberFormat",
+        return Set.of(TYPE, INPUT, NAME, IGNORE, QUERY, DEFAULT_VALUE, IdTypes.ID, PACKAGE + "DateFormat", PACKAGE + "NumberFormat",
             JSONB_PROPERTY, JSONB_TRANSIENT, FormatMapping.JSONB_DATE_FORMAT, FormatMapping.JSONB_NUMBER_FORMAT, JSON_FORMAT, JSON_IGNORE);
     }
 
@@ -159,7 +162,8 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
     /**
      * Names a property for the types its {@code @Name} names it in: for both if it is on its
      * field, for the object type if it is on its getter, and for the input type if it is on its
-     * setter. The names are put on one of its elements, as {@code @GraphQLName} for the object
+     * setter. A {@code @Query} with a name on its getter names it in the object type, as
+     * MicroProfile GraphQL reads it, unless {@code @Name} is on the getter too. The names are put on one of its elements, as {@code @GraphQLName} for the object
      * type and {@code @GraphQLName(input = ...)} for the input type, so that the annotations of
      * its field and accessors are not merged.
      */
@@ -167,7 +171,8 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
         Optional<? extends Element> field = property.getField();
         Optional<? extends Element> getter = property.getReadMethod();
         Optional<? extends Element> setter = property.getWriteMethod();
-        Optional<String> onGetter = getter.flatMap(MicroProfileModelVisitor::declaredName);
+        // as MicroProfile GraphQL reads it, @Query on a getter names the field, unless @Name does
+        Optional<String> onGetter = getter.flatMap(g -> declaredName(g).or(() -> declaredValue(g, QUERY)));
         Optional<String> onSetter = setter.flatMap(MicroProfileModelVisitor::declaredName);
         if (onGetter.isEmpty() && onSetter.isEmpty()) {
             // on its field, or nowhere: the property has the same name in both types
@@ -189,7 +194,11 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
     }
 
     private static Optional<String> declaredName(Element element) {
-        return element.findDeclaredAnnotation(NAME).flatMap(name -> name.stringValue()).filter(s -> !s.isEmpty());
+        return declaredValue(element, NAME);
+    }
+
+    private static Optional<String> declaredValue(Element element, String annotation) {
+        return element.findDeclaredAnnotation(annotation).flatMap(value -> value.stringValue()).filter(s -> !s.isEmpty());
     }
 
     /**
