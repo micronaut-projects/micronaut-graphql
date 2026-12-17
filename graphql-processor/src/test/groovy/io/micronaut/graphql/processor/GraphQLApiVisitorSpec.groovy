@@ -521,6 +521,134 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "Int"      | "The field Book.label"
     }
 
+    void "a property's empty @GraphQLName keeps its name in Java, whatever its constructor parameter names it"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            @io.micronaut.core.annotation.Introspected(excludes = "title")
+            class Book {
+                private final String title;
+                private final String label;
+
+                Book(@GraphQLName("label") String title, @GraphQLName("caption") String label) {
+                    this.title = title;
+                    this.label = label;
+                }
+
+                public String getTitle() {
+                    return title;
+                }
+
+                @GraphQLName("")
+                public String getLabel() {
+                    return label;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        noExceptionThrown()
+    }
+
+    void "the enum of the getter renamed for a field is bound when the getter of the field's name fits it too"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { status: Status }\nenum Status { UNPUBLISHED PUBLISHED }")
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            enum State {
+                @GraphQLName("UNPUBLISHED") DRAFT,
+                PUBLISHED
+            }
+
+            class Book {
+                @GraphQLName("status")
+                public State getState() {
+                    return null;
+                }
+
+                public Object getStatus() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.core.annotation.Introspected(classes = Book.class)
+            class BookIntrospection {
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        module(files).enumValues().contains("Status.UNPUBLISHED=DRAFT")
+    }
+
+    void "the enum of a getter that does not fit a field leaves no binding behind for the getter renamed for it"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { phase: Phase }\nenum Phase { READY DONE }")
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            enum OldPhase {
+                @GraphQLName("READY") OLD
+            }
+
+            enum NewPhase {
+                READY,
+                DONE
+            }
+
+            class Book {
+                @GraphQLName("phase")
+                public NewPhase getCurrent() {
+                    return null;
+                }
+
+                public OldPhase getPhase() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.core.annotation.Introspected(classes = Book.class)
+            class BookIntrospection {
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        module(files).enumValues().contains("Phase.READY=READY")
+        !module(files).enumValues().contains("Phase.READY=OLD")
+    }
+
     void "a field that a renamed getter names needs an introspection that carries the name: #description"() {
         given:
         schema("type Query { book: Book }\ntype Book { label: String }")
@@ -1157,6 +1285,52 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         e.message.contains("The field Query.tagged is not a list in the schema, but org.reactivestreams.Publisher publishes several values")
     }
 
+    void "a resolver that returns a subtype of Mono gives a custom scalar the one value it emits"() {
+        given:
+        schema('scalar Tags\ntype Query { tagged: Tags! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            abstract class TagsResult extends reactor.core.publisher.Mono<java.util.List<String>> {
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                TagsResult tagged() { return null; }
+            }
+            ''')
+
+        then:
+        noExceptionThrown()
+    }
+
+    void "a JDK Flow publisher of several values does not bind to a custom scalar either"() {
+        given:
+        schema('scalar Tags\ntype Query { tagged: Tags! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                java.util.concurrent.SubmissionPublisher<String> tagged() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.tagged is not a list in the schema, but java.util.concurrent.SubmissionPublisher publishes several values")
+    }
+
     void "the GraphQLQuery alias binds to the query type"() {
         given:
         schema('type Query { greeting: String! }')
@@ -1494,6 +1668,65 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
     private List<String> moduleIndex(String kind, String source) {
         GeneratedGraphQLModule generated = GeneratedModules.load(newJavaParser().generate('test.Api', source))
         return (kind == "field" ? generated.fieldProperties() : generated.inputProperties()).toList()
+    }
+
+    void "the generated module classes do not depend on the order in which the compiler visits the API classes"() {
+        given:
+        schema('''
+            type Query { genre: Genre shelf: Shelf }
+            type Mutation { rename(title: String!): String }
+            enum Genre { NOVEL HISTORY }
+            enum Shelf { TOP BOTTOM }
+            ''')
+        String header = '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            enum JavaGenre { @GraphQLName("NOVEL") FICTION, HISTORY }
+
+            enum JavaShelf { @GraphQLName("TOP") UPPER, BOTTOM }
+            '''
+        String genres = '''
+            @GraphQLApi
+            class GenreApi {
+                @Query
+                JavaGenre genre() { return null; }
+
+                @Mutation
+                String rename(String title) { return title; }
+            }
+            '''
+        String shelves = '''
+            @GraphQLApi
+            class ShelfApi {
+                @Query
+                JavaShelf shelf() { return null; }
+            }
+            '''
+
+        when:
+        Map<String, String> first = generatedModuleClasses(newJavaParser().generate('test.GenreApi', header + genres + shelves))
+        Map<String, String> second = generatedModuleClasses(newJavaParser().generate('test.GenreApi', header + shelves + genres))
+
+        then:
+        !first.isEmpty()
+        first == second
+    }
+
+    /**
+     * @return the classes generated for the module of a compilation, by name, as hexadecimal bytes
+     */
+    private static Map<String, String> generatedModuleClasses(Iterable<? extends JavaFileObject> files) {
+        String prefix = "mem:///CLASS_OUTPUT/io/micronaut/graphql/generated/" + GeneratedModuleWriter.CLASS_PREFIX
+        Map<String, String> classes = new TreeMap<>()
+        for (JavaFileObject file : files) {
+            String uri = file.toUri().toString()
+            if (uri.startsWith(prefix) && uri.endsWith(".class")) {
+                classes[uri] = file.openInputStream().withCloseable { it.readAllBytes() }.encodeHex().toString()
+            }
+        }
+        return classes
     }
 
     private void schema(String sdl) {

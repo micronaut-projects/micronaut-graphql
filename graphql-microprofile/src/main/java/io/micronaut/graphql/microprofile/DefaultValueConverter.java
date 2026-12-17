@@ -162,8 +162,9 @@ final class DefaultValueConverter {
     private static String formatJsonValue(@Nullable Object value, ClassElement targetType, boolean strings) {
         ClassElement type = unwrapOptional(targetType);
         if (value == null) {
-            // an array of primitives, such as a row of an int[][], may be null
-            if (type.isPrimitive() && !type.isArray()) {
+            // an array of primitives, such as a row of an int[][], may be null, and so may an
+            // OptionalInt, OptionalLong or OptionalDouble, which binds it as empty
+            if (type.isPrimitive() && !type.isArray() && !PRIMITIVE_OPTIONALS.contains(targetType.getName())) {
                 throw new IllegalArgumentException("null cannot bind to primitive type " + type.getName());
             }
             return "null";
