@@ -546,7 +546,13 @@ final class SchemaValidator {
         }
         String name = ((TypeName) schemaType).getName();
         TypeDefinition<?> typeDefinition = registry.getTypeOrNull(name);
-        if ((JavaTypes.isCollection(type) || JavaTypes.isMulti(type))
+        if (JavaTypes.isMulti(type)) {
+            // a publisher of several values gives a field that is not a list only its first value,
+            // even a custom scalar's, which a collection can fill
+            fail(what + " is not a list in the schema, but " + type.getName() + " publishes several values", at, definition);
+            return;
+        }
+        if (JavaTypes.isCollection(type)
                 && (!(typeDefinition instanceof ScalarTypeDefinition) || BUILT_IN_SCALARS.contains(name))) {
             fail(what + " is not a list in the schema, but " + type.getName() + " is a collection", at, definition);
             return;
