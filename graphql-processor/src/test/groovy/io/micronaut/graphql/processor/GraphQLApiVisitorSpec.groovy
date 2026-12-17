@@ -31,12 +31,18 @@ import javax.annotation.processing.RoundEnvironment
 import javax.annotation.processing.SupportedAnnotationTypes
 import javax.lang.model.SourceVersion
 import javax.lang.model.element.TypeElement
+import javax.tools.Diagnostic
 import javax.tools.JavaFileObject
 import javax.tools.ToolProvider
 import java.nio.file.Files
 import java.nio.file.Path
 
 class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
+
+    /**
+     * The parser of the last compilation, whose diagnostics hold its warnings.
+     */
+    JavaParser lastParser
 
     static final String SCHEMA = '''
         type Query {
@@ -363,6 +369,41 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "String"   | null
         "[String]" | null
         "Int"      | "The field Book.label"
+    }
+
+    void "a field that a renamed property may be read for compiles with a warning when only another class could introspect its type: #description"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        buildBeanDefinition('test.Api', """
+            package test;
+
+            ${annotation}
+            class Book {
+                @io.micronaut.graphql.annotation.GraphQLName("label")
+                public String getTitle() {
+                    return null;
+                }
+                ${members}
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+
+        then:
+        warning == null ? warnings().every { !it.contains("Book.label") } : warnings().any { it.contains(warning) }
+
+        where:
+        description                                          | annotation                                   | members                                          | warning
+        "introspected"                                       | "@io.micronaut.core.annotation.Introspected" | ""                                               | null
+        "not introspected"                                   | ""                                           | ""                                               | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and test.Book is not annotated with @Introspected or @Serdeable: unless another class introspects it, with @Introspected(classes = ...), the field is always null"
+        "not introspected, with a getter of the field's name" | ""                                          | "public String getLabel() { return null; }"      | null
+        "not introspected, with a getter of the field's name that does not fit" | ""                        | "public java.util.List<String> getLabel() { return null; }" | "The field Book.label is read as the property title of test.Book, which @GraphQLName names label, only if another class introspects test.Book with @Introspected(classes = ...): otherwise the property label is read, which does not fit the field"
     }
 
     void "a property's empty @GraphQLName keeps its name in Java, whatever its constructor parameter names it"() {
@@ -1598,12 +1639,21 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 .replace('@Batched', '@io.micronaut.graphql.annotation.Batched')
     }
 
+    /**
+     * @return the warnings of the last compilation
+     */
+    private List<String> warnings() {
+        return lastParser.diagnosticCollector.diagnostics
+                .findAll { it.kind == Diagnostic.Kind.WARNING || it.kind == Diagnostic.Kind.MANDATORY_WARNING }
+                .collect { it.getMessage(Locale.ROOT) }
+    }
+
     @Override
     protected JavaParser newJavaParser() {
         List<Processor> extra = extraProcessors
         Map<String, String> processorOptions = new LinkedHashMap<>(options)
         List<Path> libraries = new ArrayList<>(classpath)
-        return new JavaParser() {
+        lastParser = new JavaParser() {
             @Override
             protected Set<String> getCompilerOptions() {
                 Set<String> compilerOptions = new LinkedHashSet<>(super.getCompilerOptions())
@@ -1622,6 +1672,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 return processors
             }
         }
+        return lastParser
     }
 
     /**
