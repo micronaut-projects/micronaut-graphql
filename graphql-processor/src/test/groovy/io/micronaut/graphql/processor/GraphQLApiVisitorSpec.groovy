@@ -447,6 +447,53 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         module(files).enumValues().contains("Status.UNPUBLISHED=DRAFT")
     }
 
+    void "the enums of both getters a field may be read from must bind its values to the same constants"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { status: Status }\nenum Status { READY PENDING }")
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            enum Phase {
+                READY,
+                PENDING
+            }
+
+            enum Stage {
+                @GraphQLName("READY") PENDING,
+                @GraphQLName("PENDING") READY
+            }
+
+            class Book {
+                @GraphQLName("status")
+                public Stage getStage() {
+                    return null;
+                }
+
+                public Phase getStatus() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.core.annotation.Introspected(classes = Book.class)
+            class BookIntrospection {
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The value READY of the enum Status is bound to Phase.READY and to Stage.PENDING")
+    }
+
     void "the enum of a getter that does not fit a field leaves no binding behind for the getter renamed for it"() {
         given:
         schema("type Query { book: Book }\ntype Book { phase: Phase }\nenum Phase { READY DONE }")
