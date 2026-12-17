@@ -17,6 +17,7 @@ package io.micronaut.graphql.microprofile
 
 import graphql.ExecutionResult
 import io.micronaut.context.ApplicationContext
+import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutionConfiguration
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLHttpConfiguration
@@ -37,6 +38,7 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
     private static final String API = '''
         package test;
 
+        import java.time.LocalDate;
         import java.util.Arrays;
         import java.util.List;
         import java.util.concurrent.CompletableFuture;
@@ -86,6 +88,12 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
             public CompletionStage<List<String>> partialLater() {
                 return CompletableFuture.failedFuture(new GraphQLException("Later", Arrays.asList(null, "Thor")));
             }
+
+            @Query
+            public String checkIn(@DateFormat("dd/MM/yyyy") LocalDate date) { return date.toString(); }
+
+            @Query
+            public Integer count(@NumberFormat("0 heroes") Integer count) { return count; }
 
             @Query
             public String havoc() { throw new OutOfMemoryError("A hero used all the memory"); }
@@ -203,6 +211,50 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         then:
         result.data == [partialLater: [null, "Thor"]]
         result.errors*.message == ["Later"]
+
+        cleanup:
+        context.close()
+    }
+
+    void "a date that does not parse is reported with the argument it is the value of"() {
+        given:
+        ApplicationContext context = start([:], api)
+
+        when:
+        ExecutionResult result = execute(context, '{ checkIn(date: "Today") }')
+
+        then:
+        result.data == [checkIn: null]
+        result.errors*.message == ["Invalid value for date: Text 'Today' could not be parsed at index 0"]
+
+        cleanup:
+        context.close()
+    }
+
+    void "with graphql.microprofile.legacy-date-parse-errors, a date that does not parse is reported as an exception while fetching data, as the TCK expects"() {
+        given:
+        ApplicationContext context = start(["graphql.microprofile.legacy-date-parse-errors": true], api)
+
+        when:
+        ExecutionResult result = execute(context, '{ checkIn(date: "Today") }')
+
+        then:
+        result.data == [checkIn: null]
+        result.errors.size() == 1
+        with(result.errors[0]) {
+            message == "Exception while fetching data (/checkIn) : Text 'Today' could not be parsed at index 0"
+            path == ["checkIn"]
+            locations*.line == [1]
+            locations*.column == [3]
+            errorType == GraphQLErrorType.BAD_REQUEST
+            extensions.argument == "date"
+        }
+
+        when: "another value that does not parse"
+        result = execute(context, '{ count(count: "many") }')
+
+        then: "keeps its message"
+        result.errors*.message == ["Invalid value for count: 'many' does not match the number format '0 heroes'"]
 
         cleanup:
         context.close()

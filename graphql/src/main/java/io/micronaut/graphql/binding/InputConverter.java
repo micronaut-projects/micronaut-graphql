@@ -674,6 +674,9 @@ final class InputConverter {
                     .message("Invalid value for " + location + ": " + (detail != null ? detail : "expected " + expected))
                     .errorClassification(GraphQLErrorType.BAD_REQUEST)
                     .extensions(Map.of("argument", location.toString(), "expectedType", expected))
+                    // the conversion error, such as a DateTimeParseException, which an exception
+                    // resolver may report instead
+                    .cause(failure())
                     .build();
         }
     }
