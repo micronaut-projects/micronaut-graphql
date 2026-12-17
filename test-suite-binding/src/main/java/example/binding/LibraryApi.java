@@ -15,6 +15,7 @@
  */
 package example.binding;
 
+import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
@@ -101,6 +102,11 @@ public class LibraryApi {
     @Mutation
     public int addChapters(List<@Valid ChapterInput> chapters, @Valid @Nullable ShelfInput shelf) {
         return chapters.size() + (shelf == null ? 0 : shelf.chapters().size());
+    }
+
+    @Mutation
+    public int addSections(@Argument("sections") List<@Valid SectionInput> items) {
+        return items.size();
     }
 
     @Mutation
