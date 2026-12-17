@@ -21,9 +21,10 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MutableHttpResponse;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -41,6 +42,17 @@ import java.util.function.Consumer;
  */
 public final class GraphQLRequest {
 
+    private static final Set<OperationDefinition.Operation> ALL_OPERATIONS = Set.of(OperationDefinition.Operation.values());
+    private static final VarHandle CONFIGURERS;
+
+    static {
+        try {
+            CONFIGURERS = MethodHandles.lookup().findVarHandle(GraphQLRequest.class, "executionInputConfigurers", List.class);
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
     private final String document;
     private final @Nullable String documentId;
     private final @Nullable String operationName;
@@ -51,7 +63,8 @@ public final class GraphQLRequest {
     private final @Nullable HttpRequest<?> httpRequest;
     private final @Nullable MutableHttpResponse<?> httpResponse;
     private final Transport transport;
-    private final List<Consumer<ExecutionInput.Builder>> executionInputConfigurers;
+    // created on first use, once: every view and every registration share the list installed first
+    private volatile @Nullable List<Consumer<ExecutionInput.Builder>> executionInputConfigurers;
 
     private GraphQLRequest(Builder builder) {
         this.document = Objects.requireNonNull(builder.document, "document");
@@ -59,12 +72,15 @@ public final class GraphQLRequest {
         this.operationName = builder.operationName == null || builder.operationName.isEmpty() ? null : builder.operationName;
         this.variables = builder.variables == null ? Collections.emptyMap() : builder.variables;
         this.extensions = builder.extensions == null ? Collections.emptyMap() : builder.extensions;
-        this.allowedOperations = Collections.unmodifiableSet(EnumSet.copyOf(builder.allowedOperations));
+        this.allowedOperations = Set.copyOf(builder.allowedOperations);
         this.locale = builder.locale;
         this.httpRequest = builder.httpRequest;
         this.httpResponse = builder.httpResponse;
         this.transport = builder.transport;
-        this.executionInputConfigurers = new ArrayList<>(builder.executionInputConfigurers);
+        // each request gets its own copy: the requests built from one builder do not share the
+        // configurers that are added to one of them
+        this.executionInputConfigurers = builder.executionInputConfigurers == null ? null
+                : new ArrayList<>(builder.executionInputConfigurers);
     }
 
     /**
@@ -174,15 +190,48 @@ public final class GraphQLRequest {
      * @return this request
      */
     public GraphQLRequest configureExecutionInput(Consumer<ExecutionInput.Builder> configurer) {
-        executionInputConfigurers.add(Objects.requireNonNull(configurer, "configurer"));
+        configurers().add(Objects.requireNonNull(configurer, "configurer"));
         return this;
     }
 
     /**
-     * @return the steps that configure the {@link ExecutionInput}, in the order they were added
+     * @return the steps that configure the {@link ExecutionInput}, in the order they were added: a
+     * view, which shows the steps added later too
      */
     public List<Consumer<ExecutionInput.Builder>> getExecutionInputConfigurers() {
-        return Collections.unmodifiableList(executionInputConfigurers);
+        // the view must show the steps added after it was obtained
+        return Collections.unmodifiableList(configurers());
+    }
+
+    /**
+     * @return the list of the steps, which the first caller installs, so that callers that race to
+     * install it all get the same list
+     */
+    @SuppressWarnings("unchecked")
+    private List<Consumer<ExecutionInput.Builder>> configurers() {
+        List<Consumer<ExecutionInput.Builder>> configurers = executionInputConfigurers;
+        if (configurers != null) {
+            return configurers;
+        }
+        List<Consumer<ExecutionInput.Builder>> created = new ArrayList<>(2);
+        List<Consumer<ExecutionInput.Builder>> installed =
+                (List<Consumer<ExecutionInput.Builder>>) CONFIGURERS.compareAndExchange(this, null, created);
+        return installed == null ? created : installed;
+    }
+
+    /**
+     * Applies the steps that configure the {@link ExecutionInput}, without the view of
+     * {@link #getExecutionInputConfigurers()}, so that a request without any allocates nothing.
+     *
+     * @param builder the builder of the execution input
+     */
+    void applyExecutionInputConfigurers(ExecutionInput.Builder builder) {
+        List<Consumer<ExecutionInput.Builder>> configurers = executionInputConfigurers;
+        if (configurers != null) {
+            for (Consumer<ExecutionInput.Builder> configurer : configurers) {
+                configurer.accept(builder);
+            }
+        }
     }
 
     /**
@@ -201,7 +250,11 @@ public final class GraphQLRequest {
                 .httpRequest(httpRequest)
                 .httpResponse(httpResponse)
                 .transport(transport);
-        builder.executionInputConfigurers.addAll(executionInputConfigurers);
+        List<Consumer<ExecutionInput.Builder>> configurers = executionInputConfigurers;
+        if (configurers != null && !configurers.isEmpty()) {
+            // copied again by each request that the builder builds
+            builder.executionInputConfigurers = List.copyOf(configurers);
+        }
         return builder;
     }
 
@@ -239,12 +292,12 @@ public final class GraphQLRequest {
         private @Nullable String operationName;
         private @Nullable Map<String, @Nullable Object> variables;
         private @Nullable Map<String, Object> extensions;
-        private Set<OperationDefinition.Operation> allowedOperations = EnumSet.allOf(OperationDefinition.Operation.class);
+        private Set<OperationDefinition.Operation> allowedOperations = ALL_OPERATIONS;
         private @Nullable Locale locale;
         private @Nullable HttpRequest<?> httpRequest;
         private @Nullable MutableHttpResponse<?> httpResponse;
         private Transport transport = Transport.OTHER;
-        private final List<Consumer<ExecutionInput.Builder>> executionInputConfigurers = new ArrayList<>(2);
+        private @Nullable List<Consumer<ExecutionInput.Builder>> executionInputConfigurers;
 
         private Builder(String document) {
             this.document = document;
