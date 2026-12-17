@@ -94,6 +94,11 @@ final class Descriptions {
 
     private final VisitorContext context;
     private final boolean javadoc;
+    /**
+     * The comments of the classes of the module that an incremental javac compilation reads from
+     * their class files, if it is one.
+     */
+    private final @Nullable JavacComments comments;
 
     /**
      * @param context the visitor context
@@ -103,6 +108,7 @@ final class Descriptions {
     Descriptions(VisitorContext context, boolean javadoc) {
         this.context = context;
         this.javadoc = javadoc;
+        this.comments = javadoc && context.getLanguage() == VisitorContext.Language.JAVA ? JavacComments.of(context) : null;
     }
 
     /**
@@ -112,10 +118,18 @@ final class Descriptions {
      * option
      */
     static @Nullable Descriptions of(VisitorContext context, @Nullable String value) {
-        if (value == null || value.isBlank() || value.trim().equals(JAVADOC)) {
+        if (describesWithComments(value)) {
             return new Descriptions(context, true);
         }
-        return value.trim().equals(NONE) ? new Descriptions(context, false) : null;
+        return value != null && value.trim().equals(NONE) ? new Descriptions(context, false) : null;
+    }
+
+    /**
+     * @param value the value of the option, if any
+     * @return whether it describes the schema with documentation comments
+     */
+    static boolean describesWithComments(@Nullable String value) {
+        return value == null || value.isBlank() || value.trim().equals(JAVADOC);
     }
 
     /**
@@ -200,12 +214,14 @@ final class Descriptions {
         }
         List<Element> candidates = new ArrayList<>();
         candidates.add(element);
+        ClassElement owner = null;
         if (element instanceof PropertyElement property) {
+            owner = property.getOwningType();
             property.getField().ifPresent(candidates::add);
             property.getReadMethod().ifPresent(candidates::add);
         }
         for (Element candidate : candidates) {
-            Doc doc = doc(candidate);
+            Doc doc = owner != null ? memberDoc(candidate, owner) : doc(candidate);
             String reason = doc == null ? null : doc.tag("deprecated");
             if (reason != null) {
                 return reason;
@@ -228,7 +244,7 @@ final class Descriptions {
         property.getReadMethod().ifPresent(candidates::add);
         property.getWriteMethod().ifPresent(candidates::add);
         for (Element candidate : candidates) {
-            Doc doc = doc(candidate);
+            Doc doc = memberDoc(candidate, owner);
             if (doc != null) {
                 String text = doc.main() != null || !(candidate instanceof MethodElement) ? doc.main() : doc.tag("return");
                 if (text != null) {
@@ -253,23 +269,48 @@ final class Descriptions {
     }
 
     private @Nullable Doc doc(Element element) {
+        String raw = comment(element);
+        return raw == null ? null : parse(raw, isKotlin(element));
+    }
+
+    /**
+     * @param member a property of the class, or its field or accessor
+     * @param owner  the class
+     * @return the comment of the member, if it has one that is not that of the class: Groovy gives
+     * the comment of a record to the field of its first component as well, which the {@code @param}
+     * tag of the record describes instead
+     */
+    private @Nullable Doc memberDoc(Element member, ClassElement owner) {
+        String raw = comment(member);
+        if (raw == null || owner.isRecord() && raw.equals(comment(owner))) {
+            return null;
+        }
+        return parse(raw, isKotlin(member));
+    }
+
+    private @Nullable String comment(Element element) {
         String raw = documentation(element);
         if (raw == null && element instanceof ClassElement type) {
             // a use of a class, such as a type argument, may not have the comment of its declaration,
             // as in Groovy
-            raw = context.getClassElement(type.getName()).map(Descriptions::documentation).orElse(null);
+            raw = context.getClassElement(type.getName()).map(this::documentation).orElse(null);
         }
-        return raw == null ? null : parse(raw, isKotlin(element));
+        return raw;
     }
 
-    private static @Nullable String documentation(Element element) {
+    private @Nullable String documentation(Element element) {
+        String raw;
         try {
-            String raw = element.getDocumentation(false).orElse(null);
-            return raw == null || raw.isBlank() ? null : raw;
+            raw = element.getDocumentation(false).orElse(null);
         } catch (RuntimeException e) {
             // a compiler that cannot give the comment of an element, such as one of a library
-            return null;
+            raw = null;
         }
+        if (raw == null && comments != null) {
+            // a class of the module that an incremental compilation reads from its class file
+            raw = comments.comment(element);
+        }
+        return raw == null || raw.isBlank() ? null : raw;
     }
 
     private boolean isKotlin(Element element) {
