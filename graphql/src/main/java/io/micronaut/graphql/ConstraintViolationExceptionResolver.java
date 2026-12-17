@@ -118,7 +118,7 @@ final class ConstraintViolationExceptionResolver implements GraphQLExceptionReso
                     builder.append(node.getKey());
                 }
                 builder.append(']');
-                value = known ? element(value, node) : null;
+                value = known ? present(element(value, node)) : null;
                 known = value != null;
             }
             // a container element, such as <list element>, and a bean have no name of their own
@@ -231,10 +231,21 @@ final class ConstraintViolationExceptionResolver implements GraphQLExceptionReso
     }
 
     /**
-     * @return the value, or the value that an {@link InputValue} holds
+     * @return the value, or the value that the input wrappers a resolver method may take it in, an
+     * {@link InputValue} or an {@link Optional}, hold, so that the names of the properties within
+     * it are those of the input object, rather than of the wrapper
      */
     private static @Nullable Object present(@Nullable Object value) {
-        return value instanceof InputValue<?> input ? input.orElse(null) : value;
+        Object present = value;
+        while (true) {
+            if (present instanceof InputValue<?> input) {
+                present = input.orElse(null);
+            } else if (present instanceof Optional<?> optional) {
+                present = optional.orElse(null);
+            } else {
+                return present;
+            }
+        }
     }
 
     private static String graphQLName(AnnotationMetadata metadata, String javaName) {

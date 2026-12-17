@@ -33,6 +33,7 @@ import reactor.core.publisher.Mono;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -107,6 +108,11 @@ public class LibraryApi {
     @Mutation
     public int addSections(@Argument("sections") List<@Valid SectionInput> items) {
         return items.size();
+    }
+
+    @Mutation
+    public int addSection(Optional<@Valid SectionInput> section) {
+        return section.isPresent() ? 1 : 0;
     }
 
     @Mutation

@@ -27,8 +27,22 @@ import java.nio.file.Path
  */
 class KotlinIncrementalSpec extends AbstractSampleSpec {
 
-    void sample(String tool) {
-        settings()
+    /**
+     * @param library whether the module depends on a Java library of the same build, which is on
+     * its compile classpath
+     */
+    void sample(String tool, boolean library = false) {
+        if (library) {
+            settings("lib")
+            file("lib/build.gradle", """
+                plugins {
+                    id 'java-library'
+                }
+                """)
+            helper("")
+        } else {
+            settings()
+        }
         file("gradle.properties", """
             org.gradle.jvmargs=-Xmx1g
             kotlin.compiler.execution.strategy=in-process
@@ -45,6 +59,7 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
                 dependencies {
                     ksp ${files("ksp")}
                     implementation ${files("compile")}
+                    ${library ? "implementation project(':lib')" : ""}
                 }
 
                 abstract class GraphQLSchemaDir implements CommandLineArgumentProvider {
@@ -73,6 +88,7 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
                 dependencies {
                     kapt ${files("processor")}
                     implementation ${files("compile")}
+                    ${library ? "implementation project(':lib')" : ""}
                 }
                 kapt {
                     arguments {
@@ -132,6 +148,29 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
             """)
     }
 
+    /**
+     * A class of the library that the module does not use.
+     */
+    void helper(String member) {
+        file("lib/src/main/java/lib/Helper.java", """
+            package lib;
+
+            public class Helper {
+                ${member}
+            }
+            """)
+    }
+
+    void elsewhere(String greeting) {
+        file("src/main/kotlin/other/Elsewhere.kt", """
+            package other
+
+            class Elsewhere {
+                fun hello(): String = "${greeting}"
+            }
+            """)
+    }
+
     void "with #tool, the first build compiles"() {
         given:
         sample(tool)
@@ -164,11 +203,74 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
         !result.output.contains("Non-incremental compilation will be performed")
         !result.output.contains("require a full rebuild for incremental task ':" + tool + "Kotlin'")
-        tool != "ksp" || dirtySet().contains("Dirty:\n  src/main/kotlin/app/Unrelated.kt\n\nDirty / All: 25.00%")
+        tool != "ksp" || dirtyFiles() == ["src/main/kotlin/app/BookApi.kt", "src/main/kotlin/app/CountApi.kt", "src/main/kotlin/app/Unrelated.kt"]
 
         and: "the module still binds the resolvers of the files that did not change"
         moduleClass().contains("@query.count")
         moduleClass().contains("@query.books")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
+    void "with #tool, an edit of a class in a package that has no @GraphQLApi class compiles incrementally, and the module still binds both resolvers"() {
+        given:
+        sample(tool)
+        elsewhere("hello")
+        build("compileKotlin")
+
+        when:
+        elsewhere("hi")
+        def result = build("compileKotlin", "--info")
+        report(result)
+        printLogs()
+
+        then: "the processor and the Kotlin compiler run incrementally"
+        result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
+        !result.output.contains("Non-incremental compilation will be performed")
+        !result.output.contains("require a full rebuild for incremental task ':" + tool + "Kotlin'")
+        tool != "ksp" || dirtyFiles() == ["src/main/kotlin/app/BookApi.kt", "src/main/kotlin/app/CountApi.kt", "src/main/kotlin/other/Elsewhere.kt"]
+
+        and: "the module still binds the resolvers of the files that did not change, in another package"
+        moduleClass().contains("@query.count")
+        moduleClass().contains("@query.books")
+
+        when: "the class is edited again, in an incremental compilation that follows an incremental one"
+        elsewhere("hey")
+        build("compileKotlin")
+
+        then:
+        tool != "ksp" || dirtyFiles() == ["src/main/kotlin/app/BookApi.kt", "src/main/kotlin/app/CountApi.kt", "src/main/kotlin/other/Elsewhere.kt"]
+        moduleClass().contains("@query.count")
+        moduleClass().contains("@query.books")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
+    void "with #tool, a change of the compile classpath alone runs the processor again, and the module still binds both resolvers"() {
+        given:
+        sample(tool, true)
+        build("compileKotlin")
+
+        when: "a class of the library that the module does not use changes its API"
+        helper("public static String hello() { return \"hello\"; }")
+        def result = build("compileKotlin", "--info")
+        report(result)
+        printLogs()
+
+        then: "the processor runs again, and no source file of the module changed"
+        result.task(":lib:compileJava").outcome == TaskOutcome.SUCCESS
+        result.task(":" + tool + "Kotlin").outcome == TaskOutcome.SUCCESS
+        tool != "ksp" || dirtySet().contains("CP changes\n  lib.Helper\n")
+
+        and: "KSP processes again the files of the @GraphQLApi classes, from which it generates the module again"
+        tool != "ksp" || dirtyFiles() == ["src/main/kotlin/app/BookApi.kt", "src/main/kotlin/app/CountApi.kt"]
+
+        and: "the module is generated again, and binds every resolver"
+        moduleClass().contains("@query.count")
+        moduleClass().contains("@query.books")
+        moduleResources() == ["index", "io.micronaut.graphql.annotation.GraphQLModule"]
 
         where:
         tool << ["ksp", "kapt"]
@@ -313,6 +415,30 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
                 .collect { Files.readString(it) } as Set
         assert schemas.size() == 1: schemas
         return schemas.first()
+    }
+
+    /**
+     * @return the names of the index of the module and of its service descriptor, that the
+     * processor generated
+     */
+    List<String> moduleResources() {
+        return Files.walk(projectDir.resolve("build"))
+                .filter { !it.toString().contains("kspCaches") && Files.isRegularFile(it) }
+                .filter { it.toString().replace('\\', '/').contains("/META-INF/micronaut/graphql/modules/") && it.fileName.toString() == "index"
+                        || it.parent.fileName.toString() == "io.micronaut.graphql.annotation.GraphQLModule" }
+                .toList()
+                .collect { it.parent.fileName.toString() == "io.micronaut.graphql.annotation.GraphQLModule" ? it.parent.fileName.toString() : it.fileName.toString() }
+                .unique()
+                .sort()
+    }
+
+    /**
+     * @return the files that the last KSP compilation processed, which KSP deems dirty
+     */
+    List<String> dirtyFiles() {
+        String log = dirtySet()
+        String dirty = log.substring(log.lastIndexOf("Dirty:\n") + "Dirty:\n".length(), log.lastIndexOf("Dirty / All"))
+        return dirty.readLines()*.trim().findAll { !it.isEmpty() }.sort()
     }
 
     String dirtySet() {

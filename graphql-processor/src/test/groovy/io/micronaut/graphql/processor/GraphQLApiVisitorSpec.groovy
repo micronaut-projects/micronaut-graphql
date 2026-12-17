@@ -838,6 +838,89 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         e.message.contains("The field Query.tagged is not a list in the schema, but java.util.concurrent.SubmissionPublisher publishes several values")
     }
 
+    void "the events of a publisher are of the type its Publisher supertype publishes, not of its own type argument"() {
+        given:
+        schema('type Query { x: Int }\ntype Subscription { counts: Int! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            class Events<M> extends java.util.concurrent.SubmissionPublisher<String> {
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Integer x() { return null; }
+
+                @Subscription
+                Events<Integer> counts() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("has the type Int in the schema, which java.lang.String does not map to")
+    }
+
+    void "the events of a publisher are of the type argument its Publisher supertype is given, whichever parameter that is"() {
+        given:
+        schema('type Query { x: Int }\ntype Subscription { counts: Int! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            interface Events<M, T> extends org.reactivestreams.Publisher<T> {
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Integer x() { return null; }
+
+                @Subscription
+                Events<Integer, String> counts() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("has the type Int in the schema, which java.lang.String does not map to")
+    }
+
+    void "a publisher whose Publisher supertype is given Object publishes values of any type, as a Publisher<Object> does"() {
+        given:
+        schema('type Query { x: Int }\ntype Subscription { counts: Int! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            interface Events<M, T> extends org.reactivestreams.Publisher<T> {
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Integer x() { return null; }
+
+                @Subscription
+                Events<Boolean, Object> counts() { return null; }
+            }
+            ''')
+
+        then:
+        noExceptionThrown()
+    }
+
     void "the GraphQLQuery alias binds to the query type"() {
         given:
         schema('type Query { greeting: String! }')

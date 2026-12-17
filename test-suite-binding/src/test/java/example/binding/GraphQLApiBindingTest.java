@@ -173,6 +173,20 @@ class GraphQLApiBindingTest {
     }
 
     @Test
+    void constraintViolationPathsFollowAnOptionalArgument() {
+        Map<String, Object> response = execute("""
+                mutation {
+                  addSection(section: {heading: "", sub: {heading: " "}})
+                }""");
+
+        Map<?, ?> error = (Map<?, ?>) ((List<?>) response.get("errors")).get(0);
+        Map<?, ?> extensions = (Map<?, ?>) error.get("extensions");
+        assertEquals(List.of("section.heading", "section.sub.heading"),
+                ((List<?>) extensions.get("violations")).stream().map(v -> ((Map<?, ?>) v).get("path")).sorted().toList(),
+                String.valueOf(error));
+    }
+
+    @Test
     void schemaIsPrinted() {
         String schema = client.toBlocking().retrieve(HttpRequest.GET("/graphql/schema").accept(MediaType.TEXT_PLAIN_TYPE));
 

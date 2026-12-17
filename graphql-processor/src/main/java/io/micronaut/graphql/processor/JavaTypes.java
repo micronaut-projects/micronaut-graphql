@@ -107,6 +107,16 @@ final class JavaTypes {
 
     private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
 
+    /**
+     * The types that declare the elements of the collections and multi-value types that implement them.
+     */
+    private static final List<String> ELEMENT_SUPERTYPES = List.of(
+            "org.reactivestreams.Publisher",
+            FLOW_PUBLISHER,
+            "java.util.concurrent.Flow$Publisher",
+            "kotlinx.coroutines.flow.Flow",
+            "java.lang.Iterable");
+
     private JavaTypes() {
     }
 
@@ -284,13 +294,36 @@ final class JavaTypes {
 
     /**
      * @param type a collection, array or multi-value type
-     * @return the type of its elements
+     * @return the type of its elements, as the {@code Iterable} or {@code Publisher} that it is or
+     * implements declares it, since a subtype's own type arguments, such as the {@code M} of a
+     * {@code class Events<M> extends SubmissionPublisher<Book>}, need not be its elements
      */
     static ClassElement elementType(ClassElement type) {
         if (type.isArray()) {
             return type.fromArray();
         }
-        return type.getFirstTypeArgument().orElse(ClassElement.of(Object.class));
+        ClassElement own = type.getFirstTypeArgument().orElse(ClassElement.of(Object.class));
+        // the JDK's collections and publishers, and the known multi-value types, publish their own
+        // type argument
+        if (MULTI.contains(type.getName()) || type.getName().startsWith("java.")) {
+            return own;
+        }
+        for (String supertype : ELEMENT_SUPERTYPES) {
+            if (type.isAssignable(supertype)) {
+                ClassElement element = type.getTypeArguments(supertype).values().stream().findFirst().orElse(null);
+                // a type parameter of the type, such as the T of interface Events<M, T> extends
+                // Publisher<T>, is a placeholder resolved to the type argument it is given
+                if (element instanceof GenericPlaceholderElement placeholder) {
+                    element = placeholder.getResolved().orElse(null);
+                }
+                // the type it is given, Object included, as for a Publisher<Object>; a type variable
+                // that nothing resolves leaves the type's own type argument
+                if (element != null && !element.isTypeVariable() && !element.isGenericPlaceholder()) {
+                    return element;
+                }
+            }
+        }
+        return own;
     }
 
     /**
