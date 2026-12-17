@@ -18,15 +18,20 @@ package io.micronaut.graphql;
 import graphql.ExecutionInput;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
+import io.micronaut.context.BeanRegistration;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.OrderUtil;
+import io.micronaut.inject.BeanDefinition;
 import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
 import org.dataloader.instrumentation.DataLoaderInstrumentation;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Resolves and populates the {@link DataLoaderRegistry} for an operation.
@@ -36,10 +41,18 @@ import java.util.List;
 @Internal
 final class OperationDataLoaderSupport {
 
+    private static final Logger LOG = LoggerFactory.getLogger(OperationDataLoaderSupport.class);
+    private static final Runnable NOTHING = () -> { };
+    private static final Object CALLER_PROVIDER = new Object();
+
     private final BeanContext beanContext;
     private final @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry;
     private final List<DataLoaderRegistrar> dataLoaderRegistrars;
     private volatile @Nullable List<DataLoaderInstrumentation> dataLoaderInstrumentations;
+    /**
+     * The bean definition of the registry provider, or {@link #CALLER_PROVIDER} for a provider that has none.
+     */
+    private volatile @Nullable Object dataLoaderRegistryDefinition;
 
     OperationDataLoaderSupport(BeanContext beanContext,
                                @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry,
@@ -49,8 +62,53 @@ final class OperationDataLoaderSupport {
         this.dataLoaderRegistrars = List.copyOf(dataLoaderRegistrars);
     }
 
+    /**
+     * Resolves the registry bean for an operation and a release callback that destroys
+     * operation-scoped beans when execution completes.
+     *
+     * @return the operation registry holder and release hook
+     */
+    OperationRegistry operationRegistry() {
+        BeanProvider<DataLoaderRegistry> provider = dataLoaderRegistry;
+        if (provider == null) {
+            return OperationRegistry.NONE;
+        }
+        Object definition = dataLoaderRegistryDefinition;
+        if (definition == null) {
+            try {
+                definition = provider.getDefinition();
+            } catch (UnsupportedOperationException e) {
+                // a provider of the caller's own, such as a lambda
+                definition = CALLER_PROVIDER;
+            }
+            dataLoaderRegistryDefinition = definition;
+        }
+        if (!(definition instanceof BeanDefinition<?> beanDefinition) || beanDefinition.isSingleton()) {
+            return new OperationRegistry(provider.get(), NOTHING);
+        }
+        @SuppressWarnings("unchecked")
+        BeanRegistration<DataLoaderRegistry> registration = beanContext.getBeanRegistration((BeanDefinition<DataLoaderRegistry>) beanDefinition);
+        if (!registration.hasOwnLifecycle()) {
+            return new OperationRegistry(registration.bean(), NOTHING);
+        }
+        AtomicBoolean released = new AtomicBoolean();
+        return new OperationRegistry(registration.bean(), () -> {
+            if (released.compareAndSet(false, true)) {
+                try {
+                    beanContext.destroyBean(registration);
+                } catch (RuntimeException e) {
+                    LOG.warn("The data loader registry of an operation could not be destroyed", e);
+                }
+            }
+        });
+    }
+
     void configure(ExecutionInput.Builder builder, GraphQLRequest request) {
-        DataLoaderRegistry registry = dataLoaderRegistry(request);
+        configure(builder, request, dataLoaderRegistry == null ? null : dataLoaderRegistry.get());
+    }
+
+    void configure(ExecutionInput.Builder builder, GraphQLRequest request, @Nullable DataLoaderRegistry beanRegistry) {
+        DataLoaderRegistry registry = dataLoaderRegistry(request, beanRegistry);
         if (registry != null) {
             builder.dataLoaderRegistry(registry);
         }
@@ -61,8 +119,7 @@ final class OperationDataLoaderSupport {
      * the registrars added to a registry of their own, so that a registry bean that is not
      * request scoped is never changed.
      */
-    private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request) {
-        DataLoaderRegistry registry = dataLoaderRegistry == null ? null : dataLoaderRegistry.get();
+    private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request, @Nullable DataLoaderRegistry registry) {
         if (dataLoaderRegistrars.isEmpty()) {
             // Avoid allocating a registry when no loaders or registrars exist, and preserve any
             // user-supplied registry bean (e.g. ScheduledDataLoaderRegistry) as configured.
@@ -110,5 +167,13 @@ final class OperationDataLoaderSupport {
             return null;
         }
         return instrumentations.size() == 1 ? instrumentations.get(0) : new OperationDataLoaderInstrumentation(instrumentations);
+    }
+
+    /**
+     * @param registry the registry bean of an operation, if any
+     * @param release  what releases it when the operation ends
+     */
+    record OperationRegistry(@Nullable DataLoaderRegistry registry, Runnable release) {
+        static final OperationRegistry NONE = new OperationRegistry(null, NOTHING);
     }
 }

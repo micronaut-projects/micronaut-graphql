@@ -503,7 +503,7 @@ final class SchemaGenerator {
         if (type.getName().equals(JavaTypes.OPTIONAL)) {
             type = JavaTypes.elementType(type);
             required = false;
-            id = id || type.getTypeAnnotationMetadata().hasAnnotation(GraphQLId.class);
+            id = id || JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLId.class);
             if (scalarOverride == null) {
                 scalarOverride = customScalarName(null, type);
             }
@@ -530,7 +530,7 @@ final class SchemaGenerator {
         }
         if (JavaTypes.isCollection(type) || JavaTypes.isMulti(type)) {
             ClassElement element = JavaTypes.elementType(type);
-            boolean elementId = id || element.getTypeAnnotationMetadata().hasAnnotation(GraphQLId.class);
+            boolean elementId = id || JavaTypes.typeAnnotationMetadata(element).hasAnnotation(GraphQLId.class);
             String elementScalar = customScalarName(null, element);
             if (elementScalar == null) {
                 elementScalar = scalarOverride;
@@ -911,7 +911,7 @@ final class SchemaGenerator {
         if (type.getName().equals(JavaTypes.OPTIONAL) || type.getName().equals(JavaTypes.INPUT_VALUE)) {
             type = JavaTypes.elementType(type);
             required = false;
-            id = id || type.getTypeAnnotationMetadata().hasAnnotation(GraphQLId.class);
+            id = id || JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLId.class);
             if (scalarOverride == null) {
                 scalarOverride = customScalarName(null, type);
             }
@@ -938,7 +938,7 @@ final class SchemaGenerator {
         }
         if (JavaTypes.isCollection(type)) {
             ClassElement element = JavaTypes.elementType(type);
-            boolean elementId = id || element.getTypeAnnotationMetadata().hasAnnotation(GraphQLId.class);
+            boolean elementId = id || JavaTypes.typeAnnotationMetadata(element).hasAnnotation(GraphQLId.class);
             String elementScalar = customScalarName(null, element);
             if (elementScalar == null) {
                 elementScalar = scalarOverride;
@@ -1051,8 +1051,8 @@ final class SchemaGenerator {
         if (at != null && at.hasAnnotation(GraphQLScalar.class)) {
             return at.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
         }
-        if (type.getTypeAnnotationMetadata().hasAnnotation(GraphQLScalar.class)) {
-            return type.getTypeAnnotationMetadata().stringValue(GraphQLScalar.class)
+        if (JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLScalar.class)) {
+            return JavaTypes.typeAnnotationMetadata(type).stringValue(GraphQLScalar.class)
                     .filter(s -> !s.isBlank()).orElse(type.getSimpleName());
         }
         if (type.hasAnnotation(GraphQLScalar.class)) {
@@ -1087,7 +1087,7 @@ final class SchemaGenerator {
     }
 
     private static boolean isId(Element at, ClassElement type) {
-        return at.hasAnnotation(GraphQLId.class) || type.getTypeAnnotationMetadata().hasAnnotation(GraphQLId.class);
+        return at.hasAnnotation(GraphQLId.class) || JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLId.class);
     }
 
     private static boolean isRequired(ClassElement element, Element owner) {

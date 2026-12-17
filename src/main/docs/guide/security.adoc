@@ -1,0 +1,81 @@
+Because a GraphQL API serves all queries and mutations through a single endpoint, route-level rules control endpoint access while annotations on resolver methods, or on the properties fields are read from, guard individual fields, and introspection settings protect your schema metadata.
+
+== Securing resolver methods
+
+Annotate a `@GraphQLApi` class or individual resolver method with Micronaut Security's `@Secured`, Jakarta Security's `@RolesAllowed` / `@PermitAll` / `@DenyAll`, or a meta-annotation containing them. Method-level annotations override class-level rules.
+
+snippet::io.micronaut.graphql.docs.AccountApi[project-base="docs-examples/security", tags="clazz"]
+<1> Require authentication for every field on this bean unless overridden.
+<2> Allow anonymous access to `hello`.
+<3> Restrict `accounts` to users holding the `ADMIN` role.
+
+Checks run every time a secured field resolves. Unauthorized calls evaluate the field to `null` and emit a GraphQL error (`UNAUTHORIZED` if unauthenticated, `FORBIDDEN` if authenticated without the required role) alongside the rest of the selection. Mark restricted fields nullable if unauthorized errors should not bubble `null` up to parent objects.
+
+Supported `@Secured` values include `isAnonymous()`, `isAuthenticated()`, `denyAll()`, and role names (`denyAll()` takes precedence regardless of other rules). SpEL/expression strings such as `@Secured("#{ ... }")` and mixing `@RolesAllowed` with `@Secured` on the same element fail the build in the annotation processor (and fail at runtime if compiled without it).
+
+To allow unauthenticated HTTP traffic to reach `/graphql` so per-field resolver rules govern access:
+
+[configuration]
+----
+micronaut:
+  security:
+    intercept-url-map:
+      - pattern: /graphql
+        access:
+          - isAnonymous()
+----
+
+User roles are resolved by the api:graphql.security.GraphQLRolesResolver[] bean. When Micronaut Security is on the classpath, it reads the request's `Authentication` (or the upgrade request's authentication for `graphql-ws`). Provide a custom `GraphQLRolesResolver` bean to extract roles from `GraphQLContext` (such as the `graphql-ws` `connection_init` payload):
+
+snippet::io.micronaut.graphql.docs.TokenRolesResolver[project-base="docs-examples/security", tags="clazz"]
+<1> Return `null` when the request is unauthenticated.
+
+The resolver sees the request's context entries, such as the `graphql-ws` session and init payload, even when a `GraphQLExecutionInputCustomizer` gives the input a context of its own. Roles are resolved once for the fields of a query or mutation. For a subscription, they are resolved when it starts and again before each event: the rule of the `@Subscription` method is checked again, and so are the rules of the event's fields. When the `@Subscription` method's rule no longer allows the user, the event is replaced by an error classified `UNAUTHORIZED` or `FORBIDDEN` and the subscription ends: graphql-ws sends that result and then `complete`, and a server-sent events subscription sends it and closes the stream.
+
+Whether a revoked role is seen at the next event depends on where the roles resolver finds the roles. The default resolver reads the `Authentication` of the HTTP request, which for `graphql-ws` is the request that opened the connection. That authentication is fixed for as long as the request or connection lasts, so a role revoked meanwhile, for example by a token's issuer, is not seen until the client sends a new request or opens a new connection. To end subscriptions when a role is revoked, provide a roles resolver that looks the roles up afresh each time, such as the one above, which looks up the roles of the connection's token.
+
+If a resolver declares restricted rules (`@Secured`/`@RolesAllowed`) with no `GraphQLRolesResolver` bean present, startup fails.
+
+IMPORTANT: Over `graphql-ws`, authentication runs on connection establishment/upgrade. Long-lived subscriptions do not automatically revalidate expired JWTs; enforce token expiration in a `GraphQLInterceptor`, resolver, or connection lifecycle hook if required.
+
+[[security-user]]
+== The user of a request
+
+A resolver method can take Micronaut Security's `Authentication`, or another `java.security.Principal`, of the request's user. As for a controller, it is the user principal of the HTTP request (for `graphql-ws`, the request that opened the connection), and it is not a field argument:
+
+snippet::io.micronaut.graphql.docs.UserApi[project-base="docs-examples/security", tags="user"]
+<1> The field needs an authenticated request: without one, it is `null`, with an error classified `UNAUTHORIZED`.
+<2> `null` for a request that is not authenticated. An `Optional<Authentication>` is empty instead.
+
+The principal is the one Micronaut Security found for the HTTP request, not one a custom `GraphQLRolesResolver` finds, such as from the token of a `connection_init` message.
+
+[[security-properties]]
+== Securing properties
+
+A field that no resolver method resolves is read from a property of its object. Annotate the property's getter, a record's accessor, or the type itself with the same annotations: an annotation on a property takes precedence over one on its type, and an annotation on a type applies to the properties a resolver method does not resolve.
+
+snippet::io.micronaut.graphql.docs.Account[project-base="docs-examples/security", tags="clazz"]
+<1> Only a user with the `ADMIN` role may read the `balance` of an account. The rest of the account is resolved as usual.
+
+Property rules are checked like those of a resolver method, each time the field resolves: a user who may not read it gets `null` for it and an error. They are read through bean introspection, so the type must be annotated with `@Introspected` or `@Serdeable`. The annotation processor fails the build when an access annotation would have no effect: on a type that is not introspected, or one of its properties, and on a property whose field a `@Field` method resolves, since the method's rules apply to the field instead. Without a `GraphQLRolesResolver` bean, a property with an access annotation that does not permit everyone is denied to every user. The rules are checked by the default property fetcher, so a `GraphQL` bean with a default data fetcher of its own does not check them. An access annotation that the introspection of a type does not carry, such as one on a getter that an interface or a superclass declares, is looked for by reflection, and a property it restricts is denied to every user, rather than read unchecked. The annotation processor marks each introspected type whose introspection carries every access annotation of the type and its properties, whose properties are then read without that reflection, as a native image needs. In a native image, a property of a type compiled without the annotation processor needs that reflection when its introspection carries no access annotation: unless the type is registered for reflection, its annotations cannot be looked for, and such a property is denied to every user, even an authenticated one with every role, and a warning names it. A property whose introspection carries its access annotation is checked by that annotation, without reflection. Compile the type with the annotation processor, or register it for reflection.
+
+== Introspection and schema access
+
+By default, `__schema` and `__type` queries are permitted (`__typename` is always enabled). Disable introspection in production or restrict it to privileged roles:
+
+.src/main/resources/application.yml
+[configuration]
+----
+graphql:
+  execution:
+    introspection:
+      enabled: true
+      roles:
+        - ADMIN
+----
+
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLExecutionConfiguration$IntrospectionConfiguration.adoc[]
+
+Requests that fail the introspection check receive an `IntrospectionDisabled` error for `__schema`/`__type` fields (note that Graph__i__QL requires introspection to browse the schema). If `introspection.roles` is set without a `GraphQLRolesResolver` bean, startup fails so schema metadata is never exposed accidentally.
+
+The optional SDL schema printer endpoint (`/graphql/schema`, disabled by default under `graphql.schema.printer.enabled`) enforces the same `graphql.execution.introspection.enabled` and `roles` rules, returning `403 Forbidden` (or `401 Unauthorized` when no user is authenticated).

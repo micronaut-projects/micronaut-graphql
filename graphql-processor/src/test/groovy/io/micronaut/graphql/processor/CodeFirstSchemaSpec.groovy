@@ -388,6 +388,55 @@ enum Genre {
         registry.getType("Kind").get().enumValueDefinitions[0].description.content == 'a """ value'
     }
 
+    void "the arguments of a field with a description, or with a described argument, are laid out like any other field's"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                @GraphQLDescription("Finds a book")
+                String find(@GraphQLDescription("The title") String title, int limit) { return null; }
+
+                @Query
+                @Deprecated
+                String lookup(String isbn, @GraphQLDescription("The edition") int edition) { return null; }
+
+                @Query
+                @GraphQLDescription("Counts the books")
+                int count(String author) { return 0; }
+            }
+            ''')
+
+        then:
+        sdl.contains('''type Query {
+  "Counts the books"
+  count(author: String): Int!
+  "Finds a book"
+  find(
+    "The title"
+    title: String
+    limit: Int!
+  ): String
+  lookup(
+    isbn: String
+    "The edition"
+    edition: Int!
+  ): String @deprecated
+}''')
+
+        and: "the schema parses back to the same fields"
+        def query = new SchemaParser().parse(sdl).getType("Query").get()
+        query.fieldDefinitions*.name == ["count", "find", "lookup"]
+        query.fieldDefinitions[1].inputValueDefinitions*.description*.content == ["The title", null]
+        query.fieldDefinitions[2].inputValueDefinitions*.description*.content == [null, "The edition"]
+        query.fieldDefinitions[2].directives*.name == ["deprecated"]
+        query.fieldDefinitions[0].description.content == "Counts the books"
+    }
+
     void "the arguments of a field are each on a line of their own when one of them has a description"() {
         when:
         String sdl = generate('''

@@ -28,7 +28,7 @@ import java.util.regex.Pattern
 class PersistedDocumentsNativeImageSpec extends Specification {
 
     static final String RESOURCE_CONFIG = "META-INF/native-image/io.micronaut.graphql/micronaut-graphql/resource-config.json"
-    static final Path GUIDE = Path.of("..", "src", "main", "docs", "guide", "configuration", "persisted-documents.adoc")
+    static final Path GUIDE = Path.of("..", "src", "main", "docs", "guide", "persisted-documents.adoc")
 
     void "the native image includes the manifest at #path"() {
         expect:

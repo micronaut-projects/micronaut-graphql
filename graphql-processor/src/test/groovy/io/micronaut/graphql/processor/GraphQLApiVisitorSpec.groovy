@@ -577,6 +577,41 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "introspected without annotation metadata" | "@io.micronaut.core.annotation.Introspected(annotationMetadata = false)" | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and the introspection of test.Book is generated without annotation metadata"
     }
 
+    void "a field that a renamed record component names needs an introspection that carries the name: #description"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        Throwable failure = null
+        try {
+            buildBeanDefinition('test.Api', """
+            package test;
+
+            ${annotation}
+            record Book(${component} String title) {
+                ${accessor}
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+        } catch (Throwable e) {
+            failure = e
+        }
+
+        then:
+        message == null ? failure == null : failure?.message?.contains(message)
+
+        where:
+        description                                     | annotation                                                               | component                                                 | accessor                                                                                       | message
+        "a renamed accessor, introspected"              | "@io.micronaut.core.annotation.Introspected"                             | ""                                                        | '@io.micronaut.graphql.annotation.GraphQLName("label") public String title() { return title; }' | null
+        "a renamed component, without metadata"         | "@io.micronaut.core.annotation.Introspected(annotationMetadata = false)" | '@io.micronaut.graphql.annotation.GraphQLName("label")' | ""                                                                                             | null
+        "a renamed accessor, without metadata"          | "@io.micronaut.core.annotation.Introspected(annotationMetadata = false)" | ""                                                        | '@io.micronaut.graphql.annotation.GraphQLName("label") public String title() { return title; }' | "The field Book.label reads the property title of test.Book, which @GraphQLName names label, but a property is read by that name only through bean introspection, and the introspection of test.Book is generated without annotation metadata"
+    }
+
     void "the class generated for the module builds the definitions of its SDL files and lists its resolver methods"() {
         given:
         String sdl = SCHEMA.replace("author: String!", "author: String!\n            excerpt: String")

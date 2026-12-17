@@ -286,7 +286,14 @@ final class JavaTypes {
      * @return its bean properties
      */
     static List<PropertyElement> beanProperties(ClassElement type) {
-        List<PropertyElement> properties = type.getBeanProperties();
+        List<PropertyElement> properties;
+        try {
+            properties = type.getBeanProperties();
+        } catch (IllegalStateException e) {
+            // JavaFieldElement#getGenericType in @NullMarked generic Java types (such as Edge<T>)
+            // can throw when T resolves to a Python ClassElement whose type annotations cannot be mutated.
+            return List.of();
+        }
         Map<String, ParameterElement> parameters = new HashMap<>();
         type.getPrimaryConstructor().ifPresent(constructor -> {
             for (ParameterElement parameter : constructor.getParameters()) {
@@ -303,7 +310,13 @@ final class JavaTypes {
             }
             for (String annotation : parameter.getAnnotationNames()) {
                 if (annotation.startsWith(GRAPHQL_ANNOTATIONS) && !property.hasAnnotation(annotation)) {
-                    parameter.findAnnotation(annotation).ifPresent(property::annotate);
+                    parameter.findAnnotation(annotation).ifPresent(value -> {
+                        try {
+                            property.annotate(value);
+                        } catch (IllegalStateException | UnsupportedOperationException ignored) {
+                            // Some compiler backends (such as Python/Pyronaut) do not support mutating property annotations.
+                        }
+                    });
                 }
             }
         }
@@ -421,12 +434,24 @@ final class JavaTypes {
     }
 
     /**
+     * @param type a type
+     * @return the type annotation metadata, or {@link AnnotationMetadata#EMPTY_METADATA} when the backend (e.g. Python) does not support type-use annotations
+     */
+    static AnnotationMetadata typeAnnotationMetadata(ClassElement type) {
+        try {
+            return type.getTypeAnnotationMetadata();
+        } catch (UnsupportedOperationException | IllegalStateException e) {
+            return AnnotationMetadata.EMPTY_METADATA;
+        }
+    }
+
+    /**
      * @param element an element
      * @param type    its type
      * @return whether a nullable annotation marks the element or its type
      */
     static boolean isNullable(Element element, ClassElement type) {
-        return isNullable(element.getAnnotationMetadata()) || isNullable(type.getTypeAnnotationMetadata());
+        return isNullable(element.getAnnotationMetadata()) || isNullable(typeAnnotationMetadata(type));
     }
 
     /**
@@ -450,7 +475,7 @@ final class JavaTypes {
      * @return whether a nullable annotation marks the type
      */
     static boolean isNullableType(ClassElement type) {
-        return isNullable(type.getTypeAnnotationMetadata()) || "NULLABLE".equals(kotlinNullability(type));
+        return isNullable(typeAnnotationMetadata(type)) || "NULLABLE".equals(kotlinNullability(type));
     }
 
     /**
@@ -460,7 +485,7 @@ final class JavaTypes {
      * without a {@code @Nullable} annotation
      */
     static boolean isNonNull(Element element, ClassElement type) {
-        if (hasNonNullAnnotation(element.getAnnotationMetadata()) || hasNonNullAnnotation(type.getTypeAnnotationMetadata())) {
+        if (hasNonNullAnnotation(element.getAnnotationMetadata()) || hasNonNullAnnotation(typeAnnotationMetadata(type))) {
             return true;
         }
         if (isNullable(element, type)) {
@@ -474,7 +499,7 @@ final class JavaTypes {
      * @return whether a non-null annotation marks the type
      */
     static boolean isNonNullType(ClassElement type) {
-        return hasNonNullAnnotation(type.getTypeAnnotationMetadata()) || "NOT_NULL".equals(kotlinNullability(type));
+        return hasNonNullAnnotation(typeAnnotationMetadata(type)) || "NOT_NULL".equals(kotlinNullability(type));
     }
 
     /**
