@@ -120,6 +120,31 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         query('{ limits(limit: 2, offset: 3, ratio: 0.5) }', api) == [limits: "OptionalInt[2] OptionalLong[3] OptionalDouble[0.5]"]
     }
 
+    void "an element of a list of OptionalInt may be null in a JSON array default, which the resolver receives as empty"() {
+        when:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import java.util.List;
+            import java.util.OptionalInt;
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String limits(@DefaultValue("[null, 1]") List<OptionalInt> limits) {
+                    return String.valueOf(limits);
+                }
+            }
+            ''')
+
+        then:
+        schema(api).contains('limits(limits: [Int] = [null, 1]): String')
+
+        expect:
+        query('{ limits }', api) == [limits: "[OptionalInt.empty, OptionalInt[1]]"]
+    }
+
     void "a row of an array of primitive arrays may be null in a JSON array default"() {
         when:
         Path api = compile("test.Api", '''
