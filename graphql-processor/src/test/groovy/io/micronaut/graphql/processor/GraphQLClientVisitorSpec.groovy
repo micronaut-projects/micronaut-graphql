@@ -545,6 +545,42 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         e.message.contains("The input field LinkInput.value element element is not a list in the schema")
     }
 
+    void "a recursive input type is checked past the dimensions of the lists of the input types it holds"() {
+        given:
+        Files.writeString(clientDir.resolve("boxes.graphqls"), SCHEMA + '''
+            input BoxInput { value: [[String]] }
+            input BoxLinkInput { box: BoxInput, next: BoxLinkInput }
+            extend type Mutation { boxes(link: BoxLinkInput): [Book!]! }
+            ''')
+
+        when:
+        buildBeanDefinition('test.BoxClient$Intercepted', '''
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+
+            @Serdeable
+            record Title(String title) {}
+
+            @Serdeable
+            record Box<T>(T value) {}
+
+            @Serdeable
+            record BoxLink<T>(Box<T> box, BoxLink<java.util.List<T>> next) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "boxes.graphqls")
+            interface BoxClient {
+                @GraphQLOperation("mutation ($link: BoxLinkInput) { boxes(link: $link) { title } }")
+                java.util.List<Title> boxes(BoxLink<Object> link);
+            }
+            ''')
+
+        then: "the box of the fourth link sends a list of three dimensions for the list of two of its value field"
+        def e = thrown(RuntimeException)
+        e.message.contains("The input field BoxInput.value element element is not a list in the schema")
+    }
+
     void "a property whose type is an array of a type variable fails the build for a scalar input field"() {
         when:
         build('@io.micronaut.serde.annotation.Serdeable record Batch<T>(T[] values) {}\n'

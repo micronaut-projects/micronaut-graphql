@@ -102,6 +102,9 @@ public class CannedApi {
                 // a service that only the code identifies, with a message of its own
                 return json("{\"errors\":[{\"message\":\"The persisted document was not found\","
                     + "\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}");
+            } else if (!registeredHashes.contains(hash) && isKind(body, "apq-partial")) {
+                // an operation that ran in part, with a field error that has the name of a missing document
+                return json("{\"data\":{\"value\":\"v\"},\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"path\":[\"value\"]}]}");
             } else if (!registeredHashes.contains(hash)) {
                 return json("{\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PersistedQueryNotFound\"}}]}");
             }

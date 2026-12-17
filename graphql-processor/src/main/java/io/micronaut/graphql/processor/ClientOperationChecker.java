@@ -338,10 +338,19 @@ final class ClientOperationChecker {
     }
 
     /**
-     * @return how many lists the deepest list among the fields of an input type nests, such as 2
-     * for a field of the type {@code [[String]]}
+     * @return how many lists the deepest list among the fields of an input type nests, those of
+     * the input types it holds included, such as 2 for a field of the type {@code [[String]]}, or
+     * for a field whose input type has one
      */
     private static int listDepth(GraphQLInputObjectType inputType) {
+        return listDepth(inputType, new HashSet<>());
+    }
+
+    private static int listDepth(GraphQLInputObjectType inputType, Set<String> visiting) {
+        if (!visiting.add(inputType.getName())) {
+            // a recursive input type: its lists are counted where it first appears
+            return 0;
+        }
         int deepest = 0;
         for (GraphQLInputObjectField field : inputType.getFieldDefinitions()) {
             int depth = 0;
@@ -350,8 +359,12 @@ final class ClientOperationChecker {
                 depth++;
                 type = GraphQLTypeUtil.unwrapNonNull(list.getWrappedType());
             }
+            if (type instanceof GraphQLInputObjectType nested) {
+                depth += listDepth(nested, visiting);
+            }
             deepest = Math.max(deepest, depth);
         }
+        visiting.remove(inputType.getName());
         return deepest;
     }
 

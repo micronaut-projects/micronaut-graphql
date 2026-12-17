@@ -41,6 +41,9 @@ public interface CannedClient {
     @GraphQLOperation("query ($kind: String!) { value }")
     @Nullable String value(String kind);
 
+    @GraphQLOperation("mutation ($kind: String!) { value }")
+    GraphQLResponse<String> mutate(String kind);
+
     @GraphQLOperation(value = "query ($kind: String!) { value }", useGet = true)
     @Nullable String valueViaGet(String kind);
 

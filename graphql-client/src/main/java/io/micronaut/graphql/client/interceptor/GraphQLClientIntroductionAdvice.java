@@ -256,6 +256,13 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         if (response == null || !response.isObject()) {
             return false;
         }
+        JsonNode data = response.get("data");
+        if (data != null && !data.isNull()) {
+            // the operation ran, at least in part: a field error of that name is the operation's
+            // own, and sending it again could run a mutation twice. A document the server does not
+            // have fails before execution, without data
+            return false;
+        }
         JsonNode errors = response.get("errors");
         if (errors == null || !errors.isArray()) {
             return false;

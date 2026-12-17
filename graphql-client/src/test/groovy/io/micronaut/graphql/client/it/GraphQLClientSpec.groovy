@@ -508,6 +508,25 @@ class GraphQLClientSpec extends Specification {
         apqServer?.close()
     }
 
+    void "a mutation that ran in part, with a field error named PersistedQueryNotFound, is sent once"() {
+        given:
+        EmbeddedServer apqServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.automatic-persisted-queries": true
+        ])
+        CannedApi api = apqServer.applicationContext.getBean(CannedApi)
+
+        when:
+        GraphQLResponse<String> response = apqServer.applicationContext.getBean(CannedClient).mutate("apq-partial")
+
+        then: "the partial result is the response, and the document is not sent to register it"
+        response.data() == "v"
+        response.errors()*.message() == ["PersistedQueryNotFound"]
+        api.apqLog == ["POST hash only"]
+
+        cleanup:
+        apqServer?.close()
+    }
+
     void "client @defer consumes both SSE and multipart/mixed incremental responses progressively"() {
         given:
         CannedClient canned = server.applicationContext.getBean(CannedClient)
