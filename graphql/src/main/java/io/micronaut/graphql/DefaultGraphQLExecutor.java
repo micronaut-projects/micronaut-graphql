@@ -17,37 +17,49 @@ package io.micronaut.graphql;
 
 import graphql.ExecutionInput;
 import graphql.ExecutionResult;
+import graphql.ExperimentalApi;
 import graphql.GraphQL;
+import graphql.GraphQLError;
 import graphql.GraphQLContext;
 import graphql.GraphqlErrorBuilder;
+import graphql.incremental.DeferPayload;
+import graphql.incremental.DelayedIncrementalPartialResult;
+import graphql.incremental.DelayedIncrementalPartialResultImpl;
+import graphql.incremental.IncrementalExecutionResult;
+import graphql.incremental.IncrementalExecutionResultImpl;
+import graphql.incremental.IncrementalPayload;
 import graphql.introspection.Introspection;
 import graphql.language.OperationDefinition;
 import graphql.parser.ParserOptions;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
-import io.micronaut.context.exceptions.ConfigurationException;
-import io.micronaut.graphql.security.GraphQLRolesResolver;
 import io.micronaut.context.BeanRegistration;
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.security.GraphQLRolesResolver;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.context.ServerRequestContext;
 import io.micronaut.inject.BeanDefinition;
+import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.dataloader.DataLoaderRegistry;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
+import org.reactivestreams.Subscription;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
@@ -58,7 +70,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -69,7 +84,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @Singleton
 @SuppressWarnings("deprecation")
-public class DefaultGraphQLExecutor implements GraphQLExecutor {
+public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
 
     /**
      * Starts a task of a request that has a deadline, on a virtual thread of its own, which is
@@ -87,9 +102,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private final @Nullable GraphQLRolesResolver rolesResolver;
     private final GraphQLErrorMapper errorMapper;
     private final @Nullable ParserOptions parserOptions;
+    private final Set<ExecutionInput> inFlight = ConcurrentHashMap.newKeySet();
     private volatile @Nullable GraphQL graphQL;
     private volatile @Nullable Boolean refreshable;
     private volatile @Nullable List<GraphQLRequestObserver> observers;
+    private volatile boolean closed;
 
     /**
      * Default constructor.
@@ -161,6 +178,17 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     }
 
     /**
+     * Cancels any in-flight operations when the executor stops.
+     */
+    @PreDestroy
+    @Override
+    public void close() {
+        closed = true;
+        inFlight.forEach(DefaultGraphQLExecutor::cancel);
+        inFlight.clear();
+    }
+
+    /**
      * @return the parser options documents are parsed with
      */
     ParserOptions getParserOptions() {
@@ -193,18 +221,39 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         } catch (RuntimeException e) {
             stage = CompletableFuture.failedFuture(e);
         }
-        // the stage itself is returned, so that cancelling it completes the observations too
-        stage.whenComplete((result, error) -> {
-            GraphQLRequestOutcome outcome = GraphQLRequestOutcome.of(result, error);
-            for (GraphQLRequestObserver.Observation observation : observations) {
-                try {
-                    observation.complete(outcome, result, error);
-                } catch (RuntimeException e) {
-                    LOG.warn("Observer of a GraphQL request failed", e);
-                }
+        Observations observing = new Observations(observations);
+        if (!incremental(request)) {
+            // the stage itself is returned, so that cancelling it completes the observations too
+            stage.whenComplete((result, error) -> observing.complete(GraphQLRequestOutcome.of(result, error), result, error));
+            return stage;
+        }
+        // the observations of an operation that defers fragments complete once its last
+        // incremental payload is delivered, or they are cancelled or fail
+        CompletionStage<ExecutionResult> source = stage;
+        CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
+        source.whenComplete((executionResult, error) -> {
+            if (error == null && executionResult instanceof IncrementalExecutionResult incremental
+                    && incremental.getIncrementalItemPublisher() != null) {
+                deliver(result, observing.untilLastPayload(incremental), null);
+            } else {
+                observing.complete(GraphQLRequestOutcome.of(executionResult, error), executionResult, error);
+                deliver(result, executionResult, error);
             }
         });
-        return stage;
+        result.whenComplete((r, e) -> {
+            if (e instanceof CancellationException) {
+                cancelQuietly(source);
+                observing.complete(GraphQLRequestOutcome.CANCELLED, null, e);
+            }
+        });
+        return result;
+    }
+
+    /**
+     * @return whether the request may receive incremental results, which the configuration allows
+     */
+    private boolean incremental(GraphQLRequest request) {
+        return request.isIncrementalDelivery() && configuration.getIncremental().isEnabled();
     }
 
     private List<GraphQLRequestObserver> observers() {
@@ -232,7 +281,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * fetcher that blocks returns.
      */
     private CompletionStage<ExecutionResult> execute(GraphQLRequest request, Duration timeout, @Nullable Map<Object, Object> observed) {
-        OwnThreads threads = new OwnThreads();
+        OwnThreads threads = new OwnThreads(timeout, System.nanoTime() + timeout.toNanos());
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         ExecutionResult timedOut = GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT,
                 "The operation did not complete within " + timeout);
@@ -262,11 +311,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     return;
                 }
                 chained.set(stage);
+                // a result that completes once this one has is discarded
+                stage.whenComplete((executionResult, e) -> deliver(result, executionResult, e));
                 if (result.isDone()) {
                     // timed out or cancelled while the chain started
                     cancelQuietly(stage);
-                } else {
-                    stage.whenComplete((executionResult, e) -> complete(result, executionResult, e));
                 }
             });
         } catch (Throwable e) {
@@ -277,23 +326,48 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
 
     private CompletionStage<ExecutionResult> chain(GraphQLRequest request, @Nullable OwnThreads threads,
                                                    @Nullable Map<Object, Object> observed) {
-        if (interceptors.isEmpty()) {
-            return proceed(0, request, request.getAllowedOperations(), null, threads, observed);
+        if (interceptors.isEmpty() && !incremental(request)) {
+            // nothing to track: no interceptor proceeds, and the result, that of the only
+            // execution, has no incremental payloads
+            return proceed(0, request, request.getAllowedOperations(), null, null, threads, observed);
         }
         // an interceptor may return a stage that depends on the one that Chain.proceed returned,
         // e.g. with thenApply, which cancelling does not cancel: cancelling the result cancels
         // every stage that Chain.proceed returned as well, and stops one it has not yet returned
-        Proceeded proceeded = new Proceeded();
-        CompletionStage<ExecutionResult> stage = proceed(0, request, request.getAllowedOperations(), proceeded, threads, observed);
-        CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
-        stage.whenComplete((executionResult, e) -> complete(result, executionResult, e));
-        result.whenComplete((r, e) -> {
-            if (e instanceof CancellationException) {
-                cancelQuietly(stage);
-                proceeded.cancel();
+        Proceeded proceeded = interceptors.isEmpty() ? null : new Proceeded();
+        PendingPayloads pending = new PendingPayloads();
+        CompletionStage<ExecutionResult> stage = proceed(0, request, request.getAllowedOperations(), proceeded, pending, threads, observed);
+        // the incremental payloads that the result does not deliver, which an interceptor dropped,
+        // are discarded: their execution is cancelled and their registry released
+        CompletableFuture<ExecutionResult> delivered = new CompletableFuture<>();
+        stage.whenComplete((result, error) -> {
+            if (error != null || delivered.isDone()) {
+                // failed, or cancelled by the caller: nothing is delivered
+                pending.discardUnlessDelivered(null);
+                if (error != null) {
+                    delivered.completeExceptionally(error);
+                } else {
+                    discard(result);
+                }
+                return;
+            }
+            try {
+                deliver(delivered, pending.deliver(result), null);
+            } catch (RuntimeException | Error e) {
+                delivered.completeExceptionally(e);
             }
         });
-        return result;
+        // cancelling the result cancels the request, and discards the payloads of its executions
+        delivered.whenComplete((result, error) -> {
+            if (error instanceof CancellationException) {
+                cancelQuietly(stage);
+                if (proceeded != null) {
+                    proceeded.cancel();
+                }
+                pending.discardUnlessDelivered(null);
+            }
+        });
+        return delivered;
     }
 
     /**
@@ -303,8 +377,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * of the request it received, such as the query-only restriction of a GET request.
      */
     private CompletionStage<ExecutionResult> proceed(int index, GraphQLRequest request, Set<OperationDefinition.Operation> allowed,
-                                                     @Nullable Proceeded proceeded, @Nullable OwnThreads threads,
-                                                     @Nullable Map<Object, Object> observed) {
+                                                     @Nullable Proceeded proceeded, @Nullable PendingPayloads pending,
+                                                     @Nullable OwnThreads threads, @Nullable Map<Object, Object> observed) {
         GraphQLRequest restricted;
         try {
             restricted = restrict(request, allowed);
@@ -316,19 +390,19 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     "This request cannot execute any operation"));
         }
         if (index == interceptors.size()) {
-            return executeRequest(restricted, threads, observed);
+            return executeRequest(restricted, pending, threads, observed);
         }
         Set<OperationDefinition.Operation> restrictedOperations = restricted.getAllowedOperations();
         try {
             return interceptors.get(index).intercept(restricted, next -> {
                 if (proceeded == null) {
-                    return proceed(index + 1, next, restrictedOperations, null, threads, observed);
+                    return proceed(index + 1, next, restrictedOperations, null, pending, threads, observed);
                 }
                 if (proceeded.isCancelled()) {
                     // the result was cancelled before the interceptor proceeded
                     return CompletableFuture.failedFuture(new CancellationException("The operation was cancelled"));
                 }
-                CompletionStage<ExecutionResult> stage = proceed(index + 1, next, restrictedOperations, proceeded, threads, observed);
+                CompletionStage<ExecutionResult> stage = proceed(index + 1, next, restrictedOperations, proceeded, pending, threads, observed);
                 proceeded.add(stage);
                 return stage;
             });
@@ -373,7 +447,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         return null;
     }
 
-    private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request, @Nullable OwnThreads threads,
+    private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request, @Nullable PendingPayloads pending,
+                                                            @Nullable OwnThreads threads,
                                                             @Nullable Map<Object, Object> observed) {
         // the context of the request, such as the current HTTP request and the security context,
         // as it is when the operation starts: data fetchers can run on any thread later
@@ -392,21 +467,28 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         }
         DataLoaderRegistry beanRegistry = operationRegistry.registry();
         Runnable release = operationRegistry.release();
-        CompletionStage<ExecutionResult> stage = executeRequest(request, beanRegistry, release, threads, propagatedContext, observed);
+        CompletionStage<ExecutionResult> stage = executeRequest(request, beanRegistry, release, pending, threads, propagatedContext, observed);
         // the registry is released before the result completes, so that whoever waits for the
-        // result sees it closed; a subscription releases it when its events end
+        // result sees it closed; a subscription releases it when its events end, and an operation
+        // that defers fragments when its incremental payloads end
         CompletableFuture<ExecutionResult> execution = stage.toCompletableFuture();
         CompletableFuture<ExecutionResult> released = execution.whenComplete((result, error) -> {
-            if (error != null || !isSubscription(result)) {
+            if (error != null || !isSubscription(result) && !(result instanceof IncrementalExecutionResult)) {
                 release.run();
             }
         });
-        // cancelling the result cancels the execution, and releases the registry: the action above
-        // is skipped once the result it would complete is cancelled
+        // cancelling the result cancels the execution, discards its result if it completed the
+        // moment the result was cancelled, and releases the registry: the action above is
+        // skipped once the result it would complete is cancelled
         released.whenComplete((result, error) -> {
             if (released.isCancelled()) {
                 execution.cancel(false);
-                release.run();
+                execution.whenComplete((executionResult, e) -> {
+                    if (e == null) {
+                        discard(executionResult);
+                    }
+                    release.run();
+                });
             }
         });
         return released;
@@ -417,8 +499,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     }
 
     private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request, @Nullable DataLoaderRegistry beanRegistry,
-                                                            Runnable release, @Nullable OwnThreads threads,
-                                                            @Nullable PropagatedContext propagatedContext,
+                                                            Runnable release, @Nullable PendingPayloads pending,
+                                                            @Nullable OwnThreads threads, @Nullable PropagatedContext propagatedContext,
                                                             @Nullable Map<Object, Object> observed) {
         ExecutionInput executionInput;
         try {
@@ -433,7 +515,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         if (executionInputCustomizer.getClass() == DefaultGraphQLExecutionInputCustomizer.class || httpRequest == null) {
             // the built-in customizer returns the input unchanged, and a customizer is given the
             // HTTP request, which a request executed without one, e.g. programmatically, lacks
-            return execute(executionInput, request, release, threads, propagatedContext);
+            return execute(executionInput, request, release, pending, threads, propagatedContext);
         }
         @SuppressWarnings("unchecked")
         MutableHttpResponse<String> httpResponse = (MutableHttpResponse<String>) request.getHttpResponse();
@@ -464,14 +546,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     input.cancel();
                     return;
                 }
-                CompletableFuture<ExecutionResult> inner = execute(input, request, release, threads, propagatedContext);
+                CompletableFuture<ExecutionResult> inner = execute(input, request, release, pending, threads, propagatedContext);
                 executionFuture.set(inner);
+                // a result that completes once this one was cancelled, even at once, is discarded
+                inner.whenComplete((executionResult, e) -> deliver(result, executionResult, e));
                 if (result.isCancelled()) {
                     inner.cancel(false);
                     input.cancel();
-                    return;
                 }
-                inner.whenComplete((executionResult, e) -> complete(result, executionResult, e));
             }
         });
         // cancelling the result cancels the stage in progress: the customizer, or the execution
@@ -507,11 +589,61 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         });
     }
 
+    /**
+     * Cancels an execution: GraphQL Java starts no further data fetcher, and the pending values
+     * of those that it started, which its {@link InFlightFetches} hold, are cancelled.
+     */
+    private static void cancel(ExecutionInput executionInput) {
+        executionInput.cancel();
+        InFlightFetches fetches = executionInput.getGraphQLContext().get(InFlightFetches.KEY);
+        if (fetches != null) {
+            fetches.cancel();
+        }
+    }
+
+    /**
+     * @return whether the execution was cancelled, after which no event of a subscription is
+     * delivered
+     */
+    private static boolean isCancelled(ExecutionInput executionInput) {
+        InFlightFetches fetches = executionInput.getGraphQLContext().get(InFlightFetches.KEY);
+        return fetches != null && fetches.isCancelled();
+    }
+
     private static void cancelQuietly(CompletionStage<?> stage) {
         try {
-            stage.toCompletableFuture().cancel(false);
+            if (stage instanceof Future<?> future) {
+                future.cancel(false);
+            } else {
+                stage.toCompletableFuture().cancel(false);
+            }
         } catch (UnsupportedOperationException e) {
-            // a stage that cannot be converted cannot be cancelled either
+            // a stage that cannot be cancelled
+        }
+    }
+
+    /**
+     * Completes the result of a request, or, if it was completed already, for example cancelled
+     * the moment the execution finished, discards what no one will receive.
+     */
+    private static void deliver(CompletableFuture<ExecutionResult> future, @Nullable ExecutionResult value, @Nullable Throwable error) {
+        if (error != null) {
+            future.completeExceptionally(error);
+        } else if (!future.complete(value)) {
+            discard(value);
+        }
+    }
+
+    /**
+     * Discards a result that no one will receive: the events of a subscription, or the incremental
+     * payloads of an operation that defers fragments, are subscribed to and cancelled at once, which
+     * cancels the execution and releases its registry.
+     */
+    private static void discard(@Nullable ExecutionResult result) {
+        if (result instanceof IncrementalExecutionResult incremental && incremental.getIncrementalItemPublisher() != null) {
+            cancelUnsubscribed(incremental.getIncrementalItemPublisher());
+        } else if (result != null && result.isDataPresent() && result.getData() instanceof Publisher<?> events) {
+            cancelUnsubscribed(events);
         }
     }
 
@@ -562,6 +694,15 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         if (parserOptions != null) {
             executionInput.getGraphQLContext().put(ParserOptions.class, parserOptions);
         }
+        if (configuration.getIncremental().isEnabled()) {
+            if (request.isIncrementalDelivery()) {
+                executionInput.getGraphQLContext().put(ExperimentalApi.ENABLE_INCREMENTAL_SUPPORT, true);
+            } else {
+                // GraphQL Java would run deferred fragments with the rest, see OperationTypeInstrumentation
+                executionInput.getGraphQLContext().put(ExperimentalApi.ENABLE_INCREMENTAL_SUPPORT, false);
+                executionInput.getGraphQLContext().put(OperationTypeInstrumentation.INCREMENTAL_NOT_ACCEPTED_KEY, true);
+            }
+        }
     }
 
     private boolean mayIntrospect(GraphQLRequest request, GraphQLContext context) {
@@ -581,28 +722,34 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     }
 
     private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request,
-                                                       Runnable release, @Nullable OwnThreads threads,
-                                                       @Nullable PropagatedContext propagatedContext) {
+                                                       Runnable release, @Nullable PendingPayloads pending,
+                                                       @Nullable OwnThreads threads, @Nullable PropagatedContext propagatedContext) {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         // the pending values of the data fetchers, which cancelling the execution cancels: GraphQL
         // Java's own cancellation only stops it from starting further data fetchers
-        InFlightFetches fetches = new InFlightFetches();
-        executionInput.getGraphQLContext().put(InFlightFetches.KEY, fetches);
-        Runnable cancel = () -> {
-            executionInput.cancel();
-            fetches.cancel();
-        };
+        executionInput.getGraphQLContext().put(InFlightFetches.KEY, new InFlightFetches());
+        inFlight.add(executionInput);
+        if (closed) {
+            inFlight.remove(executionInput);
+            cancel(executionInput);
+            result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT, "The executor has been closed"));
+            return result;
+        }
         // cancelling the result, for example because the client went away or the deadline passed,
         // cancels the execution
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
-                cancel.run();
+                inFlight.remove(executionInput);
+                cancel(executionInput);
             }
         });
         if (threads != null) {
             // the deadline may pass while a synchronous data fetcher runs, before the result is
             // returned: the execution is cancelled at once, and is not started if it already passed
-            threads.onStop(cancel);
+            threads.onStop(() -> {
+                inFlight.remove(executionInput);
+                cancel(executionInput);
+            });
         }
         CompletableFuture<ExecutionResult> execution;
         Integer maxDocumentLength = configuration.getLimits().getMaxDocumentLength();
@@ -612,6 +759,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             return result;
         } else if (maxDocumentLength != null && executionInput.getQuery().length() > maxDocumentLength) {
             // checked before the document is parsed
+            inFlight.remove(executionInput);
             result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.BAD_REQUEST,
                     "The document is longer than the maximum of " + maxDocumentLength + " characters"));
             return result;
@@ -638,27 +786,210 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         }
         execution.whenComplete((executionResult, e) -> {
             if (result.isDone()) {
+                inFlight.remove(executionInput);
                 return;
             }
             try {
+                FetchEnvironments environments = executionInput.getGraphQLContext().get(FetchEnvironments.KEY);
                 ExecutionResult mapped = e != null
                         ? errorMapper.failed(GraphQLErrorMapper.unwrap(e))
-                        : errorMapper.mapErrors(executionResult, executionInput.getGraphQLContext().get(FetchEnvironments.KEY));
-                if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
+                        : errorMapper.mapErrors(executionResult, environments);
+                // what discards the payloads or events, once, whether the request completed before
+                // they were added to those pending or before they were delivered
+                Runnable discard = null;
+                if (mapped instanceof IncrementalExecutionResult incremental
+                        && incremental.getIncrementalItemPublisher() != null) {
+                    AtomicReference<Runnable> discardPayloads = new AtomicReference<>();
+                    mapped = payloads(incremental, executionInput, environments, release, pending, threads, discardPayloads);
+                    discard = discardPayloads.get();
+                } else if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
                     // cancelling a pending fetch completes it, and GraphQL Java may then give
                     // an event as the subscription is cancelled, which is not delivered
+                    AtomicBoolean subscribed = new AtomicBoolean();
                     Flux<?> cancellable = Flux.from(events)
-                            .doOnCancel(cancel)
-                            .filter(event -> !fetches.isCancelled())
-                            .doFinally(signal -> release.run());
+                            .doOnSubscribe(subscription -> subscribed.set(true))
+                            .doOnCancel(() -> cancel(executionInput))
+                            .filter(event -> !isCancelled(executionInput))
+                            .doFinally(signal -> {
+                                inFlight.remove(executionInput);
+                                release.run();
+                            });
+                    discard = once(() -> cancelUnsubscribed(cancellable));
+                    if (pending != null) {
+                        // events that no one subscribes to, because an interceptor replaced the
+                        // result, are subscribed to and cancelled once the request completes, which
+                        // cancels the execution and releases its registry
+                        pending.add(cancellable, subscribed, discard);
+                    }
                     mapped = mapped.transform(builder -> builder.data(cancellable));
+                } else {
+                    inFlight.remove(executionInput);
+                    release.run();
                 }
-                result.complete(mapped);
+                if (!result.complete(mapped) && discard != null) {
+                    // cancelled as the errors were mapped: no one receives what was mapped
+                    discard.run();
+                }
             } catch (Throwable failure) {
+                inFlight.remove(executionInput);
+                release.run();
                 result.completeExceptionally(failure);
             }
         });
         return result;
+    }
+
+    /**
+     * The incremental payloads of an execution, within what is left of the request's deadline,
+     * with their errors mapped. They cancel the execution when they are cancelled, and release
+     * its registry once they end.
+     */
+    private ExecutionResult payloads(IncrementalExecutionResult incremental, ExecutionInput executionInput,
+                                     @Nullable FetchEnvironments environments, Runnable release,
+                                     @Nullable PendingPayloads pending, @Nullable OwnThreads threads,
+                                     AtomicReference<Runnable> discardOut) {
+        Flux<DelayedIncrementalPartialResult> payloads = Flux.from(incremental.getIncrementalItemPublisher());
+        if (threads != null) {
+            payloads = withinDeadline(payloads, executionInput, executionInput.getGraphQLContext().get(DeferredFragments.KEY), threads);
+        }
+        AtomicBoolean ended = new AtomicBoolean();
+        Runnable end = () -> {
+            if (ended.compareAndSet(false, true)) {
+                inFlight.remove(executionInput);
+                release.run();
+            }
+        };
+        AtomicBoolean subscribed = new AtomicBoolean();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        payloads = payloads
+                .map(payload -> errorMapper.mapErrors(payload, environments))
+                .doOnSubscribe(subscription -> subscribed.set(true))
+                .doOnCancel(() -> {
+                    cancelled.set(true);
+                    cancel(executionInput);
+                })
+                // a payload that cancelling a pending fetch completes, as the payloads are
+                // cancelled, is not delivered
+                .filter(payload -> !cancelled.get())
+                .doFinally(signal -> end.run());
+        // payloads that no one subscribes to, because an interceptor replaced the result, are
+        // discarded once the request completes
+        Flux<DelayedIncrementalPartialResult> discarded = payloads;
+        Runnable discard = once(() -> {
+            // the hooks of the payloads run only for a subscriber: one subscribes and cancels,
+            // which cancels the execution. It subscribes first, as GraphQL Java gives the payloads
+            // of a cancelled execution to no subscriber
+            cancelUnsubscribed(discarded);
+            cancel(executionInput);
+            end.run();
+        });
+        discardOut.set(discard);
+        if (pending != null) {
+            pending.add(payloads, subscribed, discard);
+        }
+        return IncrementalExecutionResultImpl.fromIncrementalExecutionResult(incremental)
+                .incrementalItemPublisher(payloads)
+                .build();
+    }
+
+    /**
+     * The payloads, ended with a timeout error once the request's deadline passes: the deadline
+     * is one for the whole request, and each payload waits only for what is left of it.
+     */
+    private static Flux<DelayedIncrementalPartialResult> withinDeadline(Flux<DelayedIncrementalPartialResult> payloadSource,
+                                                                         ExecutionInput executionInput,
+                                                                         @Nullable DeferredFragments fragments,
+                                                                         OwnThreads threads) {
+        long deadlineNanos = threads.deadlineNanos();
+        // what is left is measured when the payloads are subscribed, which a caller may do well
+        // after it got the initial result, and again after each payload
+        Flux<DelayedIncrementalPartialResult> payloads = Flux.defer(() -> {
+            if (System.nanoTime() - deadlineNanos >= 0) {
+                // the deadline passed before the subscription: the timeout ends the payloads at
+                // once, though one is ready. The source is subscribed and cancelled, so that its
+                // hooks still run
+                cancelUnsubscribed(payloadSource);
+                return Flux.error(new TimeoutException());
+            }
+            return payloadSource.timeout(Mono.delay(untilDeadline(deadlineNanos)), payload -> Mono.delay(untilDeadline(deadlineNanos)))
+                    // a payload that arrives once the deadline has passed, before the timer fires,
+                    // is not delivered either, and its fragments are reported as timed out
+                    .handle((payload, sink) -> {
+                        if (System.nanoTime() - deadlineNanos >= 0) {
+                            sink.error(new TimeoutException());
+                        } else {
+                            if (fragments != null) {
+                                fragments.delivered(payload);
+                            }
+                            sink.next(payload);
+                        }
+                    });
+        });
+        return payloads.onErrorResume(TimeoutException.class, t -> {
+            // the deferred fragments in progress are stopped, as the rest of the request would be
+            threads.stop();
+            cancel(executionInput);
+            threads.interrupt();
+            return Mono.just(DelayedIncrementalPartialResultImpl.newIncrementalExecutionResult()
+                    .incrementalItems(timedOut(fragments, threads.timeout()))
+                    .hasNext(false)
+                    .build());
+        });
+    }
+
+    /**
+     * @return a payload with the timeout error for each deferred fragment that was not delivered,
+     * at its path, or one without a path if none is known
+     */
+    private static List<IncrementalPayload> timedOut(@Nullable DeferredFragments fragments, Duration timeout) {
+        String message = "The operation did not complete within " + timeout;
+        List<DeferredFragments.Fragment> pending = fragments == null ? List.of() : fragments.pending();
+        if (pending.isEmpty()) {
+            return List.of(DeferPayload.newDeferredItem()
+                    .errors(List.of(GraphqlErrorBuilder.newError().message(message).errorType(GraphQLErrorType.TIMEOUT).build()))
+                    .build());
+        }
+        List<IncrementalPayload> payloads = new ArrayList<>(pending.size());
+        for (DeferredFragments.Fragment fragment : pending) {
+            payloads.add(DeferPayload.newDeferredItem()
+                    .path(fragment.path())
+                    .label(fragment.label())
+                    .errors(List.of(GraphqlErrorBuilder.newError()
+                            .message(message)
+                            .errorType(GraphQLErrorType.TIMEOUT)
+                            .path(fragment.path())
+                            .build()))
+                    .build());
+        }
+        return payloads;
+    }
+
+    /**
+     * @return an action that runs the given one the first time it runs, and does nothing after
+     */
+    private static Runnable once(Runnable action) {
+        AtomicBoolean ran = new AtomicBoolean();
+        return () -> {
+            if (ran.compareAndSet(false, true)) {
+                action.run();
+            }
+        };
+    }
+
+    /**
+     * Subscribes to a publisher and cancels it at once, so that its hooks run.
+     */
+    private static void cancelUnsubscribed(Publisher<?> publisher) {
+        publisher.subscribe(new BaseSubscriber<Object>() {
+            @Override
+            protected void hookOnSubscribe(Subscription subscription) {
+                cancel();
+            }
+        });
+    }
+
+    private static Duration untilDeadline(long deadlineNanos) {
+        return Duration.ofNanos(Math.max(0, deadlineNanos - System.nanoTime()));
     }
 
     private CompletableFuture<ExecutionResult> startExecution(ExecutionInput executionInput, GraphQLRequest request,
@@ -679,6 +1010,11 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             if (errorMapper.needsEnvironments()) {
                 // for the @GraphQLError methods that take the environment of the field that failed
                 executionInput.getGraphQLContext().put(FetchEnvironments.KEY, new FetchEnvironments());
+            }
+            if (configuration.getTimeout() != null && Boolean.TRUE.equals(
+                    executionInput.getGraphQLContext().get(ExperimentalApi.ENABLE_INCREMENTAL_SUPPORT))) {
+                // the deferred fragments that a timeout ends are reported at their paths
+                executionInput.getGraphQLContext().put(DeferredFragments.KEY, new DeferredFragments());
             }
             return graphQL().executeAsync(executionInput);
         } catch (Throwable e) {
@@ -772,7 +1108,32 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private static final class OwnThreads {
         private final Set<Thread> running = ConcurrentHashMap.newKeySet();
         private final List<Runnable> onStop = new ArrayList<>(1);
+        private final Duration timeout;
+        private final long deadlineNanos;
         private volatile boolean stopped;
+
+        /**
+         * @param timeout       the timeout of the request
+         * @param deadlineNanos when the deadline passes, as {@link System#nanoTime()}
+         */
+        OwnThreads(Duration timeout, long deadlineNanos) {
+            this.timeout = timeout;
+            this.deadlineNanos = deadlineNanos;
+        }
+
+        /**
+         * @return the timeout of the request
+         */
+        Duration timeout() {
+            return timeout;
+        }
+
+        /**
+         * @return when the deadline of the request passes, as {@link System#nanoTime()}
+         */
+        long deadlineNanos() {
+            return deadlineNanos;
+        }
 
         /**
          * Runs a task on a new thread, unless the request was stopped.
@@ -840,6 +1201,190 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             for (Thread thread : running) {
                 thread.interrupt();
             }
+        }
+    }
+
+    /**
+     * The incremental payloads of the executions of a request, until the request completes: those
+     * its result does not deliver are discarded then.
+     */
+    private static final class PendingPayloads {
+
+        // guarded by this: what discards the payloads of each execution, and whether they were subscribed
+        private final Map<Publisher<?>, Runnable> discards = new HashMap<>();
+        // guarded by this
+        private final Map<Publisher<?>, AtomicBoolean> subscriptions = new HashMap<>();
+        // guarded by this: whether the request has completed, after which nothing it gives can
+        // deliver payloads that are added
+        private boolean finished;
+
+        /**
+         * Adds the payloads of an execution, or discards them at once if the request has completed
+         * already: an interceptor that raced the execution against a fallback completed it with
+         * another result.
+         */
+        void add(Publisher<?> payloads, AtomicBoolean subscribed, Runnable discard) {
+            synchronized (this) {
+                if (!finished) {
+                    discards.put(payloads, discard);
+                    subscriptions.put(payloads, subscribed);
+                    return;
+                }
+            }
+            discard.run();
+        }
+
+        /**
+         * Gives the result of the request to its caller. The payloads it does not deliver are
+         * discarded; if an interceptor gave payloads of its own, which may or may not subscribe to
+         * those of the executions, the ones they never subscribed to are discarded once they end.
+         *
+         * @param result the result of the request
+         * @return the result the caller gets
+         */
+        ExecutionResult deliver(ExecutionResult result) {
+            Publisher<?> delivered = publisher(result);
+            boolean own;
+            synchronized (this) {
+                own = delivered != null && !discards.containsKey(delivered) && !discards.isEmpty();
+                if (own) {
+                    finished = true;
+                }
+            }
+            if (own) {
+                if (result instanceof IncrementalExecutionResult incremental) {
+                    Publisher<DelayedIncrementalPartialResult> items = incremental.getIncrementalItemPublisher();
+                    return IncrementalExecutionResultImpl.fromIncrementalExecutionResult(incremental)
+                            .incrementalItemPublisher(Flux.from(items).doFinally(signal -> discardUnsubscribed()))
+                            .build();
+                }
+                Flux<?> events = Flux.from(delivered).doFinally(signal -> discardUnsubscribed());
+                return result.transform(builder -> builder.data(events));
+            }
+            discardUnlessDelivered(result);
+            return result;
+        }
+
+        /**
+         * @return the incremental payloads or the subscription events that a result delivers, or
+         * {@code null}
+         */
+        private static @Nullable Publisher<?> publisher(@Nullable ExecutionResult result) {
+            if (result instanceof IncrementalExecutionResult incremental) {
+                return incremental.getIncrementalItemPublisher();
+            }
+            return result != null && result.isDataPresent() && result.getData() instanceof Publisher<?> events ? events : null;
+        }
+
+        private void discardUnsubscribed() {
+            List<Runnable> dropped = new ArrayList<>();
+            synchronized (this) {
+                discards.forEach((payloads, discard) -> {
+                    AtomicBoolean subscribed = subscriptions.get(payloads);
+                    if (subscribed == null || !subscribed.get()) {
+                        dropped.add(discard);
+                    }
+                });
+                discards.clear();
+                subscriptions.clear();
+            }
+            for (Runnable discard : dropped) {
+                discard.run();
+            }
+        }
+
+        /**
+         * @param result the result of the request, or {@code null} when it failed
+         */
+        void discardUnlessDelivered(@Nullable ExecutionResult result) {
+            List<Runnable> dropped;
+            synchronized (this) {
+                finished = true;
+                Publisher<?> delivered = publisher(result);
+                // a result without a payload or event publisher delivers none of them
+                if (delivered != null) {
+                    discards.remove(delivered);
+                }
+                dropped = new ArrayList<>();
+                discards.forEach((payloads, discard) -> {
+                    // payloads that an interceptor subscribed to, as one that took the first event,
+                    // are its own to end: subscribing again would run the source a second time
+                    AtomicBoolean subscribed = subscriptions.get(payloads);
+                    if (subscribed == null || !subscribed.get()) {
+                        dropped.add(discard);
+                    }
+                });
+                discards.clear();
+                subscriptions.clear();
+            }
+            for (Runnable discard : dropped) {
+                discard.run();
+            }
+        }
+    }
+
+    /**
+     * The observations of one request, which complete once.
+     */
+    private static final class Observations {
+        private final List<GraphQLRequestObserver.Observation> observations;
+        private final AtomicBoolean completed = new AtomicBoolean();
+
+        Observations(List<GraphQLRequestObserver.Observation> observations) {
+            this.observations = observations;
+        }
+
+        /**
+         * Completes the observations, unless they already were.
+         *
+         * @param outcome how the request ended
+         * @param result  the result, if the request completed with one
+         * @param error   the error, if it failed or was cancelled
+         */
+        void complete(GraphQLRequestOutcome outcome, @Nullable ExecutionResult result, @Nullable Throwable error) {
+            if (!completed.compareAndSet(false, true)) {
+                return;
+            }
+            for (GraphQLRequestObserver.Observation observation : observations) {
+                try {
+                    observation.complete(outcome, result, error);
+                } catch (RuntimeException e) {
+                    LOG.warn("Observer of a GraphQL request failed", e);
+                }
+            }
+        }
+
+        /**
+         * @param initial the initial result of an operation that defers fragments
+         * @return the result, whose payloads complete the observations once the last is
+         * delivered, with the errors of the initial result and of every payload, or once they
+         * are cancelled or fail
+         */
+        ExecutionResult untilLastPayload(IncrementalExecutionResult initial) {
+            List<GraphQLError> payloadErrors = Collections.synchronizedList(new ArrayList<>());
+            Flux<DelayedIncrementalPartialResult> payloads = Flux.from(initial.getIncrementalItemPublisher())
+                    .doOnNext(payload -> {
+                        if (payload.getIncremental() != null) {
+                            for (IncrementalPayload item : payload.getIncremental()) {
+                                if (item.getErrors() != null) {
+                                    payloadErrors.addAll(item.getErrors());
+                                }
+                            }
+                        }
+                    })
+                    .doOnComplete(() -> {
+                        ExecutionResult whole;
+                        synchronized (payloadErrors) {
+                            whole = ExecutionResult.newExecutionResult().from(initial).addErrors(payloadErrors).build();
+                        }
+                        complete(GraphQLRequestOutcome.of(whole, null), whole, null);
+                    })
+                    .doOnError(error -> complete(GraphQLRequestOutcome.of(null, error), initial, error))
+                    .doOnCancel(() -> complete(GraphQLRequestOutcome.CANCELLED, initial,
+                            new CancellationException("The incremental payloads were cancelled")));
+            return IncrementalExecutionResultImpl.fromIncrementalExecutionResult(initial)
+                    .incrementalItemPublisher(payloads)
+                    .build();
         }
     }
 }

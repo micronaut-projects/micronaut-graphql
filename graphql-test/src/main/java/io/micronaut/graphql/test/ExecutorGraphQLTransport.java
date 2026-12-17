@@ -16,10 +16,13 @@
 package io.micronaut.graphql.test;
 
 import graphql.ExecutionResult;
+import graphql.incremental.DelayedIncrementalPartialResult;
+import graphql.incremental.IncrementalExecutionResult;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.graphql.IncrementalResults;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
@@ -91,12 +94,32 @@ final class ExecutorGraphQLTransport implements GraphQLTransport {
         return subscription(simulate(request, headers, user));
     }
 
+    @Override
+    public Publisher<Map<String, Object>> executeIncremental(GraphQLRequest request, Map<String, String> headers) {
+        return subscription(simulate(request, headers, null));
+    }
+
+    @Override
+    public Publisher<Map<String, Object>> executeIncremental(GraphQLRequest request, Map<String, String> headers, Principal user) {
+        return subscription(simulate(request, headers, user));
+    }
+
     private Publisher<Map<String, Object>> subscription(GraphQLRequest request) {
         return Mono.fromCompletionStage(() -> inRequestContext(request, () -> executor.execute(request)))
-            .flatMapMany(result -> result.getData() instanceof Publisher<?> events
-                // each event of a subscription is an execution result
-                ? Flux.from(events).map(event -> ((ExecutionResult) event).toSpecification())
-                : Flux.just(result.toSpecification()));
+            .flatMapMany(ExecutorGraphQLTransport::results);
+    }
+
+    private static Flux<Map<String, Object>> results(ExecutionResult result) {
+        if (result instanceof IncrementalExecutionResult incremental) {
+            // the initial result, then the payload of each deferred fragment; taking only the
+            // initial result cancels the payloads, the execution, and releases the registry
+            return IncrementalResults.stream(incremental, IncrementalExecutionResult::toSpecification,
+                DelayedIncrementalPartialResult::toSpecification);
+        }
+        return result.getData() instanceof Publisher<?> events
+            // each event of a subscription is an execution result
+            ? Flux.from(events).map(event -> ((ExecutionResult) event).toSpecification())
+            : Flux.just(result.toSpecification());
     }
 
     /**

@@ -16,12 +16,14 @@
 package io.micronaut.graphql.ws;
 
 import graphql.ExecutionResult;
+import graphql.incremental.IncrementalExecutionResult;
 import graphql.language.OperationDefinition;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.HttpStatusMessages;
+import io.micronaut.graphql.IncrementalResults;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.util.StringUtils;
@@ -407,6 +409,8 @@ public class GraphQLWsHandler {
             .httpRequest(request)
             .transport(GraphQLRequest.Transport.WEBSOCKET)
             .allowedOperations(allowedOperations)
+            // each incremental payload of an operation that defers fragments is a next message
+            .incrementalDelivery(true)
             .build();
         Map<String, Object> initPayload = state.initPayload;
         graphQLRequest.configureExecutionInput(input -> input.graphQLContext(Map.of(
@@ -422,9 +426,8 @@ public class GraphQLWsHandler {
         Flux<Message> messages = Mono.fromCompletionStage(() -> executor.execute(graphQLRequest))
             .flatMapMany(executionResult -> {
                 executed.set(true);
-                return results(executionResult);
+                return messages(id, executionResult);
             })
-            .map(executionResult -> toMessage(id, executionResult))
             .onErrorResume(e -> Mono.just(failed(id, session, e, !executed.get())))
             // an error message ends the operation, without a complete message
             .takeUntil(ErrorMessage.class::isInstance)
@@ -498,6 +501,20 @@ public class GraphQLWsHandler {
                 }
                 return Mono.empty();
             });
+    }
+
+    /**
+     * @return the messages of the results of an operation: one for a query or a mutation, one for
+     * each event of a subscription, or one for the initial result of an operation that defers
+     * fragments and one for each of its incremental payloads, as the {@code next} message of the
+     * graphql-ws protocol carries an {@code ExecutionResult} or an {@code ExecutionPatchResult}
+     */
+    private static Flux<Message> messages(String id, ExecutionResult executionResult) {
+        if (executionResult instanceof IncrementalExecutionResult incremental) {
+            return IncrementalResults.stream(incremental, initial -> toMessage(id, initial),
+                payload -> new NextMessage(id, payload.toSpecification()));
+        }
+        return results(executionResult).map(result -> toMessage(id, result));
     }
 
     private static Flux<ExecutionResult> results(ExecutionResult executionResult) {

@@ -20,6 +20,7 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLMediaType;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.http.ByteBodyHttpResponse;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
@@ -55,7 +56,9 @@ import java.util.concurrent.CompletionStage;
  *
  * <p>An incremental delivery response, which a server that supports {@code @defer} or
  * {@code @stream} may send as a {@code multipart/mixed} response or as results that say whether
- * more follow ({@code hasNext}), fails the request: the tester reads one result.</p>
+ * more follow ({@code hasNext}), fails a request run with {@code execute()} or
+ * {@code executeSubscription()}, which read results that are whole. {@code executeIncremental()}
+ * reads the initial result and each incremental payload, sent as server-sent events.</p>
  *
  * <p>A response with an error status whose body is a GraphQL response, such as that of a document
  * that does not validate, is given as that response, with its errors. Any other response with an
@@ -127,6 +130,19 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
 
     @Override
     public Publisher<Map<String, Object>> executeSubscription(GraphQLRequest request, Map<String, String> headers) {
+        return stream(request, headers, false);
+    }
+
+    /**
+     * Streams the results of a request as server-sent events.
+     *
+     * @param request     the request
+     * @param headers     the request headers to send
+     * @param incremental whether the results may be incremental: the initial result of an
+     *                    operation that defers fragments, then each incremental payload
+     * @return the results
+     */
+    private Publisher<Map<String, Object>> stream(GraphQLRequest request, Map<String, String> headers, boolean incremental) {
         if (!(client instanceof RawHttpClient rawClient)) {
             return Flux.error(new UnsupportedOperationException("The HTTP client cannot stream a response: " + client));
         }
@@ -139,17 +155,36 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
                 return Flux.error(new UncheckedIOException(e));
             }
             MutableHttpRequest<?> httpRequest = HttpRequest.POST(path, null)
-                .contentType(MediaType.APPLICATION_JSON_TYPE)
-                .accept(MediaType.TEXT_EVENT_STREAM_TYPE, GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE);
+                .contentType(MediaType.APPLICATION_JSON_TYPE);
+            if (incremental) {
+                // a server streams a query or a mutation only to a client that prefers a stream: one
+                // that accepts a JSON response as well is given that
+                httpRequest.header(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM + ", "
+                    + GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON + ";q=0.9");
+            } else {
+                httpRequest.accept(MediaType.TEXT_EVENT_STREAM_TYPE, GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE);
+            }
             headerCopy.forEach(httpRequest::header);
             // a raw exchange gives the response whatever its status, so that the body of an error
             // response is read from the one request that was sent
             return Flux.from(rawClient.exchange(httpRequest, BODIES.adapt(json), null))
-                .concatMap(this::results);
+                .concatMap(response -> results(response, incremental));
         });
     }
 
-    private Publisher<Map<String, Object>> results(HttpResponse<?> response) {
+    @Override
+    public Publisher<Map<String, Object>> executeIncremental(GraphQLRequest request) {
+        return executeIncremental(request, Map.of());
+    }
+
+    @Override
+    public Publisher<Map<String, Object>> executeIncremental(GraphQLRequest request, Map<String, String> headers) {
+        // the initial result and the incremental payloads are streamed as server-sent events, as
+        // the events of a subscription are
+        return stream(request, headers, true);
+    }
+
+    private Publisher<Map<String, Object>> results(HttpResponse<?> response, boolean incremental) {
         if (!(response instanceof ByteBodyHttpResponse<?> bodyResponse)) {
             return Flux.error(new IllegalStateException("The response has no body to read: " + response));
         }
@@ -164,7 +199,9 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
                 .<Map<String, Object>>handle((event, sink) -> {
                     // each event is a GraphQL result, as the body of a successful response is
                     Map<String, Object> result = read(event.data());
-                    if (isIncremental(result)) {
+                    if (incremental && isIncremental(result)) {
+                        sink.next(result);
+                    } else if (isIncremental(result)) {
                         sink.error(incremental());
                     } else if (isResult(result)) {
                         sink.next(result);
@@ -188,7 +225,9 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
             })
             .<Map<String, Object>>handle((bytes, sink) -> {
                 Map<String, Object> result = bytes.length == 0 ? null : readOrNull(bytes);
-                if (result != null && isIncremental(result)) {
+                if (incremental && result != null && isIncremental(result)) {
+                    sink.next(result);
+                } else if (result != null && isIncremental(result)) {
                     sink.error(incremental());
                 } else if (result != null && isGraphQLResponse(result)) {
                     sink.next(result);
@@ -219,7 +258,7 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
 
     private static IllegalStateException incremental() {
         return new IllegalStateException("The response is an incremental delivery response, of a document with @defer or @stream, "
-            + "which the tester does not read: run the document without them");
+            + "which execute() and executeSubscription() do not read: run it with executeIncremental(), or without them");
     }
 
     private static IllegalStateException notGraphQL(HttpResponse<?> response, @Nullable Throwable cause) {
