@@ -15,6 +15,7 @@ type Mutation {
     rate(note: BookNote!): String!
     addChapters(chapters: [ChapterInput!]!, shelf: ShelfInput): Int!
     addSections(sections: [SectionInput!]!): Int!
+    addSection(section: SectionInput): Int!
 }
 
 type Subscription {
