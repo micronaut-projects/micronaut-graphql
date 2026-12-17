@@ -175,6 +175,8 @@ include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpCon
 
 Operations can mark inline or named fragments with `@defer` (defined by the https://github.com/graphql/graphql-spec/pull/742[incremental delivery RFC]) so the initial payload returns quickly and deferred fragments stream as soon as their data resolves. Incremental delivery builds on GraphQL Java's experimental `@defer` support and is disabled by default:
 
+NOTE: The `@stream` directive of the same RFC, which delivers the items of a list incrementally, is not supported: GraphQL Java implements only `@defer`. An operation that uses `@stream` fails validation, as the directive is unknown. Support is planned once GraphQL Java provides it.
+
 .src/main/resources/application.yml
 [configuration]
 ----
