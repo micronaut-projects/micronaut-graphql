@@ -144,7 +144,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         // the checks of the method on its own, reported once, and the type of a @Field method recorded
         // in its metadata before the bean definition is written
-        binding(method, context, context::fail);
+        bindings(method, context, context::fail);
     }
 
     /**
@@ -182,10 +182,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 for (MethodElement method : api.getEnclosedElements(ElementQuery.ALL_METHODS)) {
                     if (method.getOwningType().hasStereotype(GraphQLApi.class)) {
                         // the errors were reported when the method was visited
-                        ResolverBinding binding = binding(method, context, (message, element) -> { });
-                        if (binding != null) {
-                            bindings.add(binding);
-                        }
+                        bindings.addAll(bindings(method, context, (message, element) -> { }));
                     }
                 }
             }
@@ -230,6 +227,14 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         written = true;
         if (schema.mode() != SchemaFiles.Mode.CODE_FIRST) {
+            for (ResolverBinding binding : bindings) {
+                for (ResolverBinding.ArgumentBinding argument : binding.arguments()) {
+                    if (argument.parameter().stringValue(Argument.class, "defaultValue").filter(s -> !s.isBlank()).isPresent()) {
+                        context.fail("A default value of @Argument applies to a generated schema. Give the default of the argument "
+                                + argument.name() + " in the schema file", argument.parameter());
+                    }
+                }
+            }
             for (Element api : originating) {
                 if (api.hasAnnotation(GraphQLDirectiveDefinition.class) || api.hasAnnotation(GraphQLDirectiveDefinitions.class)) {
                     context.fail("@GraphQLDirectiveDefinition defines a directive of the schema that the processor generates for"
@@ -327,17 +332,37 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
     }
 
-    private static @Nullable ResolverBinding binding(MethodElement method, VisitorContext context, Reporter reporter) {
-        Class<? extends Annotation> annotation = null;
-        for (Class<? extends Annotation> candidate : KINDS.keySet()) {
+    /**
+     * @return the bindings of a method: none, one, or, for a {@code @Query} or {@code @Mutation}
+     * that is also a {@code @Field}, a root field that takes the {@code @Source} as an argument
+     * and the field of the source's type
+     */
+    private static List<ResolverBinding> bindings(MethodElement method, VisitorContext context, Reporter reporter) {
+        List<Class<? extends Annotation>> annotations = new ArrayList<>(2);
+        for (Class<? extends Annotation> candidate : List.of(Query.class, Mutation.class, Subscription.class, Field.class)) {
             if (method.hasStereotype(candidate)) {
-                if (annotation != null) {
-                    reporter.fail("A method can have only one of @Query, @Mutation, @Subscription and @Field", method);
-                    return null;
-                }
-                annotation = candidate;
+                annotations.add(candidate);
             }
         }
+        if (annotations.size() == 2 && annotations.get(1) == Field.class && annotations.get(0) != Subscription.class) {
+            ResolverBinding field = binding(method, Field.class, context, reporter);
+            if (field == null) {
+                return List.of();
+            }
+            ResolverBinding root = binding(method, annotations.get(0), context, reporter);
+            return root == null ? List.of(field) : List.of(root, field);
+        }
+        if (annotations.size() > 1) {
+            reporter.fail("A method can have only one of @Query, @Mutation, @Subscription and @Field, or both @Query or"
+                    + " @Mutation and @Field", method);
+            return List.of();
+        }
+        ResolverBinding binding = binding(method, annotations.isEmpty() ? null : annotations.get(0), context, reporter);
+        return binding == null ? List.of() : List.of(binding);
+    }
+
+    private static @Nullable ResolverBinding binding(MethodElement method, @Nullable Class<? extends Annotation> annotation,
+                                                     VisitorContext context, Reporter reporter) {
         if (annotation == null) {
             if (method.hasAnnotation(Batched.class)) {
                 reporter.fail("@Batched applies only to @Field methods", method);
@@ -373,6 +398,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     + " without blocking. Return a CompletionStage, or the value itself", method);
             return null;
         }
+        boolean sourceArgument = kind != ResolverBinding.Kind.FIELD && method.hasStereotype(Field.class);
         ClassElement returned = method.getGenericReturnType();
         ClassElement inner = JavaTypes.singleValue(returned);
         if (inner != null && (JavaTypes.isSingle(inner) || JavaTypes.isMulti(inner))) {
@@ -381,7 +407,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     + ", as only the outer one is awaited. Return the value in one CompletionStage or Publisher", method);
             return null;
         }
-        boolean batched = method.hasAnnotation(Batched.class);
+        boolean batched = method.hasAnnotation(Batched.class) && !sourceArgument;
         if (batched && kind != ResolverBinding.Kind.FIELD) {
             reporter.fail("@Batched applies only to @Field methods", method);
             return null;
@@ -389,7 +415,10 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         ParameterElement source = null;
         List<ResolverBinding.ArgumentBinding> arguments = new ArrayList<>();
         for (ParameterElement parameter : method.getParameters()) {
-            if (parameter.hasAnnotation(Source.class)) {
+            if (parameter.hasAnnotation(Source.class) && sourceArgument) {
+                // named as any argument is, as the runtime reads it
+                arguments.add(new ResolverBinding.ArgumentBinding(parameter, argumentName(parameter)));
+            } else if (parameter.hasAnnotation(Source.class)) {
                 if (kind != ResolverBinding.Kind.FIELD) {
                     reporter.fail("@Source applies only to parameters of @Field methods", parameter);
                     return null;
@@ -409,9 +438,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 reporter.fail("Only a @Batched method can take a BatchLoaderEnvironment", parameter);
                 return null;
             } else if (!parameter.hasAnnotation(ContextValue.class) && !JavaTypes.isEnvironment(parameter.getGenericType())) {
-                String name = parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
-                        .orElseGet(() -> parameter.stringValue(GraphQLName.class).orElse(parameter.getName()));
-                arguments.add(new ResolverBinding.ArgumentBinding(parameter, name));
+                arguments.add(new ResolverBinding.ArgumentBinding(parameter, argumentName(parameter)));
             }
         }
         ClassElement owner = method.getOwningType();
@@ -469,6 +496,15 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             method.annotate(Field.class, builder -> builder.member("type", typeName));
         }
         return new ResolverBinding(kind, owner, method, typeName, fieldName, source, sourceType, batched, arguments);
+    }
+
+    /**
+     * @param parameter a parameter that is an argument of a field
+     * @return the name of the argument: that of {@code @Argument}, else of {@code @GraphQLName}, else the parameter's
+     */
+    private static String argumentName(ParameterElement parameter) {
+        return parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
+                .orElseGet(() -> parameter.stringValue(GraphQLName.class).orElse(parameter.getName()));
     }
 
     /**

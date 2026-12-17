@@ -88,6 +88,13 @@ final class InputConverter {
     }
 
     /**
+     * @return the conversion service, which also formats the values of fields
+     */
+    ConversionService conversionService() {
+        return conversionService;
+    }
+
+    /**
      * Converts the value of a field argument, which may have been omitted. A value that cannot
      * be converted is the client's error: it is reported as a {@link GraphQLErrorType#BAD_REQUEST}
      * error that names the argument, or the input field or list element within it, and the type
@@ -180,7 +187,7 @@ final class InputConverter {
             return InputValue.of(convert(value, typeArgument(target), graphQLType, depth));
         }
         if (type == Optional.class) {
-            return Optional.ofNullable(convert(value, typeArgument(target), graphQLType, depth));
+            return Optional.ofNullable(convert(value, FormattedValues.element(typeArgument(target), target), graphQLType, depth));
         }
         if (type == OptionalInt.class) {
             Integer converted = (Integer) convert(value, Argument.INT, graphQLType, depth);
@@ -230,6 +237,14 @@ final class InputConverter {
                 return dateTime.toZonedDateTime();
             }
         }
+        if (value instanceof CharSequence text && FormattedValues.isFormatted(target.getAnnotationMetadata())) {
+            // a date, a time or a number in the format of its @Format
+            try {
+                return FormattedValues.parse(text, target, conversionService);
+            } catch (RuntimeException e) {
+                throw new InvalidInputException(target, e);
+            }
+        }
         return convertRequired(value, target);
     }
 
@@ -265,7 +280,7 @@ final class InputConverter {
         }
         Class<?> type = target.getType();
         if (type.isArray()) {
-            Argument<?> component = Argument.of(type.getComponentType());
+            Argument<?> component = FormattedValues.element(Argument.of(type.getComponentType()), target);
             Object array = Array.newInstance(type.getComponentType(), values.size());
             int i = 0;
             for (Object value : values) {
@@ -274,7 +289,7 @@ final class InputConverter {
             }
             return array;
         }
-        Argument<?> elementArgument = typeArgument(target);
+        Argument<?> elementArgument = FormattedValues.element(typeArgument(target), target);
         Collection<Object> converted = Set.class.isAssignableFrom(type)
                 ? (type.isAssignableFrom(LinkedHashSet.class) ? LinkedHashSet.newLinkedHashSet(values.size()) : HashSet.newHashSet(values.size()))
                 : new ArrayList<>(values.size());
@@ -348,6 +363,7 @@ final class InputConverter {
                 propPlan.property.set(bean, field(propPlan.graphQLName, values.get(propPlan.graphQLName), propType,
                         fieldType(objectType, propPlan.graphQLName), depth));
             } else if (InputValue.class.equals(propPlan.property.getType())) {
+                // an omitted field is told apart from an explicit null, as for a constructor parameter
                 propPlan.property.set(bean, InputValue.omitted());
             }
         }
@@ -463,6 +479,41 @@ final class InputConverter {
         return annotationMetadata.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(name);
     }
 
+    /**
+     * @param annotationMetadata the annotation metadata of a property or constructor parameter of an input class
+     * @param name               its Java name
+     * @return its name as a field of the input type: {@code @GraphQLName(input = ...)}, or else its GraphQL name
+     */
+    static String inputName(AnnotationMetadata annotationMetadata, String name) {
+        return annotationMetadata.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty())
+                .orElseGet(() -> graphQLName(annotationMetadata, name));
+    }
+
+    /**
+     * @return the name of a constructor argument as a field of the input type: by its own
+     * {@code @GraphQLName}, or else as the property of the same name is named in the input type, as the
+     * annotation processor names it
+     */
+    private static String constructorInputName(BeanIntrospection<?> introspection, Argument<?> argument) {
+        AnnotationMetadata metadata = argument.getAnnotationMetadata();
+        boolean named = metadata.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()
+                || metadata.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).isPresent();
+        if (named) {
+            return inputName(metadata, argument.getName());
+        }
+        return introspection.getProperty(argument.getName())
+                .map(property -> inputName(property.getAnnotationMetadata(), property.getName()))
+                .orElse(argument.getName());
+    }
+
+    /**
+     * @return whether {@code @GraphQLIgnore} leaves the property out of the input type
+     */
+    private static boolean isIgnored(AnnotationMetadata annotationMetadata) {
+        return annotationMetadata.hasAnnotation(GraphQLIgnore.class)
+                && annotationMetadata.booleanValue(GraphQLIgnore.class, "input").orElse(true);
+    }
+
     private static Argument<?> typeArgument(Argument<?> argument) {
         return argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
     }
@@ -539,15 +590,15 @@ final class InputConverter {
                 Argument<?> arg = rawArgs[i];
                 constructed.add(arg.getName());
                 boolean ignored = introspection.getProperty(arg.getName())
-                        .map(property -> property.hasAnnotation(GraphQLIgnore.class))
+                        .map(property -> isIgnored(property.getAnnotationMetadata()))
                         .orElse(false);
-                ctorPlans[i] = new ConstructorArgPlan(arg, graphQLName(arg.getAnnotationMetadata(), arg.getName()), ignored);
+                ctorPlans[i] = new ConstructorArgPlan(arg, constructorInputName(introspection, arg), ignored);
             }
             List<PropertyPlan<T>> props = new ArrayList<>();
             for (BeanProperty<T, Object> property : introspection.getBeanProperties()) {
-                if (!property.isReadOnly() && !constructed.contains(property.getName()) && !property.hasAnnotation(GraphQLIgnore.class)) {
+                if (!property.isReadOnly() && !constructed.contains(property.getName()) && !isIgnored(property.getAnnotationMetadata())) {
                     props.add(new PropertyPlan<>(property, property.asArgument(),
-                            graphQLName(property.getAnnotationMetadata(), property.getName())));
+                            inputName(property.getAnnotationMetadata(), property.getName())));
                 }
             }
             // only a Kotlin class has a synthetic constructor that applies default arguments; the

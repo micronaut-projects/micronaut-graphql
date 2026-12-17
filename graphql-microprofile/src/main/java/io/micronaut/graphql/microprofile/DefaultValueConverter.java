@@ -1,0 +1,523 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.microprofile;
+
+import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.graphql.annotation.GraphQLScalar;
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.PrimitiveElement;
+import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.visitor.VisitorContext;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Converts MicroProfile GraphQL {@code @DefaultValue} strings into constant GraphQL SDL value
+ * literals.
+ *
+ * @since 6.0.0
+ */
+final class DefaultValueConverter {
+
+    private static final Pattern GRAPHQL_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+    private static final Pattern NUMBER = Pattern.compile("-?\\d+(\\.\\d+)?([eE][-+]?\\d+)?");
+    /**
+     * A JSON number, which has no leading zero but for a zero integer part.
+     */
+    private static final Pattern JSON_NUMBER = Pattern.compile("-?(0|[1-9]\\d*)(\\.\\d+)?([eE][-+]?\\d+)?");
+
+    private static final Set<String> PRIMITIVE_OPTIONALS = Set.of(
+        "java.util.OptionalInt", "java.util.OptionalLong", "java.util.OptionalDouble");
+
+    private static final Set<String> STRING_SCALARS = Set.of(
+        "java.util.UUID",
+        "java.net.URI",
+        "java.net.URL",
+        "java.time.LocalDate",
+        "java.time.LocalTime",
+        "java.time.LocalDateTime",
+        "java.time.OffsetDateTime",
+        "java.time.ZonedDateTime",
+        "java.time.Instant",
+        "java.time.OffsetTime",
+        "java.time.Duration",
+        "java.time.Period"
+    );
+
+    private static final Set<String> NUMBER_SCALARS = Set.of(
+        "byte", "java.lang.Byte",
+        "short", "java.lang.Short",
+        "int", "java.lang.Integer",
+        "long", "java.lang.Long",
+        "float", "java.lang.Float",
+        "double", "java.lang.Double",
+        "java.math.BigInteger",
+        "java.math.BigDecimal"
+    );
+
+    private DefaultValueConverter() {
+    }
+
+    /**
+     * @return the text without the whitespace of JSON around it: space, tab, line feed and
+     * carriage return, and not, as {@link String#strip()} would, a form feed, which makes it invalid
+     */
+    private static String stripJson(String raw) {
+        int start = 0;
+        int end = raw.length();
+        while (start < end && " \t\n\r".indexOf(raw.charAt(start)) >= 0) {
+            start++;
+        }
+        while (end > start && " \t\n\r".indexOf(raw.charAt(end - 1)) >= 0) {
+            end--;
+        }
+        return raw.substring(start, end);
+    }
+
+    static @Nullable String toGraphQLLiteral(String raw, ParameterElement parameter, VisitorContext context) {
+        ClassElement type = unwrapOptional(parameter.getGenericType());
+        String stripped = raw.strip();
+        // a list or an object is JSON, which is surrounded only by the whitespace of JSON
+        String json = stripJson(raw);
+        // a value that @DateFormat or @NumberFormat formats is a String in the schema, whatever
+        // its Java type, and its default is the formatted text, which the argument is parsed from
+        boolean formatted = "String".equals(parameter.stringValue(GraphQLScalar.class).orElse(null));
+        // a list or an input object is read as JSON, so its null is surrounded only by the whitespace of JSON
+        boolean jsonValue = isListLike(type) || !type.isPrimitive() && !isScalar(type) && !type.isEnum();
+        // an OptionalInt, OptionalLong or OptionalDouble is empty for null, though its value is a primitive
+        boolean optionalPrimitive = PRIMITIVE_OPTIONALS.contains(parameter.getGenericType().getName());
+        // a list, even an array of strings or of primitives, which are assignable to their component type, may be null
+        if ("null".equals(jsonValue ? json : stripped)
+            && (isListLike(type) || optionalPrimitive || !type.isPrimitive() && !isStringScalar(type))) {
+            return "null";
+        }
+        if (isListLike(type)) {
+            // before the scalars: an array, such as a String[], is assignable to its component type,
+            // and the default of a list, formatted or not, is a JSON array
+            if (json.startsWith("[")) {
+                return convertJson(json, type, formatted, parameter, context);
+            }
+            context.fail("@DefaultValue of MicroProfile GraphQL is not a JSON array for the list parameter "
+                + parameter.getName() + ": " + raw, parameter);
+            return null;
+        }
+        if (formatted || isStringScalar(type)) {
+            // the declared type picks the parsing: a string is the value itself, even one that
+            // starts as JSON does
+            return quoted(raw);
+        }
+        if (type.isEnum()) {
+            return enumLiteral(stripped, parameter, context);
+        }
+        if (isBooleanScalar(type) && ("true".equals(stripped) || "false".equals(stripped))) {
+            return stripped;
+        }
+        if (isNumberScalar(type) && NUMBER.matcher(stripped).matches()) {
+            return stripped;
+        }
+        if (!type.isPrimitive() && !isScalar(type) && json.startsWith("{")) {
+            return convertJson(json, type, false, parameter, context);
+        }
+        context.fail("@DefaultValue of MicroProfile GraphQL is not valid for parameter " + parameter.getName() + ": " + raw, parameter);
+        return null;
+    }
+
+    /**
+     * @param strings whether the values of the list are formatted, so strings in the schema
+     */
+    private static @Nullable String convertJson(String json, ClassElement targetType, boolean strings, ParameterElement parameter,
+                                                VisitorContext context) {
+        try {
+            Object parsed = new JsonReader(json).parseRoot();
+            return formatJsonValue(parsed, targetType, strings);
+        } catch (IllegalArgumentException e) {
+            context.fail("@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter "
+                + parameter.getName() + ": " + e.getMessage(), parameter);
+            return null;
+        }
+    }
+
+    private static String formatJsonValue(@Nullable Object value, ClassElement targetType, boolean strings) {
+        ClassElement type = unwrapOptional(targetType);
+        if (value == null) {
+            // an array of primitives, such as a row of an int[][], may be null, and so may an
+            // OptionalInt, OptionalLong or OptionalDouble, which binds it as empty
+            if (type.isPrimitive() && !type.isArray() && !PRIMITIVE_OPTIONALS.contains(targetType.getName())) {
+                throw new IllegalArgumentException("null cannot bind to primitive type " + type.getName());
+            }
+            return "null";
+        }
+        if (value instanceof List<?> list) {
+            if (!isListLike(type) && !"java.lang.Object".equals(type.getName())) {
+                throw new IllegalArgumentException("expected " + type.getName() + " but found JSON array");
+            }
+            ClassElement elementType = type.isArray()
+                ? type.fromArray()
+                : type.getFirstTypeArgument().orElse(ClassElement.of(Object.class));
+            List<String> formatted = new ArrayList<>(list.size());
+            for (Object item : list) {
+                formatted.add(formatJsonValue(item, elementType, strings));
+            }
+            return "[" + String.join(", ", formatted) + "]";
+        }
+        if (value instanceof Map<?, ?> map) {
+            if (isScalar(type) || type.isEnum() || isListLike(type)) {
+                throw new IllegalArgumentException("expected " + type.getName() + " but found JSON object");
+            }
+            Map<String, ClassElement> fieldTypes = inputFieldTypes(type);
+            List<String> fields = new ArrayList<>(map.size());
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                String key = String.valueOf(entry.getKey());
+                if (!GRAPHQL_NAME.matcher(key).matches()) {
+                    throw new IllegalArgumentException("invalid GraphQL input field name: " + key);
+                }
+                ClassElement fieldType = fieldTypes.getOrDefault(key, ClassElement.of(Object.class));
+                fields.add(key + ": " + formatJsonValue(entry.getValue(), fieldType, false));
+            }
+            return "{" + String.join(", ", fields) + "}";
+        }
+        if (type.isEnum()) {
+            if (value instanceof String str && GRAPHQL_NAME.matcher(str).matches()) {
+                return str;
+            }
+            throw new IllegalArgumentException("invalid enum value " + value + " for " + type.getSimpleName());
+        }
+        if (value instanceof String str) {
+            return quoted(str);
+        }
+        if (strings && value instanceof RawNumber raw) {
+            return quoted(raw.literal());
+        }
+        if (value instanceof Boolean) {
+            return String.valueOf(value);
+        }
+        if (value instanceof RawNumber raw) {
+            return raw.literal();
+        }
+        throw new IllegalArgumentException("unsupported value: " + value);
+    }
+
+    private static @Nullable String enumLiteral(String stripped, ParameterElement parameter, VisitorContext context) {
+        String candidate = stripped;
+        if (stripped.length() >= 2 && stripped.startsWith("\"") && stripped.endsWith("\"")) {
+            try {
+                Object parsed = new JsonReader(stripped).parseRoot();
+                if (parsed instanceof String s) {
+                    candidate = s;
+                }
+            } catch (IllegalArgumentException ignored) {
+                candidate = stripped;
+            }
+        }
+        if (!GRAPHQL_NAME.matcher(candidate).matches()) {
+            context.fail("@DefaultValue for enum parameter " + parameter.getName() + " is not a valid GraphQL enum value: " + stripped, parameter);
+            return null;
+        }
+        return candidate;
+    }
+
+    private static Map<String, ClassElement> inputFieldTypes(ClassElement type) {
+        Map<String, ClassElement> fields = new LinkedHashMap<>();
+        Set<String> constructed = new HashSet<>();
+        type.getPrimaryConstructor().ifPresent(ctor -> {
+            for (ParameterElement param : ctor.getParameters()) {
+                constructed.add(param.getName());
+                fields.put(constructorInputName(type, param), param.getGenericType());
+            }
+        });
+        for (PropertyElement property : type.getBeanProperties()) {
+            if (!constructed.contains(property.getName())) {
+                fields.putIfAbsent(inputName(property, property.getName()), property.getGenericType());
+            }
+        }
+        return fields;
+    }
+
+    /**
+     * A constructor parameter is named by its own {@code @GraphQLName}, or else as the property of the same
+     * name is named in the input type, as the annotation processor names it.
+     */
+    private static String constructorInputName(ClassElement type, ParameterElement parameter) {
+        if (parameter.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()
+            || parameter.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).isPresent()) {
+            return inputName(parameter, parameter.getName());
+        }
+        for (PropertyElement property : type.getBeanProperties()) {
+            if (property.getName().equals(parameter.getName())) {
+                return inputName(property, property.getName());
+            }
+        }
+        return parameter.getName();
+    }
+
+    private static String inputName(Element element, String defaultName) {
+        return element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty())
+            .or(() -> element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()))
+            .orElse(defaultName);
+    }
+
+    private static ClassElement unwrapOptional(ClassElement type) {
+        return switch (type.getName()) {
+            case "java.util.Optional", "io.micronaut.graphql.binding.InputValue" ->
+                type.getFirstTypeArgument().orElse(ClassElement.of(Object.class));
+            case "java.util.OptionalInt" -> PrimitiveElement.INT;
+            case "java.util.OptionalLong" -> PrimitiveElement.LONG;
+            case "java.util.OptionalDouble" -> PrimitiveElement.DOUBLE;
+            default -> type;
+        };
+    }
+
+    private static boolean isStringScalar(ClassElement type) {
+        return type.isAssignable(CharSequence.class)
+            || "char".equals(type.getName())
+            || type.isAssignable(Character.class)
+            || STRING_SCALARS.contains(type.getName());
+    }
+
+    private static boolean isNumberScalar(ClassElement type) {
+        return NUMBER_SCALARS.contains(type.getName());
+    }
+
+    private static boolean isBooleanScalar(ClassElement type) {
+        return "boolean".equals(type.getName()) || "java.lang.Boolean".equals(type.getName());
+    }
+
+    private static boolean isScalar(ClassElement type) {
+        return isStringScalar(type) || isNumberScalar(type) || isBooleanScalar(type);
+    }
+
+    private static boolean isListLike(ClassElement type) {
+        return type.isArray() || (type.isAssignable(Iterable.class) && !type.isAssignable(Map.class));
+    }
+
+    private static String quoted(String value) {
+        StringBuilder quoted = new StringBuilder("\"");
+        for (char c : value.toCharArray()) {
+            switch (c) {
+                case '"' -> quoted.append("\\\"");
+                case '\\' -> quoted.append("\\\\");
+                case '\n' -> quoted.append("\\n");
+                case '\r' -> quoted.append("\\r");
+                case '\t' -> quoted.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        quoted.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        quoted.append(c);
+                    }
+                }
+            }
+        }
+        return quoted.append('"').toString();
+    }
+
+    private record RawNumber(String literal) {
+    }
+
+    private static final class JsonReader {
+        private final String input;
+        private int pos;
+
+        JsonReader(String input) {
+            this.input = input;
+        }
+
+        @Nullable Object parseRoot() {
+            Object value = parseValue();
+            skipWhitespace();
+            if (pos != input.length()) {
+                throw new IllegalArgumentException("unexpected trailing content at position " + pos);
+            }
+            return value;
+        }
+
+        private @Nullable Object parseValue() {
+            skipWhitespace();
+            if (pos >= input.length()) {
+                throw new IllegalArgumentException("unexpected end of JSON");
+            }
+            char c = input.charAt(pos);
+            return switch (c) {
+                case '{' -> parseObject();
+                case '[' -> parseArray();
+                case '"' -> parseString();
+                case 't' -> expectLiteral("true", Boolean.TRUE);
+                case 'f' -> expectLiteral("false", Boolean.FALSE);
+                case 'n' -> expectLiteral("null", null);
+                default -> parseNumber();
+            };
+        }
+
+        private Map<String, @Nullable Object> parseObject() {
+            pos++;
+            Map<String, @Nullable Object> map = new LinkedHashMap<>();
+            skipWhitespace();
+            if (peek('}')) {
+                pos++;
+                return map;
+            }
+            while (true) {
+                skipWhitespace();
+                if (!peek('"')) {
+                    throw new IllegalArgumentException("expected string key at position " + pos);
+                }
+                String key = parseString();
+                skipWhitespace();
+                expect(':');
+                Object val = parseValue();
+                map.put(key, val);
+                skipWhitespace();
+                if (peek('}')) {
+                    pos++;
+                    return map;
+                }
+                expect(',');
+            }
+        }
+
+        private List<@Nullable Object> parseArray() {
+            pos++;
+            List<@Nullable Object> list = new ArrayList<>();
+            skipWhitespace();
+            if (peek(']')) {
+                pos++;
+                return list;
+            }
+            while (true) {
+                list.add(parseValue());
+                skipWhitespace();
+                if (peek(']')) {
+                    pos++;
+                    return list;
+                }
+                expect(',');
+            }
+        }
+
+        private String parseString() {
+            expect('"');
+            StringBuilder sb = new StringBuilder();
+            while (pos < input.length()) {
+                char c = input.charAt(pos++);
+                if (c == '"') {
+                    return sb.toString();
+                }
+                if (c == '\\') {
+                    if (pos >= input.length()) {
+                        throw new IllegalArgumentException("unterminated escape sequence");
+                    }
+                    char esc = input.charAt(pos++);
+                    switch (esc) {
+                        case '"', '\\', '/' -> sb.append(esc);
+                        case 'b' -> sb.append('\b');
+                        case 'f' -> sb.append('\f');
+                        case 'n' -> sb.append('\n');
+                        case 'r' -> sb.append('\r');
+                        case 't' -> sb.append('\t');
+                        case 'u' -> {
+                            sb.append(unicodeEscape());
+                        }
+                        default -> throw new IllegalArgumentException("invalid escape \\" + esc);
+                    }
+                } else if (c < 0x20) {
+                    // JSON requires control characters in a string to be escaped
+                    throw new IllegalArgumentException(String.format("unescaped control character U+%04X in a string", (int) c));
+                } else {
+                    sb.append(c);
+                }
+            }
+            throw new IllegalArgumentException("unterminated string");
+        }
+
+        /**
+         * @return the character of the four hexadecimal digits of a unicode escape, which JSON
+         * requires: no sign, as {@link Integer#parseInt} would accept
+         */
+        private char unicodeEscape() {
+            if (pos + 4 > input.length()) {
+                throw new IllegalArgumentException("invalid unicode escape");
+            }
+            int code = 0;
+            for (int i = 0; i < 4; i++) {
+                char c = input.charAt(pos + i);
+                // ASCII only: Character.digit would take other scripts' digits too
+                int digit = c < 0x80 ? Character.digit(c, 16) : -1;
+                if (digit < 0) {
+                    throw new IllegalArgumentException("invalid unicode escape \\u" + input.substring(pos, pos + 4));
+                }
+                code = code * 16 + digit;
+            }
+            pos += 4;
+            return (char) code;
+        }
+
+        private RawNumber parseNumber() {
+            int start = pos;
+            while (pos < input.length()) {
+                char c = input.charAt(pos);
+                if (c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E' || (c >= '0' && c <= '9')) {
+                    pos++;
+                } else {
+                    break;
+                }
+            }
+            String token = input.substring(start, pos);
+            if (!JSON_NUMBER.matcher(token).matches()) {
+                throw new IllegalArgumentException("invalid JSON value at position " + start);
+            }
+            return new RawNumber(token);
+        }
+
+        private @Nullable Object expectLiteral(String literal, @Nullable Object value) {
+            if (!input.startsWith(literal, pos)) {
+                throw new IllegalArgumentException("invalid literal at position " + pos);
+            }
+            pos += literal.length();
+            return value;
+        }
+
+        private void expect(char expected) {
+            if (pos >= input.length() || input.charAt(pos) != expected) {
+                throw new IllegalArgumentException("expected '" + expected + "' at position " + pos);
+            }
+            pos++;
+        }
+
+        private boolean peek(char ch) {
+            return pos < input.length() && input.charAt(pos) == ch;
+        }
+
+        private void skipWhitespace() {
+            // only the whitespace of JSON: space, tab, line feed and carriage return
+            while (pos < input.length() && isJsonWhitespace(input.charAt(pos))) {
+                pos++;
+            }
+        }
+
+        private static boolean isJsonWhitespace(char ch) {
+            return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+        }
+    }
+}

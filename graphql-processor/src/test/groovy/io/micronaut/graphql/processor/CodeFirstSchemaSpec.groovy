@@ -257,6 +257,155 @@ enum Genre {
         "no query"                       | '@Mutation String change() { return ""; }'                           | "A schema needs a query type, but no @Query method was found"
         "a void result"                  | '@Mutation void change() { }\n@Query String q() { return ""; }'      | "The field Mutation.change has no value"
         "an interface argument"          | '@Query String find(Open open) { return ""; }'                       | "An input must be a concrete class or record"
+        "a default value with more SDL"  | '@Query String find(@Argument(defaultValue = "1) @deprecated(reason: \\"x\\"") int n) { return ""; }' | "The default value of the argument n of Query.find is not a GraphQL value"
+        "a default value and another"    | '@Query String find(@Argument(defaultValue = "1 2") int n) { return ""; }' | "The default value of the argument n of Query.find is not a GraphQL value"
+        "a variable as a default value"  | '@Query String find(@Argument(defaultValue = "$n") int n) { return ""; }' | 'The default value of the argument n of Query.find is not a GraphQL value: $n'
+    }
+
+    void "a default value is printed as the GraphQL value it parses to"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String find(@Argument(defaultValue = "  [ 1,2 ]  ") List<Integer> ids, @Argument(defaultValue = "\\"a\\\\\\"b\\"") String text) { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.contains('find(ids: [Int] = [1, 2], text: String = "a\\"b"): String')
+    }
+
+    void "a default value of a field that a dependency declares fails the build"() {
+        when:
+        withDependency('''
+                type Query { book(id: ID! = "1"): Book }
+                type Book { title: String! }
+                ''', []) {
+            generate('''
+                package test;
+
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.graphql.annotation.*;
+
+                @Introspected
+                record Book(String title) {}
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    Book book(@Argument(defaultValue = "\\"2\\"") String id) { return null; }
+                }
+                ''')
+        }
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.book is declared in the schema of a dependency, which gives the defaults of its arguments")
+    }
+
+    void "a query that is also a field takes its source as an argument"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Book(String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+
+                @Query("summary")
+                @Field("summary")
+                String summary(@Source Book book) { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.contains('summary(book: BookInput): String')
+        sdl.contains('type Book {\n  title: String\n  summary: String\n}')
+        sdl.contains('input BookInput {\n  title: String\n}')
+    }
+
+    void "the root field of a query that is also a field names its source argument as any argument is named"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Book(String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+
+                @Query("summary")
+                @Field("summary")
+                String summary(@Source @Argument("parent") Book book) { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.contains('summary(parent: BookInput): String')
+    }
+
+    void "a class is an object type and an input type, named apart, with properties ignored in one of them"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            @GraphQLName(value = "Sketch", input = "SketchDraft")
+            class Draft {
+                private String title;
+                private String note;
+                private String owner;
+                public String getTitle() { return title; }
+                public void setTitle(String title) { this.title = title; }
+                @GraphQLIgnore(input = false)
+                public String getNote() { return note; }
+                public void setNote(String note) { this.note = note; }
+                @GraphQLIgnore(output = false)
+                public String getOwner() { return owner; }
+                public void setOwner(String owner) { this.owner = owner; }
+            }
+
+            @Introspected
+            @GraphQLName("Named")
+            record Other(String other) {}
+
+            @GraphQLApi
+            class Api {
+                @Mutation
+                Draft save(Draft draft) { return draft; }
+
+                @Query
+                Other other(Other other) { return other; }
+            }
+            ''')
+
+        then:
+        sdl.contains('save(draft: SketchDraft): Sketch')
+        sdl.contains('type Sketch {\n  title: String\n  owner: String\n}')
+        sdl.contains('input SketchDraft {\n  title: String\n  note: String\n}')
+        sdl.contains('other(other: NamedInput): Named')
     }
 
     void "a dependency's fields are bound, its types extended and its explicit schema extended"() {
@@ -1037,6 +1186,35 @@ enum Genre {
         then:
         sdl.contains('input ItemInput {\n  displayName: String\n}')
         !sdl.contains('\n  name:')
+    }
+
+    void "a constructor parameter has the input name of its property, when only the setter names it"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            class Badge {
+                private String code;
+                Badge(String code) { this.code = code; }
+                public String getCode() { return code; }
+                @GraphQLName(input = "codeIn")
+                public void setCode(String code) { this.code = code; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Badge save(Badge badge) { return badge; }
+            }
+            ''')
+
+        then: "one input field, named as the setter names it, and the output field keeps its name"
+        sdl.contains('input BadgeInput {\n  codeIn: String\n}')
+        sdl.contains('type Badge {\n  code: String\n}')
     }
 
     void "an iterable class mapped to a scalar is one value of it, as an output and an input"() {

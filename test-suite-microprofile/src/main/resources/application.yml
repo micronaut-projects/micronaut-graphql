@@ -1,0 +1,6 @@
+micronaut:
+  application:
+    name: microprofile
+mp:
+  graphql:
+    defaultErrorMessage: "Server error"

@@ -25,6 +25,7 @@ import graphql.language.InterfaceTypeDefinition;
 import graphql.language.ListType;
 import graphql.language.Node;
 import graphql.language.NonNullType;
+import graphql.language.NullValue;
 import graphql.language.ObjectTypeDefinition;
 import graphql.language.OperationTypeDefinition;
 import graphql.language.ScalarTypeDefinition;
@@ -39,8 +40,7 @@ import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.errors.SchemaProblem;
-import io.micronaut.graphql.annotation.GraphQLIgnore;
-import io.micronaut.graphql.annotation.GraphQLName;
+import graphql.schema.validation.InvalidSchemaException;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.EnumConstantElement;
@@ -261,6 +261,10 @@ final class SchemaValidator {
         } catch (SchemaProblem e) {
             fail(e.getErrors(), "The GraphQL schema is invalid: ");
             return null;
+        } catch (InvalidSchemaException e) {
+            // the rules of the built schema, such as that a default value suits its type, which have no SDL location
+            fail("The GraphQL schema is invalid: " + e.getMessage(), null);
+            return null;
         }
         return parsed;
     }
@@ -450,7 +454,15 @@ final class SchemaValidator {
                         + (arguments.isEmpty() ? "" : ". Its arguments are " + String.join(", ", arguments.keySet())), parameter, field);
                 continue;
             }
-            checkInput(definition.getType(), parameter.getGenericType(),
+            Type<?> schemaType = definition.getType();
+            if (definition.getDefaultValue() != null && !(definition.getDefaultValue() instanceof NullValue)
+                    && !(schemaType instanceof NonNullType)
+                    && parameter.getType().isPrimitive() && !parameter.getType().isArray()) {
+                // the runtime binds the default value for an explicit null, as for a non-null argument;
+                // a default of null is no value for a primitive, which an omitted argument would leave null
+                schemaType = NonNullType.newNonNullType(schemaType).build();
+            }
+            checkInput(schemaType, parameter.getGenericType(),
                     parameter, definition, "The argument " + coordinate + "(" + argument.name() + ")");
         }
         checkResult(binding, field, coordinate);
@@ -861,7 +873,7 @@ final class SchemaValidator {
                     }
                     continue;
                 }
-                String name = JavaTypes.graphQLName(parameter, parameter.getName());
+                String name = JavaTypes.inputName(type, parameter);
                 constructedJavaNames.add(parameter.getName());
                 targets.put(name, parameter);
                 targetTypes.put(name, parameter.getGenericType());
@@ -872,9 +884,10 @@ final class SchemaValidator {
             }
         }
         for (PropertyElement property : type.getBeanProperties()) {
-            String name = JavaTypes.graphQLName(property, property.getName());
+            String name = JavaTypes.inputName(property, property.getName());
             // the runtime never sets an ignored property, so an input field cannot bind to it
-            if (!property.isReadOnly() && !constructedJavaNames.contains(property.getName()) && !targets.containsKey(name) && !property.hasAnnotation(GraphQLIgnore.class)) {
+            if (!property.isReadOnly() && !constructedJavaNames.contains(property.getName())
+                    && !targets.containsKey(name) && !JavaTypes.isIgnoredInput(property)) {
                 targets.put(name, property);
                 targetTypes.put(name, property.getGenericType());
             }
@@ -910,7 +923,7 @@ final class SchemaValidator {
         }
         Set<String> javaValues = new LinkedHashSet<>();
         for (EnumConstantElement constant : enumElement.elements()) {
-            String name = constant.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(constant.getName());
+            String name = JavaTypes.graphQLName(constant, constant.getName());
             javaValues.add(name);
             EnumBinding bound = new EnumBinding(constant.getName(), type.getSimpleName() + "." + constant.getName());
             List<EnumBinding> bindings = enumConstants(enumType.getName()).computeIfAbsent(name, value -> new ArrayList<>());
@@ -1015,7 +1028,7 @@ final class SchemaValidator {
     private static Map<String, PropertyElement> properties(ClassElement type) {
         Map<String, PropertyElement> properties = new HashMap<>();
         for (PropertyElement property : type.getBeanProperties()) {
-            if (!property.hasAnnotation(GraphQLIgnore.class) && !property.isWriteOnly()) {
+            if (!JavaTypes.isIgnoredOutput(property) && !property.isWriteOnly()) {
                 properties.put(JavaTypes.graphQLName(property, property.getName()), property);
             }
         }

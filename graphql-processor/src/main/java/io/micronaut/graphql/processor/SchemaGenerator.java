@@ -16,18 +16,20 @@
 package io.micronaut.graphql.processor;
 
 import graphql.Directives;
+import graphql.language.AstPrinter;
 import graphql.language.Definition;
 import graphql.language.DirectiveDefinition;
 import graphql.language.ObjectTypeDefinition;
+import graphql.language.Value;
 import graphql.parser.InvalidSyntaxException;
 import graphql.parser.Parser;
 import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.errors.SchemaProblem;
 import io.micronaut.core.annotation.AnnotationValue;
+import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.GraphQLDirectiveDefinition;
 import io.micronaut.graphql.annotation.GraphQLId;
-import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.annotation.GraphQLScalar;
 import io.micronaut.inject.ast.ClassElement;
@@ -370,7 +372,39 @@ final class SchemaGenerator {
      * declaration, which is not declared again.
      */
     private boolean isExternalField(String typeName, ResolverBinding binding) {
-        return externalFields.getOrDefault(typeName, Set.of()).contains(binding.fieldName());
+        if (!externalFields.getOrDefault(typeName, Set.of()).contains(binding.fieldName())) {
+            return false;
+        }
+        for (ResolverBinding.ArgumentBinding argument : binding.arguments()) {
+            if (defaultValue(argument.parameter()) != null) {
+                fail("The field " + typeName + "." + binding.fieldName() + " is declared in the schema of a dependency, which gives"
+                        + " the defaults of its arguments: a default value of @Argument applies only to a field this module"
+                        + " generates", argument.parameter());
+            }
+        }
+        return true;
+    }
+
+    private static @Nullable String defaultValue(ParameterElement parameter) {
+        return parameter.stringValue(Argument.class, "defaultValue").filter(s -> !s.isBlank()).orElse(null);
+    }
+
+    /**
+     * Parses a default value as one constant GraphQL value, without variables or anything after
+     * it, and prints it again, so that nothing but the value reaches the schema.
+     *
+     * @return the value as SDL, or {@code null} if it is not one constant GraphQL value, which
+     * has then been reported
+     */
+    private @Nullable String parseDefaultValue(String value, ParameterElement parameter, String what) {
+        Value<?> parsed;
+        try {
+            parsed = new Parser().parseValue(value);
+        } catch (RuntimeException e) {
+            fail("The default value of " + what + " is not a GraphQL value: " + value, parameter);
+            return null;
+        }
+        return AstPrinter.printAst(parsed);
     }
 
     private @Nullable String bindingField(String typeName, ResolverBinding binding) {
@@ -440,7 +474,19 @@ final class SchemaGenerator {
             String ref = inputRef(parameter.getGenericType(), parameter,
                     "The argument " + argument.name() + " of " + typeName + "." + binding.fieldName());
             if (ref != null) {
-                arguments.add(SchemaFormatting.inlineDescription(descriptions.ofArgument(parameter, binding.method())) + argument.name() + ": " + ref
+                // a constant GraphQL value, whose type the schema validator checks with the rest of the schema
+                String defaultValue = defaultValue(parameter);
+                String printed = "";
+                if (defaultValue != null) {
+                    String parsed = parseDefaultValue(defaultValue, parameter, "the argument " + argument.name() + " of "
+                            + typeName + "." + binding.fieldName());
+                    if (parsed == null) {
+                        continue;
+                    }
+                    printed = " = " + parsed;
+                }
+                arguments.add(SchemaFormatting.inlineDescription(descriptions.ofArgument(parameter, binding.method())) + argument.name()
+                        + ": " + ref + printed
                         + deprecated(parameter) + SchemaFormatting.directives(parameter));
             }
         }
@@ -567,7 +613,7 @@ final class SchemaGenerator {
         Map<String, ResolverBinding> resolved = withResolvers ? fieldBindings.getOrDefault(typeName, Map.of()) : Map.of();
         List<String> fields = new ArrayList<>();
         for (PropertyElement property : type.getBeanProperties()) {
-            if (property.hasAnnotation(GraphQLIgnore.class) || property.isWriteOnly()) {
+            if (JavaTypes.isIgnoredOutput(property) || property.isWriteOnly()) {
                 continue;
             }
             String name = JavaTypes.graphQLName(property, property.getName());
@@ -663,7 +709,7 @@ final class SchemaGenerator {
         for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyAbstract().onlyInstance())) {
             String accessor = method.getName();
             if (method.getParameters().length > 0 || method.getReturnType().isVoid() || properties.contains(accessor)
-                    || method.hasAnnotation(GraphQLIgnore.class)) {
+                    || JavaTypes.isIgnoredOutput(method)) {
                 continue;
             }
             boolean implemented = members.stream().allMatch(member -> member.getBeanProperties().stream()
@@ -910,9 +956,7 @@ final class SchemaGenerator {
     }
 
     private @Nullable String inputObject(ClassElement type, Element at, String what) {
-        String name = type.stringValue(GraphQLName.class)
-                .filter(s -> !s.isEmpty())
-                .orElseGet(() -> type.getSimpleName().endsWith("Input") ? type.getSimpleName() : type.getSimpleName() + "Input");
+        String name = JavaTypes.inputName(type);
         Claim claim = claim(name, "the input class " + JavaTypes.describe(type), at, what);
         if (claim != Claim.NEW) {
             return claim == Claim.EXISTING ? name : null;
@@ -933,7 +977,7 @@ final class SchemaGenerator {
                     // the schema validator reports one the input cannot be built without
                     continue;
                 }
-                String fieldName = JavaTypes.graphQLName(parameter, parameter.getName());
+                String fieldName = JavaTypes.inputName(type, parameter);
                 String previous = parametersByField.putIfAbsent(fieldName, parameter.getName());
                 if (previous != null) {
                     // the binder would read the one input field for both parameters
@@ -952,10 +996,10 @@ final class SchemaGenerator {
         Map<String, String> propertiesByField = new HashMap<>();
         for (PropertyElement property : type.getBeanProperties()) {
             if (property.isReadOnly() || constructedJavaNames.contains(property.getName())
-                    || property.hasAnnotation(GraphQLIgnore.class)) {
+                    || JavaTypes.isIgnoredInput(property)) {
                 continue;
             }
-            String fieldName = JavaTypes.graphQLName(property, property.getName());
+            String fieldName = JavaTypes.inputName(property, property.getName());
             String parameter = parametersByField.get(fieldName);
             String previous = parameter == null ? propertiesByField.putIfAbsent(fieldName, property.getName()) : null;
             if (parameter != null || previous != null) {

@@ -1,0 +1,11 @@
+io.micronaut.graphql.microprofile.GraphQLApiMapper
+io.micronaut.graphql.microprofile.QueryMapper
+io.micronaut.graphql.microprofile.MutationMapper
+io.micronaut.graphql.microprofile.SubscriptionMapper
+io.micronaut.graphql.microprofile.NameMapper
+io.micronaut.graphql.microprofile.DescriptionMapper
+io.micronaut.graphql.microprofile.IdMapper
+io.micronaut.graphql.microprofile.SourceMapper
+io.micronaut.graphql.microprofile.TypeMapper
+io.micronaut.graphql.microprofile.InterfaceMapper
+io.micronaut.graphql.microprofile.EnumMapper
