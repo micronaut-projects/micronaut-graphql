@@ -81,7 +81,14 @@ final class SchemaFormatting {
         return quoted.append('"').toString();
     }
 
-    static String deprecated(Element element) {
+    /**
+     * @param element         an element of the schema
+     * @param javadocReason   the reason that the {@code @deprecated} tag of its documentation comment
+     *                        gives, which {@link Deprecated} has none of its own for, if any
+     * @return the {@code @deprecated} directive of the element, with the reason of
+     * {@code @GraphQLDeprecated} or of Kotlin's {@code @Deprecated}, if it is deprecated
+     */
+    static String deprecated(Element element, @Nullable String javadocReason) {
         if (element.hasAnnotation(GraphQLDeprecated.class)) {
             String reason = element.stringValue(GraphQLDeprecated.class).orElse("").trim();
             return reason.isEmpty() ? " @deprecated" : " @deprecated(reason: " + quote(reason) + ")";
@@ -90,7 +97,10 @@ final class SchemaFormatting {
             String message = element.stringValue(KOTLIN_DEPRECATED, "message").orElse("").trim();
             return message.isEmpty() ? " @deprecated" : " @deprecated(reason: " + quote(message) + ")";
         }
-        return element.hasAnnotation(Deprecated.class) ? " @deprecated" : "";
+        if (!element.hasAnnotation(Deprecated.class)) {
+            return "";
+        }
+        return javadocReason == null ? " @deprecated" : " @deprecated(reason: " + quote(javadocReason) + ")";
     }
 
     static String directives(Element element) {
