@@ -583,9 +583,9 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
     }
 
     @Timeout(30)
-    void "an input type that several fields share is counted once, so a chain of shared input types is checked in linear time"() {
-        given: "40 input types, each held by two fields of the one before it, which a rescan of each would visit 2^40 times"
-        String chain = (0..<40).collect { "input Level${it}Input { left: Level${it + 1}Input, right: Level${it + 1}Input }" }.join("\n")
+    void "an input type that several fields share is counted once, so a chain of shared input types is checked in linear time, though each refers back to the first"() {
+        given: "40 input types, each held by two fields of the one before it and referring back to the first, which a rescan of each would visit 2^40 times"
+        String chain = (0..<40).collect { "input Level${it}Input { left: Level${it + 1}Input, right: Level${it + 1}Input, back: Level0Input }" }.join("\n")
         Files.writeString(clientDir.resolve("shared.graphqls"), SCHEMA + chain + '''
             input Level40Input { values: [[String]] }
             input HoldInput { title: String, chain: Level0Input }

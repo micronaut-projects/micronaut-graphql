@@ -340,53 +340,10 @@ final class ClientOperationChecker {
     /**
      * @return how many lists the deepest list among the fields of an input type nests, those of
      * the input types it holds included, such as 2 for a field of the type {@code [[String]]}, or
-     * for a field whose input type has one
+     * for a field whose input type has one; for input types that refer to each other, a bound
      */
     private static int listDepth(GraphQLInputObjectType inputType) {
-        return listDepth(inputType, new HashMap<>(), new HashMap<>()).depth();
-    }
-
-    /**
-     * @param stack the input types on the path to this one, by their position on it
-     * @param done  the depths of the input types whose depth does not depend on the path, as none
-     *              of the input types they hold leads back to the path above them: an input type that
-     *              several fields share is counted once
-     */
-    private static ListDepth listDepth(GraphQLInputObjectType inputType, Map<String, Integer> stack, Map<String, Integer> done) {
-        String name = inputType.getName();
-        Integer known = done.get(name);
-        if (known != null) {
-            return new ListDepth(known, Integer.MAX_VALUE);
-        }
-        Integer onPath = stack.get(name);
-        if (onPath != null) {
-            // a recursive input type: its lists are counted where it first appears
-            return new ListDepth(0, onPath);
-        }
-        int position = stack.size();
-        stack.put(name, position);
-        int deepest = 0;
-        int reaches = Integer.MAX_VALUE;
-        for (GraphQLInputObjectField field : inputType.getFieldDefinitions()) {
-            int depth = 0;
-            GraphQLType type = GraphQLTypeUtil.unwrapNonNull(field.getType());
-            while (type instanceof GraphQLList list) {
-                depth++;
-                type = GraphQLTypeUtil.unwrapNonNull(list.getWrappedType());
-            }
-            if (type instanceof GraphQLInputObjectType nested) {
-                ListDepth held = listDepth(nested, stack, done);
-                depth += held.depth();
-                reaches = Math.min(reaches, held.reaches());
-            }
-            deepest = Math.max(deepest, depth);
-        }
-        stack.remove(name);
-        if (reaches >= position) {
-            done.put(name, deepest);
-            return new ListDepth(deepest, Integer.MAX_VALUE);
-        }
-        return new ListDepth(deepest, reaches);
+        return new ListDepths().of(inputType);
     }
 
     /**
@@ -764,10 +721,94 @@ final class ClientOperationChecker {
     }
 
     /**
-     * @param depth   how many lists the deepest list of an input type nests
-     * @param reaches the highest position on the path that one of the input types it holds leads
-     *                back to, or {@link Integer#MAX_VALUE} if none does
+     * Bounds the list depth of input types in one pass over the strongly connected components of
+     * the graph of input types, which Tarjan's algorithm finds in the order that a component's
+     * successors come before it. The input types of a component, which refer to each other, are
+     * bounded by all the lists of their fields that lead within it, as no path through them takes
+     * a field twice, plus the deepest field that leads out of it: each input type is visited once,
+     * whether several fields share it or it refers back to one above it.
      */
-    private record ListDepth(int depth, int reaches) {
+    private static final class ListDepths {
+
+        private final Map<String, Integer> index = new HashMap<>();
+        private final Map<String, Integer> low = new HashMap<>();
+        private final Deque<GraphQLInputObjectType> stack = new ArrayDeque<>();
+        private final Set<String> onStack = new HashSet<>();
+        private final Map<String, Integer> component = new HashMap<>();
+        private final List<Integer> depths = new ArrayList<>();
+
+        int of(GraphQLInputObjectType inputType) {
+            if (!index.containsKey(inputType.getName())) {
+                visit(inputType);
+            }
+            return depths.get(component.get(inputType.getName()));
+        }
+
+        private void visit(GraphQLInputObjectType inputType) {
+            String name = inputType.getName();
+            index.put(name, index.size());
+            low.put(name, index.get(name));
+            stack.push(inputType);
+            onStack.add(name);
+            for (GraphQLInputObjectField field : inputType.getFieldDefinitions()) {
+                if (held(field) instanceof GraphQLInputObjectType nested) {
+                    String nestedName = nested.getName();
+                    if (!index.containsKey(nestedName)) {
+                        visit(nested);
+                        low.put(name, Math.min(low.get(name), low.get(nestedName)));
+                    } else if (onStack.contains(nestedName)) {
+                        low.put(name, Math.min(low.get(name), index.get(nestedName)));
+                    }
+                }
+            }
+            if (!low.get(name).equals(index.get(name))) {
+                return;
+            }
+            int id = depths.size();
+            List<GraphQLInputObjectType> members = new ArrayList<>();
+            GraphQLInputObjectType member;
+            do {
+                member = stack.pop();
+                onStack.remove(member.getName());
+                component.put(member.getName(), id);
+                members.add(member);
+            } while (member != inputType);
+            int within = 0;
+            int out = 0;
+            for (GraphQLInputObjectType each : members) {
+                for (GraphQLInputObjectField field : each.getFieldDefinitions()) {
+                    int lists = lists(field);
+                    if (held(field) instanceof GraphQLInputObjectType nested) {
+                        Integer target = component.get(nested.getName());
+                        if (target == id) {
+                            within += lists;
+                        } else {
+                            out = Math.max(out, lists + depths.get(target));
+                        }
+                    } else {
+                        out = Math.max(out, lists);
+                    }
+                }
+            }
+            depths.add(within + out);
+        }
+
+        private static int lists(GraphQLInputObjectField field) {
+            int lists = 0;
+            GraphQLType type = GraphQLTypeUtil.unwrapNonNull(field.getType());
+            while (type instanceof GraphQLList list) {
+                lists++;
+                type = GraphQLTypeUtil.unwrapNonNull(list.getWrappedType());
+            }
+            return lists;
+        }
+
+        private static GraphQLType held(GraphQLInputObjectField field) {
+            GraphQLType type = GraphQLTypeUtil.unwrapNonNull(field.getType());
+            while (type instanceof GraphQLList list) {
+                type = GraphQLTypeUtil.unwrapNonNull(list.getWrappedType());
+            }
+            return type;
+        }
     }
 }
