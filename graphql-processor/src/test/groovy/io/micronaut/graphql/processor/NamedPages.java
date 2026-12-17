@@ -67,6 +67,30 @@ public final class NamedPages {
     }
 
     /**
+     * A page whose accessors alone name its components, which its introspection, generated without
+     * annotation metadata, does not carry: the field total reads the component total.
+     *
+     * @param items the items of the page
+     * @param count the count of the items on the page
+     * @param total how many items there are in all
+     * @param <T>   the type of the items
+     */
+    @Introspected(annotationMetadata = false)
+    public record AccessorNamed<T>(List<T> items, String count, int total) {
+        @Override
+        @GraphQLName("total")
+        public String count() {
+            return count;
+        }
+
+        @Override
+        @GraphQLName("quantity")
+        public int total() {
+            return total;
+        }
+    }
+
+    /**
      * Two components named for the same field.
      *
      * @param items the items of the page

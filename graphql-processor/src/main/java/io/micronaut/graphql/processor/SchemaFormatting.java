@@ -62,8 +62,19 @@ final class SchemaFormatting {
      * {@code @GraphQLDirective} names, and {@code @deprecated} for an element that is deprecated.
      */
     static List<Directive> directives(Element element, VisitorContext context) {
+        return directives(element, context, null);
+    }
+
+    /**
+     * @param element       an element of the schema
+     * @param context       the visitor context
+     * @param javadocReason the reason that the {@code @deprecated} tag of its documentation comment
+     *                      gives, which {@link Deprecated} has none of its own for, if any
+     * @return the directives of the element, as {@link #directives(Element, VisitorContext)}
+     */
+    static List<Directive> directives(Element element, VisitorContext context, @Nullable String javadocReason) {
         List<Directive> directives = new ArrayList<>();
-        Directive deprecated = deprecatedDirective(element);
+        Directive deprecated = deprecatedDirective(element, javadocReason);
         if (deprecated != null) {
             directives.add(deprecated);
         }
@@ -105,13 +116,15 @@ final class SchemaFormatting {
         return directives;
     }
 
-    private static @Nullable Directive deprecatedDirective(Element element) {
+    private static @Nullable Directive deprecatedDirective(Element element, @Nullable String javadocReason) {
         String reason = null;
         if (element.hasAnnotation(GraphQLDeprecated.class)) {
             reason = element.stringValue(GraphQLDeprecated.class).orElse("").trim();
         } else if (element.hasAnnotation(KOTLIN_DEPRECATED)) {
             reason = element.stringValue(KOTLIN_DEPRECATED, "message").orElse("").trim();
-        } else if (!element.hasAnnotation(Deprecated.class)) {
+        } else if (element.hasAnnotation(Deprecated.class)) {
+            reason = javadocReason;
+        } else {
             return null;
         }
         Directive.Builder builder = Directive.newDirective().name("deprecated");
