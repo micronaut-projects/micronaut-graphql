@@ -75,7 +75,6 @@ other: Int) on FIELD_DEFINITION
 '''
     }
 
-    @Timeout(value = 10, unit = TimeUnit.SECONDS)
     void "a description of several lines that reading a block string would change is an escaped string: #description"() {
         given:
         Document document = Document.newDocument().definition(ObjectTypeDefinition.newObjectTypeDefinition().name("Query")
@@ -102,6 +101,7 @@ other: Int) on FIELD_DEFINITION
         "two plain lines"          | "One\nTwo"              | true
     }
 
+    @Timeout(value = 10, unit = TimeUnit.SECONDS)
     void "a schema with many descriptions of several lines prints in time linear in its size"() {
         given: "as many types, each with a description of several lines, as lines"
         StringBuilder sdl = new StringBuilder()
