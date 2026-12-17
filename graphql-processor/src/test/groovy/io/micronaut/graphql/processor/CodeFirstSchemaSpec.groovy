@@ -955,6 +955,34 @@ enum Genre {
         sdl.count('cursor: String!') == 1
     }
 
+    void "a resolver that returns the page information shares the PageInfo type of the connections"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import io.micronaut.graphql.pagination.PageInfo;
+
+            @Introspected record Book(String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Query
+                PageInfo pageInfo() { return null; }
+            }
+            ''')
+
+        then:
+        sdl.count('type PageInfo') == 1
+        sdl.contains('  pageInfo: PageInfo!')
+        sdl =~ /type PageInfo \{[^}]*hasNextPage: Boolean![^}]*}/
+    }
+
     void "a resolver adds a field to the generated PageInfo type"() {
         when:
         String sdl = generate('''

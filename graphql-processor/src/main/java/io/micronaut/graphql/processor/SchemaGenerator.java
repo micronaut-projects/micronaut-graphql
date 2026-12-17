@@ -84,6 +84,7 @@ import static java.util.Map.entry;
 final class SchemaGenerator {
 
     static final String CONNECTION = "io.micronaut.graphql.pagination.Connection";
+    static final String PAGE_INFO = "io.micronaut.graphql.pagination.PageInfo";
 
     private static final String CONTINUATION = "kotlin.coroutines.Continuation";
 
@@ -509,6 +510,10 @@ final class SchemaGenerator {
         if (type.getName().equals(CONNECTION)) {
             return connection(type, at, what);
         }
+        if (type.getName().equals(PAGE_INFO)) {
+            // the page information of the connections, which a resolver may also return itself
+            return pageInfo(at, what);
+        }
         if (type.isInterface() || type.isAbstract()) {
             return abstractType(type, at, what);
         }
@@ -787,7 +792,24 @@ final class SchemaGenerator {
             }
             objects.put(edge, edgeType);
         }
-        if (claim("PageInfo", "the Connection page information", at, what) == Claim.NEW) {
+        if (pageInfo(at, what) == null) {
+            return null;
+        }
+        return connection;
+    }
+
+    /**
+     * Generates the {@code PageInfo} type once, for the connections and for the resolvers that
+     * return the page information itself.
+     *
+     * @return the name of the type, or {@code null} if another type has that name
+     */
+    private @Nullable String pageInfo(Element at, String what) {
+        Claim claim = claim("PageInfo", "the Connection page information", at, what);
+        if (claim == Claim.CONFLICT) {
+            return null;
+        }
+        if (claim == Claim.NEW) {
             // with the fields that @Field methods add to it, as to the other connection types
             ObjectType pageInfo = new ObjectType("PageInfo", "", "");
             Map<String, ResolverBinding> pageInfoBindings = fieldBindings.getOrDefault("PageInfo", Map.of());
@@ -804,7 +826,7 @@ final class SchemaGenerator {
             }
             objects.put("PageInfo", pageInfo);
         }
-        return connection;
+        return "PageInfo";
     }
 
     /**
