@@ -313,11 +313,11 @@ final class Descriptions {
             if (bracketed.matches()) {
                 name = bracketed.group(1) + ":" + bracketed.group(2).strip();
             } else if (tag.getType() == JavadocBlockTag.Type.PARAM) {
-                name = "param:" + tag.getName().orElse("");
+                name = "param:" + unbracketed(tag.getName().orElse(""));
             } else if (name.equals("property")) {
                 // KDoc's tag of a constructor property, which javaparser does not know
                 String[] parts = content.strip().split("\\s+", 2);
-                name = "property:" + parts[0];
+                name = "property:" + unbracketed(parts[0]);
                 content = parts.length > 1 ? parts[1] : "";
             }
             tags.putIfAbsent(name, content);
@@ -330,6 +330,15 @@ final class Descriptions {
             }
         });
         return new Doc(plain(javadoc.getDescription().toText(), kotlin), rendered);
+    }
+
+    /**
+     * @param name the name of a KDoc {@code @param} or {@code @property} tag, as javaparser reads
+     *             it when a space separates the tag from its name
+     * @return the name without the brackets that KDoc allows around it, as in {@code @param [first]}
+     */
+    private static String unbracketed(String name) {
+        return name.length() > 1 && name.startsWith("[") && name.endsWith("]") ? name.substring(1, name.length() - 1).strip() : name;
     }
 
     /**
