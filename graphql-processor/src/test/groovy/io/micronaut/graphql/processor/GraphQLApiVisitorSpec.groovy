@@ -856,6 +856,33 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         e.message.contains("has the type Int in the schema, which java.lang.String does not map to")
     }
 
+    void "a publisher whose Publisher supertype is given Object publishes values of any type, as a Publisher<Object> does"() {
+        given:
+        schema('type Query { x: Int }\ntype Subscription { counts: Int! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            interface Events<M, T> extends org.reactivestreams.Publisher<T> {
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Integer x() { return null; }
+
+                @Subscription
+                Events<Boolean, Object> counts() { return null; }
+            }
+            ''')
+
+        then:
+        noExceptionThrown()
+    }
+
     void "the GraphQLQuery alias binds to the query type"() {
         given:
         schema('type Query { greeting: String! }')

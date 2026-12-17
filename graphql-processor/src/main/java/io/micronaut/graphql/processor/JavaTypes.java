@@ -236,7 +236,9 @@ final class JavaTypes {
                 if (element instanceof GenericPlaceholderElement placeholder) {
                     element = placeholder.getResolved().orElse(null);
                 }
-                if (element != null && !isUntyped(element)) {
+                // the type it is given, Object included, as for a Publisher<Object>; a type variable
+                // that nothing resolves leaves the type's own type argument
+                if (element != null && !element.isTypeVariable() && !element.isGenericPlaceholder()) {
                     return element;
                 }
             }
