@@ -52,6 +52,14 @@ class LibraryApiTest {
     }
 
     @Test
+    void aNegativeLimitIsRejected() {
+        tester.document("{ books(first: -1) { title } }")
+            .execute()
+            .errors().expect(error -> error.message().contains("first cannot be negative"))
+            .verify();
+    }
+
+    @Test
     void anExplicitNullIsRejected() {
         tester.document("mutation { updateBook(id: \"1\", patch: {pages: null}) { pages } }")
             .execute()

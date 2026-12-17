@@ -37,6 +37,13 @@ class LibraryApiTest:
             .path("books[0].author.name").entity(String).isEqualTo("Iain M. Banks"))
 
     @Test
+    def test_a_negative_limit_is_rejected(self) -> None:
+        (self.tester.document("{ books(first: -1) { title } }")
+            .execute()
+            .errors().expect(lambda error: "first cannot be negative" in error.message())
+            .verify())
+
+    @Test
     def test_an_explicit_null_is_rejected(self) -> None:
         (self.tester.document("mutation { updateBook(id: \"1\", patch: {pages: null}) { pages } }")
             .execute()

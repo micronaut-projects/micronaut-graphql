@@ -26,11 +26,14 @@ class LibraryApi:
             "1": Book("1", "Excession", 451, "banks"),
             "2": Book("2", "Ancillary Justice", 386, "leckie"),
         }
-        # allocates an ID and adds the book in one step, so concurrent mutations get distinct IDs
+        # allocates an ID and adds the book, or patches it, in one step, so concurrent mutations get
+        # distinct IDs and keep each other's changes
         self._lock = threading.Lock()
 
     @Query  # <2>
     def books(self, first: int | None) -> list[Book]:
+        if first is not None and first < 0:
+            raise IllegalArgumentException("first cannot be negative")
         books = sorted(self._books.values(), key=lambda book: book.id)
         return books if first is None else books[:first]
 
@@ -56,15 +59,16 @@ class LibraryApi:
     # tag::patch[]
     @Mutation("updateBook")
     def update_book(self, id: str, patch: BookPatch) -> Book:
-        book = self._books.get(id)
-        if book is None:
-            raise BookNotFoundException(id)
         if patch.title.isNull() or patch.pages.isNull():
             raise IllegalArgumentException("A book's title and pages cannot be null: omit them to keep them")
-        updated = Book(id,
-                       patch.title.orElse(book.title),  # an omitted value keeps the current one
-                       patch.pages.orElse(book.pages),
-                       book.author_id)
-        self._books[id] = updated
+        with self._lock:
+            book = self._books.get(id)
+            if book is None:
+                raise BookNotFoundException(id)
+            updated = Book(id,
+                           patch.title.orElse(book.title),  # an omitted value keeps the current one
+                           patch.pages.orElse(book.pages),
+                           book.author_id)
+            self._books[id] = updated
         return updated
     # end::patch[]

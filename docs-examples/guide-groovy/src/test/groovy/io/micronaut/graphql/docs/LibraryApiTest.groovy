@@ -51,6 +51,14 @@ class LibraryApiTest extends Specification {
             .path("books[0].author.name").entity(String).isEqualTo("Iain M. Banks")
     }
 
+    void "a negative limit is rejected"() {
+        expect:
+        tester.document('{ books(first: -1) { title } }')
+            .execute()
+            .errors().expect { it.message().contains("first cannot be negative") }
+            .verify()
+    }
+
     void "an explicit null is rejected"() {
         expect:
         tester.document('mutation { updateBook(id: "1", patch: {pages: null}) { pages } }')
