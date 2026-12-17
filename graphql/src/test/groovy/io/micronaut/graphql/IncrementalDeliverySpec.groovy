@@ -1171,6 +1171,25 @@ class IncrementalDeliverySpec extends Specification {
         executor.inFlight.isEmpty()
     }
 
+    void "a subscription of a request that accepts incremental delivery, cancelled as its errors are mapped, is subscribed to once to discard it"() {
+        given:
+        start(true, ["spec.incremental-cancelling": "true"])
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        state.stage = executor.execute(GraphQLRequest.builder("subscription { ticks }").incrementalDelivery(true).build()).toCompletableFuture()
+        AtomicInteger subscriptions = new AtomicInteger()
+
+        when: "the execution finishes, and a resolver cancels the result as its errors are mapped"
+        state.ticks.complete(Flux.defer {
+            subscriptions.incrementAndGet()
+            Flux.<Integer>never().doOnCancel { state.ticksCancelled = true }
+        })
+
+        then: "the events, which no one receives, are subscribed to and cancelled once, and the registry released"
+        state.stage.isCancelled()
+        eventually { state.ticksCancelled && state.registries[0].closed && executor.inFlight.isEmpty() }
+        subscriptions.get() == 1
+    }
+
     private void start(boolean enabled = true, Map<String, Object> properties = [:]) {
         embeddedServer = ApplicationContext.run(EmbeddedServer, [
                 "spec.incremental"                    : "true",

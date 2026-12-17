@@ -794,9 +794,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                 ExecutionResult mapped = e != null
                         ? errorMapper.failed(GraphQLErrorMapper.unwrap(e))
                         : errorMapper.mapErrors(executionResult, environments);
+                // what discards the payloads or events, once, whether the request completed before
+                // they were added to those pending or before they were delivered
+                Runnable discard = null;
                 if (mapped instanceof IncrementalExecutionResult incremental
                         && incremental.getIncrementalItemPublisher() != null) {
-                    mapped = payloads(incremental, executionInput, environments, release, pending, threads);
+                    AtomicReference<Runnable> discardPayloads = new AtomicReference<>();
+                    mapped = payloads(incremental, executionInput, environments, release, pending, threads, discardPayloads);
+                    discard = discardPayloads.get();
                 } else if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
                     // cancelling a pending fetch completes it, and GraphQL Java may then give
                     // an event as the subscription is cancelled, which is not delivered
@@ -809,18 +814,22 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                                 inFlight.remove(executionInput);
                                 release.run();
                             });
+                    discard = once(() -> cancelUnsubscribed(cancellable));
                     if (pending != null) {
                         // events that no one subscribes to, because an interceptor replaced the
                         // result, are subscribed to and cancelled once the request completes, which
                         // cancels the execution and releases its registry
-                        pending.add(cancellable, subscribed, () -> cancelUnsubscribed(cancellable));
+                        pending.add(cancellable, subscribed, discard);
                     }
                     mapped = mapped.transform(builder -> builder.data(cancellable));
                 } else {
                     inFlight.remove(executionInput);
                     release.run();
                 }
-                deliver(result, mapped, null);
+                if (!result.complete(mapped) && discard != null) {
+                    // cancelled as the errors were mapped: no one receives what was mapped
+                    discard.run();
+                }
             } catch (Throwable failure) {
                 inFlight.remove(executionInput);
                 release.run();
@@ -837,7 +846,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
      */
     private ExecutionResult payloads(IncrementalExecutionResult incremental, ExecutionInput executionInput,
                                      @Nullable FetchEnvironments environments, Runnable release,
-                                     @Nullable PendingPayloads pending, @Nullable OwnThreads threads) {
+                                     @Nullable PendingPayloads pending, @Nullable OwnThreads threads,
+                                     AtomicReference<Runnable> discardOut) {
         Flux<DelayedIncrementalPartialResult> payloads = Flux.from(incremental.getIncrementalItemPublisher());
         if (threads != null) {
             payloads = withinDeadline(payloads, executionInput, executionInput.getGraphQLContext().get(DeferredFragments.KEY), threads);
@@ -865,14 +875,15 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         // payloads that no one subscribes to, because an interceptor replaced the result, are
         // discarded once the request completes
         Flux<DelayedIncrementalPartialResult> discarded = payloads;
-        Runnable discard = () -> {
+        Runnable discard = once(() -> {
             // the hooks of the payloads run only for a subscriber: one subscribes and cancels,
             // which cancels the execution. It subscribes first, as GraphQL Java gives the payloads
             // of a cancelled execution to no subscriber
             cancelUnsubscribed(discarded);
             cancel(executionInput);
             end.run();
-        };
+        });
+        discardOut.set(discard);
         if (pending != null) {
             pending.add(payloads, subscribed, discard);
         }
@@ -951,6 +962,18 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                     .build());
         }
         return payloads;
+    }
+
+    /**
+     * @return an action that runs the given one the first time it runs, and does nothing after
+     */
+    private static Runnable once(Runnable action) {
+        AtomicBoolean ran = new AtomicBoolean();
+        return () -> {
+            if (ran.compareAndSet(false, true)) {
+                action.run();
+            }
+        };
     }
 
     /**
