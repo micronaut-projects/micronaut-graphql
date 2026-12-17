@@ -91,6 +91,14 @@ final class MultipartMixedParser {
         return payloads;
     }
 
+    /**
+     * @return whether the closing delimiter has been read: a response that ends before it was cut
+     * off, and its buffered part is lost
+     */
+    boolean isFinished() {
+        return finished;
+    }
+
     private void checkSize(int partSize) {
         if (partSize > maxPartSize) {
             throw new IllegalStateException("An incremental GraphQL multipart part exceeds " + maxPartSize

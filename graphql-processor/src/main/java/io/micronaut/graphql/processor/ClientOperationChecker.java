@@ -87,6 +87,11 @@ final class ClientOperationChecker {
     private final SerdeImports serdeImports;
     private final boolean serde;
     private final Set<String> checkedInputs = new HashSet<>();
+    /**
+     * The list depths of the input types, computed once for all the input objects that the operation's
+     * variables hold, which share the components of the graph of input types.
+     */
+    private final ListDepths listDepths = new ListDepths();
     // the type arguments with which each input type is being checked against each generic class
     // on the validation path, as the lengths of their descriptions, innermost last
     private final Map<String, Deque<Integer>> activeInputs = new HashMap<>();
@@ -342,8 +347,8 @@ final class ClientOperationChecker {
      * the input types it holds included, such as 2 for a field of the type {@code [[String]]}, or
      * for a field whose input type has one; for input types that refer to each other, a bound
      */
-    private static int listDepth(GraphQLInputObjectType inputType) {
-        return new ListDepths().of(inputType);
+    private int listDepth(GraphQLInputObjectType inputType) {
+        return listDepths.of(inputType);
     }
 
     /**

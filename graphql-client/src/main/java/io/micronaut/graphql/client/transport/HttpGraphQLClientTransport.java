@@ -301,6 +301,10 @@ public final class HttpGraphQLClientTransport {
                     MultipartMixedParser parser = new MultipartMixedParser(boundary, maxEventSize);
                     return Flux.from(body.toByteArrayPublisher())
                         .concatMapIterable(parser::feed)
+                        // a body that ends before the closing delimiter was cut off, as within a part
+                        .concatWith(Mono.defer(() -> parser.isFinished() ? Mono.<String>empty()
+                            : Mono.error(new IllegalStateException("The incremental GraphQL response ended before its closing"
+                                + " multipart delimiter"))))
                         .map(payload -> readAndMerge(payload, accumulated))
                         .doFinally(signal -> bodyResponse.close());
                 }

@@ -551,6 +551,23 @@ class GraphQLClientSpec extends Specification {
         ]
     }
 
+    void "a multipart/mixed response that ends within a part fails, rather than dropping the part"() {
+        given:
+        CannedClient canned = server.applicationContext.getBean(CannedClient)
+
+        when:
+        List<reactor.core.publisher.Signal<CannedClient.DeferredBook>> signals = canned.deferred("defer-multipart-truncated")
+            .materialize()
+            .collectList()
+            .block(Duration.ofSeconds(10))
+
+        then:
+        signals.size() == 2
+        signals[0].get() == new CannedClient.DeferredBook("1", "Initial", null)
+        signals[1].isOnError()
+        signals[1].throwable.message.contains("ended before its closing multipart delimiter")
+    }
+
     void "synchronous client call fails fast on non-blocking event-loop threads"() {
         given:
         CannedClient canned = server.applicationContext.getBean(CannedClient)

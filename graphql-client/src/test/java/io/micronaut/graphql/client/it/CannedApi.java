@@ -148,6 +148,12 @@ public class CannedApi {
                         + "{\"incremental\":[{\"data\":{\"detail\":\"Multipart\"},\"path\":[]}],\"hasNext\":false}\r\n"
                         + "--graphql--\r\n")
                 .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
+            case "defer-multipart-truncated" -> HttpResponse.ok(
+                    "--graphql\r\nContent-Type: application/json\r\n\r\n"
+                        + "{\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\r\n"
+                        + "--graphql\r\nContent-Type: application/json\r\n\r\n"
+                        + "{\"incremental\":[{\"data\":{\"detail\":")
+                .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
             case "secret" -> json("{\"data\":{\"value\":{\"secret\":\"s3cr3t-payload\"}}}");
             case "empty-event" -> events("event: next\ndata: {}\n\n");
             case "empty-errors-event" -> events("event: next\ndata: {\"errors\":[]}\n\n");
