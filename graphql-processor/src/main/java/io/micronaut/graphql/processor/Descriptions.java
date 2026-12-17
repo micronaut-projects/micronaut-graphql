@@ -94,6 +94,11 @@ final class Descriptions {
 
     private final VisitorContext context;
     private final boolean javadoc;
+    /**
+     * The comments of the classes of the module that an incremental javac compilation reads from
+     * their class files, if it is one.
+     */
+    private final @Nullable JavacComments comments;
 
     /**
      * @param context the visitor context
@@ -103,6 +108,7 @@ final class Descriptions {
     Descriptions(VisitorContext context, boolean javadoc) {
         this.context = context;
         this.javadoc = javadoc;
+        this.comments = javadoc && context.getLanguage() == VisitorContext.Language.JAVA ? JavacComments.of(context) : null;
     }
 
     /**
@@ -112,10 +118,18 @@ final class Descriptions {
      * option
      */
     static @Nullable Descriptions of(VisitorContext context, @Nullable String value) {
-        if (value == null || value.isBlank() || value.trim().equals(JAVADOC)) {
+        if (describesWithComments(value)) {
             return new Descriptions(context, true);
         }
-        return value.trim().equals(NONE) ? new Descriptions(context, false) : null;
+        return value != null && value.trim().equals(NONE) ? new Descriptions(context, false) : null;
+    }
+
+    /**
+     * @param value the value of the option, if any
+     * @return whether it describes the schema with documentation comments
+     */
+    static boolean describesWithComments(@Nullable String value) {
+        return value == null || value.isBlank() || value.trim().equals(JAVADOC);
     }
 
     /**
@@ -279,19 +293,24 @@ final class Descriptions {
         if (raw == null && element instanceof ClassElement type) {
             // a use of a class, such as a type argument, may not have the comment of its declaration,
             // as in Groovy
-            raw = context.getClassElement(type.getName()).map(Descriptions::documentation).orElse(null);
+            raw = context.getClassElement(type.getName()).map(this::documentation).orElse(null);
         }
         return raw;
     }
 
-    private static @Nullable String documentation(Element element) {
+    private @Nullable String documentation(Element element) {
+        String raw;
         try {
-            String raw = element.getDocumentation(false).orElse(null);
-            return raw == null || raw.isBlank() ? null : raw;
+            raw = element.getDocumentation(false).orElse(null);
         } catch (RuntimeException e) {
             // a compiler that cannot give the comment of an element, such as one of a library
-            return null;
+            raw = null;
         }
+        if (raw == null && comments != null) {
+            // a class of the module that an incremental compilation reads from its class file
+            raw = comments.comment(element);
+        }
+        return raw == null || raw.isBlank() ? null : raw;
     }
 
     private boolean isKotlin(Element element) {
