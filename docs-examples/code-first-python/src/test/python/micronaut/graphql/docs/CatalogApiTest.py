@@ -5,7 +5,7 @@ from java.lang import Integer, Object, String
 from micronaut.core.io import ResourceResolver
 from micronaut.graphql.test import GraphQLTester
 from micronaut.test.extensions.junit5.annotation import MicronautTest
-from org.junit.jupiter.api import Test
+from org.junit.jupiter.api import Assertions, Test
 
 
 @MicronautTest
@@ -35,6 +35,11 @@ class CatalogApiTest:
         (self.tester.document("{ recentBooks { title } }")
             .execute()
             .path("recentBooks").entityList(Object).hasSize(2))
+
+        (self.tester.document("{ recentBooks(limit: -1) { title } }")
+            .execute()
+            .errors()
+            .satisfy(lambda errors: Assertions.assertEquals(1, errors.size(), str(errors))))
 
         (self.tester.document("{ bookPage(first: 1) { edges { node { title } cursor } pageInfo { hasNextPage endCursor } } }")
             .execute()

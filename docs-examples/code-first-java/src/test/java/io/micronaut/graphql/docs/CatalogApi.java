@@ -88,6 +88,9 @@ public class CatalogApi {
     @GraphQLDeprecated("Use books instead")
     public @NonNull List<@NonNull Book> recentBooks(@Argument(defaultValue = "2") int limit,
                                                      @ContextValue @Nullable String tenant) {
+        if (limit < 0) {
+            throw new IllegalArgumentException("limit cannot be negative");
+        }
         return bookRepository.findAll().stream().limit(limit).toList();
     }
 

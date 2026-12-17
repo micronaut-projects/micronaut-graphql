@@ -1,6 +1,7 @@
 # tag::imports[]
 from typing import Annotated
 
+from java.lang import IllegalArgumentException
 from micronaut.graphql.annotation import Argument, Batched, ContextValue, Field, GraphQLApi, GraphQLDeprecated, GraphQLDescription, GraphQLId, Mutation, Query, Source
 from micronaut.graphql.pagination import Connection, DataConnections
 from org.jspecify.annotations import NonNull
@@ -51,6 +52,8 @@ class CatalogApi:
     @GraphQLDeprecated("Use books instead")
     def recent_books(self, limit: Annotated[int, Argument(defaultValue="2")],
                      tenant: Annotated[str | None, ContextValue]) -> Annotated[list[Annotated[Book, NonNull]], NonNull]:
+        if limit < 0:
+            raise IllegalArgumentException("limit cannot be negative")
         return self._book_repository.find_all()[:limit]
 
     @Field(type="Book")

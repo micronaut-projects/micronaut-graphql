@@ -62,8 +62,10 @@ class CatalogApi(private val bookRepository: BookRepository) {
     @Query
     @GraphQLDeprecated("Use books instead")
     fun recentBooks(@Argument(defaultValue = "2") limit: Int,
-                    @ContextValue tenant: String?): List<Book> =
-        bookRepository.findAll().take(limit)
+                    @ContextValue tenant: String?): List<Book> {
+        require(limit >= 0) { "limit cannot be negative" }
+        return bookRepository.findAll().take(limit)
+    }
 
     @Field(type = "Book")
     fun label(@Source book: Book): String = book.title

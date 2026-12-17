@@ -54,6 +54,11 @@ class CatalogApiTest {
             .execute()
             .path("recentBooks").entityList(Object.class).hasSize(2);
 
+        tester.document("{ recentBooks(limit: -1) { title } }")
+            .execute()
+            .errors()
+            .satisfy(errors -> assertTrue(errors.size() == 1, String.valueOf(errors)));
+
         tester.document("{ bookPage(first: 1) { edges { node { title } cursor } pageInfo { hasNextPage endCursor } } }")
             .execute()
             .path("bookPage.edges[0].node.title").entity(String.class).isEqualTo("Excession");
