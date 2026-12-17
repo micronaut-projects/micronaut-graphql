@@ -60,6 +60,8 @@ In a native image, the JSON files on the classpath under `graphql/` and `META-IN
 
 Keys formatted as SHA-256 hashes (with or without `sha256:`) are verified against the query text, and manifest documents are validated against your schema at startup (`graphql.persisted-documents.validate: false` skips startup validation). The validation parses the documents with `graphql.execution.limits.max-tokens`; a trusted document is still held to every limit when it executes, as a document a request sends is: one deeper or more complex than `max-depth` or `max-complexity` allows does not stop the application from starting, but fails each time it is requested.
 
+NOTE: The build does not produce the manifest: generate it with your client tooling, such as GraphQL Code Generator or Apollo, and the application validates it when it starts. Generating a manifest of validated documents with stable hashes at build time, and checking operation documents under `graphql-documents/` with the annotation processor, are planned for a later release.
+
 `trusted-only` turns persisted documents on, so `enabled` may be left out. It is never ignored: with `enabled: false` and `trusted-only: true`, the application fails to start.
 
 When `trusted-only: true` is set, ad-hoc documents whose hash does not match a manifest entry are rejected with `PERSISTED_DOCUMENT_REQUIRED` across both HTTP and `graphql-ws`. `GET` requests remain restricted to queries even for persisted documents.

@@ -23,3 +23,5 @@ If you need full control over registry creation — for instance, using a `Sched
 snippet::io.micronaut.graphql.docs.DataLoaderRegistryFactory[project-base="docs-examples/guide", tags="imports,registry"]
 
 IMPORTANT: Use `@Prototype` rather than `@RequestScope` when providing a `ScheduledDataLoaderRegistry` bean. `ScheduledDataLoaderRegistry` cannot be proxied, and `graphql-ws` WebSocket operations do not run inside an HTTP request scope. Micronaut GraphQL automatically destroys `@Prototype` registry beans at the end of every HTTP or WebSocket operation (and when subscriptions finish), invoking `@Bean(preDestroy = "close")`. See <<observability, Metrics and Tracing>> for full details.
+
+NOTE: The selection set does not drive Micronaut Data queries: a resolver that loads entities fetches whole entities, whatever fields the operation selects. To fetch less, read `DataFetchingFieldSelectionSet`, which a resolver method can take as a parameter, and choose a projection or join from it. Projections and joins chosen from the selection set are planned for a later release.
