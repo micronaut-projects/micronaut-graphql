@@ -347,7 +347,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             return null;
         }
         ClassElement returned = method.getGenericReturnType();
-        ClassElement inner = JavaTypes.isSingle(returned) ? returned.getFirstTypeArgument().orElse(null) : null;
+        ClassElement inner = JavaTypes.singleValue(returned);
         if (inner != null && (JavaTypes.isSingle(inner) || JavaTypes.isMulti(inner))) {
             // the runtime awaits only the outer CompletionStage or Publisher, which would leave GraphQL Java the inner one
             reporter.fail("A resolver method cannot return a " + inner.getName() + " inside a " + returned.getName()
@@ -449,10 +449,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      * @return the type in a single-value async wrapper, which the runtime awaits once, or the type itself
      */
     static ClassElement unwrapSingle(ClassElement type) {
-        if (JavaTypes.isSingle(type) && type.getFirstTypeArgument().isPresent()) {
-            return type.getFirstTypeArgument().get();
-        }
-        return type;
+        ClassElement value = JavaTypes.singleValue(type);
+        return value != null ? value : type;
     }
 
     /**
