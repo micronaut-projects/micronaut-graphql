@@ -252,18 +252,28 @@ class DocumentCacheSchemaSpec extends Specification {
     }
 
     void "a GraphQL whose documents are not cached records the schema of a request for interceptors only"() {
-        given:
-        GraphQL graphQL = GraphQL.newGraphQL(restrictedSchema())
+        given: "a fetch that is pending, so that the result has not cleared the thread when the execution returns"
+        CompletableFuture<Object> value = new CompletableFuture<>()
+        GraphQL graphQL = GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(
+                new SchemaParser().parse("type Query { open: String }"), pendingWiring(value)))
                 .instrumentation(CachingPreparsedDocumentProvider.SCHEMA_RECORDING)
                 .build()
         ExecutionInput input = ExecutionInput.newExecutionInput("{ open }").build()
 
         when:
-        ExecutionResult result = graphQL.execute(input)
+        CompletableFuture<ExecutionResult> execution = graphQL.executeAsync(input)
+        def recorded = CachingPreparsedDocumentProvider.recordedOnThread()
 
-        then: "nothing that would keep the request reachable is left on the thread"
+        then: "nothing that a cache would read is left on the thread that started the execution"
+        !execution.isDone()
+        recorded == null
+
+        when:
+        ExecutionResult result = completeElsewhere(execution, value)
+
+        then:
         result.errors.isEmpty()
-        CachingPreparsedDocumentProvider.recordedOnThread() == null
+        result.data == [open: "hello"]
     }
 
     void "an input executed again through the cache does not take the schema that its execution through another document provider recorded"() {
@@ -324,7 +334,7 @@ class DocumentCacheSchemaSpec extends Specification {
     private static ExecutionResult completeElsewhere(CompletableFuture<ExecutionResult> execution, CompletableFuture<Object> value) {
         ExecutorService other = Executors.newSingleThreadExecutor()
         try {
-            other.submit({ value.complete("hello") } as Runnable).get()
+            other.submit({ value.complete("hello") } as Runnable).get(10, TimeUnit.SECONDS)
             return execution.get(10, TimeUnit.SECONDS)
         } finally {
             other.shutdownNow()

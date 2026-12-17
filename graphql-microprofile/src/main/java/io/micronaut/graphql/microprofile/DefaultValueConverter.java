@@ -101,8 +101,10 @@ final class DefaultValueConverter {
         // a value that @DateFormat or @NumberFormat formats is a String in the schema, whatever
         // its Java type, and its default is the formatted text, which the argument is parsed from
         boolean formatted = "String".equals(parameter.stringValue(GraphQLScalar.class).orElse(null));
+        // a list or an input object is read as JSON, so its null is surrounded only by the whitespace of JSON
+        boolean jsonValue = isListLike(type) || !type.isPrimitive() && !isScalar(type) && !type.isEnum();
         // a list, even an array of strings or of primitives, which are assignable to their component type, may be null
-        if ("null".equals(isListLike(type) ? json : stripped) && (isListLike(type) || !type.isPrimitive() && !isStringScalar(type))) {
+        if ("null".equals(jsonValue ? json : stripped) && (isListLike(type) || !type.isPrimitive() && !isStringScalar(type))) {
             return "null";
         }
         if (isListLike(type)) {
