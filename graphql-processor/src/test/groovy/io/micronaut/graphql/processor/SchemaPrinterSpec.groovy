@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit
 
 class SchemaPrinterSpec extends Specification {
 
-    void "descriptions of several lines are block strings on lines of their own, or escaped strings on the line of a directive argument"() {
+    void "descriptions of several lines are block strings on lines of their own, as are the described arguments of a directive definition"() {
         given:
         String sdl = '''
             """
@@ -69,9 +69,38 @@ type Book {
   title: String
 }
 
-directive @tag("The name.\\nOf the tag."
-name: String, "The second.\\nArgument."
-other: Int) on FIELD_DEFINITION
+directive @tag(
+  """
+  The name.
+  Of the tag.
+  """
+  name: String
+  """
+  The second.
+  Argument.
+  """
+  other: Int
+) on FIELD_DEFINITION
+'''
+    }
+
+    void "the arguments of a directive definition stay on its line unless one has a description"() {
+        given:
+        String sdl = '''
+            "Formats a value"
+            directive @format("The pattern" pattern: String, locale: String = "en") repeatable on FIELD_DEFINITION | ARGUMENT_DEFINITION
+            directive @tag(name: String) on OBJECT
+            '''
+
+        expect:
+        SchemaPrinter.print(Parser.parse(sdl)) == '''"Formats a value"
+directive @format(
+  "The pattern"
+  pattern: String
+  locale: String = "en"
+) repeatable on FIELD_DEFINITION | ARGUMENT_DEFINITION
+
+directive @tag(name: String) on OBJECT
 '''
     }
 

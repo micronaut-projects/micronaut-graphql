@@ -1518,14 +1518,19 @@ directive @key(fields: String!) repeatable on OBJECT | INTERFACE
             }
             ''')
 
-        then: "the description of the definition is a block string on lines of its own, and that of the argument, which GraphQL Java prints after the name of the definition, an escaped string"
+        then: "both descriptions are block strings on lines of their own, the argument's within the definition's argument list"
         sdl.contains('''"""
 Audits a field.
 
 On every read.
 """
-directive @audited("The log,\\nby name"
-log: String) on FIELD_DEFINITION
+directive @audited(
+  """
+  The log,
+  by name
+  """
+  log: String
+) on FIELD_DEFINITION
 ''')
         def directive = buildSchema(sdl).getDirective("audited")
         directive.description == "Audits a field.\n\nOn every read."

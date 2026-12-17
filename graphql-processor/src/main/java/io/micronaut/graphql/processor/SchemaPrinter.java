@@ -20,6 +20,7 @@ import graphql.language.AstTransformer;
 import graphql.language.Description;
 import graphql.language.DescribedNode;
 import graphql.language.DirectiveDefinition;
+import graphql.language.DirectiveLocation;
 import graphql.language.Document;
 import graphql.language.EnumTypeDefinition;
 import graphql.language.EnumValueDefinition;
@@ -50,7 +51,8 @@ import java.util.Map;
  * each on a line without indentation, closing the list on the last one's line. The arguments of a
  * field stay on its line, as those of any other field, unless one has a description: they are
  * then each on a line of its own, indented, with the list closed on a line after them, as
- * GraphQL.js prints them.
+ * GraphQL.js prints them. So are the arguments of a directive definition, which GraphQL Java prints
+ * with a described argument on the line of the directive.
  *
  * <pre>
  * "Lists the books"
@@ -115,8 +117,8 @@ final class SchemaPrinter {
         for (String line : sdl.split("\n", -1)) {
             String block = blocks.get(line.strip());
             if (block == null) {
-                // a description that GraphQL Java prints on the line of what it describes, such as
-                // that of an argument of a directive definition, is an escaped string there
+                // a description that GraphQL Java prints on the line of what it describes is an
+                // escaped string there
                 expandInline(line, quotedPrefix, blocks, expanded);
                 expanded.append('\n');
                 continue;
@@ -238,6 +240,19 @@ final class SchemaPrinter {
                 return TreeTransformerUtil.changeNode(context,
                         FieldDefinition.newFieldDefinition().name(placeholder).type(new TypeName("Int")).build());
             }
+
+            @Override
+            public TraversalControl visitDirectiveDefinition(DirectiveDefinition node, TraverserContext<Node> context) {
+                if (node.getInputValueDefinitions().stream().allMatch(argument -> argument.getDescription() == null)) {
+                    return TraversalControl.CONTINUE;
+                }
+                DirectiveDefinition replacement = DirectiveDefinition.newDirectiveDefinition()
+                        .name(placeholderPrefix + fields.size())
+                        .directiveLocation(DirectiveLocation.newDirectiveLocation().name("QUERY").build())
+                        .build();
+                fields.put(AstPrinter.printAst(replacement), directive(node));
+                return TreeTransformerUtil.changeNode(context, replacement);
+            }
         });
         if (fields.isEmpty()) {
             return plain;
@@ -253,6 +268,33 @@ final class SchemaPrinter {
             }
         }
         return sdl.substring(0, sdl.length() - 1);
+    }
+
+    /**
+     * @return the SDL of a directive definition that has a described argument, with each argument
+     * on a line of its own
+     */
+    private static String directive(DirectiveDefinition directive) {
+        DirectiveDefinition withoutArguments = directive.transform(builder -> builder.inputValueDefinitions(List.of()));
+        String described = AstPrinter.printAst(withoutArguments);
+        String undescribed = AstPrinter.printAst(withoutArguments.transform(builder -> builder.description(null)));
+        String description = described.substring(0, described.length() - undescribed.length());
+        String head = "directive @" + directive.getName();
+        return arguments(new StringBuilder(description).append(head), directive.getInputValueDefinitions())
+                .append(undescribed.substring(head.length()))
+                .toString();
+    }
+
+    /**
+     * @return the SDL, with the arguments appended each on a line of its own, indented, and the
+     * list closed on a line after them
+     */
+    private static StringBuilder arguments(StringBuilder sdl, List<InputValueDefinition> arguments) {
+        sdl.append("(\n");
+        for (InputValueDefinition argument : arguments) {
+            AstPrinter.printAst(argument).lines().forEach(line -> sdl.append(INDENT).append(line).append('\n'));
+        }
+        return sdl.append(')');
     }
 
     private static boolean multiline(FieldDefinition field) {
@@ -274,12 +316,8 @@ final class SchemaPrinter {
             // without its description, GraphQL Java prints the field with its arguments on its line
             return description + AstPrinter.printAst(field.transform(builder -> builder.description(null)));
         }
-        StringBuilder sdl = new StringBuilder(description)
-                .append(field.getName())
-                .append("(\n");
-        for (InputValueDefinition argument : field.getInputValueDefinitions()) {
-            AstPrinter.printAst(argument).lines().forEach(line -> sdl.append(INDENT).append(line).append('\n'));
-        }
-        return sdl.append(')').append(undescribed.substring(field.getName().length())).toString();
+        return arguments(new StringBuilder(description).append(field.getName()), field.getInputValueDefinitions())
+                .append(undescribed.substring(field.getName().length()))
+                .toString();
     }
 }
