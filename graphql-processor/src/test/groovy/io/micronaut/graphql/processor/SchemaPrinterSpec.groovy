@@ -15,7 +15,12 @@
  */
 package io.micronaut.graphql.processor
 
+import graphql.language.Description
 import graphql.language.Document
+import graphql.language.FieldDefinition
+import graphql.language.InputValueDefinition
+import graphql.language.ObjectTypeDefinition
+import graphql.language.TypeName
 import graphql.parser.Parser
 import spock.lang.Specification
 import spock.lang.Timeout
@@ -71,6 +76,32 @@ other: Int) on FIELD_DEFINITION
     }
 
     @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    void "a description of several lines that reading a block string would change is an escaped string: #description"() {
+        given:
+        Document document = Document.newDocument().definition(ObjectTypeDefinition.newObjectTypeDefinition().name("Query")
+                .fieldDefinition(FieldDefinition.newFieldDefinition().name("book").type(new TypeName("String"))
+                        .inputValueDefinition(InputValueDefinition.newInputValueDefinition().name("title").type(new TypeName("String"))
+                                .description(new Description(content, null, true)).build())
+                        .build())
+                .build()).build()
+
+        when:
+        String printed = SchemaPrinter.print(document)
+        ObjectTypeDefinition query = Parser.parse(printed).getDefinitionsOfType(ObjectTypeDefinition)[0]
+
+        then:
+        query.fieldDefinitions[0].inputValueDefinitions[0].description.content == content
+        printed.contains('"""') == block
+
+        where:
+        description                | content                | block
+        "a trailing newline"       | "Title\n"              | false
+        "a leading blank line"     | "\nTitle"              | false
+        "shared indentation"       | "  Two\n  lines"        | false
+        "a line of spaces"         | "One\n  \nTwo"          | false
+        "two plain lines"          | "One\nTwo"              | true
+    }
+
     void "a schema with many descriptions of several lines prints in time linear in its size"() {
         given: "as many types, each with a description of several lines, as lines"
         StringBuilder sdl = new StringBuilder()
