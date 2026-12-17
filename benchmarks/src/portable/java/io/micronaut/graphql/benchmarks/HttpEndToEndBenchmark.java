@@ -48,9 +48,10 @@ import java.util.concurrent.TimeUnit;
 /**
  * What does an application serve over HTTP, in throughput and in latency? A {@code POST /graphql}
  * through the embedded Netty server, sent with the Micronaut HTTP client from the benchmark thread,
- * over loopback. {@code throughput} reports operations per second; {@code latency} samples the time
- * of each request (JMH's {@code SampleTime} mode), so that JMH reports its percentiles: p50, p90,
- * p99, p99.9 and p99.99.
+ * over loopback. {@code throughput} reports operations per second; {@code latency} times a sample
+ * of the requests (JMH's {@code SampleTime} mode, which skips some), so that JMH reports the
+ * percentiles of the sampled latencies: p50, p90, p99, p99.9, p99.99 and p100, the slowest sampled
+ * request, as a slower one may not be sampled.
  *
  * <p>The queries ({@code query}) are the cases of the in-process benchmarks:</p>
  * <ul>

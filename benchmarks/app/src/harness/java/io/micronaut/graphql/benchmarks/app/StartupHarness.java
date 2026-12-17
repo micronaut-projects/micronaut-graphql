@@ -101,6 +101,16 @@ public final class StartupHarness {
         if (command.isEmpty()) {
             throw new IllegalArgumentException("No command: StartupHarness [options] -- command [args...]");
         }
+        // before the first process: a recording without measurements is no recording
+        if (runs < 1) {
+            throw new IllegalArgumentException("--runs must be at least 1, not " + runs);
+        }
+        if (discard < 0) {
+            throw new IllegalArgumentException("--discard cannot be negative, not " + discard);
+        }
+        if (load < 0) {
+            throw new IllegalArgumentException("--load cannot be negative, not " + load);
+        }
         List<Run> results = new ArrayList<>();
         for (int i = 0; i < discard + runs; i++) {
             Run run = run(command, api, load);
