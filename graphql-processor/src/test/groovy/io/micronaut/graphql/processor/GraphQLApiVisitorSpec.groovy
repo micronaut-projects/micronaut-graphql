@@ -172,6 +172,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "an invalid schema"                | SCHEMA + "type Broken { field: Missing }"               | RESOLVERS                                                        | "The GraphQL schema is invalid"
         "a nullable list element"          | SCHEMA                                                  | RESOLVERS.replace("java.util.List<Book> books", "java.util.List<@Nullable Book> books") | "The field Query.books element is non-null in the schema, but test.Book is declared nullable"
         "a list for a built-in scalar"     | SCHEMA                                                  | RESOLVERS.replace('String author(@Source Book book) { return "x"; }', 'java.util.List<String> author(@Source Book book) { return null; }') | "The field Book.author is not a list in the schema, but java.util.List is a collection"
+        "a list argument for a built-in scalar" | SCHEMA                                             | RESOLVERS.replace("@Nullable Integer first", "java.util.@Nullable List<Integer> first") | "The argument Query.books(first) is not a list in the schema, but java.util.List is a collection"
         "an enum bound twice, mismatched"  | SCHEMA.replace("input BookInput { title: String! genre: Genre! }", "input BookInput { title: String! genre: Kind! } enum Kind { FICTION }") | RESOLVERS | "The constant HISTORY of test.Genre is not a value of the enum Kind"
         "a mutation with no mutation root" | "schema { query: Query }\n" + SCHEMA.replace("type Mutation", "type Changes") | RESOLVERS                    | "The schema has no mutation type for Api.addBook to resolve a field of"
         "a field a dependency resolves"    | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n libraryBook: Book") | RESOLVERS + '@Query @Nullable Book libraryBook() { return null; }' | "The field Query.libraryBook is already resolved by a resolver method of a dependency"
@@ -874,6 +875,27 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         then: "the resolver of Author.name counts"
         definition != null
+    }
+
+    void "a list binds to a custom scalar, whose coercing may produce or consume one, as an argument and as a result"() {
+        given:
+        schema('scalar Tags\ntype Query { tagged(tags: Tags!): Tags! }')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                java.util.List<String> tagged(java.util.List<String> tags) { return tags; }
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods().first().methodName == "tagged"
     }
 
     void "the GraphQLQuery alias binds to the query type"() {
