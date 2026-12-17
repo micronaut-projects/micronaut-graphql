@@ -35,6 +35,7 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.context.ServerRequestContext;
 import io.micronaut.inject.BeanDefinition;
+import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.dataloader.DataLoaderRegistry;
@@ -58,7 +59,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -69,7 +69,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @Singleton
 @SuppressWarnings("deprecation")
-public class DefaultGraphQLExecutor implements GraphQLExecutor {
+public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
 
     /**
      * Starts a task of a request that has a deadline, on a virtual thread of its own, which is
@@ -87,9 +87,17 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private final @Nullable GraphQLRolesResolver rolesResolver;
     private final GraphQLErrorMapper errorMapper;
     private final @Nullable ParserOptions parserOptions;
+    private final Executor timeoutExecutor;
+    /**
+     * Starts the tasks of the requests that have a deadline.
+     */
+    private volatile Executor executionStarter = EXECUTION_STARTER;
+    private final Object timeoutLock = new Object();
     private volatile @Nullable GraphQL graphQL;
     private volatile @Nullable Boolean refreshable;
     private volatile @Nullable List<GraphQLRequestObserver> observers;
+    private volatile @Nullable TimeoutSweeper timeoutSweeper;
+    private volatile boolean closed;
 
     /**
      * Default constructor.
@@ -149,6 +157,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 beanContext.findBean(GraphQLErrorMethods.class).orElse(null), sorted(exceptionResolvers),
                 configuration.getErrors(), configuration.getLimits().getMaxErrors());
         this.parserOptions = parserOptions(configuration);
+        // a virtual thread for each timeout, apart from any pool that a resolver can hold
+        this.timeoutExecutor = TimeoutSweeper.defaultCompleter();
     }
 
     /**
@@ -218,7 +228,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     }
 
     /**
-     * Executes a request within its deadline, if a timeout is configured.
+     * Executes a request within its deadline, if a timeout is configured. Without one, the
+     * request pays nothing for the sweeper: it is neither registered nor tracked.
      */
     private CompletionStage<ExecutionResult> deadline(GraphQLRequest request, @Nullable Map<Object, Object> observed) {
         Duration timeout = configuration.getTimeout();
@@ -227,23 +238,42 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
 
     /**
      * Executes a request that has a deadline, which counts from now: the interceptors, the
-     * customizer and the execution all run within it. They start on a thread of their own, so
-     * that the result, which the deadline completes, is returned before an interceptor or a data
-     * fetcher that blocks returns.
+     * customizer and the execution all run within it. The sweeper completes the result with an
+     * error classified {@link GraphQLErrorType#TIMEOUT} when the deadline passes. The request
+     * starts on a thread of its own, so that the result is returned before an interceptor or a
+     * data fetcher that blocks returns.
      */
     private CompletionStage<ExecutionResult> execute(GraphQLRequest request, Duration timeout, @Nullable Map<Object, Object> observed) {
-        OwnThreads threads = new OwnThreads();
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
-        ExecutionResult timedOut = GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT,
-                "The operation did not complete within " + timeout);
-        result.completeOnTimeout(timedOut, timeout.toMillis(), TimeUnit.MILLISECONDS);
+        TimeoutSweeper sweeper = timeoutSweeper();
+        if (sweeper == null) {
+            // the executor is closed, and no sweeper would end the request: it is not started
+            endWithShutdownError(result);
+            return result;
+        }
+        OwnThreads threads = new OwnThreads(executionStarter);
+        // the request's threads are stopped and interrupted as soon as it times out, apart from
+        // completing the result: a resolver blocked on a worker of the executor that completes
+        // it, which it may hold the last of, is interrupted first, rather than waited for
+        TimeoutSweeper.Entry deadline = sweeper.register(result, null, timeout, () -> {
+            threads.stop();
+            threads.interrupt();
+        });
+        threads.deadline = deadline;
         AtomicReference<@Nullable CompletionStage<ExecutionResult>> chained = new AtomicReference<>();
         // timing out, or cancelling the result, for example because the client went away, cancels
         // the interceptor, the customizer or the execution in progress, and then interrupts the
         // request's threads, e.g. a data fetcher blocked on I/O: GraphQL Java starts no further
         // data fetcher of a cancelled execution
         result.whenComplete((r, e) -> {
-            if (r == timedOut || e instanceof CancellationException) {
+            boolean cancelled = e instanceof CancellationException;
+            if (cancelled) {
+                // claimed, so that the sweeper leaves the request alone
+                deadline.complete();
+            }
+            // the sweeper no longer holds the result
+            deadline.done();
+            if (cancelled || deadline.isEnded()) {
                 threads.stop();
                 CompletionStage<ExecutionResult> stage = chained.get();
                 if (stage != null) {
@@ -252,25 +282,44 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 threads.interrupt();
             }
         });
+        if (result.isDone() || deadline.isEnded()) {
+            // ended as it registered, because the executor closed meanwhile: the sweeper claimed
+            // it, though its completer may not have completed the result yet
+            return result;
+        }
         try {
             threads.start(() -> {
+                if (result.isDone() || deadline.isEnded()) {
+                    // claimed, or cancelled, before its thread started
+                    return;
+                }
                 CompletionStage<ExecutionResult> stage;
                 try {
                     stage = chain(request, threads, observed);
                 } catch (Throwable e) {
-                    result.completeExceptionally(e);
+                    if (deadline.complete()) {
+                        result.completeExceptionally(e);
+                    }
                     return;
                 }
                 chained.set(stage);
-                if (result.isDone()) {
+                if (result.isDone() || deadline.isEnded()) {
                     // timed out or cancelled while the chain started
                     cancelQuietly(stage);
                 } else {
-                    stage.whenComplete((executionResult, e) -> complete(result, executionResult, e));
+                    // the outcome is claimed before the result completes: once the sweeper has
+                    // claimed it, the sweeper completes the result, and the chain's is dropped
+                    stage.whenComplete((executionResult, e) -> {
+                        if (deadline.complete()) {
+                            complete(result, executionResult, e);
+                        }
+                    });
                 }
             });
         } catch (Throwable e) {
-            result.completeExceptionally(e);
+            if (deadline.complete()) {
+                result.completeExceptionally(e);
+            }
         }
         return result;
     }
@@ -401,8 +450,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 release.run();
             }
         });
-        // cancelling the result cancels the execution, and releases the registry: the action above
-        // is skipped once the result it would complete is cancelled
+        // cancelling the result cancels the execution, and releases the registry: the action of a
+        // stage that is already complete, as a cancelled one is, does not run
         released.whenComplete((result, error) -> {
             if (released.isCancelled()) {
                 execution.cancel(false);
@@ -478,6 +527,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
                 customized.cancel(false);
+                // the input the customizer was given, which a customizer still running may check
+                executionInput.cancel();
                 CompletableFuture<ExecutionResult> inner = executionFuture.get();
                 if (inner != null) {
                     inner.cancel(false);
@@ -622,8 +673,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             CompletableFuture<ExecutionResult> started = new CompletableFuture<>();
             try {
                 threads.start(() -> {
-                    if (result.isDone()) {
-                        // cancelled before it started
+                    if (result.isDone() || threads.isEnded()) {
+                        // cancelled, or claimed by the sweeper, whose completer may not have
+                        // completed the result yet, before its thread started
                         started.cancel(false);
                         return;
                     }
@@ -637,7 +689,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             execution = startExecution(executionInput, request, propagatedContext);
         }
         execution.whenComplete((executionResult, e) -> {
-            if (result.isDone()) {
+            // once the sweeper owns the timeout the errors are not mapped, which would run the
+            // exception resolvers for nothing
+            if (result.isDone() || threads != null && threads.isEnded()) {
                 return;
             }
             try {
@@ -659,6 +713,72 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             }
         });
         return result;
+    }
+
+    private static void endWithShutdownError(CompletableFuture<ExecutionResult> result) {
+        try {
+            result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.UNAVAILABLE, TimeoutSweeper.SHUTDOWN_MESSAGE));
+        } catch (RuntimeException e) {
+            LOG.error("An operation could not be ended as the executor closed", e);
+        }
+    }
+
+    /**
+     * @return the sweeper that times out requests, created on first use, or {@code null} once
+     * the executor is closed
+     */
+    /**
+     * Sets what starts the tasks of the requests that have a deadline, so that a test controls
+     * when they start, and replaces the sweeper.
+     *
+     * @param starter what starts each task, on a new thread
+     * @param sweeper the sweeper
+     */
+    void startWith(Executor starter, TimeoutSweeper sweeper) {
+        executionStarter = starter;
+        synchronized (timeoutLock) {
+            timeoutSweeper = sweeper;
+        }
+    }
+
+    /**
+     * @return the sweeper that times out the requests, created when a request first needs it, or
+     * {@code null} once the executor is closed
+     */
+    @Nullable TimeoutSweeper timeoutSweeper() {
+        TimeoutSweeper sweeper = timeoutSweeper;
+        if (sweeper == null) {
+            synchronized (timeoutLock) {
+                sweeper = timeoutSweeper;
+                if (sweeper == null && !closed) {
+                    sweeper = new TimeoutSweeper(TimeoutSweeper.DEFAULT_LINGER, timeoutExecutor);
+                    timeoutSweeper = sweeper;
+                }
+            }
+        }
+        return sweeper;
+    }
+
+    /**
+     * Stops the sweeper that times out requests, with the application context. The requests that
+     * have a timeout and are still running are completed with an error classified
+     * {@link GraphQLErrorType#UNAVAILABLE}, not as timeouts, and cancelled, which
+     * releases their data loader registries, even if a data fetcher never completes its stage. A
+     * request without a timeout is not tracked, so that it pays nothing for the sweeper, and is
+     * left to complete.
+     */
+    @Override
+    @PreDestroy
+    public void close() {
+        TimeoutSweeper sweeper;
+        synchronized (timeoutLock) {
+            closed = true;
+            sweeper = timeoutSweeper;
+            timeoutSweeper = null;
+        }
+        if (sweeper != null) {
+            sweeper.close();
+        }
     }
 
     private CompletableFuture<ExecutionResult> startExecution(ExecutionInput executionInput, GraphQLRequest request,
@@ -770,9 +890,21 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * The threads that a request that has a deadline runs on, which are its own.
      */
     private static final class OwnThreads {
+        private final Executor starter;
         private final Set<Thread> running = ConcurrentHashMap.newKeySet();
         private final List<Runnable> onStop = new ArrayList<>(1);
+        /**
+         * The request's entry in the sweeper, through which the sweeper claims it to end it.
+         */
+        private volatile TimeoutSweeper.@Nullable Entry deadline;
         private volatile boolean stopped;
+
+        /**
+         * @param starter what starts the request's tasks, each on a new thread
+         */
+        OwnThreads(Executor starter) {
+            this.starter = starter;
+        }
 
         /**
          * Runs a task on a new thread, unless the request was stopped.
@@ -780,7 +912,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
          * @param task the task
          */
         void start(Runnable task) {
-            EXECUTION_STARTER.execute(PropagatedContext.wrapCurrent(() -> {
+            starter.execute(PropagatedContext.wrapCurrent(() -> {
                 Thread thread = Thread.currentThread();
                 running.add(thread);
                 try {
@@ -793,6 +925,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     Thread.interrupted();
                 }
             }));
+        }
+
+        /**
+         * @return whether the request was stopped, or the sweeper claimed it to end it
+         */
+        boolean isEnded() {
+            TimeoutSweeper.Entry entry = deadline;
+            return stopped || entry != null && entry.isEnded();
         }
 
         /**
