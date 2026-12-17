@@ -89,6 +89,7 @@ import static java.util.Map.entry;
 final class SchemaGenerator {
 
     static final String CONNECTION = "io.micronaut.graphql.pagination.Connection";
+    static final String PAGE_INFO = "io.micronaut.graphql.pagination.PageInfo";
 
     private static final String CONTINUATION = "kotlin.coroutines.Continuation";
 
@@ -478,7 +479,7 @@ final class SchemaGenerator {
                         .name(argument.name())
                         .type(ref)
                         .description(SchemaFormatting.description(descriptions.ofArgument(parameter, binding.method())))
-                        .directives(SchemaFormatting.directives(parameter, context));
+                        .directives(directives(parameter));
                 // a constant GraphQL value, whose type the schema validator checks with the rest of the schema
                 String defaultValue = defaultValue(parameter);
                 if (defaultValue != null) {
@@ -559,6 +560,10 @@ final class SchemaGenerator {
         }
         if (type.getName().equals(CONNECTION)) {
             return named(connection(type, at, what));
+        }
+        if (type.getName().equals(PAGE_INFO)) {
+            // the page information of the connections, which a resolver may also return itself
+            return named(pageInfo(at, what));
         }
         if (type.isInterface() || type.isAbstract()) {
             return named(abstractType(type, at, what));
@@ -784,7 +789,7 @@ final class SchemaGenerator {
                 EnumValueDefinition.Builder value = EnumValueDefinition.newEnumValueDefinition()
                         .name(constant.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(constant.getName()))
                         .description(SchemaFormatting.description(descriptions.of(constant)))
-                        .directives(SchemaFormatting.directives(constant, context));
+                        .directives(directives(constant));
                 enumType.enumValueDefinition(value.build());
             }
         }
@@ -844,7 +849,24 @@ final class SchemaGenerator {
             }
             objects.put(edge, edgeType);
         }
-        if (claim("PageInfo", "the Connection page information", at, what) == Claim.NEW) {
+        if (pageInfo(at, what) == null) {
+            return null;
+        }
+        return connection;
+    }
+
+    /**
+     * Generates the {@code PageInfo} type once, for the connections and for the resolvers that
+     * return the page information itself.
+     *
+     * @return the name of the type, or {@code null} if another type has that name
+     */
+    private @Nullable String pageInfo(Element at, String what) {
+        Claim claim = claim("PageInfo", "the Connection page information", at, what);
+        if (claim == Claim.CONFLICT) {
+            return null;
+        }
+        if (claim == Claim.NEW) {
             // with the fields that @Field methods add to it, as to the other connection types
             ObjectType pageInfo = new ObjectType("PageInfo", null, List.of());
             Map<String, ResolverBinding> pageInfoBindings = fieldBindings.getOrDefault("PageInfo", Map.of());
@@ -864,7 +886,7 @@ final class SchemaGenerator {
             }
             objects.put("PageInfo", pageInfo);
         }
-        return connection;
+        return "PageInfo";
     }
 
     /**
@@ -983,7 +1005,7 @@ final class SchemaGenerator {
                 if (ref != null) {
                     fields.put(fieldName, inputField(fieldName, ref,
                             SchemaFormatting.description(descriptions.ofConstructorParameter(parameter, constructor, type)),
-                            SchemaFormatting.directives(parameter, context)));
+                            directives(parameter)));
                 }
             }
         }
@@ -1008,7 +1030,7 @@ final class SchemaGenerator {
             if (ref != null) {
                 fields.put(fieldName, inputField(fieldName, ref,
                         SchemaFormatting.description(descriptions.ofProperty(property, type)),
-                        SchemaFormatting.directives(property, context)));
+                        directives(property)));
             }
         }
         if (fields.isEmpty()) {
@@ -1095,6 +1117,15 @@ final class SchemaGenerator {
         return Claim.CONFLICT;
     }
 
+    /**
+     * @return the directives of an element, with the reason of a {@link Deprecated} that its
+     * documentation comment gives
+     */
+    private List<Directive> directives(Element element) {
+        return SchemaFormatting.directives(element, context,
+                element.hasAnnotation(Deprecated.class) ? descriptions.deprecation(element) : null);
+    }
+
     private void fail(String message, Element at) {
         failed = true;
         context.fail(message, at);
@@ -1103,13 +1134,13 @@ final class SchemaGenerator {
     /**
      * A field of a Java element: with its description and directives.
      */
-    private static FieldDefinition.Builder field(String name, Type<?> type, @Nullable String description, Element element,
-                                                 VisitorContext context) {
+    private FieldDefinition.Builder field(String name, Type<?> type, @Nullable String description, Element element,
+                                          VisitorContext context) {
         return FieldDefinition.newFieldDefinition()
                 .name(name)
                 .type(type)
                 .description(SchemaFormatting.description(description))
-                .directives(SchemaFormatting.directives(element, context));
+                .directives(directives(element));
     }
 
     private static FieldDefinition field(String name, Type<?> type) {
