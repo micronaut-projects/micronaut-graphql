@@ -8,11 +8,15 @@ The `micronaut-graphql` module transitively includes the `com.graphql-java:graph
 As outlined in https://graphql.org/learn/serving-over-http the following HTTP requests are supported:
 
 * `GET` request with `query`, `operationName` and `variables` query parameters. The `variables` query parameter must be json encoded. Only query operations are executed over `GET`: a mutation or subscription is rejected with `405 Method Not Allowed` and an `Allow: POST` header.
-* `POST` request with `application/json` body and keys `query` (String), `operationName` (String) and `variables` (Map). The body can also be an array of such objects, see <<http-requests, HTTP Requests>>.
-* `POST` request with `application/graphql` body containing the GraphQL document, or with the `query`, `operationName` and `variables` query parameters.
-* `POST` request with `multipart/form-data` body using the https://github.com/jaydenseric/graphql-multipart-request-spec[GraphQL multipart request specification].
+* `POST` request with `application/json` body and keys `query` (String), `operationName` (String) and `variables` (Map).
 
-All produce a `application/json` response. A `POST` request with any other content type is rejected with `415 Unsupported Media Type`.
+Three more request forms are off by default, and each is turned on by its own property:
+
+* `POST` request whose body is an array of such objects, a batch: see <<http-batching, Batched Requests>>.
+* `POST` request with `application/graphql` body containing the GraphQL document, or with the `query`, `operationName` and `variables` query parameters: see <<http-legacy-requests, Legacy Requests>>.
+* `POST` request with `multipart/form-data` body using the https://github.com/jaydenseric/graphql-multipart-request-spec[GraphQL multipart request specification]: see <<multipart, Multipart Requests>>.
+
+A response is `application/graphql-response+json`, or `application/json` when the client asks for it, see <<http-media-types, Media Types>>. A `POST` request with a content type that is not turned on is rejected with `415 Unsupported Media Type`.
 
 By default, the GraphQL endpoint is exposed on `/graphql` but this can be changed via the `graphql.path` application property.
 

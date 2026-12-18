@@ -6,6 +6,7 @@ configuration:
   title: Configuration
   graphql-bean: Configuring the GraphQL Bean
   http-requests: HTTP Requests
+  execution: Interceptors, Errors and Limits
   multipart: GraphQL Multipart Requests
   data-loaders: Using DataLoaders
   graphql-ws: Configuring GraphQL over websockets

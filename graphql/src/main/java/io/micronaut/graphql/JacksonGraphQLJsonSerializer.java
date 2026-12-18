@@ -56,6 +56,24 @@ public class JacksonGraphQLJsonSerializer implements GraphQLJsonSerializer {
         }
     }
 
+    @Override
+    public byte[] serializeToBytes(Object object) {
+        try {
+            return jsonMapper.writeValueAsBytes(object);
+        } catch (IOException e) {
+            throw new RuntimeException("Error serializing object to JSON: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public <T> T deserialize(byte[] json, Class<T> requiredType) {
+        try {
+            return Objects.requireNonNull(jsonMapper.readValue(json, Argument.of(requiredType)), "GraphQL JSON value cannot be null");
+        } catch (IOException e) {
+            throw new RuntimeException("Error deserializing object from JSON: " + e.getMessage(), e);
+        }
+    }
+
     /**
      * {@inheritDoc}
      */

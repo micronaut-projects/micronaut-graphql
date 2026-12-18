@@ -444,7 +444,7 @@ final class SubscribeMessage extends RequiredPayloadMessage<Map<String, Object>>
             return new SubscribePayload(
                 queryString,
                 (String) payload.get("operationName"),
-                (Map<String, Object>) payload.get("variables"),
+                (Map<String, @Nullable Object>) payload.get("variables"),
                 (Map<String, Object>) payload.get("extensions"));
         }
     }

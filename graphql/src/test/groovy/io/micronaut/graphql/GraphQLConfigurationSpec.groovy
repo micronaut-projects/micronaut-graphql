@@ -35,14 +35,19 @@ import spock.lang.Specification
  */
 class GraphQLConfigurationSpec extends Specification {
 
+    void "the controller can only be built from the execution configuration and the blocking executor"() {
+        expect: "no constructor builds a default configuration, which would ignore the configured one"
+        GraphQLController.constructors*.parameterTypes == [[GraphQLExecutor, GraphQLJsonSerializer, GraphQLHttpConfiguration,
+                                                            GraphQLExecutionConfiguration, java.util.concurrent.ExecutorService] as Class[]]
+    }
+
     void "test no graphql bean provided"() {
         given:
         ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLConfigurationSpec.simpleName,
                                                              "graphql.factory": false], Environment.TEST)
 
         expect:
-        !context.containsBean(GraphQLExecutionResultHandler)
-        !context.containsBean(GraphQLInvocation)
+        !context.containsBean(GraphQLExecutor)
         !context.containsBean(GraphQLController)
 
         cleanup:
@@ -54,8 +59,7 @@ class GraphQLConfigurationSpec extends Specification {
         ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLConfigurationSpec.simpleName], Environment.TEST)
 
         expect:
-        context.containsBean(GraphQLExecutionResultHandler)
-        context.containsBean(GraphQLInvocation)
+        context.containsBean(GraphQLExecutor)
         context.containsBean(GraphQLController)
         context.getBeanDefinition(GraphQLController).getAnnotation(Controller).getRequiredValue(String) == "/graphql"
 
@@ -69,8 +73,7 @@ class GraphQLConfigurationSpec extends Specification {
                                                              "graphql.path": "/custom-graphql"], Environment.TEST)
 
         expect:
-        context.containsBean(GraphQLExecutionResultHandler)
-        context.containsBean(GraphQLInvocation)
+        context.containsBean(GraphQLExecutor)
         context.containsBean(GraphQLController)
         context.getBeanDefinition(GraphQLController).getAnnotation(Controller).getRequiredValue(String) == "/custom-graphql"
         context.getBean(GraphQLConfiguration).path == "/custom-graphql"
@@ -85,8 +88,7 @@ class GraphQLConfigurationSpec extends Specification {
                                                              "graphql.enabled": false], Environment.TEST)
 
         expect:
-        !context.containsBean(GraphQLExecutionResultHandler)
-        !context.containsBean(GraphQLInvocation)
+        !context.containsBean(GraphQLExecutor)
         !context.containsBean(GraphQLController)
 
         cleanup:
