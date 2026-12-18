@@ -79,6 +79,10 @@ final class InputConverter {
     private static final Logger LOG = LoggerFactory.getLogger(InputConverter.class);
 
     private static final String KOTLIN_METADATA = "kotlin.Metadata";
+    /**
+     * The {@code @DefaultValue} of MicroProfile GraphQL, whose API this module does not depend on.
+     */
+    private static final String MICROPROFILE_DEFAULT_VALUE = "org.eclipse.microprofile.graphql.DefaultValue";
     private static final boolean KOTLIN = ClassUtils.isPresent(KOTLIN_METADATA, InputConverter.class.getClassLoader());
 
     private static final ClassValue<InputPlan<?>> PLANS = new ClassValue<>() {
@@ -459,11 +463,12 @@ final class InputConverter {
      * The value of an input field, which may have been sent as an explicit null: a primitive,
      * which cannot be null, and a field with the {@code @DefaultValue} of MicroProfile GraphQL then
      * take the default value of the field, as an argument does; any other field is null, as
-     * GraphQL sends it.
+     * GraphQL sends it, even one whose default value {@code @Bindable(defaultValue = ...)} gives,
+     * which GraphQL Java gives an omitted field only.
      */
     private static @Nullable Object nullOrDefault(@Nullable Object value, @Nullable GraphQLInputObjectType objectType, String name,
                                                   Argument<?> target, AnnotationMetadata annotationMetadata) {
-        if (value != null || objectType == null || !target.isPrimitive() && !annotationMetadata.hasAnnotation(GraphQLInputDefault.class)) {
+        if (value != null || objectType == null || !target.isPrimitive() && !hasMicroProfileDefault(annotationMetadata)) {
             return value;
         }
         GraphQLInputObjectField field = objectType.getField(name);
@@ -472,6 +477,16 @@ final class InputConverter {
         }
         return ValuesResolver.valueToInternalValue(field.getInputFieldDefaultValue(), field.getType(), GraphQLContext.getDefault(),
                 Locale.getDefault());
+    }
+
+    /**
+     * @return whether an input field has the {@code @DefaultValue} of MicroProfile GraphQL: as
+     * {@code @GraphQLInputDefault} for a JSON object or list, or else the annotation itself, read
+     * by its name, which Micronaut GraphQL for MicroProfile gives the element whose
+     * {@code @Bindable} carries a simple default
+     */
+    private static boolean hasMicroProfileDefault(AnnotationMetadata annotationMetadata) {
+        return annotationMetadata.hasAnnotation(GraphQLInputDefault.class) || annotationMetadata.hasAnnotation(MICROPROFILE_DEFAULT_VALUE);
     }
 
     private static @Nullable GraphQLInputType fieldType(@Nullable GraphQLInputObjectType objectType, String name) {

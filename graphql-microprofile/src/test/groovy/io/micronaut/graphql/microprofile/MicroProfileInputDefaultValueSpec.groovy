@@ -22,6 +22,10 @@ import graphql.language.InputValueDefinition
 import graphql.language.ObjectTypeDefinition
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
+import io.micronaut.core.beans.BeanIntrospection
+import io.micronaut.core.bind.annotation.Bindable
+import io.micronaut.graphql.annotation.GraphQLInputDefault
+import org.eclipse.microprofile.graphql.DefaultValue
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -146,6 +150,90 @@ class MicroProfileInputDefaultValueSpec extends CompilingSpec {
         expect:
         query('{ page(page: {depth: 1}) }', api) == [page: "10/0/1"]
         query('{ page(page: {size: null, offset: 5, depth: 2}) }', api) == [page: "10/5/2"]
+    }
+
+    void "a simple default is carried by @Bindable with the value of @DefaultValue, and a JSON object or list by @GraphQLInputDefault"() {
+        when:
+        BeanIntrospection<?> introspection = buildBeanIntrospection("test.Filter", '''
+            package test;
+
+            import java.time.LocalDate;
+            import java.util.List;
+            import org.eclipse.microprofile.graphql.*;
+
+            enum Size { S, M, L }
+
+            @io.micronaut.core.annotation.Introspected
+            class Tag {
+                private String label;
+                public String getLabel() { return label; }
+                public void setLabel(String label) { this.label = label; }
+            }
+
+            @io.micronaut.core.annotation.Introspected
+            class Filter {
+                @DefaultValue(" 5 ")
+                private int limit;
+                private Size size;
+                @DefaultValue("{\\"label\\": \\"new\\"}")
+                private Tag tag;
+                private List<String> words;
+                @DefaultValue(" Untitled ")
+                private String title;
+                private LocalDate since;
+
+                public int getLimit() { return limit; }
+                public void setLimit(int limit) { this.limit = limit; }
+                public Size getSize() { return size; }
+                @DefaultValue("\\"M\\"")
+                public void setSize(Size size) { this.size = size; }
+                public Tag getTag() { return tag; }
+                public void setTag(Tag tag) { this.tag = tag; }
+                public List<String> getWords() { return words; }
+                public void setWords(@DefaultValue("[\\"a\\"]") List<String> words) { this.words = words; }
+                public String getTitle() { return title; }
+                public void setTitle(String title) { this.title = title; }
+                public LocalDate getSince() { return since; }
+                public void setSince(@DefaultValue("2020-01-31") LocalDate since) { this.since = since; }
+            }
+            ''')
+
+        then: "a number, an enum constant, a string and a date, as Micronaut Serialization converts them, with the text of a string as it is"
+        bindableDefault(introspection, "limit") == "5"
+        bindableDefault(introspection, "size") == "M"
+        bindableDefault(introspection, "title") == " Untitled "
+        bindableDefault(introspection, "since") == "2020-01-31"
+        ["limit", "size", "title", "since"].every { !introspection.getRequiredProperty(it, Object).hasAnnotation(GraphQLInputDefault) }
+
+        and: "the runtime reads the @DefaultValue itself, for which an explicit null takes the default value"
+        ["limit", "size", "title", "since"].every { introspection.getRequiredProperty(it, Object).hasAnnotation(DefaultValue) }
+
+        and: "a JSON object or list, which no converter reads from text"
+        introspection.getRequiredProperty("tag", Object).stringValue(GraphQLInputDefault).get() == '{label: "new"}'
+        introspection.getRequiredProperty("words", Object).stringValue(GraphQLInputDefault).get() == '["a"]'
+        bindableDefault(introspection, "tag") == null
+        bindableDefault(introspection, "words") == null
+    }
+
+    void "a simple default of a record component is carried by @Bindable on the constructor parameter"() {
+        when:
+        BeanIntrospection<?> introspection = buildBeanIntrospection("test.Page", '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            record Page(@DefaultValue("10") int size, @DefaultValue("[1, 2]") java.util.List<Integer> ids) {
+            }
+            ''')
+        def size = introspection.constructorArguments.find { it.name == "size" }
+        def ids = introspection.constructorArguments.find { it.name == "ids" }
+
+        then:
+        size.annotationMetadata.stringValue(Bindable, "defaultValue").get() == "10"
+        !size.annotationMetadata.hasAnnotation(GraphQLInputDefault)
+        ids.annotationMetadata.stringValue(GraphQLInputDefault).get() == "[1, 2]"
+        !ids.annotationMetadata.stringValue(Bindable, "defaultValue").isPresent()
     }
 
     void "a schema file must give an input field with @DefaultValue the same default value"() {
@@ -278,6 +366,10 @@ class MicroProfileInputDefaultValueSpec extends CompilingSpec {
         then:
         def e = thrown(RuntimeException)
         e.message.contains("@DefaultValue of MicroProfile GraphQL is not a JSON array for the list field ids: 1")
+    }
+
+    private static String bindableDefault(BeanIntrospection<?> introspection, String property) {
+        return introspection.getRequiredProperty(property, Object).stringValue(Bindable, "defaultValue").orElse(null)
     }
 
     private static String inputField(TypeDefinitionRegistry registry, String type, String name) {

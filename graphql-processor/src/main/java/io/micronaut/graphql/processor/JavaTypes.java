@@ -363,8 +363,10 @@ final class JavaTypes {
     /**
      * @param element the constructor parameter or the property of an input field
      * @return the default value, as a constant GraphQL value, that Micronaut GraphQL for
-     * MicroProfile gives an input field with the {@code @DefaultValue} of MicroProfile GraphQL, or
+     * MicroProfile gives an input field with a JSON object or list, or another default that
+     * {@code @Bindable} cannot carry, as the {@code @DefaultValue} of MicroProfile GraphQL, or
      * {@code null} for none
+     * @see BindableDefaults
      */
     static @Nullable String inputDefaultValue(Element element) {
         return element.stringValue(GraphQLInputDefault.class).orElse(null);

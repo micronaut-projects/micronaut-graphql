@@ -141,6 +141,62 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition.getExecutableMethods().size() == 4
     }
 
+    void "a schema file must give an input field with @Bindable(defaultValue) the same default value: #description"() {
+        given:
+        schema('''
+            type Query { search(search: SearchInput): String }
+            input SearchInput {
+                title: String''' + declared + '''
+                limit: Int = 10
+                genre: Genre = SCIENCE_FICTION
+                since: Date = "2020-01-31"
+            }
+            enum Genre { FICTION SCIENCE_FICTION }
+            scalar Date
+            ''')
+
+        when:
+        Exception failure = null
+        try {
+            buildBeanDefinition('test.Api', '''
+                package test;
+
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.core.bind.annotation.Bindable;
+                import io.micronaut.graphql.annotation.*;
+                import java.time.LocalDate;
+
+                enum Genre { FICTION, @GraphQLName("SCIENCE_FICTION") SCIFI }
+
+                @Introspected
+                record Search(@Bindable(defaultValue = "Dune") String title, @Bindable(defaultValue = "10") int limit,
+                              @Bindable(defaultValue = "SCIFI") Genre genre, @Bindable(defaultValue = "2020-01-31") LocalDate since) {}
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    String search(Search search) { return ""; }
+                }
+                ''')
+        } catch (RuntimeException e) {
+            failure = e
+        }
+
+        then:
+        if (message == null) {
+            assert failure == null
+        } else {
+            assert failure != null
+            assert failure.message.contains(message)
+        }
+
+        where:
+        description        | declared      | message
+        "the same default" | ' = "Dune"'   | null
+        "another default"  | ' = "Other"'  | 'The input field SearchInput.title has the default value "Other" in the schema, but the @Bindable of title gives it "Dune"'
+        "no default"       | ''            | 'The input field SearchInput.title has no default value in the schema, but the @Bindable of title gives it "Dune"'
+    }
+
     void "the property each field is read from is indexed for each class of its type, but for a field a resolver resolves"() {
         given:
         schema('''

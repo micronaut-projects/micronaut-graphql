@@ -24,13 +24,19 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * The default value of an input field, as a constant GraphQL value, which Micronaut GraphQL for
- * MicroProfile gives the field, setter or constructor parameter of an input class that has the
- * {@code @DefaultValue} of MicroProfile GraphQL. The generated schema gives the input field the
- * default value and makes it nullable, the schema validator checks it against the default of an
- * SDL file, and an explicit null takes the default, as it does for an argument with
- * {@code @DefaultValue}. Micronaut GraphQL for MicroProfile adds it; not for use in application
- * code.
+ * The structured default value of an input field, as a constant GraphQL value, which Micronaut
+ * GraphQL for MicroProfile gives the field, setter or constructor parameter of an input class
+ * whose {@code @DefaultValue} of MicroProfile GraphQL is a JSON object or list, a null, or another
+ * value that Micronaut's conversion service cannot convert from text to the type of the field. A
+ * simple default, such as a number, an enum constant or a date, is given as
+ * {@code @Bindable(defaultValue = ...)} instead: Micronaut Serialization converts the default of
+ * {@code @Bindable} when it builds the deserializer of the class, and fails for the whole class if
+ * no converter reads the text, as for a JSON object or list.
+ *
+ * <p>The generated schema gives the input field the default value and makes it nullable, the
+ * schema validator checks it against the default of an SDL file, and an explicit null takes the
+ * default, as it does for an argument with {@code @DefaultValue}. Micronaut GraphQL for
+ * MicroProfile adds it; not for use in application code.</p>
  *
  * @since 6.0.0
  */

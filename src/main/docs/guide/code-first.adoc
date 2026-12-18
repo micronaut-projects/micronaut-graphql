@@ -133,12 +133,37 @@ Compilation fails if the processor encounters unmappable types (`Map`, `Object`,
 * api:graphql.annotation.GraphQLDeprecated[] (and `@Deprecated`) adds `@deprecated` to fields, arguments, input fields, or enum values, with an optional `reason` string (e.g., `@GraphQLDeprecated("Use books instead")`). Java's `@Deprecated` takes its reason from the `@deprecated` tag of the documentation comment, unless the `micronaut.graphql.schema.descriptions` option is `none`, and Kotlin's `@Deprecated` from its `message`.
 * api:graphql.annotation.GraphQLDirective[] attaches custom schema directives (for example `@GraphQLDirective("@key(fields: \"id\")")`) on types, fields, arguments, input fields, and enum values, validated at compile time. `@GraphQLDirective` is repeatable.
 * api:graphql.annotation.GraphQLScalar[] marks a custom type, field, or parameter as a GraphQL scalar (`@GraphQLScalar("Url")`, defaulting to the simple class name when omitted). Alternatively, pass comma-separated `fully.qualified.Class=ScalarName` pairs via `-Amicronaut.graphql.schema.scalars`. A primitive is named as Java names it, as in `long=BigInteger`. A value with `@GraphQLId` stays an `ID` whatever scalar its type is mapped to this way. With Micronaut GraphQL for MicroProfile, `-Amicronaut.graphql.microprofile.scalars=microprofile` maps `long`, `Long` and `OptionalLong` to `BigInteger` and `LocalDateTime` to `DateTime`, beneath the pairs of this option (see <<microprofile, MicroProfile GraphQL>>). A class that implements `Iterable` and is mapped to a scalar this way is one value of the scalar, which its coercer receives whole, rather than a list of its elements. On a use of a list, as in `@GraphQLScalar("Url") List<String>`, the annotation maps the elements.
-* `@Argument(defaultValue = ...)` supplies a constant GraphQL SDL default value (`10`, `"fiction"`, `FICTION`, `[1, 2]`), validated against the argument type at build time.
+* `@Argument(defaultValue = ...)` supplies a constant GraphQL SDL default value (`10`, `"fiction"`, `FICTION`, `[1, 2]`), validated against the argument type at build time. It applies to arguments only: give an input field its default with `@Bindable(defaultValue = ...)`, as <<input-field-defaults, below>>.
 * `@ContextValue` injects a value from `GraphQLContext` without exposing an argument in the generated schema.
 * `@Field(type = "...")` explicitly chooses the GraphQL type when the `@Source` parameter is a supertype or interface.
 * Combining `@Query`/`@Mutation` and `@Field` on one method binds it both as a root field (taking the source input type) and as a field on the object type.
 
 snippet::io.micronaut.graphql.docs.CatalogApi[project-base="docs-examples/code-first", tags="features"]
+
+[[input-field-defaults]]
+Micronaut's `@Bindable(defaultValue = ...)` (`io.micronaut.core.bind.annotation.Bindable`) on the field, setter or setter's parameter of an input class, or on its constructor parameter or record component, gives the input field a default value:
+
+[source,java]
+----
+@Introspected
+public record BookSearch(@Bindable(defaultValue = "Dune") @Nullable String title,
+                         @Bindable(defaultValue = "10") int limit,
+                         @Bindable(defaultValue = "FICTION") @Nullable Genre genre,
+                         @Bindable(defaultValue = "1900-01-01") @Nullable LocalDate after) {
+}
+----
+
+[source,graphql]
+----
+input BookSearchInput {
+  title: String = "Dune"
+  limit: Int = 10
+  genre: Genre = FICTION
+  after: Date = "1900-01-01"
+}
+----
+
+The value is the text that Micronaut's conversion service converts to the Java type, as Micronaut Serialization reads it for a property missing from JSON, not a GraphQL value: a string without quotes, a number, `true` or `false`, the name of an enum constant, written in the schema under its GraphQL name, or an ISO-8601 date, time or UUID. A value that is not one of the type, such as `"ten"` for an `int`, fails the build, and so does a default on a list, an input object or a custom scalar. The input field is nullable, even for a primitive or a `@NonNull` type, so a client may omit it: an omitted field takes the default value, and an explicit `null` stays `null`, as GraphQL specifies, but for a primitive, which takes the default value. When an SDL file declares the input type, the build-time validation checks that it gives the field the same default value.
 
 Without `@GraphQLDescription`, the documentation comment of the element describes it:
 

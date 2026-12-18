@@ -96,6 +96,11 @@ public class CatalogApi {
         return books.stream().filter(book -> !book.published().isBefore(date)).toList();
     }
 
+    @Query
+    public @NonNull String describeSearch(@NonNull BookSearch search) {
+        return search.title() + "|" + search.limit() + "|" + search.genre() + "|" + search.after();
+    }
+
     @Mutation
     public @NonNull Book addBook(@NonNull BookInput input) {
         if (input.importedBy() != null || !input.source().isOmitted()) {

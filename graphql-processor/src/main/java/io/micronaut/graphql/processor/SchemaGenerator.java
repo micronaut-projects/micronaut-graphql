@@ -1007,7 +1007,7 @@ final class SchemaGenerator {
                 if (ref != null) {
                     InputValueDefinition field = inputField(fieldName, ref,
                             SchemaFormatting.description(descriptions.ofConstructorParameter(parameter, constructor, type)),
-                            directives(parameter), parameter, name);
+                            directives(parameter), parameter, parameter.getGenericType(), name);
                     if (field != null) {
                         fields.put(fieldName, field);
                     }
@@ -1035,7 +1035,7 @@ final class SchemaGenerator {
             if (ref != null) {
                 InputValueDefinition field = inputField(fieldName, ref,
                         SchemaFormatting.description(descriptions.ofProperty(property, type)),
-                        directives(property), property, name);
+                        directives(property), property, property.getGenericType(), name);
                 if (field != null) {
                     fields.put(fieldName, field);
                 }
@@ -1163,26 +1163,44 @@ final class SchemaGenerator {
     }
 
     /**
-     * An input field, with the default value that Micronaut GraphQL for MicroProfile gives an
-     * element with the {@code @DefaultValue} of MicroProfile GraphQL: the field is then nullable,
-     * as MicroProfile GraphQL makes it, so that a client may leave it out for the default.
+     * An input field, with its default value: that of {@code @Bindable(defaultValue = ...)} on the
+     * element, converted to a GraphQL value of the type of the field, or the constant GraphQL value
+     * that Micronaut GraphQL for MicroProfile gives an element with a JSON object or list as the
+     * {@code @DefaultValue} of MicroProfile GraphQL. The field is then nullable, as MicroProfile
+     * GraphQL makes it, so that a client may leave it out for the default.
      *
-     * @return the field, or {@code null} if its default value is not a GraphQL value, which has
+     * @param javaType the Java type of the element
+     * @return the field, or {@code null} if its default value is not a value of its type, which has
      * been reported
      */
     private @Nullable InputValueDefinition inputField(String name, Type<?> type, @Nullable Description description,
-                                                      List<Directive> directives, Element element, String typeName) {
+                                                      List<Directive> directives, Element element, ClassElement javaType,
+                                                      String typeName) {
         InputValueDefinition.Builder field = InputValueDefinition.newInputValueDefinition()
                 .name(name)
                 .type(type)
                 .description(description)
                 .directives(directives);
+        String what = "the input field " + typeName + "." + name;
         String defaultValue = JavaTypes.inputDefaultValue(element);
+        Value<?> parsed = null;
         if (defaultValue != null) {
-            Value<?> parsed = parseDefaultValue(defaultValue, element, "the input field " + typeName + "." + name);
+            parsed = parseDefaultValue(defaultValue, element, what);
             if (parsed == null) {
                 return null;
             }
+        } else {
+            String bindable = BindableDefaults.of(element);
+            if (bindable != null) {
+                try {
+                    parsed = BindableDefaults.toGraphQLValue(bindable, javaType, type);
+                } catch (IllegalArgumentException e) {
+                    fail(BindableDefaults.invalid(bindable, element, typeName + "." + name, type, e), element);
+                    return null;
+                }
+            }
+        }
+        if (parsed != null) {
             field.type(type instanceof NonNullType nonNull ? nonNull.getType() : type).defaultValue(parsed);
         }
         return field.build();

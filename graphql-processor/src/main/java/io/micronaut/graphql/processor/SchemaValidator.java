@@ -1380,7 +1380,7 @@ final class SchemaValidator {
             setFrom(typeName, type, field.getName(), target.getName());
             ClassElement targetType = targetTypes.get(field.getName());
             String inputField = "The input field " + typeName + "." + field.getName();
-            checkDefaultValue(field, target, inputField);
+            checkDefaultValue(field, target, targetType, typeName, inputField);
             Type<?> schemaType = field.getType();
             if (field.getDefaultValue() != null && !(field.getDefaultValue() instanceof NullValue)
                     && !(schemaType instanceof NonNullType) && targetType.isPrimitive() && !targetType.isArray()) {
@@ -1393,28 +1393,42 @@ final class SchemaValidator {
     }
 
     /**
-     * Checks the default value that the {@code @DefaultValue} of MicroProfile GraphQL gives an
-     * input field against the default value of the schema, which a schema file gives, as a
-     * generated schema does.
+     * Checks the default value that {@code @Bindable(defaultValue = ...)}, or the
+     * {@code @DefaultValue} of MicroProfile GraphQL, gives an input field against the default
+     * value of the schema, which a schema file gives, as a generated schema does.
      */
-    private void checkDefaultValue(InputValueDefinition field, Element target, String what) {
+    private void checkDefaultValue(InputValueDefinition field, Element target, ClassElement targetType, String typeName,
+                                   String what) {
         String declared = JavaTypes.inputDefaultValue(target);
-        if (declared == null) {
-            return;
-        }
         Value<?> expected;
-        try {
-            expected = new Parser().parseValue(declared);
-        } catch (RuntimeException e) {
-            // the generated schema reports it
-            return;
+        String annotation;
+        if (declared != null) {
+            annotation = "@DefaultValue";
+            try {
+                expected = new Parser().parseValue(declared);
+            } catch (RuntimeException e) {
+                // the generated schema reports it
+                return;
+            }
+        } else {
+            String bindable = BindableDefaults.of(target);
+            if (bindable == null) {
+                return;
+            }
+            annotation = BindableDefaults.annotation(target);
+            try {
+                expected = BindableDefaults.toGraphQLValue(bindable, targetType, field.getType());
+            } catch (IllegalArgumentException e) {
+                fail(BindableDefaults.invalid(bindable, target, typeName + "." + field.getName(), field.getType(), e), target, field);
+                return;
+            }
         }
         Value<?> actual = field.getDefaultValue();
         if (actual == null) {
-            fail(what + " has no default value in the schema, but the @DefaultValue of " + target.getName() + " gives it "
+            fail(what + " has no default value in the schema, but the " + annotation + " of " + target.getName() + " gives it "
                     + AstPrinter.printAst(expected) + ". Give the field this default value in the schema file", target, field);
         } else if (!sameValue(expected, actual)) {
-            fail(what + " has the default value " + AstPrinter.printAst(actual) + " in the schema, but the @DefaultValue of "
+            fail(what + " has the default value " + AstPrinter.printAst(actual) + " in the schema, but the " + annotation + " of "
                     + target.getName() + " gives it " + AstPrinter.printAst(expected), target, field);
         }
     }

@@ -24,6 +24,7 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.json.JsonMapper;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -33,6 +34,7 @@ import reactor.core.publisher.Flux;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
@@ -201,6 +203,34 @@ class CodeFirstTest {
         Map<String, Object> data = data("mutation { addBook(input: {title: \"Emma\", genre: FICTION, published: \"1815-12-23\"}) { title genre published sold } }");
 
         assertEquals(Map.of("title", "Emma", "genre", "FICTION", "published", "1815-12-23", "sold", 0), data.get("addBook"));
+    }
+
+    @Test
+    void anOmittedInputFieldTakesTheDefaultValueOfBindableAndAnExplicitNullStaysNull() throws IOException {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
+            String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(sdl.contains("title: String = \"Dune\""), sdl);
+            assertTrue(sdl.contains("limit: Int = 2"), sdl);
+            assertTrue(sdl.contains("genre: Genre = SCIENCE_FICTION"), sdl);
+            assertTrue(sdl.contains("after: Date = \"1900-01-01\""), sdl);
+        }
+
+        assertEquals("Dune|2|SCIFI|1900-01-01", data("{ describeSearch(search: {}) }").get("describeSearch"));
+        assertEquals("Emma|5|FICTION|2000-01-01",
+                data("{ describeSearch(search: {title: \"Emma\", limit: 5, genre: FICTION, after: \"2000-01-01\"}) }").get("describeSearch"));
+        // GraphQL keeps an explicit null, but for a primitive, which takes the default value
+        assertEquals("null|2|null|null",
+                data("{ describeSearch(search: {title: null, limit: null, genre: null, after: null}) }").get("describeSearch"));
+    }
+
+    @Inject
+    JsonMapper jsonMapper;
+
+    @Test
+    void micronautSerializationGivesAMissingPropertyTheDefaultValueOfBindable() throws IOException {
+        assertEquals(new BookSearch("Dune", 2, Genre.SCIFI, LocalDate.of(1900, 1, 1)), jsonMapper.readValue("{}", Argument.of(BookSearch.class)));
+        assertEquals(new BookSearch("Emma", 2, Genre.SCIFI, LocalDate.of(1900, 1, 1)),
+                jsonMapper.readValue("{\"title\":\"Emma\"}", Argument.of(BookSearch.class)));
     }
 
     @Test

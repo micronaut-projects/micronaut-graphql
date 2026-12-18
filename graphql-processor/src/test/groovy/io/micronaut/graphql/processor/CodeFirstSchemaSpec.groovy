@@ -289,6 +289,118 @@ enum Genre {
         (find.inputValueDefinitions[1].defaultValue as StringValue).value == 'a"b'
     }
 
+    static final String BINDABLE_DEFAULTS = '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.annotation.NonNull;
+            import io.micronaut.core.bind.annotation.Bindable;
+            import io.micronaut.graphql.annotation.*;
+            import java.time.LocalDate;
+
+            enum Genre { FICTION, @GraphQLName("SCIENCE_FICTION") SCIFI }
+
+            @Introspected
+            record Search(@Bindable(defaultValue = "Dune") @NonNull String title, @Bindable(defaultValue = " 10 ") int limit,
+                          @Bindable(defaultValue = "SCIFI") Genre genre, @Bindable(defaultValue = "2020-01-31") LocalDate since,
+                          @NonNull String text, @Argument(defaultValue = "3") int depth) {}
+
+            @Introspected
+            class Filter {
+                @Bindable(defaultValue = "a \\"b\\"")
+                private String title;
+                private int limit;
+                private Genre genre;
+                private LocalDate since;
+                public String getTitle() { return title; }
+                public void setTitle(String title) { this.title = title; }
+                public int getLimit() { return limit; }
+                @Bindable(defaultValue = "3")
+                public void setLimit(int limit) { this.limit = limit; }
+                public Genre getGenre() { return genre; }
+                public void setGenre(@Bindable(defaultValue = "FICTION") Genre genre) { this.genre = genre; }
+                public LocalDate getSince() { return since; }
+                public void setSince(LocalDate since) { this.since = since; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(Search search) { return ""; }
+
+                @Query
+                Filter filter(Filter filter) { return filter; }
+            }
+            '''
+
+    void "@Bindable(defaultValue) gives an input field its default value, of the GraphQL type of the field, and makes it nullable"() {
+        when:
+        TypeDefinitionRegistry registry = new SchemaParser().parse(generate(BINDABLE_DEFAULTS))
+
+        then: "on a record component: a string, an int, an enum constant, named as in the schema, and a date"
+        inputField(registry, "SearchInput", "title") == 'title: String = "Dune"'
+        inputField(registry, "SearchInput", "limit") == 'limit: Int = 10'
+        inputField(registry, "SearchInput", "genre") == 'genre: Genre = SCIENCE_FICTION'
+        inputField(registry, "SearchInput", "since") == 'since: Date = "2020-01-31"'
+        inputField(registry, "SearchInput", "text") == 'text: String!'
+
+        and: "@Argument, which binds arguments, gives an input field no default value"
+        inputField(registry, "SearchInput", "depth") == 'depth: Int!'
+
+        and: "on a field, a setter and the parameter of a setter"
+        inputField(registry, "FilterInput", "title") == 'title: String = "a \\"b\\""'
+        inputField(registry, "FilterInput", "limit") == 'limit: Int = 3'
+        inputField(registry, "FilterInput", "genre") == 'genre: Genre = FICTION'
+        inputField(registry, "FilterInput", "since") == 'since: Date'
+
+        and: "the object type keeps its non-null fields"
+        def filter = registry.getType("Filter", graphql.language.ObjectTypeDefinition).orElseThrow()
+        AstPrinter.printAst(filter.fieldDefinitions.find { it.name == "limit" }.type) == 'Int!'
+    }
+
+    void "a default value of @Bindable that is not valid for the type of the input field fails the build: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.bind.annotation.Bindable;
+            import io.micronaut.graphql.annotation.*;
+            import java.time.LocalDate;
+            import java.util.List;
+
+            enum Genre { FICTION, HISTORY }
+
+            @Introspected
+            record Tag(String label) {}
+
+            @Introspected
+            record Search(@Bindable(defaultValue = "''' + value + '''") ''' + type + ''' value) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(Search search) { return ""; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('The default value "' + value + '" of @Bindable on value is not valid for the input field SearchInput.value of type ' + message)
+
+        where:
+        description           | type           | value        | message
+        "not an integer"      | "int"          | "ten"        | "Int!: not an integer"
+        "out of range"        | "int"          | "3000000000" | "Int!: out of the range of a int"
+        "not a number"        | "Double"       | "1,5"        | "Float: not a number"
+        "not a boolean"       | "boolean"      | "yes"        | "Boolean!: not true or false"
+        "not a constant"      | "Genre"        | "SCIFI"      | "Genre: not a constant of test.Genre, whose constants are FICTION, HISTORY"
+        "not a date"          | "LocalDate"    | "2020-13-01" | "Date: not a Date"
+        "not one character"   | "char"         | "ab"         | "String!: not one character for a char"
+        "a list"              | "List<String>" | "a"          | "[String]: a list has no default value from @Bindable"
+        "an input object"     | "Tag"          | "a"          | "TagInput: the type TagInput has no default value from @Bindable"
+    }
+
     void "a name that is not a valid GraphQL name fails the build"() {
         when:
         generate('''
@@ -2411,6 +2523,12 @@ interface Titled {
         } finally {
             classpath.remove(library)
         }
+    }
+
+    private static String inputField(TypeDefinitionRegistry registry, String type, String name) {
+        def input = registry.getType(type, graphql.language.InputObjectTypeDefinition).orElseThrow()
+        def field = input.inputValueDefinitions.find { it.name == name }
+        return field.name + ": " + AstPrinter.printAst(field.type) + (field.defaultValue == null ? "" : " = " + AstPrinter.printAst(field.defaultValue))
     }
 
     private static graphql.schema.GraphQLSchema buildSchema(String sdl) {

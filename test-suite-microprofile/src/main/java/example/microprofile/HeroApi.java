@@ -69,6 +69,11 @@ public class HeroApi {
     }
 
     @Query
+    public String sighting(Sighting sighting) {
+        return sighting.toString();
+    }
+
+    @Query
     public boolean isReady() {
         return true;
     }

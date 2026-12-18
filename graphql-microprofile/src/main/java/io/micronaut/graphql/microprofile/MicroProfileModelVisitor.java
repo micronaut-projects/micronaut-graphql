@@ -16,6 +16,7 @@
 package io.micronaut.graphql.microprofile;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.bind.annotation.Bindable;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLInputDefault;
 import io.micronaut.graphql.annotation.GraphQLName;
@@ -25,6 +26,7 @@ import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.ast.TypedElement;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 
@@ -54,8 +56,10 @@ import java.util.Set;
  *     accessors, a {@code String}, formatted and parsed with the pattern and the locale of the
  *     annotation;</li>
  *     <li>gives an input field with {@code @DefaultValue}, on its field, its setter or the
- *     parameter of its setter, or on its constructor parameter, the default value, as
- *     {@code @GraphQLInputDefault}, which makes it nullable in the input type; a {@code @NonNull}
+ *     parameter of its setter, or on its constructor parameter, the default value, which makes it
+ *     nullable in the input type: a simple value, such as a number, an enum constant or a date, as
+ *     {@code @Bindable(defaultValue = ...)}, and a JSON object or list as
+ *     {@code @GraphQLInputDefault}; a {@code @NonNull}
  *     on the setter of such a property, which MicroProfile GraphQL applies to the input type only,
  *     where the default value makes the field nullable, is left out;</li>
  *     <li>fails the build for an annotation where MicroProfile GraphQL does not allow it, rather than
@@ -185,7 +189,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
         }
         Optional<? extends Element> field = property.getField();
         Element at = field.isPresent() ? field.get() : setter.get();
-        at.annotate(GraphQLInputDefault.class, builder -> builder.value(literal));
+        annotateDefault(at, value.get(), literal, property);
         // as MicroProfile GraphQL reads it, @NonNull on a setter makes the field non-null in the
         // input type only, where the default value makes it nullable: it changes nothing, so that
         // it must not make the field of the object type non-null
@@ -211,7 +215,33 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
         }
         String literal = DefaultValueConverter.toGraphQLLiteral(value.get(), parameter, context);
         if (literal != null) {
-            parameter.annotate(GraphQLInputDefault.class, builder -> builder.value(literal));
+            annotateDefault(parameter, value.get(), literal, parameter);
+        }
+    }
+
+    /**
+     * Gives an element of an input field its default value: a simple one, such as a number, an
+     * enum constant or a date, as {@code @Bindable(defaultValue = ...)}, which Micronaut
+     * Serialization reads too, and a JSON object or list as {@code @GraphQLInputDefault}, since
+     * Micronaut Serialization converts the default of {@code @Bindable} when it builds the
+     * deserializer of the class, and fails for a value that no converter reads. The element is
+     * also given the {@code @DefaultValue} itself, as the runtime reads it, so that an explicit
+     * null takes the default value, as MicroProfile GraphQL binds it.
+     *
+     * @param at      the field, setter or constructor parameter that carries the default value
+     * @param raw     the value of {@code @DefaultValue}
+     * @param literal the value as a constant GraphQL value
+     * @param typed   the element whose type the value is of
+     */
+    private static void annotateDefault(Element at, String raw, String literal, TypedElement typed) {
+        String bindable = DefaultValueConverter.toBindableValue(raw, literal, typed);
+        if (bindable == null) {
+            at.annotate(GraphQLInputDefault.class, builder -> builder.value(literal));
+            return;
+        }
+        at.annotate(Bindable.class, builder -> builder.member("defaultValue", bindable));
+        if (!at.hasDeclaredAnnotation(DEFAULT_VALUE)) {
+            at.annotate(DEFAULT_VALUE, builder -> builder.value(raw));
         }
     }
 

@@ -22,7 +22,9 @@ import graphql.language.IntValue;
 import graphql.language.ObjectTypeDefinition;
 import graphql.language.StringValue;
 import graphql.schema.idl.SchemaParser;
+import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.test.GraphQLTester;
+import io.micronaut.json.JsonMapper;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -74,6 +76,27 @@ class MicroProfileGraphQLTest {
         response.path("greet").entity(String.class).isEqualTo("Hello \"you\" Hello \"you\"");
         tester.document("{ greet(greeting: \"Hi\", times: 1) }").execute()
             .path("greet").entity(String.class).isEqualTo("Hi");
+    }
+
+    @Test
+    void anInputFieldWithASimpleDefaultTakesItWhenOmittedOrNull() {
+        tester.document("{ sighting(sighting: {}) }").execute()
+            .path("sighting").entity(String.class).isEqualTo("Gotham|3|FLIGHT|2020-01-31");
+        // as MicroProfile GraphQL binds it, an explicit null takes the default value
+        tester.document("{ sighting(sighting: {city: null, heroes: null, power: null, date: null}) }").execute()
+            .path("sighting").entity(String.class).isEqualTo("Gotham|3|FLIGHT|2020-01-31");
+        tester.document("{ sighting(sighting: {city: \"Metropolis\", heroes: 1, power: STRENGTH, date: \"2021-02-03\"}) }").execute()
+            .path("sighting").entity(String.class).isEqualTo("Metropolis|1|STRENGTH|2021-02-03");
+    }
+
+    @Inject
+    JsonMapper jsonMapper;
+
+    @Test
+    void micronautSerializationDeserializesAClassWithSimpleDefaultsAndGivesAMissingPropertyTheDefault() throws IOException {
+        assertEquals("Gotham|3|FLIGHT|2020-01-31", jsonMapper.readValue("{}", Argument.of(Sighting.class)).toString());
+        assertEquals("Metropolis|3|FLIGHT|2020-01-31",
+            jsonMapper.readValue("{\"city\":\"Metropolis\"}", Argument.of(Sighting.class)).toString());
     }
 
     @Test

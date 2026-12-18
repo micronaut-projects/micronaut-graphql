@@ -20,6 +20,7 @@ import io.micronaut.graphql.annotation.GraphQLScalar;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
@@ -66,6 +67,20 @@ final class DefaultValueConverter {
         "java.time.OffsetTime",
         "java.time.Duration",
         "java.time.Period"
+    );
+
+    /**
+     * The scalars of a string value whose default {@code @Bindable} carries: those that the
+     * annotation processor reads a default of {@code @Bindable} for.
+     */
+    private static final Set<String> BINDABLE_STRING_SCALARS = Set.of(
+        "java.util.UUID",
+        "java.time.LocalDate",
+        "java.time.LocalTime",
+        "java.time.LocalDateTime",
+        "java.time.OffsetDateTime",
+        "java.time.ZonedDateTime",
+        "java.time.Instant"
     );
 
     private static final Set<String> NUMBER_SCALARS = Set.of(
@@ -151,6 +166,40 @@ final class DefaultValueConverter {
             return convertJson(json, type, false, element, context);
         }
         context.fail("@DefaultValue of MicroProfile GraphQL is not valid for " + describe(element) + ": " + raw, element);
+        return null;
+    }
+
+    /**
+     * The text that {@code @Bindable(defaultValue = ...)} carries for a simple default of an input
+     * field: a string, a number, a boolean, the name of an enum constant, a date, a time or a
+     * UUID, which Micronaut's conversion service converts from the text to the type of the field,
+     * as Micronaut Serialization does when it builds the deserializer of the class. A JSON object
+     * or list, a null, a formatted value, a custom scalar and a value in an {@code Optional} are
+     * not carried by {@code @Bindable}, whose conversion would fail.
+     *
+     * @param raw     the value of {@code @DefaultValue}, which {@link #toGraphQLLiteral} has checked
+     * @param literal the GraphQL value it converts to
+     * @param element the field, setter or constructor parameter of the input field
+     * @return the text, without the surrounding whitespace for a value but a string, or
+     * {@code null} if {@code @Bindable} does not carry the default
+     */
+    static @Nullable String toBindableValue(String raw, String literal, TypedElement element) {
+        ClassElement type = element.getGenericType();
+        if ("null".equals(literal) || element.hasAnnotation(GraphQLScalar.class) || unwrapOptional(type) != type) {
+            return null;
+        }
+        String name = type.getName();
+        if ("java.lang.String".equals(name) || "char".equals(name) || "java.lang.Character".equals(name)) {
+            return raw;
+        }
+        if (isNumberScalar(type) || isBooleanScalar(type) || BINDABLE_STRING_SCALARS.contains(name)) {
+            return raw.strip();
+        }
+        if (type instanceof EnumElement enumElement
+            && enumElement.elements().stream().anyMatch(constant -> constant.getName().equals(literal))) {
+            // the name of the constant, without the quotes of a quoted default
+            return literal;
+        }
         return null;
     }
 
