@@ -21,7 +21,8 @@ dependencies {
     testImplementation(mnTest.junit.jupiter.api)
     testRuntimeOnly(mnTest.junit.jupiter.engine)
     testRuntimeOnly('org.junit.platform:junit-platform-launcher')
-    testRuntimeOnly(mnLogging.logback.classic)
+    // the reloader's warnings are read through a logback appender
+    testImplementation(mnLogging.logback.classic)
 }
 
 tasks.named('test') {

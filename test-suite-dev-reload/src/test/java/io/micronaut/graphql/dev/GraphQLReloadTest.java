@@ -15,6 +15,14 @@
  */
 package io.micronaut.graphql.dev;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import graphql.GraphQL;
+import graphql.schema.idl.RuntimeWiring;
+import graphql.schema.idl.SchemaGenerator;
+import graphql.schema.idl.SchemaParser;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.env.DevelopmentMode;
 import io.micronaut.dev.tck.ReloadHarness;
@@ -25,6 +33,7 @@ import io.netty.util.internal.PlatformDependent;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.lang.reflect.Constructor;
@@ -44,6 +53,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -224,6 +234,60 @@ class GraphQLReloadTest {
             // neither the GraphQL bean, the endpoints nor the development-only reloader keep a retired generation reachable
             releaseCoreResidual(harness.context());
             ReloadTck.assertRetiredGenerationsCollected(harness);
+        }
+    }
+
+    @Test
+    void enablingGraphQLRestartsTheApplicationAndTheEndpointServesAQuery() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.property("micronaut.server.port", "-1")
+                .property("graphql.enabled", "false");
+            harness.resource("graphql/schema.graphqls", "type Query { hello: String greeting: String }");
+            harness.source("example.HelloFetcher", FETCHER.formatted("one"));
+            harness.source("example.GreetingConfiguration", GREETING_CONFIGURATION);
+            harness.source("example.GraphQLFactory", FACTORY);
+            harness.start();
+            // the reloader exists while GraphQL is disabled, to ask for the restart that enables it
+            assertReloaderPresent(harness.context());
+            assertEquals(404, post(harness, "/graphql", "{ hello }").statusCode());
+
+            // only a new context has the route: enabling GraphQL restarts the application, which then serves it
+            int generation = harness.generation();
+            harness.resource("application.properties", "micronaut.server.port=-1\ngraphql.enabled=true\n");
+            harness.reload();
+            assertTrue(harness.generation() > generation, "Enabling GraphQL starts a new generation");
+            assertEquals("{\"data\":{\"hello\":\"one\"}}", query(harness, "{ hello }"));
+        }
+    }
+
+    @Test
+    void aGraphQLSingletonRegisteredAtRuntimeIsKeptOnASchemaChangeAndTheDeveloperIsToldToRestart() throws Exception {
+        Logger logger = (Logger) LoggerFactory.getLogger(RELOADER);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.property("micronaut.server.port", "-1");
+            harness.resource("graphql/schema.graphqls", "type Query { hello: String }");
+            harness.start();
+            // a singleton registered at runtime: its definition can only hand back the instance it was given, so the
+            // context cannot build it again from the changed schema
+            GraphQL registered = GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(
+                new SchemaParser().parse("type Query { hello: String }"),
+                RuntimeWiring.newRuntimeWiring().build())).build();
+            harness.context().registerSingleton(GraphQL.class, registered);
+
+            int generation = harness.generation();
+            harness.resource("graphql/schema.graphqls", "type Query { hello: String added: String }");
+            harness.reload();
+            assertEquals(generation, harness.generation());
+            assertSame(registered, harness.context().getBean(GraphQL.class), "The runtime singleton is kept");
+            // a resource watch cannot ask the development runtime for a restart: the developer is told to restart
+            assertTrue(appender.list.stream().anyMatch(event -> event.getLevel() == Level.WARN
+                    && event.getFormattedMessage().contains("until the application restarts")),
+                "The reloader warns that the kept GraphQL bean needs a restart");
+        } finally {
+            logger.detachAppender(appender);
         }
     }
 

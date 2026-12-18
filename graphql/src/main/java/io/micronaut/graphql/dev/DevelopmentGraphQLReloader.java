@@ -76,6 +76,10 @@ import java.util.List;
  * next operation of an open GraphQL over WebSocket connection, is executed by the new one; a subscription already
  * running keeps the publisher it was given.</p>
  *
+ * <p>A bean held but kept, such as a singleton registered at runtime, needs a restart. The configuration watch asks
+ * for one; the resource, definition and class change watches cannot, so they log a warning telling the developer to
+ * restart.</p>
+ *
  * <p>It holds the context only, never a GraphQL bean: a bean that received one is a dependent of it, which recreating
  * it would destroy along with its watches.</p>
  *
@@ -152,13 +156,13 @@ final class DevelopmentGraphQLReloader {
             // the first batch is what the GraphQL bean was, or will be, built from: only what changes after it matters
             watchable.definitions(DataFetcher.class).watch(change -> {
                 if (changed(change)) {
-                    recreate(false, "data fetcher definitions changed");
+                    recreateOrWarn(false, "data fetcher definitions changed");
                 }
             });
             for (Class<?> type : SCHEMA_TYPES) {
                 watchable.definitions(type).watch(change -> {
                     if (changed(change)) {
-                        recreate(false, type.getSimpleName() + " definitions changed");
+                        recreateOrWarn(false, type.getSimpleName() + " definitions changed");
                     }
                 });
             }
@@ -172,7 +176,7 @@ final class DevelopmentGraphQLReloader {
 
     private void onSchemaChange(ResourceChange change) {
         if (!change.initial() && !change.isEmpty()) {
-            recreate(false, "the schema files " + change.changed() + change.removed() + " changed");
+            recreateOrWarn(false, "the schema files " + change.changed() + change.removed() + " changed");
         }
     }
 
@@ -217,7 +221,22 @@ final class DevelopmentGraphQLReloader {
     private void onClassChange(ClassChangeEvent change) {
         // a restart builds a new context, with a new GraphQL bean
         if (change.strategy() != ReloadStrategy.RESTART && !change.retiredLoaders().isEmpty()) {
-            recreate(true, "a reload retired a classloader");
+            recreateOrWarn(true, "a reload retired a classloader");
+        }
+    }
+
+    /**
+     * Recreates as {@link #recreate(boolean, String)} does, for a watch that cannot answer
+     * {@link ReloadingConfigurationWatcher.Outcome#REQUIRES_RESTART}: only a configuration watch can ask the development
+     * runtime for a restart. A bean that was held but kept, such as a {@link GraphQL} singleton registered at runtime,
+     * keeps serving what it was built from, so the developer is told to restart.
+     *
+     * @param dataFetchers Whether to recreate the data fetchers too
+     * @param reason Why, for the log
+     */
+    private void recreateOrWarn(boolean dataFetchers, String reason) {
+        if (recreate(dataFetchers, reason) == ReloadingConfigurationWatcher.Outcome.REQUIRES_RESTART) {
+            LOG.warn("Could not recreate a GraphQL bean in place after {}: it keeps serving what it was built from until the application restarts", reason);
         }
     }
 
