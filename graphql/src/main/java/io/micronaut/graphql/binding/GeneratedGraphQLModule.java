@@ -68,6 +68,21 @@ public interface GeneratedGraphQLModule {
     String[] enumValues();
 
     /**
+     * The object type of each Java class that the processor found to correspond to one, which
+     * resolves the object type of a value of an interface or union type without reading the
+     * class's annotations: in a code-first module, each class that the generated schema has an
+     * object type of, and in a module with SDL files, each class that the schema's object types
+     * are bound to, including the permitted subtypes of a sealed type that an interface or union
+     * is bound to.
+     *
+     * @return the entries, as {@code binary.ClassName=TypeName}, the class named as
+     * {@link Class#getName()} names it; none for a module compiled by an older processor
+     */
+    default String[] typeNames() {
+        return new String[0];
+    }
+
+    /**
      * @return the names of the module's {@code @GraphQLApi} classes
      */
     String[] apis();

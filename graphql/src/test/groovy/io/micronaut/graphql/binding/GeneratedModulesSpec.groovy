@@ -306,7 +306,7 @@ class GeneratedModulesSpec extends Specification {
 
         ResolverBinderFactory(ApplicationContext context, RuntimeWiring.Builder wiring) {
             binder = new GraphQLApiFactory.ResolverBinder(context, context.getBean(GraphQLSchemaConfiguration),
-                    new InputConverter(ConversionService.SHARED), [query: "Query"], null, wiring)
+                    new InputConverter(ConversionService.SHARED), [query: "Query"], null, wiring, new ClassNameTypeResolver([:]))
         }
 
         List bind(List<GraphQLModules> modules) {

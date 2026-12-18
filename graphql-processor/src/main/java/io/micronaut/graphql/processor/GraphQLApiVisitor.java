@@ -52,6 +52,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
@@ -171,6 +172,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         SchemaValidator validator;
         SchemaFiles schema;
         String generated = null;
+        // the object type of each class, by binary class name, for the runtime's type resolver
+        Map<String, String> typeNames = new TreeMap<>();
         try {
             List<ClassElement> classes = new ArrayList<>(apis.size());
             // in the order of their names, which does not depend on the order the compiler visits them in
@@ -205,7 +208,9 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                             + Descriptions.JAVADOC + " and " + Descriptions.NONE, classes.get(0));
                     return;
                 }
-                generated = new SchemaGenerator(context, bindings, schema, scalars, classes, descriptions, classes.get(0)).generate();
+                SchemaGenerator generator = new SchemaGenerator(context, bindings, schema, scalars, classes, descriptions, classes.get(0));
+                generated = generator.generate();
+                typeNames.putAll(generator.typeNames());
                 if (generated == null) {
                     // a type could not be mapped, which was reported
                     written = true;
@@ -218,6 +223,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             validator = schema.isEmpty() ? null : new SchemaValidator(context, schema, bindings);
             if (validator != null) {
                 validator.validate();
+                // the classes the generator mapped stay mapped as it mapped them
+                validator.typeNames().forEach(typeNames::putIfAbsent);
             }
         } catch (SchemaFiles.SchemaLocationException e) {
             written = true;
@@ -263,7 +270,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         schema.ownFiles().forEach((path, content) -> hashes.put(path, ModuleWriter.sha256(content)));
         GeneratedModuleWriter.write(context, id, schema.ownFiles().isEmpty() ? null : schema.root(), schema.ownFiles(), hashes,
                 resolvers(bindings, beanTypes),
-                validator != null ? validator.enumValues() : Set.of(), new TreeSet<>(apis), originating);
+                validator != null ? validator.enumValues() : Set.of(), typeNames, new TreeSet<>(apis), originating);
     }
 
     /**

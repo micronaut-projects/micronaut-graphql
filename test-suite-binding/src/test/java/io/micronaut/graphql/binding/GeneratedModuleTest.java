@@ -36,6 +36,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -101,10 +102,18 @@ class GeneratedModuleTest {
     }
 
     @Test
+    void theModuleListsTheObjectTypeOfEachBoundClass() {
+        List<GraphQLModules> modules = GraphQLModules.load(getClass().getClassLoader());
+
+        assertEquals(Map.of("example.binding.Author", "Author", "example.binding.Book", "Book"), ClassNameTypeResolver.typeNames(modules));
+    }
+
+    @Test
     void theResolverMethodsAreBoundWithoutScanningTheBeans() throws IOException {
         List<GraphQLModules> modules = GraphQLModules.load(getClass().getClassLoader());
         GraphQLApiFactory.ResolverBinder binder = new GraphQLApiFactory.ResolverBinder(context, context.getBean(GraphQLSchemaConfiguration.class),
-                new InputConverter(ConversionService.SHARED), GraphQLApiFactory.rootTypes(parsed()), null, RuntimeWiring.newRuntimeWiring());
+                new InputConverter(ConversionService.SHARED), GraphQLApiFactory.rootTypes(parsed()), null, RuntimeWiring.newRuntimeWiring(),
+                ClassNameTypeResolver.of(modules));
 
         List<BeanDefinition<?>> scanned = binder.bind(modules);
 

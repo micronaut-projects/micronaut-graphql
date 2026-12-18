@@ -180,6 +180,76 @@ enum Genre {
         new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(sdl), RuntimeWiring.MOCKED_WIRING)
     }
 
+    void "the class generated for the module lists the object type of each class the schema has an object type of"() {
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import java.util.List;
+
+            @Introspected
+            record Book(String title, Writer writer) {}
+
+            @Introspected
+            @GraphQLName("Author")
+            record Writer(String name) {}
+
+            sealed interface SearchResult permits Article, Library.Shelf {}
+
+            @Introspected
+            record Article(String headline) implements SearchResult {}
+
+            final class Library {
+                @Introspected
+                @GraphQLName("Shelf")
+                record Shelf(String label) implements SearchResult {}
+            }
+
+            sealed interface Node permits Person, Robot {
+                String id();
+            }
+
+            @Introspected
+            record Person(String id, String name) implements Node {}
+
+            @Introspected
+            @GraphQLName("Android")
+            record Robot(String id, int model) implements Node {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                List<Book> books() { return List.of(); }
+
+                @Query
+                List<SearchResult> search(String text) { return List.of(); }
+
+                @Query
+                Node node(String id) { return null; }
+
+                @Query
+                Connection<Book> bookPage(int first) { return null; }
+            }
+            ''')
+        GeneratedGraphQLModule module = GeneratedModules.load(files)
+
+        then: "the classes are named as Class.getName() names them, a nested class with a dollar sign"
+        module.typeNames().toList() == [
+                "io.micronaut.graphql.pagination.PageInfo=PageInfo",
+                "test.Article=Article",
+                "test.Book=Book",
+                "test.Library\$Shelf=Shelf",
+                "test.Person=Person",
+                "test.Robot=Android",
+                "test.Writer=Author"]
+
+        and: "the generic classes of the connections, whose values have a type of each node type, are not listed"
+        module.typeNames().every { !it.startsWith("io.micronaut.graphql.pagination.Connection=") && !it.startsWith("io.micronaut.graphql.pagination.Edge=") }
+    }
+
     void "a sealed type with properties becomes an interface that its subtypes implement"() {
         when:
         String sdl = generate('''

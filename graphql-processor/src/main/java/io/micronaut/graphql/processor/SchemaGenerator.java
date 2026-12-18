@@ -161,6 +161,10 @@ final class SchemaGenerator {
     private final Map<String, ObjectType> objects = new TreeMap<>();
     private final Map<String, List<Directive>> customScalars = new TreeMap<>();
     private final Map<String, Set<String>> externalInterfaces = new TreeMap<>();
+    /**
+     * The object type of each class that the schema has an object type of, by binary class name.
+     */
+    private final Map<String, String> typeNames = new TreeMap<>();
     private boolean failed;
 
     /**
@@ -212,6 +216,14 @@ final class SchemaGenerator {
         for (String root : rootTypes.values()) {
             owners.put(root, "the root type " + root);
         }
+    }
+
+    /**
+     * @return the object type of each class that {@link #generate()} mapped to one, including the
+     * permitted subtypes of the sealed types it mapped to an interface or union, by binary class name
+     */
+    Map<String, String> typeNames() {
+        return typeNames;
     }
 
     /**
@@ -600,7 +612,11 @@ final class SchemaGenerator {
         String name = JavaTypes.graphQLName(type);
         Claim claim = claim(name, "the class " + JavaTypes.describe(type), at, what);
         if (claim != Claim.NEW) {
-            return claim == Claim.EXISTING ? name : null;
+            if (claim == Claim.EXISTING) {
+                typeNames.put(type.getName(), name);
+                return name;
+            }
+            return null;
         }
         if (!type.hasStereotype(JavaTypes.INTROSPECTED)) {
             fail(what + " has the type " + type.getName() + ", whose properties are read through bean introspection,"
@@ -615,6 +631,7 @@ final class SchemaGenerator {
                     + " would have no fields", at);
             return null;
         }
+        typeNames.put(type.getName(), name);
         return name;
     }
 
@@ -677,6 +694,7 @@ final class SchemaGenerator {
             String memberGraphQLName = JavaTypes.graphQLName(member);
             if (externalTypes.contains(memberGraphQLName)) {
                 memberNames.add(memberGraphQLName);
+                typeNames.put(member.getName(), memberGraphQLName);
                 owners.putIfAbsent(memberGraphQLName, "the class " + JavaTypes.describe(member));
                 if (!fields.isEmpty()) {
                     externalInterfaces.computeIfAbsent(memberGraphQLName, ignored -> new TreeSet<>()).add(name);

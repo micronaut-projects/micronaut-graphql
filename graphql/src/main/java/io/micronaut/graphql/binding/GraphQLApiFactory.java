@@ -145,8 +145,10 @@ final class GraphQLApiFactory {
                     + " src/main/resources/graphql, or set " + GraphQLSchemaConfiguration.PREFIX + ".locations");
         }
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring();
-        new ResolverBinder(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), rolesResolver, wiring)
-                .bind(modules);
+        // the object types of the classes that the modules recorded, for this schema
+        ClassNameTypeResolver typeResolver = ClassNameTypeResolver.of(modules);
+        new ResolverBinder(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), rolesResolver, wiring,
+                typeResolver).bind(modules);
         registry.scalars().forEach((name, scalar) -> {
             GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
             if (builtIn != null) {
@@ -157,7 +159,7 @@ final class GraphQLApiFactory {
         wireRenamedEnumValues(modules, registry, wiring);
         for (TypeDefinition<?> type : registry.types().values()) {
             if (type instanceof InterfaceTypeDefinition || type instanceof UnionTypeDefinition) {
-                wiring.type(TypeRuntimeWiring.newTypeWiring(type.getName()).typeResolver(ClassNameTypeResolver.INSTANCE));
+                wiring.type(TypeRuntimeWiring.newTypeWiring(type.getName()).typeResolver(typeResolver));
             }
         }
         List<RuntimeWiringConfigurer> sorted = new ArrayList<>(configurers);
@@ -347,6 +349,7 @@ final class GraphQLApiFactory {
         private final Map<String, String> rootTypes;
         private final @Nullable GraphQLRolesResolver rolesResolver;
         private final RuntimeWiring.Builder wiring;
+        private final ClassNameTypeResolver typeResolver;
         private final Map<String, ExecutableMethod<?, ?>> bound = new HashMap<>();
 
         /**
@@ -356,15 +359,18 @@ final class GraphQLApiFactory {
          * @param rootTypes     the root type of each operation kind
          * @param rolesResolver finds the roles of a request's user, for access annotations
          * @param wiring        the runtime wiring that the data fetchers are added to
+         * @param typeResolver  names the GraphQL type of the source class of a scanned {@code @Field} method
          */
         ResolverBinder(BeanContext beanContext, GraphQLSchemaConfiguration configuration, InputConverter converter,
-                       Map<String, String> rootTypes, @Nullable GraphQLRolesResolver rolesResolver, RuntimeWiring.Builder wiring) {
+                       Map<String, String> rootTypes, @Nullable GraphQLRolesResolver rolesResolver, RuntimeWiring.Builder wiring,
+                       ClassNameTypeResolver typeResolver) {
             this.beanContext = beanContext;
             this.configuration = configuration;
             this.converter = converter;
             this.rootTypes = rootTypes;
             this.rolesResolver = rolesResolver;
             this.wiring = wiring;
+            this.typeResolver = typeResolver;
         }
 
         /**
@@ -468,7 +474,7 @@ final class GraphQLApiFactory {
         private void scan(BeanDefinition<?> definition, Supplier<Object> bean) {
             for (ExecutableMethod<?, ?> method : definition.getExecutableMethods()) {
                 for (Class<? extends Annotation> annotation : bindings(method)) {
-                    String typeName = typeName(method, annotation, rootTypes);
+                    String typeName = typeName(method, annotation);
                     String fieldName = method.stringValue(annotation).filter(s -> !s.isEmpty()).orElse(method.getMethodName());
                     // the root field of a method that is also a @Field takes the source as an argument
                     boolean sourceArgument = annotation != Field.class && method.hasStereotype(Field.class);
@@ -533,7 +539,7 @@ final class GraphQLApiFactory {
             return new SecuredDataFetcher(rule, rolesResolver, resolver);
         }
 
-        private static String typeName(ExecutableMethod<?, ?> method, Class<? extends Annotation> annotation, Map<String, String> rootTypes) {
+        private String typeName(ExecutableMethod<?, ?> method, Class<? extends Annotation> annotation) {
             if (annotation == Query.class) {
                 return rootType(method, rootTypes, "query");
             }
@@ -554,14 +560,14 @@ final class GraphQLApiFactory {
             return typeName;
         }
 
-        private static String sourceTypeName(ExecutableMethod<?, ?> method) {
+        private String sourceTypeName(ExecutableMethod<?, ?> method) {
             for (Argument<?> argument : method.getArguments()) {
                 if (argument.getAnnotationMetadata().hasAnnotation(Source.class)) {
                     Class<?> type = argument.getType();
                     if (Collection.class.isAssignableFrom(type)) {
                         type = argument.getFirstTypeVariable().<Class<?>>map(Argument::getType).orElse(Object.class);
                     }
-                    return ClassNameTypeResolver.typeName(type);
+                    return typeResolver.typeName(type);
                 }
             }
             throw new ConfigurationException("The @Field method " + method.getDescription(true) + " has no @Source parameter");

@@ -302,6 +302,89 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 ["test.Api", "excerpt", ["java.util.List"], null, "Book", "excerpt", true]]
     }
 
+    void "the class generated for the module lists the object type of each class the schema's object types are bound to"() {
+        given:
+        schema('''
+            type Query {
+                books: [Book!]!
+                search(text: String!): [SearchResult]
+                node(id: ID!): Node
+                shelf: Shelf
+                page: BookPage
+                writers: [Writer]
+            }
+            interface Node { id: ID! }
+            type Book implements Node { id: ID! title: String! author: Author }
+            type Magazine implements Node { id: ID! issue: String! }
+            union SearchResult = Book | Magazine
+            type Author { name: String! }
+            type Writer { name: String! }
+            type Shelf { label: String! }
+            type BookPage { items: [Book!]! }
+            ''')
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+            import org.jspecify.annotations.Nullable;
+
+            sealed interface Result permits Book, Mag {}
+
+            @Introspected
+            record Book(String id, String title, @Nullable Penman author) implements Result {}
+
+            @Introspected
+            @GraphQLName("Magazine")
+            record Mag(String id, String issue) implements Result {}
+
+            @Introspected
+            record Penman(String name) {}
+
+            @Introspected
+            record Author(String name) {}
+
+            final class Shelves {
+                @Introspected
+                record Shelf(String label) {}
+            }
+
+            @Introspected
+            record Page<T>(List<T> items) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                List<Book> books() { return List.of(); }
+
+                @Query
+                List<Result> search(String text) { return List.of(); }
+
+                @Query
+                @Nullable Result node(String id) { return null; }
+
+                @Query
+                Shelves.@Nullable Shelf shelf() { return null; }
+
+                @Query
+                @Nullable Page<Book> page() { return null; }
+
+                @Query
+                List<Author> writers() { return List.of(); }
+            }
+            ''')
+        GeneratedGraphQLModule module = GeneratedModules.load(files)
+
+        then: "the classes bound to object types and the permitted subtypes of the sealed type of the interface and the union"
+        module.typeNames().toList() == ["test.Book=Book", "test.Mag=Magazine", "test.Penman=Author", "test.Shelves\$Shelf=Shelf"]
+
+        and: "not a class that its name resolves to another type than the one it is bound to, nor a generic class"
+        module.typeNames().every { !it.startsWith("test.Author=") && !it.startsWith("test.Page=") }
+    }
+
     void "a schema directory set as a system property, as by another compilation in the same JVM, is not read"() {
         given: "a schema that the resolvers do not match, in a directory that only a system property names"
         Path other = Files.createDirectory(libraryDir.resolve("other"))

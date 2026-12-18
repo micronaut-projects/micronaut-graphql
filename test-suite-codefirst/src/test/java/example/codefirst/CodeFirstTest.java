@@ -73,6 +73,16 @@ class CodeFirstTest {
         assertTrue(served.contains("scalar Date"), served);
     }
 
+    @Test
+    void theGeneratedModuleListsTheObjectTypeOfEachClass() throws ReflectiveOperationException {
+        io.micronaut.graphql.binding.GeneratedGraphQLModule module = (io.micronaut.graphql.binding.GeneratedGraphQLModule)
+                Class.forName("io.micronaut.graphql.generated.GraphQLSchema_codefirst").getDeclaredConstructor().newInstance();
+
+        List<String> typeNames = List.of(module.typeNames());
+        assertTrue(typeNames.contains("example.codefirst.Book=Book"), typeNames::toString);
+        assertTrue(typeNames.contains("example.codefirst.Podcast=Podcast"), typeNames::toString);
+    }
+
     @Inject
     graphql.GraphQL graphQL;
 
