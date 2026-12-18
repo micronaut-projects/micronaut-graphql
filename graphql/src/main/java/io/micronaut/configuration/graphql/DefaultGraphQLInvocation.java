@@ -18,6 +18,8 @@ package io.micronaut.configuration.graphql;
 import graphql.ExecutionInput;
 import graphql.ExecutionResult;
 import graphql.GraphQL;
+import graphql.language.Document;
+import graphql.parser.InvalidSyntaxException;
 import io.micronaut.aop.InterceptedProxy;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
@@ -31,6 +33,7 @@ import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -106,15 +109,56 @@ public class DefaultGraphQLInvocation implements GraphQLInvocation {
         ExecutionInput executionInput = executionInputBuilder.build();
         return Flux
                 .from(graphQLExecutionInputCustomizer.customize(executionInput, httpRequest, httpResponse))
-                .flatMap(customizedExecutionInput -> Mono.fromFuture(() -> {
-                    try {
-                        return resolveGraphQL().executeAsync(customizedExecutionInput);
-                    } catch (Throwable e) {
-                        CompletableFuture<ExecutionResult> future = new CompletableFuture<>();
-                        future.completeExceptionally(e);
-                        return future;
+                .flatMap(customizedExecutionInput -> {
+                    if (invocationData.isQueryOnly()) {
+                        Mono<ExecutionResult> rejected = checkQueryOnly(invocationData, customizedExecutionInput);
+                        if (rejected != null) {
+                            return rejected;
+                        }
                     }
-                }));
+                    return execute(customizedExecutionInput);
+                });
+    }
+
+    /**
+     * Checks that a customized execution input still executes a query only. A
+     * {@link GraphQLExecutionInputCustomizer} can replace the query, for example with a persisted
+     * query, so the document checked before the customizer ran is not always the one executed.
+     *
+     * @param invocationData the invocation data the controller checked
+     * @param executionInput the customized execution input
+     * @return {@code null} if the input can be executed, otherwise the result to return instead
+     */
+    private static @Nullable Mono<ExecutionResult> checkQueryOnly(GraphQLInvocationData invocationData, ExecutionInput executionInput) {
+        String query = executionInput.getQuery();
+        String operationName = executionInput.getOperationName();
+        if (Objects.equals(query, invocationData.getQuery()) && Objects.equals(operationName, invocationData.getOperationName())) {
+            // unchanged, and already checked
+            return null;
+        }
+        Document document;
+        try {
+            document = GetOperations.parse(query);
+        } catch (InvalidSyntaxException e) {
+            // the document cannot be executed, so it is reported without being executed
+            return Mono.just(ExecutionResult.newExecutionResult().addError(e.toInvalidSyntaxError()).build());
+        }
+        if (!GetOperations.isQueryOnly(document, operationName)) {
+            return Mono.error(new GetOperations.NotAllowedException());
+        }
+        return null;
+    }
+
+    private Mono<ExecutionResult> execute(ExecutionInput customizedExecutionInput) {
+        return Mono.fromFuture(() -> {
+            try {
+                return resolveGraphQL().executeAsync(customizedExecutionInput);
+            } catch (Throwable e) {
+                CompletableFuture<ExecutionResult> future = new CompletableFuture<>();
+                future.completeExceptionally(e);
+                return future;
+            }
+        });
     }
 
     private GraphQL resolveGraphQL() {
