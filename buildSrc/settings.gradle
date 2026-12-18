@@ -1,4 +1,14 @@
 dependencyResolutionManagement {
+    repositories {
+        maven {
+            name = 'GoogleMavenCentralMirror'
+            url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+        }
+        gradlePluginPortal()
+        mavenCentral()
+        // need to pull in micronaut-gradle-plugin:4.0.0-SNAPSHOT
+        // to prevent leaking codehaus groovy from micronaut-test 3.x
+    }
     versionCatalogs {
         libs {
             from(files("../gradle/libs.versions.toml"))
