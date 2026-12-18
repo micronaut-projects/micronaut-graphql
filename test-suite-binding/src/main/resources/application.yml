@@ -1,0 +1,7 @@
+micronaut:
+  application:
+    name: binding
+  executors:
+    graphql-subscriptions:
+      type: fixed
+      n-threads: 1

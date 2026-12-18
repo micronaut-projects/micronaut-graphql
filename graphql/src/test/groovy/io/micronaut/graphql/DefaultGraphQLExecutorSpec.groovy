@@ -124,7 +124,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
         when:
         CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ pending }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
-        PENDING_STARTED.await(5, TimeUnit.SECONDS)
+        assert PENDING_STARTED.await(30, TimeUnit.SECONDS)
         result.cancel(false)
 
         then:
@@ -168,9 +168,10 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
         when:
         CompletableFuture<ExecutionResult> result = executor().execute(GraphQLRequest.builder("{ blocking }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
-        // the customizer emits only now, once the executor waits on it, so the fetcher runs on the worker
+        // the customizer emits only now, once the executor waits on it, so the fetcher runs on the
+        // worker, whose thread can take a while to start in a busy build
         ASYNC_EMIT.countDown()
-        boolean started = BLOCKING_STARTED.await(5, TimeUnit.SECONDS)
+        boolean started = BLOCKING_STARTED.await(30, TimeUnit.SECONDS)
         result.cancel(false)
 
         then: "the input is cancelled while the fetcher is still running"
@@ -439,7 +440,7 @@ class DefaultGraphQLExecutorSpec extends Specification {
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { FETCHES.incrementAndGet(); "world" } as DataFetcher)
                             .dataFetcher("pending", { PENDING_STARTED.countDown(); new CompletableFuture<String>() } as DataFetcher)
-                            .dataFetcher("blocking", { BLOCKING_STARTED.countDown(); BLOCKING_RELEASE.await(5, TimeUnit.SECONDS); "done" } as DataFetcher)
+                            .dataFetcher("blocking", { BLOCKING_STARTED.countDown(); BLOCKING_RELEASE.await(30, TimeUnit.SECONDS); "done" } as DataFetcher)
                             .dataFetcher("sleeping", {
                                 SLEEPING.countDown()
                                 try {

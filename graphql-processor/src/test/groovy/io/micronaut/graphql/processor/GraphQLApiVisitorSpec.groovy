@@ -1,0 +1,1120 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor
+
+import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.annotation.processing.test.JavaParser
+import io.micronaut.graphql.annotation.Field
+import io.micronaut.graphql.annotation.GraphQLModule
+import io.micronaut.inject.BeanDefinition
+import spock.lang.TempDir
+
+import javax.annotation.processing.AbstractProcessor
+import javax.annotation.processing.Processor
+import javax.annotation.processing.RoundEnvironment
+import javax.annotation.processing.SupportedAnnotationTypes
+import javax.lang.model.SourceVersion
+import javax.lang.model.element.TypeElement
+import javax.tools.JavaFileObject
+import javax.tools.ToolProvider
+import java.nio.file.Files
+import java.nio.file.Path
+
+class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
+
+    static final String SCHEMA = '''
+        type Query {
+            books(first: Int): [Book!]!
+            book(id: ID!): Book
+        }
+        type Mutation {
+            addBook(input: BookInput!): Book!
+        }
+        type Book {
+            id: ID!
+            title: String!
+            genre: Genre!
+            author: String!
+        }
+        enum Genre { FICTION HISTORY }
+        input BookInput { title: String! genre: Genre! }
+        '''
+
+    static final String TYPES = '''
+        package test;
+
+        import io.micronaut.core.annotation.Introspected;
+        import org.jspecify.annotations.Nullable;
+
+        enum Genre { FICTION, HISTORY }
+
+        @Introspected
+        record Book(String id, String title, Genre genre) {}
+
+        @Introspected
+        record BookInput(String title, Genre genre) {}
+
+        enum Kind { @io.micronaut.graphql.annotation.GraphQLName("FICTION") NOVEL, HISTORY }
+
+        @Introspected
+        @io.micronaut.graphql.annotation.GraphQLName("BookInput")
+        record KindInput(String title, Kind genre) {}
+        '''
+
+    static final String RESOLVERS = '''
+        @Query
+        java.util.List<Book> books(@Nullable Integer first) { return java.util.List.of(); }
+
+        @Query
+        @Nullable Book book(String id) { return null; }
+
+        @Mutation
+        Book addBook(BookInput input) { return null; }
+
+        @Field
+        String author(@Source Book book) { return "x"; }
+        '''
+
+    @TempDir
+    Path schemaDir
+
+    @TempDir
+    Path libraryDir
+
+    List<Processor> extraProcessors = []
+
+    /**
+     * The directories the compilations have on their classpath, besides that of the test.
+     */
+    List<Path> classpath = []
+
+    /**
+     * The annotation processor options of the compilation.
+     */
+    Map<String, String> options = [:]
+
+    void setup() {
+        options[GraphQLApiVisitor.SCHEMA_DIR_OPTION] = schemaDir.toString()
+    }
+
+    void "resolvers that match the schema compile, and a field method records its type"() {
+        given:
+        schema(SCHEMA)
+
+        when:
+        BeanDefinition<?> definition = build(RESOLVERS)
+
+        then:
+        definition.getExecutableMethods().find { it.methodName == "author" }.stringValue(Field, "type").get() == "Book"
+        definition.getExecutableMethods().size() == 4
+    }
+
+    void "#description fails the build"() {
+        given:
+        schema(sdl)
+
+        when:
+        build(resolvers)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                        | sdl                                                     | resolvers                                                        | message
+        "a field missing from the schema"  | SCHEMA                                                  | RESOLVERS + '@Query String bookz() { return ""; }'               | "The schema has no field Query.bookz for Api.bookz to resolve"
+        "an argument missing"              | SCHEMA                                                  | RESOLVERS.replace("String id", "String isbn")                    | "The field Query.book has no argument isbn. Its arguments are id"
+        "a nullable result"                | SCHEMA                                                  | RESOLVERS.replace("Book addBook", "@Nullable Book addBook")      | "The field Mutation.addBook is non-null in the schema, but test.Book is declared nullable"
+        "a nullable result of a stage"     | SCHEMA                                                  | RESOLVERS.replace("Book addBook", "java.util.concurrent.CompletionStage<@Nullable Book> addBook") | "The field Mutation.addBook is non-null in the schema, but test.Book is declared nullable"
+        "a nullable value of a mapped batch" | SCHEMA                                                | RESOLVERS.replace('String author(@Source Book book) { return "x"; }', '@Batched java.util.Map<Book, @Nullable String> author(@Source java.util.List<Book> books) { return null; }') | "The field Book.author is non-null in the schema, but java.lang.String is declared nullable"
+        "a nullable value of a positional batch" | SCHEMA                                            | RESOLVERS.replace('String author(@Source Book book) { return "x"; }', '@Batched java.util.List<@Nullable String> author(@Source java.util.List<Book> books) { return null; }') | "The field Book.author is non-null in the schema, but java.lang.String is declared nullable"
+        "a list mismatch"                  | SCHEMA                                                  | RESOLVERS.replace("java.util.List<Book> books", "Book books")    | "The field Query.books is a list in the schema, but test.Book is not a collection"
+        "a primitive nullable argument"    | SCHEMA                                                  | RESOLVERS.replace("@Nullable Integer first", "int first")        | "The argument Query.books(first) is nullable in the schema, but bound to the primitive type int"
+        "a field with no resolver"         | SCHEMA.replace("author: String!", "author: String!\n isbn: String!") | RESOLVERS                                       | "No resolver method or property resolves the field Book.isbn: test.Book has no property isbn"
+        "a root field with no resolver"    | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n count: Int!") | RESOLVERS                                 | "No resolver method resolves the field Query.count. Add a @Query method named count"
+        "a scalar mismatch"                | SCHEMA.replace("title: String!\n            genre", "title: Int!\n            genre") | RESOLVERS                          | "The field Book.title has the type Int in the schema, which java.lang.String does not map to"
+        "a schema enum value missing"      | SCHEMA.replace("FICTION HISTORY", "FICTION HISTORY POETRY") | RESOLVERS                                                    | "The enum Genre has the value POETRY, which test.Genre has no constant for"
+        "a Java enum constant missing"     | SCHEMA.replace("FICTION HISTORY", "FICTION")            | RESOLVERS                                                        | "The constant HISTORY of test.Genre is not a value of the enum Genre"
+        "an input field missing"           | SCHEMA.replace("genre: Genre! }", "genre: Genre! isbn: String }") | RESOLVERS                                              | "The input type BookInput has the field isbn, but test.BookInput has no constructor parameter or writable property named isbn"
+        "an invalid schema"                | SCHEMA + "type Broken { field: Missing }"               | RESOLVERS                                                        | "The GraphQL schema is invalid"
+        "a nullable list element"          | SCHEMA                                                  | RESOLVERS.replace("java.util.List<Book> books", "java.util.List<@Nullable Book> books") | "The field Query.books element is non-null in the schema, but test.Book is declared nullable"
+        "a list for a built-in scalar"     | SCHEMA                                                  | RESOLVERS.replace('String author(@Source Book book) { return "x"; }', 'java.util.List<String> author(@Source Book book) { return null; }') | "The field Book.author is not a list in the schema, but java.util.List is a collection"
+        "a list argument for a built-in scalar" | SCHEMA                                             | RESOLVERS.replace("@Nullable Integer first", "java.util.@Nullable List<Integer> first") | "The argument Query.books(first) is not a list in the schema, but java.util.List is a collection"
+        "an enum bound twice, mismatched"  | SCHEMA.replace("input BookInput { title: String! genre: Genre! }", "input BookInput { title: String! genre: Kind! } enum Kind { FICTION }") | RESOLVERS | "The constant HISTORY of test.Genre is not a value of the enum Kind"
+        "a mutation with no mutation root" | "schema { query: Query }\n" + SCHEMA.replace("type Mutation", "type Changes") | RESOLVERS                    | "The schema has no mutation type for Api.addBook to resolve a field of"
+        "a field a dependency resolves"    | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n libraryBook: Book") | RESOLVERS + '@Query @Nullable Book libraryBook() { return null; }' | "The field Query.libraryBook is already resolved by a resolver method of a dependency"
+        "two Java enums for one value"     | SCHEMA                                                  | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(KindInput input)") | "Java enums bound to the same schema enum must use the same constant name for each value"
+        "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
+    }
+
+    void "a field that the resolver methods of two dependencies resolve fails the compilation that supplies its SDL, naming both"() {
+        given: "two libraries that both resolve Query.shelf, one as a root field"
+        schema(SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n shelf: Book"))
+        classpath << library("ShelfA", '@GraphQLModule(name = "the module shelf-a", bindings = {"@query.shelf"})')
+        classpath << library("ShelfB", '@GraphQLModule(name = "the module shelf-b", bindings = {"@query.shelf"})')
+
+        when:
+        build(RESOLVERS)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.shelf is resolved by resolver methods of the module shelf-a and of the module shelf-b")
+    }
+
+    void "an error about #description names the SDL file, line and column of the definition"() {
+        given: "the SDL file, whose path relative to the classpath root is graphql/schema.graphqls"
+        schema(sdl)
+
+        when:
+        build(resolvers)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                       | sdl                                                                              | resolvers                                                   | message
+        "a field missing from a type"     | SCHEMA                                                                           | RESOLVERS + '@Query String bookz() { return ""; }'          | "graphql/schema.graphqls:2:9: The schema has no field Query.bookz for Api.bookz to resolve"
+        "an argument missing"             | SCHEMA                                                                           | RESOLVERS.replace("String id", "String isbn")               | "graphql/schema.graphqls:4:13: The field Query.book has no argument isbn. Its arguments are id"
+        "an argument's type"              | SCHEMA                                                                           | RESOLVERS.replace("@Nullable Integer first", "int first")   | "graphql/schema.graphqls:3:19: The argument Query.books(first) is nullable in the schema, but bound to the primitive type int"
+        "a field's type"                  | SCHEMA                                                                           | RESOLVERS.replace("Book addBook", "@Nullable Book addBook") | "graphql/schema.graphqls:7:13: The field Mutation.addBook is non-null in the schema, but test.Book is declared nullable"
+        "a property's type"               | SCHEMA.replace("title: String!\n            genre", "title: Int!\n            genre") | RESOLVERS                                       | "graphql/schema.graphqls:11:13: The field Book.title has the type Int in the schema, which java.lang.String does not map to"
+        "a field no property resolves"    | SCHEMA.replace("author: String!", "author: String!\n isbn: String!")             | RESOLVERS                                                   | "graphql/schema.graphqls:14:2: No resolver method or property resolves the field Book.isbn"
+        "a root field with no resolver"   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n count: Int!")       | RESOLVERS                                                   | "graphql/schema.graphqls:5:2: No resolver method resolves the field Query.count"
+        "an enum value with no constant"  | SCHEMA.replace("FICTION HISTORY", "FICTION HISTORY POETRY")                      | RESOLVERS                                                   | "graphql/schema.graphqls:15:38: The enum Genre has the value POETRY, which test.Genre has no constant for"
+        "a constant not in the enum"      | SCHEMA.replace("FICTION HISTORY", "FICTION")                                     | RESOLVERS                                                   | "graphql/schema.graphqls:15:9: The constant HISTORY of test.Genre is not a value of the enum Genre"
+        "an input field"                  | SCHEMA.replace("genre: Genre! }", "genre: Genre! isbn: String }")                | RESOLVERS                                                   | "graphql/schema.graphqls:16:56: The input type BookInput has the field isbn"
+        "an invalid schema"               | SCHEMA + "type Broken { field: Missing }"                                        | RESOLVERS                                                   | "graphql/schema.graphqls:17:9: The GraphQL schema is invalid: The field type 'Missing' is not present when resolving type 'Broken'"
+        "an SDL file that does not parse" | SCHEMA + "type Broken { field( }"                                                | RESOLVERS                                                   | "graphql/schema.graphqls:17:30: The GraphQL schema file graphql/schema.graphqls is invalid: Invalid syntax"
+    }
+
+    void "an error about the SDL alone is reported on no Java element, and one about a resolver on the resolver"() {
+        given:
+        schema(SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n count: Int!"))
+
+        when:
+        build(RESOLVERS.replace("String id", "String isbn"))
+
+        then: "the root field that no method resolves is reported with its SDL location alone"
+        def e = thrown(RuntimeException)
+        e.message.contains("error: graphql/schema.graphqls:5:2: No resolver method resolves the field Query.count")
+        !(e.message =~ /Api\.java:\d+: error: graphql\/schema\.graphqls:5:2:/)
+
+        and: "the argument that the field does not have, on the parameter, with the SDL location of the field"
+        e.message =~ /Api\.java:\d+: error: graphql\/schema\.graphqls:4:13: The field Query\.book has no argument isbn/
+    }
+
+    void "a resolver that uses a type another processor generates is bound in the round the type exists"() {
+        given:
+        schema(SCHEMA + '''
+            extend type Query { shelf: Shelf }
+            type Shelf { name: String! }
+            ''')
+        extraProcessors << new ShelfGenerator()
+
+        when: "the resolver of Query.shelf is postponed to the round after the one that generates Shelf"
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class ShelfApi {
+                @io.micronaut.graphql.annotation.Query
+                Shelf shelf() { return null; }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+
+        then: "the module is checked and indexed with both classes"
+        module(files).bindings() as Set == ["@query.books", "@query.book", "@mutation.addBook", "Book.author", "@query.shelf"] as Set
+    }
+
+    void "a schema directory set as a system property, as by another compilation in the same JVM, is not read"() {
+        given: "a schema that the resolvers do not match, in a directory that only a system property names"
+        Path other = Files.createDirectory(libraryDir.resolve("other"))
+        Files.writeString(other.resolve("other.graphqls"), "type Query { other: String }")
+        options.remove(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, other.toString())
+
+        when:
+        newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+
+        then: "the compilation reads only its own options, and has none that locates its SDL files"
+        def e = thrown(RuntimeException)
+        e.message.contains("The GraphQL annotation processor cannot find the project directory")
+        !e.message.contains("The schema has no field")
+
+        cleanup:
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    static final String LIBRARY = '''
+        package library;
+
+        import io.micronaut.core.annotation.Introspected;
+        import io.micronaut.graphql.annotation.*;
+
+        @Introspected
+        record Book(String title) {}
+
+        @GraphQLApi
+        class LibraryApi {
+            @Query
+            java.util.List<Book> books() { return java.util.List.of(); }
+        }
+        '''
+
+    static final String APP = '''
+        package app;
+
+        import io.micronaut.graphql.annotation.*;
+
+        @GraphQLApi
+        class AppApi {
+            @Query
+            int count() { return 0; }
+        }
+        '''
+
+    void "a module is checked against the schema and the resolvers of a library it depends on, whose SDL file has the same name"() {
+        given: "a library compiled with its own graphql/schema.graphqls"
+        classpath << library('''
+            type Query { books: [Book!]! }
+            type Book { title: String! }
+            ''')
+
+        and: "an application whose graphql/schema.graphqls extends the library's query type"
+        schema("extend type Query { count: Int! }")
+
+        when:
+        GraphQLModule module = module(newJavaParser().generate('app.AppApi', APP))
+        Class<?> moduleClass = lastModuleClass
+
+        then: "the application's module describes its own file and resolvers only"
+        module.files() == ["graphql/schema.graphqls"] as String[]
+        module.bindings() == ["@query.count"] as String[]
+
+        and: "it refers to the library's module, so that Gradle compiles it again when the library's changes"
+        module.annotationType() != null
+        moduleClass.declaredFields*.type*.name.contains(Files.list(classpath[0].resolve("io/micronaut/graphql/generated")).toList().first()
+                .fileName.toString().replace(".class", "").with { "io.micronaut.graphql.generated." + it })
+    }
+
+    void "a module whose SDL #description that a library defines fails the build"() {
+        given:
+        classpath << library('''
+            type Query { books: [Book!]! }
+            type Book { title: String! }
+            ''')
+        schema(sdl)
+
+        when:
+        newJavaParser().generate('app.AppApi', APP)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description              | sdl                                                                | message
+        "defines a type"         | "extend type Query { count: Int! } type Book { isbn: String }"     | "graphql/schema.graphqls:1:35: The GraphQL type Book is defined both by the module of library.LibraryApi, in graphql/schema.graphqls:3:13 and by this module, in graphql/schema.graphqls:1:35. Define each type in one module, and add to it in the others with 'extend type'"
+        "defines a field"        | "extend type Query { count: Int! books: [Book!]! }"                | "graphql/schema.graphqls:1:33: The GraphQL field Query.books is defined both by the module of library.LibraryApi, in graphql/schema.graphqls:2:26 and by this module, in graphql/schema.graphqls:1:33"
+        "defines the query type" | "type Query { count: Int! }"                                       | "graphql/schema.graphqls:1:1: The GraphQL type Query is defined both by the module of library.LibraryApi, in graphql/schema.graphqls:2:13"
+    }
+
+    void "a library's SDL larger than a class file constant is read whole"() {
+        given: "a library whose SDL is longer than 65535 bytes of UTF-8"
+        String description = "é" * 40_000
+        classpath << library('''
+            type Query { books: [Book!]! }
+            "''' + description + '''"
+            type Book { title: String! }
+            ''')
+        schema("extend type Query { count: Int! }")
+
+        when:
+        def files = newJavaParser().generate('app.AppApi', APP)
+
+        then:
+        module(files).bindings() == ["@query.count"] as String[]
+
+        when: "the library's class is read"
+        Path classFile = Files.list(classpath[0].resolve("io/micronaut/graphql/generated")).toList().first()
+        GraphQLModule library = (GraphQLModule) new URLClassLoader([classpath[0].toUri().toURL()] as URL[], GraphQLApiVisitorSpec.classLoader)
+                .loadClass("io.micronaut.graphql.generated." + (classFile.fileName.toString() - ".class"))
+                .getAnnotation(GraphQLModule)
+
+        then: "its SDL is held in several constants"
+        library.schema().length == 2
+        library.schema().join("").contains(description)
+    }
+
+    /**
+     * Compiles the library, with the given SDL, and returns the directory of its classes.
+     */
+    private Path library(String sdl) {
+        Path dir = Files.createTempDirectory(libraryDir, "schema")
+        Files.writeString(dir.resolve("schema.graphqls"), sdl)
+        String appDir = options[GraphQLApiVisitor.SCHEMA_DIR_OPTION]
+        options[GraphQLApiVisitor.SCHEMA_DIR_OPTION] = dir.toString()
+        try {
+            return compiledLibrary('library.LibraryApi', LIBRARY)
+        } finally {
+            options[GraphQLApiVisitor.SCHEMA_DIR_OPTION] = appDir
+        }
+    }
+
+    void "a module that the processor cannot locate the SDL files of fails to compile: #description"() {
+        given:
+        options.clear()
+        options.putAll(processorOptions.collectEntries { name, value -> [name, value == "SCHEMA_DIR" ? schemaDir.toString() : value] })
+
+        when:
+        build(RESOLVERS)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                            | processorOptions                                                          | message
+        "no option, and no project directory"  | [:]                                                                       | "The GraphQL annotation processor cannot find the project directory, so it cannot read the SDL files from src/main/resources/graphql. Set the annotation processor option micronaut.graphql.schema.dir to the absolute path of the directory of the module's SDL files, or micronaut.graphql.schema.mode to code-first if the module has none"
+        "a relative directory"                 | ["micronaut.graphql.schema.dir": "src/graphql"]                           | "Set the option to an absolute path"
+        "a directory with no SDL file"         | ["micronaut.graphql.schema.dir": "SCHEMA_DIR"]                            | "has no SDL file (.graphqls, .gqls, .graphql)"
+        "schema-first with no SDL file"        | ["micronaut.graphql.schema.dir": "SCHEMA_DIR", "micronaut.graphql.schema.mode": "schema-first"] | "has no SDL file"
+        "a directory that does not exist"      | ["micronaut.graphql.schema.dir": "/does/not/exist"]                       | "The directory of the GraphQL schema files, /does/not/exist, does not exist"
+        "an unknown mode"                      | ["micronaut.graphql.schema.mode": "sdl"]                                  | "The annotation processor option micronaut.graphql.schema.mode is sdl, which is none of schema-first and code-first"
+    }
+
+    void "the index of the module records its mode and the SDL files it was compiled with"() {
+        given:
+        schema(SCHEMA)
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+        def index = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/modules/[^/]+/index") }
+        List<String> lines = index.getCharContent(true).toString().readLines()
+
+        then:
+        lines.contains("mode schema-first")
+        lines.contains("file graphql/schema.graphqls " + ModuleWriter.sha256(SCHEMA))
+
+        and: "the schema directory, in which the runtime looks for files added since"
+        lines.contains("root graphql")
+    }
+
+    void "the index of a module whose schema directory is the root of the classpath records it as /"() {
+        given: "the SDL files in src/main/resources"
+        Path resources = Files.createDirectories(schemaDir.resolve("src/main/resources"))
+        Files.writeString(resources.resolve("schema.graphqls"), SCHEMA)
+        options[GraphQLApiVisitor.SCHEMA_DIR_OPTION] = resources.toString()
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(RESOLVERS) + '''
+            }
+            ''')
+        def index = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/modules/[^/]+/index") }
+        List<String> lines = index.getCharContent(true).toString().readLines()
+
+        then:
+        lines.contains("file schema.graphqls " + ModuleWriter.sha256(SCHEMA))
+        lines.contains("root /")
+    }
+
+    void "a code-first module reads no schema directory"() {
+        given: "no project directory, and no schema directory"
+        options.clear()
+        options["micronaut.graphql.schema.mode"] = "code-first"
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                String hello() { return "hi"; }
+            }
+            ''')
+        def index = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/modules/[^/]+/index") }
+
+        then:
+        index.getCharContent(true).toString().readLines().contains("mode code-first")
+        module(files).files().length == 0
+    }
+
+    void "#description is rejected without a schema"() {
+        given:
+        options.clear()
+        options["micronaut.graphql.schema.mode"] = "code-first"
+
+        when:
+        build(resolvers)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                     | resolvers                                                                  | message
+        "a field method with no source" | '@Field String author(Book book) { return ""; }'                           | "A @Field method needs a @Source parameter"
+        "a source outside @Field"       | '@Query String author(@Source Book book) { return ""; }'                   | "@Source applies only to parameters of @Field methods"
+        "a batched root method"         | '@Query @Batched String author() { return ""; }'                           | "@Batched applies only to @Field methods"
+        "a batched method with a value" | '@Field @Batched String author(@Source java.util.List<Book> books) { return ""; }' | "A @Batched method must return a Map from each object to its value"
+        "a batched method argument"     | '@Field @Batched java.util.List<String> author(@Source java.util.List<Book> books, String style) { return null; }' | "A @Batched method takes no field arguments"
+        "a subscription without stream" | '@Subscription Book added() { return null; }'                              | "A @Subscription method must return a Publisher"
+        "a batch environment outside @Batched" | '@Query String name(org.dataloader.BatchLoaderEnvironment environment) { return ""; }' | "Only a @Batched method can take a BatchLoaderEnvironment"
+        "a batched sorted set source"   | '@Field @Batched java.util.Map<Book, String> author(@Source java.util.SortedSet<Book> books) { return null; }' | "they are given as: a java.util.LinkedHashSet, which java.util.SortedSet is not"
+        "a batched array list source"   | '@Field @Batched java.util.Map<Book, String> author(@Source java.util.ArrayList<Book> books) { return null; }' | "they are given as: a java.util.List, which java.util.ArrayList is not"
+        "a batch map keyed by another type" | '@Field @Batched java.util.Map<String, String> author(@Source java.util.List<Book> books) { return null; }' | "must key it by the objects of its @Source parameter: a test.Book is not a java.lang.String"
+        "a nested single result"        | '@Query java.util.concurrent.CompletionStage<java.util.concurrent.CompletableFuture<Book>> book() { return null; }' | "cannot return a java.util.concurrent.CompletableFuture inside a java.util.concurrent.CompletionStage"
+        "a publisher in a single result" | '@Query java.util.concurrent.CompletionStage<java.util.concurrent.Flow.Publisher<Book>> book() { return null; }' | "as only the outer one is awaited"
+        "a nested batch result"         | '@Field @Batched java.util.concurrent.CompletionStage<java.util.concurrent.CompletionStage<java.util.List<String>>> author(@Source java.util.List<Book> books) { return null; }' | "as only the outer one is awaited"
+        "an unordered batch result"     | '@Field @Batched java.util.Set<String> author(@Source java.util.List<Book> books) { return null; }' | "A @Batched method must return a Map from each object to its value"
+        "two root annotations"          | '@Query @Mutation Book book() { return null; }'                            | "A method can have only one of @Query, @Mutation, @Subscription and @Field"
+    }
+
+    void "an object named Mutation is not a root when the schema definition names the roots"() {
+        given:
+        schema("schema { query: Query }\n" + SCHEMA)
+
+        when: "no method resolves Mutation.addBook"
+        BeanDefinition<?> definition = build(RESOLVERS.replace("@Mutation\n        Book addBook(BookInput input) { return null; }", ""))
+
+        then:
+        definition.getExecutableMethods().size() == 3
+    }
+
+    void "a mutation root that an extension of the implicit schema names is bound"() {
+        given:
+        schema(SCHEMA.replace("type Mutation", "type Changes") + "\nextend schema { mutation: Changes }")
+
+        when:
+        BeanDefinition<?> definition = build(RESOLVERS)
+
+        then:
+        definition.getExecutableMethods().size() == 4
+    }
+
+    void "a sealed type may bind to a union whose members an extension in another file adds"() {
+        given:
+        schema('''
+            type Query { search: [SearchResult!]! }
+            union SearchResult = Book
+            type Book { title: String! }
+            ''')
+        Files.writeString(schemaDir.resolve("authors.graphqls"), '''
+            extend union SearchResult = Author
+            type Author { name: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            sealed interface SearchResult permits Book, Author {}
+
+            @Introspected
+            record Book(String title) implements SearchResult {}
+
+            @Introspected
+            record Author(String name) implements SearchResult {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                java.util.List<SearchResult> search() { return java.util.List.of(); }
+            }
+            ''')
+
+        then:
+        definition != null
+    }
+
+    void "an object type that a field reaches through #description is validated: #message"() {
+        given:
+        schema(sdl)
+
+        when:
+        buildBeanDefinition('test.Api', """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            ${java}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                java.util.List<${returnType}> search() { return java.util.List.of(); }
+            }
+            """)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                   | returnType     | message
+        "a sealed type's union"       | "SearchResult" | "No resolver method or property resolves the field Author.name: test.Author has no property name"
+        "a non-sealed interface"      | "Node"         | "No resolver method or property resolves the field Book.title: test.Book has no property title"
+        "a sealed interface"          | "Node"         | "No resolver method or property resolves the field Author.name: test.Author has no property name"
+        "a union, to a non-member"    | "SearchResult" | "The field Query.search element has the union type SearchResult, but test.Shelf, which its values can be, maps to the type Shelf, which is not a member of the union SearchResult"
+        "an interface, to a type that does not implement it" | "Node" | "The field Query.search element has the interface type Node, but test.Shelf, which its values can be, maps to the type Shelf, which does not implement the interface Node"
+        "a type named after none"     | "SearchResult" | "The field Query.search element has the union type SearchResult, but test.Magazine, which its values can be, maps to no object type of the schema"
+        "a record whose superclass is named after a member" | "SearchResult" | "The field Query.search element has the union type SearchResult, but test.Receipt, which its values can be, maps to no object type of the schema"
+
+        sdl << [
+                '''
+                type Query { search: [SearchResult!]! }
+                union SearchResult = Book | Author
+                type Book { title: String! }
+                type Author { name: String! }
+                ''',
+                '''
+                type Query { search: [Node!]! }
+                interface Node { id: ID! }
+                type Book implements Node { id: ID! title: String! }
+                ''',
+                '''
+                type Query { search: [Node!]! }
+                interface Node { id: ID! }
+                type Book implements Node { id: ID! }
+                type Author implements Node { id: ID! name: String! }
+                ''',
+                '''
+                type Query { search: [SearchResult!]! }
+                union SearchResult = Book
+                type Book { title: String! }
+                type Shelf { size: Int! }
+                ''',
+                '''
+                type Query { search: [Node!]! }
+                interface Node { id: ID! }
+                type Book implements Node { id: ID! }
+                type Shelf { id: ID! }
+                ''',
+                '''
+                type Query { search: [SearchResult!]! }
+                union SearchResult = Book
+                type Book { title: String! }
+                ''',
+                '''
+                type Query { search: [SearchResult!]! }
+                union SearchResult = Book | Record
+                type Book { title: String! }
+                type Record { id: ID! }
+                '''
+        ]
+        java << [
+                """
+                sealed interface SearchResult permits Book, Author {}
+                @Introspected record Book(String title) implements SearchResult {}
+                @Introspected record Author(String fullName) implements SearchResult {}
+                """,
+                """
+                interface Node { String id(); }
+                @Introspected record Book(String id) implements Node {}
+                """,
+                """
+                sealed interface Node permits Book, Author { String id(); }
+                @Introspected record Book(String id) implements Node {}
+                @Introspected record Author(String id) implements Node {}
+                """,
+                """
+                sealed interface SearchResult permits Book, Shelf {}
+                @Introspected record Book(String title) implements SearchResult {}
+                @Introspected record Shelf(int size) implements SearchResult {}
+                """,
+                """
+                sealed interface Node permits Book, Shelf { String id(); }
+                @Introspected record Book(String id) implements Node {}
+                @Introspected record Shelf(String id) implements Node {}
+                """,
+                """
+                sealed interface SearchResult permits Book, Magazine {}
+                @Introspected record Book(String title) implements SearchResult {}
+                @Introspected record Magazine(String title) implements SearchResult {}
+                """,
+                """
+                sealed interface SearchResult permits Book, Receipt {}
+                @Introspected record Book(String title) implements SearchResult {}
+                @Introspected record Receipt(String id) implements SearchResult {}
+                """
+        ]
+    }
+
+    void "an object type that a field reaches through an interface, which its Java types resolve, is valid"() {
+        given:
+        schema('''
+            type Query { search: [Node!]! }
+            interface Node { id: ID! }
+            type Book implements Node { id: ID! title: String! }
+            type Author implements Node { id: ID! name: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            interface Node { String id(); }
+
+            @Introspected
+            record Book(String id, String title) implements Node {}
+
+            @Introspected
+            record Author(String id) implements Node {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                java.util.List<Node> search() { return java.util.List.of(); }
+
+                @Field
+                String name(@Source Author author) { return author.id(); }
+            }
+            ''')
+
+        then: "the resolver of Author.name counts"
+        definition != null
+    }
+
+    void "a list binds to a custom scalar, whose coercing may produce or consume one, as an argument and as a result"() {
+        given:
+        schema('scalar Tags\ntype Query { tagged(tags: Tags!): Tags! }')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                java.util.List<String> tagged(java.util.List<String> tags) { return tags; }
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods().first().methodName == "tagged"
+    }
+
+    void "a publisher of several values does not bind to a custom scalar, of which the field would take only the first value"() {
+        given:
+        schema('scalar Tags\ntype Query { tagged: Tags! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                org.reactivestreams.Publisher<String> tagged() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.tagged is not a list in the schema, but org.reactivestreams.Publisher publishes several values")
+    }
+
+    void "a resolver that returns a subtype of Mono gives a custom scalar the one value it emits"() {
+        given:
+        schema('scalar Tags\ntype Query { tagged: Tags! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            abstract class TagsResult extends reactor.core.publisher.Mono<java.util.List<String>> {
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                TagsResult tagged() { return null; }
+            }
+            ''')
+
+        then:
+        noExceptionThrown()
+    }
+
+    void "a JDK Flow publisher of several values does not bind to a custom scalar either"() {
+        given:
+        schema('scalar Tags\ntype Query { tagged: Tags! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                java.util.concurrent.SubmissionPublisher<String> tagged() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.tagged is not a list in the schema, but java.util.concurrent.SubmissionPublisher publishes several values")
+    }
+
+    void "the events of a publisher are of the type its Publisher supertype publishes, not of its own type argument"() {
+        given:
+        schema('type Query { x: Int }\ntype Subscription { counts: Int! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            class Events<M> extends java.util.concurrent.SubmissionPublisher<String> {
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Integer x() { return null; }
+
+                @Subscription
+                Events<Integer> counts() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("has the type Int in the schema, which java.lang.String does not map to")
+    }
+
+    void "the events of a publisher are of the type argument its Publisher supertype is given, whichever parameter that is"() {
+        given:
+        schema('type Query { x: Int }\ntype Subscription { counts: Int! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            interface Events<M, T> extends org.reactivestreams.Publisher<T> {
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Integer x() { return null; }
+
+                @Subscription
+                Events<Integer, String> counts() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("has the type Int in the schema, which java.lang.String does not map to")
+    }
+
+    void "a publisher whose Publisher supertype is given Object publishes values of any type, as a Publisher<Object> does"() {
+        given:
+        schema('type Query { x: Int }\ntype Subscription { counts: Int! }')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            interface Events<M, T> extends org.reactivestreams.Publisher<T> {
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Integer x() { return null; }
+
+                @Subscription
+                Events<Boolean, Object> counts() { return null; }
+            }
+            ''')
+
+        then:
+        noExceptionThrown()
+    }
+
+    void "the GraphQLQuery alias binds to the query type"() {
+        given:
+        schema('type Query { greeting: String! }')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @GraphQLQuery("greeting")
+                String hello() { return "hi"; }
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods().first().stringValue(io.micronaut.graphql.annotation.Query).get() == "greeting"
+    }
+
+    void "a Java input type built through constructor parameters adds no reflection entry, as bean introspection builds it"() {
+        given:
+        schema(SCHEMA)
+
+        when:
+        def files = newJavaParser().generate('test.Api', TYPES + """
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            """ + RESOLVERS.replace('@Query', '@io.micronaut.graphql.annotation.Query')
+                .replace('@Mutation', '@io.micronaut.graphql.annotation.Mutation')
+                .replace('@Field', '@io.micronaut.graphql.annotation.Field')
+                .replace('@Source', '@io.micronaut.graphql.annotation.Source') + """
+            }
+            """)
+        def config = files.find { it.toUri().toString().contains("META-INF/" + GraphQLApiVisitor.INPUTS_REFLECT_CONFIG) }
+
+        then: "only the constructors of a Kotlin input class are looked up by reflection"
+        !files.isEmpty()
+        config == null
+    }
+
+    void "a Java enum must bind each value to the constant a dependency binds it to"() {
+        given:
+        schema(SCHEMA)
+
+        when: "a library binds Genre.FICTION to the constant FICTION, and this module to NOVEL"
+        withEnumValues(['Genre.FICTION=FICTION', 'Genre.HISTORY=HISTORY']) {
+            build(RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(KindInput input)"))
+        }
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The value FICTION of the enum Genre is bound to the constant FICTION of a Java enum of a dependency and to Kind.NOVEL")
+
+        when: "this module binds the values to the same constants"
+        BeanDefinition<?> definition = withEnumValues(['Genre.FICTION=FICTION', 'Genre.HISTORY=HISTORY']) {
+            build(RESOLVERS)
+        }
+
+        then:
+        definition.getExecutableMethods().size() == 4
+    }
+
+    void "a Java enum must bind each value to the constant of every dependency, whatever their order: #order"() {
+        given:
+        schema(SCHEMA)
+
+        when: "this module binds Genre.FICTION to FICTION, as one library does, while another binds it to NOVEL"
+        withEnumLibraries(libraries) {
+            build(RESOLVERS)
+        }
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The value FICTION of the enum Genre is bound to the constant NOVEL of a Java enum of a dependency and to Genre.FICTION")
+
+        where:
+        order             | libraries
+        "FICTION, NOVEL"  | [['Genre.FICTION=FICTION', 'Genre.HISTORY=HISTORY'], ['Genre.FICTION=NOVEL']]
+        "NOVEL, FICTION"  | [['Genre.FICTION=NOVEL'], ['Genre.FICTION=FICTION', 'Genre.HISTORY=HISTORY']]
+    }
+
+    /**
+     * Compiles with a dependency on the classpath whose Java enums bind the given values.
+     */
+    private <T> T withEnumValues(List<String> lines, Closure<T> build) {
+        return withEnumLibraries([lines], build)
+    }
+
+    /**
+     * Compiles with dependencies on the classpath, in order, whose Java enums bind the given values.
+     */
+    private <T> T withEnumLibraries(List<List<String>> libraries, Closure<T> build) {
+        libraries.eachWithIndex { List<String> lines, int i ->
+            classpath << library("EnumLibrary" + i, "@GraphQLModule(name = \"enum library " + i + "\", enumValues = {"
+                    + lines.collect { '"' + it + '"' }.join(", ") + "})")
+        }
+        return build.call()
+    }
+
+    /**
+     * Compiles the class that the processor generates in a library, with the given annotation, to
+     * a directory that the compilations of the test then have on their classpath.
+     */
+    private Path library(String id, String annotation) {
+        Path library = Files.createTempDirectory(libraryDir, "graphql-library")
+        Path source = library.resolve("GraphQLModule_" + id + ".java")
+        Files.writeString(source, "package io.micronaut.graphql.generated;\n"
+                + "import io.micronaut.graphql.annotation.GraphQLModule;\n"
+                + annotation + "\npublic final class GraphQLModule_" + id + " {}\n")
+        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-d", library.toString(),
+                "-classpath", System.getProperty("java.class.path"), source.toString())
+        assert result == 0
+        Files.delete(source)
+        return library
+    }
+
+    /**
+     * Compiles a module, and writes the classes and resources it generates to a directory that the
+     * compilations of the test then have on their classpath, as a library's jar.
+     */
+    private Path compiledLibrary(String className, String source) {
+        Path library = Files.createTempDirectory(libraryDir, "graphql-library")
+        for (JavaFileObject file : newJavaParser().generate(className, source)) {
+            String path = file.toUri().toString()
+            if (path.startsWith("mem:///CLASS_OUTPUT/")) {
+                Path target = library.resolve(path.substring("mem:///CLASS_OUTPUT/".length()))
+                Files.createDirectories(target.parent)
+                file.openInputStream().withCloseable { Files.copy(it, target) }
+            }
+        }
+        return library
+    }
+
+    /**
+     * @return the annotation of the class that the processor generated for the module
+     */
+    /**
+     * @return the annotation of the class that the compilation generated for the module, defined
+     * with the classes of the libraries it compiled against, which its fields refer to
+     */
+    private GraphQLModule module(Iterable<? extends JavaFileObject> files) {
+        JavaFileObject file = files.find { it.toUri().toString().contains("/io/micronaut/graphql/generated/GraphQLModule_") }
+        assert file != null
+        byte[] bytes = file.openInputStream().withCloseable { it.readAllBytes() }
+        ClassLoader libraries = new URLClassLoader(classpath.collect { it.toUri().toURL() } as URL[], GraphQLApiVisitorSpec.classLoader)
+        Class<?> type = new ClassLoader(libraries) {
+            Class<?> define() {
+                return defineClass(null, bytes, 0, bytes.length)
+            }
+        }.define()
+        lastModuleClass = type
+        return type.getAnnotation(GraphQLModule)
+    }
+
+    /**
+     * The class that {@link #module} last defined.
+     */
+    private Class<?> lastModuleClass
+
+    private void schema(String sdl) {
+        Files.writeString(schemaDir.resolve("schema.graphqls"), sdl)
+    }
+
+    private BeanDefinition<?> build(String resolvers) {
+        buildBeanDefinition('test.Api', TYPES + '''
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+            ''' + annotated(resolvers) + '''
+            }
+            ''')
+    }
+
+    private static String annotated(String resolvers) {
+        resolvers.replace('@Query', '@io.micronaut.graphql.annotation.Query')
+                .replace('@Mutation', '@io.micronaut.graphql.annotation.Mutation')
+                .replace('@Subscription', '@io.micronaut.graphql.annotation.Subscription')
+                .replace('@Field', '@io.micronaut.graphql.annotation.Field')
+                .replace('@Source', '@io.micronaut.graphql.annotation.Source')
+                .replace('@Batched', '@io.micronaut.graphql.annotation.Batched')
+    }
+
+    @Override
+    protected JavaParser newJavaParser() {
+        List<Processor> extra = extraProcessors
+        Map<String, String> processorOptions = new LinkedHashMap<>(options)
+        List<Path> libraries = new ArrayList<>(classpath)
+        return new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                Set<String> compilerOptions = new LinkedHashSet<>(super.getCompilerOptions())
+                processorOptions.each { name, value -> compilerOptions << ("-A" + name + "=" + value).toString() }
+                if (libraries) {
+                    compilerOptions << "-classpath"
+                    compilerOptions << ([System.getProperty("java.class.path")] + libraries*.toString()).join(File.pathSeparator)
+                }
+                return compilerOptions
+            }
+
+            @Override
+            protected List<Processor> getAnnotationProcessors() {
+                List<Processor> processors = super.getAnnotationProcessors()
+                processors.addAll(extra)
+                return processors
+            }
+        }
+    }
+
+    /**
+     * Generates the record test.Shelf in the first round, as a second annotation processor of the
+     * compilation would.
+     */
+    @SupportedAnnotationTypes("*")
+    static class ShelfGenerator extends AbstractProcessor {
+
+        private boolean generated
+
+        @Override
+        SourceVersion getSupportedSourceVersion() {
+            return SourceVersion.latestSupported()
+        }
+
+        @Override
+        boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+            if (!generated) {
+                generated = true
+                processingEnv.filer.createSourceFile("test.Shelf").openWriter().withCloseable {
+                    it.write("package test; @io.micronaut.core.annotation.Introspected public record Shelf(String name) {}")
+                }
+            }
+            return false
+        }
+    }
+}

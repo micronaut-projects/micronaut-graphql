@@ -6,11 +6,16 @@ dependencies {
     annotationProcessor(mnSerde.micronaut.serde.processor)
     compileOnly(mnSerde.micronaut.serde.api)
     compileOnly(mn.jackson.annotations)
+    compileOnly(mnValidation.micronaut.validation)
+    compileOnly(mn.kotlin.stdlib)
+    compileOnly(mn.kotlinx.coroutines.core)
+    compileOnly(mn.kotlinx.coroutines.reactive)
+    api(projects.micronautGraphqlAnnotations)
     compileOnly(mn.graalvm.nativeimage)
     api(libs.managed.graphql.java)
 
     api(mn.micronaut.http.server)
-    implementation(mn.reactor)
+    api(mn.reactor)
     api(mn.micronaut.websocket)
 
     testImplementation(mnSerde.micronaut.serde.jackson)
@@ -28,4 +33,26 @@ micronautBuild {
     resolutionStrategy {
         force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java.get()}"
     }
+}
+
+// The propagation mode is a setting of the whole JVM, and the applications of the other specs
+// propagate with thread locals, with Micronaut Reactor's automatic context propagation: the specs
+// that propagate with scoped values run in a JVM of their own
+def scopedValueTest = tasks.register("scopedValueTest", Test) {
+    description = "Runs the specs that propagate the context with scoped values."
+    group = "verification"
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    filter {
+        includeTestsMatching("*ScopedValue*")
+    }
+}
+tasks.named("test", Test) {
+    filter {
+        excludeTestsMatching("*ScopedValue*")
+    }
+}
+tasks.named("check") {
+    dependsOn(scopedValueTest)
 }

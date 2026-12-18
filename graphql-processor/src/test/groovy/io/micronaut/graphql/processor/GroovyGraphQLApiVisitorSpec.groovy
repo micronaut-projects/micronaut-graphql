@@ -1,0 +1,164 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor
+
+import io.micronaut.ast.transform.test.AbstractBeanDefinitionSpec
+import io.micronaut.core.type.Argument
+import io.micronaut.graphql.annotation.Field
+import io.micronaut.inject.BeanDefinition
+import io.micronaut.json.JsonMapper
+import org.codehaus.groovy.control.CompilationUnit
+import org.codehaus.groovy.control.CompilerConfiguration
+import spock.lang.TempDir
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+class GroovyGraphQLApiVisitorSpec extends AbstractBeanDefinitionSpec {
+
+    @TempDir
+    Path schemaDir
+
+    void setup() {
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, schemaDir.toString())
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books: [Book!]! }
+            type Book { title: String! summary: String! }
+            ''')
+    }
+
+    void cleanup() {
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+    }
+
+    void "Groovy resolvers are bound to the schema"() {
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<Book> books() { [] }
+
+                @Field
+                String summary(@Source Book book) { book.title }
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods().find { it.methodName == "summary" }.stringValue(Field, "type").get() == "Book"
+    }
+
+    void "a Kotlin input class from a library that a Groovy resolver takes is registered for reflection on its constructors"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { shelf(filter: KotlinShelfInput): String }
+            input KotlinShelfInput { prefix: String }
+            ''')
+
+        when: "the resolver is compiled to a directory, where the generated files are written"
+        Path classes = Files.createDirectory(schemaDir.resolve("classes"))
+        CompilerConfiguration configuration = new CompilerConfiguration()
+        configuration.targetDirectory = classes.toFile()
+        CompilationUnit unit = new CompilationUnit(configuration, null, new GroovyClassLoader(getClass().classLoader))
+        unit.addSource("GroovyApi.groovy", '''
+            package test
+
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.processor.library.KotlinShelf
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                String shelf(KotlinShelf filter) { filter.prefix }
+            }
+            ''')
+        unit.compile()
+        Path file = Files.walk(classes).toList().find { it.toString().endsWith("reflect-config.json") }
+        String config = file != null ? Files.readString(file) : null
+
+        then: "the runtime looks up the synthetic constructor of a Kotlin class that applies its default arguments"
+        config != null
+        List<Map<String, Object>> entries = JsonMapper.createDefault().readValue(config, Argument.listOf(Argument.mapOf(String, Object)))
+        def entry = entries.find { it.name == "io.micronaut.graphql.processor.library.KotlinShelf" }
+        entry.allDeclaredConstructors == true
+        entry.queryAllDeclaredConstructors == true
+    }
+
+    void "a Groovy module counts the resolvers of a library on its classpath"() {
+        given: "a field that only the test library resolves"
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books: [Book!]! libraryBook: Book }
+            type Book { title: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<Book> books() { [] }
+            }
+            ''')
+
+        then: "the library's class describes its resolvers"
+        definition != null
+    }
+
+    void "a Groovy resolver that does not match the schema fails the compilation"() {
+        when:
+        buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                Book books() { null }
+            }
+            ''')
+
+        then:
+        def e = thrown(Throwable)
+        e.message.contains("The field Query.books is a list in the schema, but test.Book is not a collection")
+    }
+}

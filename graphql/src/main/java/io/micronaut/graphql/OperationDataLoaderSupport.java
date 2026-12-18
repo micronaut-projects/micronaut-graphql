@@ -21,8 +21,10 @@ import io.micronaut.core.annotation.Internal;
 import org.dataloader.DataLoaderRegistry;
 import org.jspecify.annotations.Nullable;
 
+import java.util.List;
+
 /**
- * Resolves the {@link DataLoaderRegistry} for an operation.
+ * Resolves and populates the {@link DataLoaderRegistry} for an operation.
  *
  * @since 6.0.0
  */
@@ -30,14 +32,35 @@ import org.jspecify.annotations.Nullable;
 final class OperationDataLoaderSupport {
 
     private final @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry;
+    private final List<DataLoaderRegistrar> dataLoaderRegistrars;
 
-    OperationDataLoaderSupport(@Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry) {
+    OperationDataLoaderSupport(@Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry,
+                               List<DataLoaderRegistrar> dataLoaderRegistrars) {
         this.dataLoaderRegistry = dataLoaderRegistry;
+        this.dataLoaderRegistrars = List.copyOf(dataLoaderRegistrars);
     }
 
-    void configure(ExecutionInput.Builder builder) {
-        if (dataLoaderRegistry != null) {
-            builder.dataLoaderRegistry(dataLoaderRegistry.get());
+    void configure(ExecutionInput.Builder builder, GraphQLRequest request) {
+        DataLoaderRegistry registry = dataLoaderRegistry(request);
+        if (registry != null) {
+            builder.dataLoaderRegistry(registry);
         }
+    }
+
+    /**
+     * The request's data loader registry: the application's registry bean, with the loaders of
+     * the registrars added to a registry of their own, so that a registry bean that is not
+     * request scoped is never changed.
+     */
+    private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request) {
+        DataLoaderRegistry registry = dataLoaderRegistry == null ? null : dataLoaderRegistry.get();
+        if (dataLoaderRegistrars.isEmpty()) {
+            return registry;
+        }
+        DataLoaderRegistry registered = new DataLoaderRegistry();
+        for (DataLoaderRegistrar registrar : dataLoaderRegistrars) {
+            registrar.registerDataLoaders(registered, request);
+        }
+        return registry == null ? registered : registered.combine(registry);
     }
 }

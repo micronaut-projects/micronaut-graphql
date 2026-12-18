@@ -1,0 +1,9 @@
+plugins {
+    id("io.micronaut.build.internal.graphql-module")
+}
+
+description = "Annotations for binding Micronaut beans to a GraphQL schema"
+
+dependencies {
+    api(mn.micronaut.inject)
+}

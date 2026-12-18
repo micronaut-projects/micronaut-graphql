@@ -1,7 +1,9 @@
 {
   "resources":{
   "includes":[
-    {"pattern":"\\Qgraphiql/index.html\\E"}
+    {"pattern":"\\Qgraphiql/index.html\\E"},
+    {"pattern":"\\QMETA-INF/micronaut/graphql/modules/\\E.*"},
+    {"pattern":"graphql/.*\\.(graphqls|gqls|graphql)"}
   ]},
   "bundles":[]
 }

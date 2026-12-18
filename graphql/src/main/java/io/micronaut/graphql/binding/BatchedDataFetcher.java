@@ -1,0 +1,224 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.binding;
+
+import graphql.GraphQLContext;
+import graphql.language.OperationDefinition;
+import graphql.schema.DataFetcher;
+import graphql.schema.DataFetchingEnvironment;
+import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.graphql.InFlightFetches;
+import io.micronaut.graphql.annotation.Batched;
+import io.micronaut.graphql.annotation.Source;
+import io.micronaut.http.HttpRequest;
+import org.dataloader.BatchLoaderEnvironment;
+import org.dataloader.BatchLoaderWithContext;
+import org.dataloader.DataLoader;
+import org.dataloader.DataLoaderFactory;
+import org.dataloader.DataLoaderOptions;
+import org.dataloader.DataLoaderRegistry;
+import org.dataloader.MappedBatchLoaderWithContext;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+
+/**
+ * The data fetcher of a field that a {@link Batched} method resolves. Each request gets a
+ * {@link DataLoader} for the field the first time the field is fetched, so the method is
+ * called once for all the objects of a level of the response. In a subscription, the objects
+ * are cached only until their values are loaded, so that each event loads its own.
+ *
+ * @since 6.0.0
+ */
+final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>> {
+
+    private final String key;
+    private final ResolverMethod method;
+    private final BatchBinder[] binders;
+    private final boolean mapped;
+    private final boolean sourceIsSet;
+    private final DataLoaderOptions baseOptions;
+
+    /**
+     * @param key    the key of the data loader, the type and field name
+     * @param method the batch method
+     */
+    BatchedDataFetcher(String key, ResolverMethod method) {
+        this.key = key;
+        this.method = method;
+        Argument<?>[] arguments = method.method().getArguments();
+        this.binders = new BatchBinder[arguments.length];
+        boolean isSet = false;
+        for (int i = 0; i < arguments.length; i++) {
+            if (arguments[i].getAnnotationMetadata().hasAnnotation(Source.class)
+                    && Set.class.isAssignableFrom(arguments[i].getType())) {
+                isSet = true;
+            }
+            binders[i] = binder(arguments[i]);
+        }
+        this.sourceIsSet = isSet;
+        this.mapped = Map.class.isAssignableFrom(valueType(method));
+        int maxBatchSize = method.method().intValue(Batched.class, "maxBatchSize").orElse(0);
+        this.baseOptions = maxBatchSize > 0
+                ? DataLoaderOptions.newOptions().setMaxBatchSize(maxBatchSize).build()
+                : DataLoaderOptions.newOptions().build();
+    }
+
+    @Override
+    public CompletableFuture<Object> get(DataFetchingEnvironment environment) {
+        DataLoaderRegistry registry = environment.getDataLoaderRegistry();
+        GraphQLContext graphQLContext = environment.getGraphQlContext();
+        GraphQLRequest request = graphQLContext.get(GraphQLRequest.class);
+        DataLoader<Object, Object> loader = registry.computeIfAbsent(key, name -> dataLoader(name, request, graphQLContext));
+        Object source = environment.getSource();
+        CompletableFuture<Object> value = loader.load(source);
+        OperationDefinition operation = environment.getOperationDefinition();
+        if (operation == null || operation.getOperation() != OperationDefinition.Operation.SUBSCRIPTION) {
+            return value;
+        }
+        // GraphQL Java executes each event of a subscription with the same data loader, whose
+        // cache would hold the objects of every event for as long as the subscription lasts, and
+        // give a later event the value an equal object had in an earlier one: an object is
+        // cached only until its value is loaded, so the objects of one level of an event are
+        // still loaded at once
+        CompletableFuture<Object> scoped = new CompletableFuture<>();
+        value.whenComplete((result, error) -> {
+            loader.clear(source);
+            if (error == null) {
+                scoped.complete(result);
+            } else {
+                scoped.completeExceptionally(error);
+            }
+        });
+        return scoped;
+    }
+
+    @SuppressWarnings("unchecked")
+    private DataLoader<?, ?> dataLoader(String name, @Nullable GraphQLRequest request, GraphQLContext graphQLContext) {
+        DataLoaderOptions options = DataLoaderOptions.newOptions(baseOptions)
+                .setBatchLoaderContextProvider(() -> graphQLContext)
+                .build();
+        // a batch is dispatched on whichever thread completes the last object of a level
+        PropagatedContext propagatedContext = graphQLContext.get(PropagatedContext.class);
+        if (mapped) {
+            MappedBatchLoaderWithContext<Object, Object> loader = (keys, environment) ->
+                    (CompletionStage<Map<Object, Object>>) (CompletionStage<?>) load(
+                            sourceIsSet ? keys : new ArrayList<>(keys), environment, request, graphQLContext, propagatedContext);
+            return DataLoaderFactory.newMappedDataLoader(name, loader, options);
+        }
+        BatchLoaderWithContext<Object, Object> loader = (keys, environment) ->
+                (CompletionStage<List<Object>>) (CompletionStage<?>) load(keys, environment, request, graphQLContext, propagatedContext);
+        return DataLoaderFactory.newDataLoader(name, loader, options);
+    }
+
+    private CompletionStage<?> load(Object keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request,
+                                    GraphQLContext graphQLContext, @Nullable PropagatedContext propagatedContext) {
+        int size = keys instanceof List<?> list ? list.size() : ((Set<?>) keys).size();
+        Object[] arguments = new Object[binders.length];
+        for (int i = 0; i < binders.length; i++) {
+            arguments[i] = binders[i].bind(keys, environment, request);
+        }
+        Object result = method.invoke(arguments, ResolverMethod.ResultAdapter.batch(method.singleValued()), propagatedContext);
+        // cancelling the values that the fields loaded does not reach the result, of which the
+        // data loader holds a dependent stage: it is cancelled when the operation is cancelled
+        InFlightFetches.register(graphQLContext, result);
+        if (result instanceof CompletionStage<?> stage) {
+            return mapped
+                    ? stage.thenApply(v -> v == null ? Map.of() : v)
+                    : stage.thenApply(v -> normalizePositional(v, size));
+        }
+        return CompletableFuture.completedFuture(mapped
+                ? (result == null ? Map.of() : result)
+                : normalizePositional(result, size));
+    }
+
+    private static Object normalizePositional(@Nullable Object result, int size) {
+        if (result == null) {
+            return size == 0 ? List.of() : Collections.nCopies(size, null);
+        }
+        if (result instanceof List<?> list && list.isEmpty() && size > 0) {
+            return Collections.nCopies(size, null);
+        }
+        return result;
+    }
+
+    /**
+     * @param method a batch method
+     * @return the type of the values the method gives, past any async or reactive wrapper
+     */
+    static Class<?> valueType(ResolverMethod method) {
+        Argument<?> returnType = ResolverMethod.declaredResultArgument(method.method());
+        if (method.singleValued()) {
+            // the whole batch, later
+            return returnType.getFirstTypeVariable().<Class<?>>map(Argument::getType).orElse(Object.class);
+        }
+        if (returnType.isAsyncOrReactive()) {
+            // a stream of the value of each object, in order
+            return List.class;
+        }
+        return returnType.getType();
+    }
+
+    private static BatchBinder binder(Argument<?> argument) {
+        Class<?> type = argument.getType();
+        if (argument.getAnnotationMetadata().hasAnnotation(Source.class)) {
+            if (Set.class.isAssignableFrom(type)) {
+                return (keys, environment, request) -> {
+                    if (keys instanceof Set<?> set) {
+                        return set instanceof LinkedHashSet<?> ? set : new LinkedHashSet<>(set);
+                    }
+                    return new LinkedHashSet<>((List<?>) keys);
+                };
+            }
+            return (keys, environment, request) -> keys;
+        }
+        if (type.getName().equals(KotlinSupport.CONTINUATION)) {
+            return (keys, environment, request) -> null;
+        }
+        if (type == BatchLoaderEnvironment.class) {
+            return (keys, environment, request) -> environment;
+        }
+        if (type == GraphQLRequest.class) {
+            return (keys, environment, request) -> request;
+        }
+        if (type == Locale.class) {
+            return (keys, environment, request) -> request == null ? null : request.getLocale();
+        }
+        if (HttpRequest.class.isAssignableFrom(type)) {
+            return (keys, environment, request) -> request == null ? null : request.getHttpRequest();
+        }
+        throw new IllegalStateException("A @Batched method can take only its @Source list, a GraphQLRequest, a Locale, an HttpRequest"
+                + " or a BatchLoaderEnvironment, not the parameter " + argument.getName());
+    }
+
+    /**
+     * Binds a parameter of a batch method.
+     */
+    @FunctionalInterface
+    private interface BatchBinder {
+        @Nullable Object bind(Object keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request);
+    }
+}

@@ -1,0 +1,2 @@
+io.micronaut.graphql.processor.GraphQLApiVisitor
+io.micronaut.graphql.processor.GraphQLErrorVisitor

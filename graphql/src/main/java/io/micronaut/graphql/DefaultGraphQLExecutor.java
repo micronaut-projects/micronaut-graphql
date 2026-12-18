@@ -86,6 +86,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * @param exceptionResolvers       the exception resolvers
      * @param executionInputCustomizer the legacy execution input customizer
      * @param dataLoaderRegistry       the data loader registry, if any
+     * @param dataLoaderRegistrars     the registrars that add data loaders to each request's registry
      * @param configuration            the execution configuration
      */
     public DefaultGraphQLExecutor(BeanContext beanContext,
@@ -93,11 +94,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                                   List<GraphQLExceptionResolver> exceptionResolvers,
                                   GraphQLExecutionInputCustomizer executionInputCustomizer,
                                   @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry,
+                                  List<DataLoaderRegistrar> dataLoaderRegistrars,
                                   GraphQLExecutionConfiguration configuration) {
         this.beanContext = beanContext;
         this.interceptors = sorted(interceptors);
         this.executionInputCustomizer = executionInputCustomizer;
-        this.dataLoaderSupport = new OperationDataLoaderSupport(dataLoaderRegistry);
+        this.dataLoaderSupport = new OperationDataLoaderSupport(dataLoaderRegistry, dataLoaderRegistrars);
         this.configuration = configuration;
         this.errorMapper = new GraphQLErrorMapper(exceptionHandlers(beanContext),
                 beanContext.findBean(GraphQLErrorMethods.class).orElse(null), sorted(exceptionResolvers),
@@ -246,6 +248,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     }
 
     private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request, @Nullable OwnThreads threads) {
+        // the context of the request, such as the current HTTP request and the security context,
+        // as it is when the operation starts: data fetchers can run on any thread later
+        PropagatedContext propagatedContext = PropagatedContext.find().orElse(null);
         ExecutionInput executionInput;
         try {
             executionInput = executionInput(request);
@@ -256,7 +261,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         if (executionInputCustomizer.getClass() == DefaultGraphQLExecutionInputCustomizer.class || httpRequest == null) {
             // the built-in customizer returns the input unchanged, and a customizer is given the
             // HTTP request, which a request executed without one, e.g. programmatically, lacks
-            return execute(executionInput, request, threads);
+            return execute(executionInput, request, threads, propagatedContext);
         }
         @SuppressWarnings("unchecked")
         MutableHttpResponse<String> httpResponse = (MutableHttpResponse<String>) request.getHttpResponse();
@@ -286,7 +291,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     input.cancel();
                     return;
                 }
-                CompletableFuture<ExecutionResult> inner = execute(input, request, threads);
+                CompletableFuture<ExecutionResult> inner = execute(input, request, threads, propagatedContext);
                 executionFuture.set(inner);
                 if (result.isCancelled()) {
                     inner.cancel(false);
@@ -338,7 +343,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         if (request.getLocale() != null) {
             builder.locale(request.getLocale());
         }
-        dataLoaderSupport.configure(builder);
+        dataLoaderSupport.configure(builder, request);
         Map<Object, Object> context = new HashMap<>(4);
         context.put(GraphQLRequest.class, request);
         if (request.getHttpRequest() != null) {
@@ -369,7 +374,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     }
 
     private CompletableFuture<ExecutionResult> execute(ExecutionInput executionInput, GraphQLRequest request,
-                                                       @Nullable OwnThreads threads) {
+                                                       @Nullable OwnThreads threads, @Nullable PropagatedContext propagatedContext) {
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         // the pending values of the data fetchers, which cancelling the execution cancels: GraphQL
         // Java's own cancellation only stops it from starting further data fetchers
@@ -414,14 +419,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                         started.cancel(false);
                         return;
                     }
-                    startExecution(executionInput, request).whenComplete((executionResult, e) -> complete(started, executionResult, e));
+                    startExecution(executionInput, request, propagatedContext).whenComplete((executionResult, e) -> complete(started, executionResult, e));
                 });
             } catch (Throwable e) {
                 started.completeExceptionally(e);
             }
             execution = started;
         } else {
-            execution = startExecution(executionInput, request);
+            execution = startExecution(executionInput, request, propagatedContext);
         }
         execution.whenComplete((executionResult, e) -> {
             if (result.isDone()) {
@@ -447,9 +452,15 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         return result;
     }
 
-    private CompletableFuture<ExecutionResult> startExecution(ExecutionInput executionInput, GraphQLRequest request) {
+    private CompletableFuture<ExecutionResult> startExecution(ExecutionInput executionInput, GraphQLRequest request,
+                                                              @Nullable PropagatedContext propagatedContext) {
         try {
             enforceLimits(executionInput, request);
+            if (propagatedContext != null) {
+                // put last, like the limits, so that a customizer that gives the input a context
+                // of its own keeps it; the resolver methods of @GraphQLApi beans run within it
+                executionInput.getGraphQLContext().put(PropagatedContext.class, propagatedContext);
+            }
             if (errorMapper.needsEnvironments()) {
                 // for the @GraphQLError methods that take the environment of the field that failed
                 executionInput.getGraphQLContext().put(FetchEnvironments.KEY, new FetchEnvironments());
