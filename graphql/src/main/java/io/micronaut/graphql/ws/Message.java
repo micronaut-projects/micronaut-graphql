@@ -374,7 +374,12 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
 
     @Serdeable
     public static class SubscribePayload {
+
+        @Nullable
         private final String query;
+
+        @Nullable
+        private final String documentId;
 
         @Nullable
         private String operationName;
@@ -390,28 +395,65 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
          *
          * @param query The required non-empty query being executed and subscribed.
          */
-        @JsonCreator
-        public SubscribePayload(@JsonProperty("query") String query) {
+        public SubscribePayload(String query) {
+            this(Objects.requireNonNull(query, "The 'query' field is required in the payload of message type '" + Types.SUBSCRIBE + "'"),
+                null, null, null, null);
             if (StringUtils.isEmpty(query)) {
                 throw new IllegalArgumentException("The 'query' field is required in the payload of message type '" + Types.SUBSCRIBE + "'");
             }
-            this.query = query;
         }
 
-        private SubscribePayload(String query, @Nullable String operationName, @Nullable Map<String, @Nullable Object> variables, @Nullable Map<String, Object> extensions) {
-            this(query);
+        /**
+         * Constructor for a graphql-ws 'subscribe' message's payload, supporting persisted queries via
+         * {@code documentId} or {@code extensions.persistedQuery}.
+         *
+         * @param query         The query, or {@code null} when executing a persisted document.
+         * @param documentId    The persisted document identifier, or {@code null}.
+         * @param operationName The operation name, or {@code null}.
+         * @param variables     The variables, or {@code null}.
+         * @param extensions    The protocol extensions, or {@code null}.
+         * @since 6.0.0
+         */
+        @JsonCreator
+        public SubscribePayload(
+                @Nullable @JsonProperty("query") String query,
+                @Nullable @JsonProperty("documentId") String documentId,
+                @Nullable @JsonProperty("operationName") String operationName,
+                @Nullable @JsonProperty("variables") Map<String, @Nullable Object> variables,
+                @Nullable @JsonProperty("extensions") Map<String, Object> extensions) {
+            if (query != null && query.isEmpty()) {
+                throw new IllegalArgumentException("The 'query' field must not be empty in message type '" + Types.SUBSCRIBE + "'");
+            }
+            if (query == null && StringUtils.isEmpty(documentId)
+                    && (extensions == null || extensions.get("persistedQuery") == null)) {
+                throw new IllegalArgumentException("The 'query' field is required in the payload of message type '" + Types.SUBSCRIBE + "'");
+            }
+            this.query = query;
+            this.documentId = StringUtils.isEmpty(documentId) ? null : documentId;
             this.operationName = operationName;
             this.variables = variables;
             this.extensions = extensions;
         }
 
         /**
-         * Gets the required non-empty query field of the message payload.
+         * Gets the query field of the message payload, or {@code null} when the request names a persisted document.
          *
          * @return The query.
          */
+        @Nullable
         public String getQuery() {
             return query;
+        }
+
+        /**
+         * Gets the persisted document identifier of the payload, if any.
+         *
+         * @return The document identifier.
+         * @since 6.0.0
+         */
+        @Nullable
+        public String getDocumentId() {
+            return documentId;
         }
 
         /**
@@ -472,22 +514,28 @@ final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.Sub
         }
 
         public Map<String, Object> toMap() {
-            return Map.of(
-                "query", this.query,
-                "operationName", Optional.ofNullable(this.operationName).orElse(""),
-                "variables", Optional.ofNullable(this.variables).orElse(new HashMap<>()),
-                "extensions", Optional.ofNullable(this.extensions).orElse(new HashMap<>())
-            );
+            Map<String, Object> map = new HashMap<>();
+            if (this.query != null) {
+                map.put("query", this.query);
+            }
+            if (this.documentId != null) {
+                map.put("documentId", this.documentId);
+            }
+            map.put("operationName", Optional.ofNullable(this.operationName).orElse(""));
+            map.put("variables", Optional.ofNullable(this.variables).orElse(new HashMap<>()));
+            map.put("extensions", Optional.ofNullable(this.extensions).orElse(new HashMap<>()));
+            return map;
         }
 
         @SuppressWarnings("unchecked")
         public static SubscribePayload fromMap(Map<String, Object> payload) {
-            Object query = payload.get("query");
-            if (!(query instanceof String queryString)) {
-                throw new IllegalArgumentException("The 'query' field is required in the payload of message type '" + Types.SUBSCRIBE + "'");
-            }
+            Object rawQuery = payload.get("query");
+            String queryString = rawQuery instanceof String s ? s : null;
+            Object rawDocId = payload.get("documentId");
+            String docId = rawDocId instanceof String s ? s : null;
             return new SubscribePayload(
                 queryString,
+                docId,
                 (String) payload.get("operationName"),
                 (Map<String, @Nullable Object>) payload.get("variables"),
                 (Map<String, Object>) payload.get("extensions"));

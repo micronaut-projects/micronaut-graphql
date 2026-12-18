@@ -99,6 +99,8 @@ public class GraphQLController {
     private static final String OPERATION_NAME = "operationName";
     private static final String VARIABLES = "variables";
     private static final String EXTENSIONS = "extensions";
+    private static final String DOCUMENT_ID = "documentId";
+    private static final String PERSISTED_QUERY = "persistedQuery";
 
     private final GraphQLExecutor executor;
     private final GraphQLJsonSerializer graphQLJsonSerializer;
@@ -146,6 +148,7 @@ public class GraphQLController {
      * @param operationName the name of the operation to execute
      * @param variables     the JSON-encoded variables
      * @param extensions    the JSON-encoded extensions
+     * @param documentId    the identifier of a persisted document, sent instead of the document
      * @param httpRequest   the HTTP request
      * @return the GraphQL response
      */
@@ -155,19 +158,19 @@ public class GraphQLController {
             @Nullable @QueryValue(OPERATION_NAME) String operationName,
             @Nullable @QueryValue(VARIABLES) String variables,
             @Nullable @QueryValue(EXTENSIONS) String extensions,
+            @Nullable @QueryValue(DOCUMENT_ID) String documentId,
             HttpRequest<?> httpRequest) {
         try {
             MediaType responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest, httpConfiguration.isLegacyStatusCodes());
             if (responseType == null) {
                 return CompletableFuture.completedFuture(statusMapper.notAcceptable());
             }
-            if (query == null) {
-                throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "The query parameter is required");
-            }
+            Map<String, Object> extensionsMap = decodeParameter(EXTENSIONS, extensions);
+            String id = emptyToNull(documentId);
             MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
-            GraphQLRequest request = graphQLRequest(query, emptyToNull(operationName),
-                    decodeParameter(VARIABLES, variables), decodeParameter(EXTENSIONS, extensions),
-                    GET_OPERATIONS, httpRequest, httpResponse);
+            GraphQLRequest request = graphQLRequest(document(query, id, extensionsMap), id, emptyToNull(operationName),
+                    decodeParameter(VARIABLES, variables), extensionsMap,
+                    GET_OPERATIONS, GraphQLRequest.Transport.HTTP, httpRequest, httpResponse);
             return cancelWhenAbandoned(httpRequest, execute(request, httpResponse, responseType));
         } catch (GraphQLRequestException e) {
             return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
@@ -371,12 +374,7 @@ public class GraphQLController {
                 if (!(decodeBody(body) instanceof Map<?, ?> map)) {
                     throw new GraphQLRequestException(BAD_REQUEST, "The GraphQL request body must be a JSON object");
                 }
-                request = graphQLRequest(
-                        requiredQuery(map.get(QUERY)),
-                        stringParameter(OPERATION_NAME, map.get(OPERATION_NAME)),
-                        objectParameter(VARIABLES, map.get(VARIABLES)),
-                        objectParameter(EXTENSIONS, map.get(EXTENSIONS)),
-                        SSE_OPERATIONS, GraphQLRequest.Transport.SSE, httpRequest, httpResponse);
+                request = fromJson(map, SSE_OPERATIONS, GraphQLRequest.Transport.SSE, httpRequest, httpResponse);
             } catch (GraphQLRequestException e) {
                 return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
             }
@@ -779,17 +777,19 @@ public class GraphQLController {
         if (!(operations instanceof Map<?, ?> operationsMap)) {
             throw new GraphQLRequestException(BAD_REQUEST, "The multipart operations field must be a JSON object");
         }
-        String query = requiredQuery(operationsMap.get(QUERY));
+        Map<String, Object> extensions = objectParameter(EXTENSIONS, operationsMap.get(EXTENSIONS));
+        String documentId = emptyToNull(stringParameter(DOCUMENT_ID, operationsMap.get(DOCUMENT_ID)));
+        String query = document(operationsMap.get(QUERY), documentId, extensions);
         Map<String, @Nullable Object> variables = objectParameter(VARIABLES, operationsMap.get(VARIABLES));
         Map<String, @Nullable Object> requestVariables = variables == null ? new LinkedHashMap<>() : new LinkedHashMap<>(variables);
         Map<String, Object> multipartMapping = decodeObject("map",
                 GraphQLMultipartParser.partToBytes(GraphQLMultipartParser.getRequiredPart(parts, "map")));
         GraphQLMultipartParser.applyMapping(multipartMapping, parts, requestVariables);
         MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
-        GraphQLRequest request = graphQLRequest(query,
+        GraphQLRequest request = graphQLRequest(query, documentId,
                 stringParameter(OPERATION_NAME, operationsMap.get(OPERATION_NAME)),
-                requestVariables, objectParameter(EXTENSIONS, operationsMap.get(EXTENSIONS)),
-                POST_OPERATIONS, httpRequest, httpResponse);
+                requestVariables, extensions,
+                POST_OPERATIONS, GraphQLRequest.Transport.HTTP, httpRequest, httpResponse);
         return execute(request, httpResponse, responseType);
     }
 
@@ -802,12 +802,30 @@ public class GraphQLController {
                                            GraphQLRequest.Transport transport,
                                            HttpRequest<?> httpRequest,
                                            MutableHttpResponse<byte[]> httpResponse) {
+        Map<String, Object> extensions = objectParameter(EXTENSIONS, json.get(EXTENSIONS));
+        String documentId = emptyToNull(stringParameter(DOCUMENT_ID, json.get(DOCUMENT_ID)));
         return graphQLRequest(
-                requiredQuery(json.get(QUERY)),
+                document(json.get(QUERY), documentId, extensions),
+                documentId,
                 stringParameter(OPERATION_NAME, json.get(OPERATION_NAME)),
                 objectParameter(VARIABLES, json.get(VARIABLES)),
-                objectParameter(EXTENSIONS, json.get(EXTENSIONS)),
+                extensions,
                 allowedOperations, transport, httpRequest, httpResponse);
+    }
+
+    /**
+     * @return the document of a request, which is empty when the request names a persisted
+     * document instead, by a document identifier or by the hash of an automatic persisted query
+     */
+    private static String document(@Nullable Object query, @Nullable String documentId, @Nullable Map<String, Object> extensions) {
+        if (query != null && documentId != null) {
+            // whether persisted documents are turned on or not, the request is ambiguous
+            throw new GraphQLRequestException(BAD_REQUEST, "A request cannot have both a query and a documentId");
+        }
+        if (query == null && (documentId != null || extensions != null && extensions.get(PERSISTED_QUERY) != null)) {
+            return "";
+        }
+        return requiredQuery(query);
     }
 
     private static GraphQLRequest graphQLRequest(String query,
@@ -817,11 +835,12 @@ public class GraphQLController {
                                                  Set<OperationDefinition.Operation> allowedOperations,
                                                  HttpRequest<?> httpRequest,
                                                  MutableHttpResponse<byte[]> httpResponse) {
-        return graphQLRequest(query, operationName, variables, extensions, allowedOperations,
+        return graphQLRequest(query, null, operationName, variables, extensions, allowedOperations,
                 GraphQLRequest.Transport.HTTP, httpRequest, httpResponse);
     }
 
     private static GraphQLRequest graphQLRequest(String query,
+                                                 @Nullable String documentId,
                                                  @Nullable String operationName,
                                                  @Nullable Map<String, Object> variables,
                                                  @Nullable Map<String, Object> extensions,
@@ -830,6 +849,7 @@ public class GraphQLController {
                                                  HttpRequest<?> httpRequest,
                                                  MutableHttpResponse<byte[]> httpResponse) {
         return GraphQLRequest.builder(query)
+                .documentId(documentId)
                 .operationName(operationName)
                 .variables(variables)
                 .extensions(extensions)

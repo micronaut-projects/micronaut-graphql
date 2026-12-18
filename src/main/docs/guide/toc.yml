@@ -10,6 +10,7 @@ configuration:
   http-requests: HTTP Requests
   execution: Interceptors, Errors and Limits
   security: Security and Introspection
+  persisted-documents: Persisted Documents
   multipart: GraphQL Multipart Requests
   data-loaders: Using DataLoaders
   graphql-ws: Configuring GraphQL over websockets

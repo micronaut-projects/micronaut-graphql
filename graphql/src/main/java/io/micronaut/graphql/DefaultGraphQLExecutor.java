@@ -19,6 +19,7 @@ import graphql.ExecutionInput;
 import graphql.ExecutionResult;
 import graphql.GraphQL;
 import graphql.GraphQLContext;
+import graphql.GraphqlErrorBuilder;
 import graphql.introspection.Introspection;
 import graphql.language.OperationDefinition;
 import graphql.parser.ParserOptions;
@@ -150,10 +151,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * @return the parser options that its limits set, or {@code null} for GraphQL Java's defaults
      */
     static @Nullable ParserOptions parserOptions(GraphQLExecutionConfiguration configuration) {
-        Integer maxTokens = configuration.getLimits().getMaxTokens();
-        int tokens = maxTokens == null ? Integer.MAX_VALUE : maxTokens;
-        ParserOptions defaults = ParserOptions.getDefaultOperationParserOptions();
-        return tokens == defaults.getMaxTokens() ? null : defaults.transform(b -> b.maxTokens(tokens));
+        ParserOptions options = ExecutionParserOptions.of(configuration);
+        return options == ParserOptions.getDefaultOperationParserOptions() ? null : options;
     }
 
     /**
@@ -293,10 +292,38 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         return intersection.isEmpty() ? null : request.mutate().allowedOperations(intersection).build();
     }
 
+    /**
+     * @return the result of a request that names a persisted document, which reaches the execution
+     * without its document only when persisted documents are not turned on, or {@code null}
+     */
+    private static @Nullable ExecutionResult persistedDocumentNotSupported(GraphQLRequest request) {
+        if (request.getExtensions().get("persistedQuery") != null) {
+            // the message and code that clients of automatic persisted queries look for
+            return ExecutionResult.newExecutionResult()
+                    .addError(GraphqlErrorBuilder.newError()
+                            .message("PersistedQueryNotSupported")
+                            .errorType(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED)
+                            .extensions(Map.of("code", "PERSISTED_QUERY_NOT_SUPPORTED"))
+                            .build())
+                    .build();
+        }
+        if (request.getDocumentId() != null) {
+            return GraphQLErrorMapper.notExecuted(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED,
+                    "Persisted documents are not supported");
+        }
+        return null;
+    }
+
     private CompletionStage<ExecutionResult> executeRequest(GraphQLRequest request, @Nullable OwnThreads threads) {
         // the context of the request, such as the current HTTP request and the security context,
         // as it is when the operation starts: data fetchers can run on any thread later
         PropagatedContext propagatedContext = PropagatedContext.find().orElse(null);
+        if (request.getDocument().isEmpty()) {
+            ExecutionResult unsupported = persistedDocumentNotSupported(request);
+            if (unsupported != null) {
+                return CompletableFuture.completedFuture(unsupported);
+            }
+        }
         ExecutionInput executionInput;
         try {
             executionInput = executionInput(request);

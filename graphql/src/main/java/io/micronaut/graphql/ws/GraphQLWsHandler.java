@@ -379,7 +379,27 @@ public class GraphQLWsHandler {
             return subscriberAlreadyExists(id, session);
         }
         SubscribeMessage.SubscribePayload payload = subscribeMessage.getSubscribePayload();
-        GraphQLRequest graphQLRequest = GraphQLRequest.builder(payload.getQuery())
+        String query = payload.getQuery();
+        String documentId = payload.getDocumentId();
+        if (query != null && documentId != null) {
+            // the id stays reserved until the client has been told, as for an operation that fails.
+            // The send is the operation, so that a complete message from the client cancels it
+            // before the id can be used again
+            operation.update(Mono.<Message>from(session.send(new ErrorMessage(id, List.of(Map.of("message",
+                "A request cannot have both a query and a documentId")))))
+                .doFinally(signal -> {
+                    if (state.removeOperation(id, operation)) {
+                        armIdleTimer(session, state);
+                    }
+                })
+                .contextWrite(context)
+                .subscribe(
+                    m -> { },
+                    e -> LOG.debug("graphql-ws operation {} for session id {} failed: {}", id, session.getId(), e.getMessage())));
+            return Mono.empty();
+        }
+        GraphQLRequest graphQLRequest = GraphQLRequest.builder(query == null ? "" : query)
+            .documentId(documentId)
             .operationName(payload.getOperationName())
             .variables(payload.getVariables())
             .extensions(payload.getExtensions())
