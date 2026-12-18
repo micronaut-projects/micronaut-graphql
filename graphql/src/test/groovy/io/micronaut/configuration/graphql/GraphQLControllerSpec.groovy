@@ -932,6 +932,69 @@ class GraphQLControllerSpec extends Specification {
         "anonymous with a mutation"  | "{ foo } mutation write { foo }"           | null
     }
 
+    void "test get rejects a mutation that the execution input customizer puts in place of a query: #description"() {
+        given:
+        restartServer(["spec.persisted-queries": true])
+
+        when:
+        httpClient.toBlocking().exchange(HttpRequest.GET(graphQLUri(document, operationName, null)), String)
+
+        then:
+        HttpClientResponseException e = thrown()
+        e.status == HttpStatus.METHOD_NOT_ALLOWED
+        e.response.header(HttpHeaders.ALLOW) == "POST"
+        e.response.getBody(Map).get().errors[0].message.contains("POST")
+
+        and: "the customized document is not executed"
+        executionInputs.isEmpty()
+
+        where:
+        description                     | document                                    | operationName
+        "a mutation"                    | "{ persistedMutation }"                     | null
+        "a subscription"                | "{ persistedSubscription }"                 | null
+        "a mutation by operation name"  | "query read { foo } mutation write { foo }" | "read"
+    }
+
+    void "test get executes a query that the execution input customizer puts in place of a query"() {
+        given:
+        restartServer(["spec.persisted-queries": true])
+
+        when:
+        HttpResponse<String> response = httpClient.toBlocking().exchange(HttpRequest.GET(graphQLUri("{ persistedQuery }", null, null)), String)
+
+        then:
+        response.status == HttpStatus.OK
+        executionInputs.size() == 1
+        executionInput.query == "query persisted { foo }"
+        executionInput.operationName == "persisted"
+    }
+
+    void "test get reports a customized document that does not parse without executing it"() {
+        given:
+        restartServer(["spec.persisted-queries": true])
+
+        when:
+        GraphQLResponseBody response = embeddedServer.applicationContext.getBean(GraphQLControllerClient).get("{ persistedInvalid }", null, null)
+
+        then:
+        (response.getSpecification()["errors"] as List)[0]["message"].toString().contains("Invalid syntax")
+        executionInputs.isEmpty()
+    }
+
+    void "test post executes a mutation that the execution input customizer puts in place of a query"() {
+        given:
+        restartServer(["spec.persisted-queries": true])
+
+        when:
+        HttpResponse<String> response = httpClient.toBlocking().exchange(
+                HttpRequest.POST("/graphql", '{"query":"{ persistedMutation }"}').contentType(MediaType.APPLICATION_JSON_TYPE), String)
+
+        then:
+        response.status == HttpStatus.OK
+        executionInputs.size() == 1
+        executionInput.query == "mutation persisted { foo }"
+    }
+
     void "test get executes a document of queries without an operation name"() {
         when:
         GraphQLResponseBody response = graphQLClient.get("query a { foo } query b { foo }", null, null)
