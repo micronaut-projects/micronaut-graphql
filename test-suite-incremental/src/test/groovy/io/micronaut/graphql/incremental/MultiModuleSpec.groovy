@@ -154,9 +154,10 @@ class MultiModuleSpec extends AbstractSampleSpec {
         def modules = { String project ->
             projectDir.resolve(project + "/build/classes/java/main/io/micronaut/graphql/generated").toFile().list().findAll { it.endsWith(".class") }
         }
-        modules("library").size() == 1
-        modules("authors").size() == 1
-        modules("library") != modules("authors")
+        // the class that describes the module to its dependents, and the class of its schema
+        modules("library").collect { it.substring(0, it.indexOf('_')) }.sort() == ["GraphQLModule", "GraphQLSchema"]
+        modules("authors").collect { it.substring(0, it.indexOf('_')) }.sort() == ["GraphQLModule", "GraphQLSchema"]
+        modules("library").intersect(modules("authors")).isEmpty()
     }
 
     void "a field that the library adds reaches the application, which compiles again against it"() {

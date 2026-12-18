@@ -24,7 +24,6 @@ import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
-import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
 import java.io.IOException;
@@ -35,24 +34,16 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * Writes what a module contributes to the schema: a class in {@value GraphQLModule#PACKAGE},
- * annotated with {@link GraphQLModule}, that the compilations of the modules that depend on it
- * read, and the resources that the runtime reads, all at paths of the module's own.
- *
- * <p>The runtime finds the modules through the service entries of {@link GraphQLModule}, and
- * reads the index of each one in {@value GraphQLModule#RESOURCES}{@code <id>/index}: a line
- * {@code mode <schema-first|code-first>}, a line {@code root <path>} with the classpath path of
- * the module's schema directory, when it has SDL files, a line {@code file <path> <sha-256>} for each SDL file
- * the compilation read, whose copy is in
- * {@code <id>/files/<sha-256>.graphqls}, and a line {@code enum <Enum.VALUE=CONSTANT>} for each enum value.</p>
+ * Writes the class in {@value GraphQLModule#PACKAGE}, annotated with {@link GraphQLModule}, that
+ * describes what a module contributes to the schema to the compilations of the modules that depend
+ * on it. The runtime reads none of it: it builds the schema from the class that
+ * {@link GeneratedModuleWriter} writes for the module.
  *
  * @since 6.0.0
  */
@@ -64,17 +55,10 @@ final class ModuleWriter {
      */
     static final String MODULE_OPTION = "micronaut.graphql.module";
 
-    /**
-     * The extension of the copy of an SDL file.
-     */
-    static final String COPY_EXTENSION = ".graphqls";
-
     private static final String DEPENDENCY_FIELD = "dependency";
 
     /**
-     * The directory of the schemas that the processor generates, one directory per module: none
-     * of them holds the copies of the module's files, which the runtime check of the SDL files
-     * on the classpath would take for files added since the compilation.
+     * The directory of the schemas that the processor generates, one directory per module.
      */
     private static final String GENERATED_SCHEMAS = "META-INF/micronaut/graphql/generated/";
 
@@ -134,20 +118,18 @@ final class ModuleWriter {
     }
 
     /**
-     * Writes the class and the resources of the module.
+     * Writes the class of the module.
      *
      * @param context     the visitor context
      * @param id          the module's id
      * @param name        the description of the module, for messages
-     * @param mode        how the module defines its schema
-     * @param root        the classpath path of the module's schema directory, if it has SDL files
      * @param files       the module's own SDL files, by classpath path
      * @param dependencies the classes that describe the modules it compiled against
      * @param bindings    the fields its resolver methods resolve
      * @param enumValues  the enum values its Java enums bind
      * @param originating the module's {@code @GraphQLApi} classes
      */
-    static void write(VisitorContext context, String id, String name, SchemaFiles.Mode mode, @Nullable String root, Map<String, String> files,
+    static void write(VisitorContext context, String id, String name, Map<String, String> files,
                       Collection<String> dependencies, Collection<String> bindings, Collection<String> enumValues,
                       Element... originating) {
         String className = className(id);
@@ -188,41 +170,13 @@ final class ModuleWriter {
             output.write(ByteCodeWriterUtils.writeByteCode(classDef, context));
         } catch (IOException e) {
             context.fail("Unable to write the class " + className + ": " + e.getMessage(), originating.length > 0 ? originating[0] : null);
-            return;
         }
-        context.visitServiceDescriptor(GraphQLModule.class.getName(), className, originating.length > 0 ? originating[0] : null);
-
-        String resources = resources(id);
-        StringBuilder lines = new StringBuilder("# The GraphQL schema of a module, written by micronaut-graphql-processor\n");
-        lines.append("mode ").append(mode.value()).append('\n');
-        if (root != null && !files.isEmpty()) {
-            // the directory in which the runtime looks for SDL files added since the compilation, "/"
-            // for the root of the classpath
-            lines.append("root ").append(root.isEmpty() ? "/" : root).append('\n');
-        }
-        Set<String> copies = new HashSet<>();
-        files.forEach((path, content) -> {
-            String sha256 = sha256(content);
-            lines.append("file ").append(path).append(' ').append(sha256).append('\n');
-            // named by its content, rather than its path, whose directories KSP would split at each dot
-            if (copies.add(sha256)) {
-                write(context, resources + "files/" + sha256 + COPY_EXTENSION, content, originating);
-            }
-        });
-        for (String value : enumValues) {
-            lines.append("enum ").append(value).append('\n');
-        }
-        write(context, resources + "index", lines.toString(), originating);
     }
 
     /**
      * @param id the module's id
-     * @return the path of the module's resources, relative to {@code META-INF}
-     */
-    /**
-     * @param id the module's id
      * @return the classpath path of the schema that the processor generates for a code-first
-     * module, which the index lists as the module's SDL file
+     * module, which its generated class lists as the module's SDL file
      */
     static String generatedSchema(String id) {
         return GENERATED_SCHEMAS + id + "/schema.graphqls";
@@ -238,10 +192,6 @@ final class ModuleWriter {
      */
     static void writeResource(VisitorContext context, String path, String content, Element... originating) {
         write(context, path.substring("META-INF/".length()), content, originating);
-    }
-
-    static String resources(String id) {
-        return GraphQLModule.RESOURCES.substring("META-INF/".length()) + id + "/";
     }
 
     /**

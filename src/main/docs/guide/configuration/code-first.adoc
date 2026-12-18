@@ -31,7 +31,7 @@ public record Book(@GraphQLId @NonNull String id, @NonNull String title, @Nullab
 public record BookInput(@NonNull String title, @Nullable Genre genre) { }
 ----
 
-The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the module's id. With the `micronaut.graphql.module` annotation processor option, the id is the name it gives the module if that has only ASCII letters and digits, and otherwise the name with `_` for each other character, followed by `_` and the first 8 hexadecimal digits of the name's SHA-256 digest, so `books-api` becomes `books_api_` and 8 hexadecimal digits. Without the option, the id is the first 16 hexadecimal digits of a SHA-256 digest of the names of the module's `@GraphQLApi` classes. The exact path is the one the module's index lists. The module's index lists the file as its SDL, which the runtime loads like any other:
+The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the module's id. With the `micronaut.graphql.module` annotation processor option, the id is the name it gives the module if that has only ASCII letters and digits, and otherwise the name with `_` for each other character, followed by `_` and the first 8 hexadecimal digits of the name's SHA-256 digest, so `books-api` becomes `books_api_` and 8 hexadecimal digits. Without the option, the id is the first 16 hexadecimal digits of a SHA-256 digest of the names of the module's `@GraphQLApi` classes. The class that the processor generates for the module lists the file as its SDL and builds its definitions, which the runtime merges like those of any other SDL file, without parsing it:
 
 .META-INF/micronaut/graphql/generated/<module>/schema.graphqls
 [source,graphql]
@@ -39,7 +39,7 @@ The processor writes the schema to `META-INF/micronaut/graphql/generated/<module
 type Query {
   book(id: ID!): Book
   bookPage(first: Int, after: String): BookConnection!
-  """Lists the books, of one genre if given"""
+  "Lists the books, of one genre if given"
   books(genre: Genre): [Book!]!
 }
 
@@ -47,7 +47,7 @@ type Mutation {
   addBook(input: BookInput!): Book!
 }
 
-"""A published book"""
+"A published book"
 type Book {
   id: ID!
   title: String!
@@ -64,7 +64,7 @@ input BookInput {
 ...
 ----
 
-The file is a build output that you can diff in review, publish to a schema registry, or check for breaking changes in CI. Its content depends only on the sources, not on the order the compiler visits them in: the directive definitions come first, then the root types, then the other types in the order of their names. The fields of a root type are in the order of their names, and the fields of another type are its properties, in the order of their declaration, then the fields of its `@Field` methods, in the order of their names. The generated schema is checked by the same <<annotated-resolvers, build-time validation>> as a written one.
+The file is a build output that you can diff in review, publish to a schema registry, or check for breaking changes in CI. Its content depends only on the sources, not on the order the compiler visits them in: the directive definitions come first, then the root types, then the other types in the order of their names. The fields of a root type are in the order of their names, and the fields of another type are its properties, in the order of their declaration, then the fields of its `@Field` methods, in the order of their names. It is built as a GraphQL Java syntax tree and printed by GraphQL Java, so descriptions are escaped, a description of one line as a string and one of several lines as a block string on lines of its own, unless reading the block string would change the text, as it would a description that ends in a newline, starts with a blank line, has a line of only spaces or indents all its lines, which is then an escaped string, and default values are written as the values they were parsed to: no text in a description or a default value can end it or change the rest of the schema. Names are written as they are, and the generated schema is checked by the same <<annotated-resolvers, build-time validation>> as a written one, which rejects a name that is not a valid GraphQL name, such as a `@GraphQLName("book-title")`.
 
 ==== Mapping Java types
 
@@ -169,7 +169,7 @@ Without `@GraphQLDescription`, the documentation comment of the element describe
 | Enum value | The comment of the enum constant.
 |===
 
-The main description is the text before the block tags, such as `@param`, `@return` and `@since`, which are left out. The markup becomes plain text: `{@code x}` and `<code>x</code>` become `++`x`++`, `{@link Book#title() the title}` its label, or else the reference, as `Book.title`, `{@literal x}` and `{@value X}` their text, and HTML tags are removed, but paragraphs are kept, separated by a blank line. The lines of a paragraph are joined. In KDoc, a link such as `[Book]` becomes its name. A description of several lines is written as a block string on lines of its own:
+The main description is the text before the block tags, such as `@param`, `@return` and `@since`, which are left out. The markup becomes plain text: `{@code x}` and `<code>x</code>` become `++`x`++`, `{@link Book#title() the title}` its label, or else the reference, as `Book.title`, `{@literal x}` and `{@value X}` their text, and HTML tags are removed, but paragraphs are kept, separated by a blank line. The lines of a paragraph are joined. In KDoc, a link such as `[Book]` becomes its name. A description of one line is written as a string, and one of several lines as a block string on lines of its own. A block string drops a leading blank line, a trailing newline and the indentation its lines share, and empties a line of only spaces, so a description that it would change is written instead as an escaped string, such as `"Two\nlines\n"`, which keeps it as it is:
 
 [source,java]
 ----
@@ -193,7 +193,7 @@ A published book.
 Books are immutable.
 """
 type Book {
-  """the title, such as `"Dune"`"""
+  "the title, such as `\"Dune\"`"
   title: String!
 }
 ----

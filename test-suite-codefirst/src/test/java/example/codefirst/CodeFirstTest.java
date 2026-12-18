@@ -63,14 +63,24 @@ class CodeFirstTest {
             assertNotNull(in);
             String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(sdl.contains("books(genre: Genre): [Book!]!"), sdl);
-        assertTrue(sdl.contains("bookPage(first: Int, after: String): BookConnection!"), sdl);
+            assertTrue(sdl.contains("bookPage(first: Int, after: String): BookConnection!"), sdl);
             assertTrue(sdl.contains("union Media = Book | Podcast"), sdl);
             // the Javadoc of the sealed interface describes the union
-            assertTrue(sdl.contains("\"\"\"A search result: the GraphQL union of its permitted subtypes.\"\"\"\nunion Media"), sdl);
+            assertTrue(sdl.contains("\"A search result: the GraphQL union of its permitted subtypes.\"\nunion Media"), sdl);
         }
         String served = client.toBlocking().retrieve("/graphql/schema");
         assertTrue(served.contains("bookPage(after: String, first: Int): BookConnection!"), served);
         assertTrue(served.contains("scalar Date"), served);
+    }
+
+    @Test
+    void theGeneratedModuleListsTheObjectTypeOfEachClass() throws ReflectiveOperationException {
+        io.micronaut.graphql.binding.GeneratedGraphQLModule module = (io.micronaut.graphql.binding.GeneratedGraphQLModule)
+                Class.forName("io.micronaut.graphql.generated.GraphQLSchema_codefirst").getDeclaredConstructor().newInstance();
+
+        List<String> typeNames = List.of(module.typeNames());
+        assertTrue(typeNames.contains("example.codefirst.Book=Book"), typeNames::toString);
+        assertTrue(typeNames.contains("example.codefirst.Podcast=Podcast"), typeNames::toString);
     }
 
     @Inject

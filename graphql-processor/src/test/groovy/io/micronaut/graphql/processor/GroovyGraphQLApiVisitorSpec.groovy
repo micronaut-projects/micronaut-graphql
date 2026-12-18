@@ -89,12 +89,15 @@ class GroovyGraphQLApiVisitorSpec extends AbstractBeanDefinitionSpec {
 
         then:
         sdl.contains('''type Query {
-  """Lists the books, at most `first`."""
-  books("the number of books" first: Int): [Book]
+  "Lists the books, at most `first`."
+  books(
+    "the number of books"
+    first: Int
+  ): [Book]
 }''') == groovydoc
-        sdl.contains('''"""A published book."""
+        sdl.contains('''"A published book."
 type Book {
-  """The title of the book."""
+  "The title of the book."
   title: String
 }''') == groovydoc
         !groovydoc == !sdl.contains('"')

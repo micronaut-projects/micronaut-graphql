@@ -16,6 +16,14 @@
 package io.micronaut.graphql.microprofile
 
 import graphql.ExecutionResult
+import graphql.language.AstPrinter
+import graphql.language.FieldDefinition
+import graphql.language.InputObjectTypeDefinition
+import graphql.language.InputValueDefinition
+import graphql.language.Node
+import graphql.language.ObjectTypeDefinition
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
@@ -130,43 +138,32 @@ class MicroProfileFormatSpec extends CompilingSpec {
         String schema = schema(api)
 
         then: "the description is followed by the format, with its locale"
-        schema.contains('"""Testing transformed date as a response (dd MMM yyyy en-GB)"""\n  transformedDate: String\n')
-        schema.contains('"""number # en-GB"""\n  transformedNumber(input: Int): String\n')
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema)
+        description(registry, "Query", "transformedDate") == "Testing transformed date as a response (dd MMM yyyy en-GB)"
+        type(registry, "Query", "transformedDate") == "String"
+        description(registry, "Query", "transformedNumber") == "number # en-GB"
+        type(registry, "Query", "transformedNumber") == "String"
 
         and: "arguments, and the elements of lists"
-        schema.contains('day("dd/MM/yyyy" date: String): String\n')
-        schema.contains('days("dd/MM/yyyy" dates: [String]): [String]\n')
-        schema.contains('"""yyyy"""\n  years: [String]\n')
+        argument(registry, "day", "date").description.content == "dd/MM/yyyy"
+        AstPrinter.printAst(argument(registry, "day", "date").type) == "String"
+        argument(registry, "days", "dates").description.content == "dd/MM/yyyy"
+        AstPrinter.printAst(argument(registry, "days", "dates").type) == "[String]"
+        description(registry, "Query", "years") == "yyyy"
+        type(registry, "Query", "years") == "[String]"
 
         and: "on a field, a getter, a setter's parameter, a type use and a record component, for both types"
-        schema.contains('''type Hero {
-  """The birthday (MM/dd/yyyy)"""
-  birthday: String
-  """hh:mm a"""
-  patrol: String
-  """#,##0.00 de-DE"""
-  balance: String
-  """dd.MM.yyyy"""
-  holidays: [String]
-  """0 years"""
-  age: String!
-}''')
-        schema.contains('''input HeroInput {
-  "The birthday (MM/dd/yyyy)" birthday: String
-  "hh:mm a" patrol: String
-  "#,##0.00 de-DE" balance: String
-  "dd.MM.yyyy" holidays: [String]
-  "0 years" age: String!
-}''')
-        schema.contains('''type Mission {
-  """yyyy/MM/dd"""
-  day: String
-  name: String
-}''')
-        schema.contains('''input MissionInput {
-  "yyyy/MM/dd" day: String
-  name: String
-}''')
+        ["Hero", "HeroInput"].every { name ->
+            description(registry, name, "birthday") == "The birthday (MM/dd/yyyy)" && type(registry, name, "birthday") == "String"
+                    && description(registry, name, "patrol") == "hh:mm a" && type(registry, name, "patrol") == "String"
+                    && description(registry, name, "balance") == "#,##0.00 de-DE" && type(registry, name, "balance") == "String"
+                    && description(registry, name, "holidays") == "dd.MM.yyyy" && type(registry, name, "holidays") == "[String]"
+                    && description(registry, name, "age") == "0 years" && type(registry, name, "age") == "String!"
+        }
+        ["Mission", "MissionInput"].every { name ->
+            description(registry, name, "day") == "yyyy/MM/dd" && type(registry, name, "day") == "String"
+                    && description(registry, name, "name") == null
+        }
     }
 
     void "a formatted value is formatted with its pattern and locale, and parsed from it"() {
@@ -218,7 +215,9 @@ class MicroProfileFormatSpec extends CompilingSpec {
             .execute(GraphQLRequest.builder('{ agents { name code } }').build()).toCompletableFuture().get()
 
         then:
-        schema(api).contains('"""000"""\n  code: String\n')
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+        description(registry, "Agent", "code") == "000"
+        type(registry, "Agent", "code") == "String"
         result.errors.empty
         result.data == [agents: [[name: "Bond", code: "007"], [name: "Trevelyan", code: "012"]]]
 
@@ -236,5 +235,25 @@ class MicroProfileFormatSpec extends CompilingSpec {
         then:
         result.errors.size() == 1
         result.data == [day: null]
+    }
+
+    private static Node field(TypeDefinitionRegistry registry, String type, String name) {
+        def definition = registry.getType(type).orElseThrow()
+        List<Node> fields = definition instanceof ObjectTypeDefinition
+                ? ((ObjectTypeDefinition) definition).fieldDefinitions
+                : ((InputObjectTypeDefinition) definition).inputValueDefinitions
+        fields.find { it.name == name }
+    }
+
+    private static String description(TypeDefinitionRegistry registry, String type, String name) {
+        field(registry, type, name).description?.content
+    }
+
+    private static String type(TypeDefinitionRegistry registry, String type, String name) {
+        AstPrinter.printAst(field(registry, type, name).type)
+    }
+
+    private static InputValueDefinition argument(TypeDefinitionRegistry registry, String fieldName, String name) {
+        ((FieldDefinition) field(registry, "Query", fieldName)).inputValueDefinitions.find { it.name == name }
     }
 }

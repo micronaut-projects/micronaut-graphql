@@ -112,7 +112,7 @@ The processor never guesses which SDL files a module has. When it cannot find th
 | `code-first` | The module has no SDL files of its own, and the processor reads no schema directory: its resolvers bind to the schema of the modules it depends on, or to types that a `TypeDefinitionRegistryConfigurer` adds.
 |===
 
-Without the option, a module whose schema directory does not exist, or has no SDL file, is compiled as `code-first`, unless `micronaut.graphql.schema.dir` names the directory. The index that the processor writes records the mode and the SDL files, with a hash of their content, that the compilation read.
+Without the option, a module whose schema directory does not exist, or has no SDL file, is compiled as `code-first`, unless `micronaut.graphql.schema.dir` names the directory. The class that the processor generates for the module records the SDL files that the compilation read, with a hash of their content.
 
 The Groovy compiler has no annotation processor options: Micronaut reads them from the system properties of the compiler, which for Gradle are the JVM arguments of its Groovy compiler daemon:
 
@@ -175,13 +175,38 @@ ksp {
 
 where the provider returns `micronaut.graphql.schema.dir=<path>`. A change to an SDL file then recompiles the whole module, as Gradle recompiles a module whose inputs other than its sources change.
 
-The runtime loads the copies of the SDL files that the processor wrote, so an application whose classes were not recompiled would run with the schema it was compiled with. To catch that, the application fails to start when an SDL file on the classpath changed, was added or was deleted since its module compiled, and names the file. A deletion is found only while the classpath still has another of the files that the module compiled with: when every file is deleted, as when the module had a single SDL file, the start does not fail, and the application runs with the schema the module was compiled with. Recompile the module, or set `graphql.schema.check-files` to `false` to skip the check.
+The runtime builds the schema that the module was compiled with, so an application whose classes were not recompiled would run with the schema it was compiled with. To catch that, the application fails to start when an SDL file on the classpath changed, was added or was deleted since its module compiled, and names the file. A deletion is found only while the classpath still has another of the files that the module compiled with: when every file is deleted, as when the module had a single SDL file, the start does not fail, and the application runs with the schema the module was compiled with. The check compares a hash of each file with the hash that the compilation recorded, and parses nothing. Recompile the module, or set `graphql.schema.check-files` to `false` to skip the check.
+
+==== How the schema is loaded
+
+For each module, the processor generates a class, `io.micronaut.graphql.generated.GraphQLSchema_<module>`, that builds the definitions of the module's SDL files, as GraphQL Java parses them, and lists the resolver methods of its `@GraphQLApi` classes with the fields they resolve. When the application starts, it merges the definitions of every module's class, without parsing any SDL file, and binds the listed methods by looking up their beans and finding each listed signature among their executable methods. That skips the discovery of the resolver methods from their annotations: which methods resolve which fields is read from the generated class, rather than worked out from the annotations of every method of every `@GraphQLApi` bean. A large schema is split over several methods and classes, so that a schema of any size compiles.
+
+The application parses SDL files only when:
+
+* `graphql.schema.locations` names them: the named files are parsed, and the resolver methods are still bound from the generated classes;
+* no module that was compiled with the processor lists an SDL file, as when none was, or each only has resolver methods for the schema of another: the application parses `graphql/schema.graphqls`, if the classpath has it.
+
+The processor writes no other resource for the runtime: the classes of a module are all that the application reads of it.
+
+A `@GraphQLApi` bean that no module's class lists, such as one compiled without the processor, has its methods found by scanning them, as does a bean one of whose listed resolver methods it no longer has, or has with other parameter types, since its module compiled. A bean that still has every method its module's class lists is bound from that list alone: a resolver method added since the module compiled is bound only once the module is compiled again. `TypeDefinitionRegistryConfigurer`, `RuntimeWiringConfigurer` and `ExecutableSchemaFactory` beans apply on every path. The definitions that the generated classes build have no source location: `getSourceLocation()` returns `null` for their types and fields, in a `TypeDefinitionRegistryConfigurer` too, as no file was parsed. An application that needs the line and column of a definition in its SDL file, for example to report it, sets `graphql.schema.locations` so that the files are parsed.
+
+Building the definitions from the generated class takes a fraction of the time that parsing the files takes. GraphQL Java then builds the executable schema from the definitions, which is the same work on every path, and which is now most of the time it takes to create the `GraphQL` bean. The medians of runs in a fresh JVM:
+
+[cols="2,1,1"]
+|===
+| | Parsed | Generated
+
+| Definitions of the binding test suite's schema (13 types) | 115 ms | 20 ms
+| Definitions of a schema of 300 types and 3,000 fields | 124 ms | 20 ms
+| Executable schema of the 300 types (the same work on both paths) | 280–580 ms | 250–280 ms
+| The `GraphQL` bean of the binding test suite | 168 ms | 129 ms
+|===
 
 An added file is found by scanning the classpath directory that holds the module's SDL files. When several classpath entries hold as many of them, as when another module packages a copy of the module's only file, the check cannot tell which entry is the module's, and does not look for added files there: a changed file still fails the start, but an added one does not, nor a deleted one whose path another entry still has a copy at. Declare the schema directory as an input of the compilation, as above, so that adding or deleting a file recompiles the module.
 
 ==== Modules
 
-A library can contribute SDL files and resolvers. The processor describes each module it compiles in a class that it generates in the package `io.micronaut.graphql.generated`, with the module's SDL and the fields its methods resolve, and the compilation of a module that depends on the library reads that class from its classpath: an application validates its own resolvers against the whole schema, and counts the library's resolvers when it checks that every root field is resolved. The processor also writes, under `META-INF/micronaut/graphql/modules/<module>/`, the resources that the runtime loads: an index of the module's SDL files, and a copy of each file as the module was compiled with it. As every module writes to paths of its own, two modules can both have a `graphql/schema.graphqls`, and an application packaged as a single jar keeps the schema of every module.
+A library can contribute SDL files and resolvers. The processor describes each module it compiles in a class that it generates in the package `io.micronaut.graphql.generated`, with the module's SDL and the fields its methods resolve, and the compilation of a module that depends on the library reads that class from its classpath: an application validates its own resolvers against the whole schema, and counts the library's resolvers when it checks that every root field is resolved. The processor also writes the class that the runtime builds the module's schema from, see <<annotated-resolvers, How the schema is loaded>>. As the classes of every module are named after it, two modules can both have a `graphql/schema.graphqls`, and an application packaged as a single jar keeps the schema of every module.
 
 Define each type, and each field, in one module, and add to a type of another module with `extend type`: the build fails when two modules define the same type, field or `schema` definition. A module is named by a hash of the names of its `@GraphQLApi` classes. To give it a name of your own, pass the `micronaut.graphql.module` annotation processor option.
 
@@ -256,7 +281,7 @@ graphql:
 ----
 <1> Whether methods that block run on an executor. Default `true`.
 <2> The executor they run on. Default `blocking`.
-<3> The SDL files to load, instead of those the processor found.
+<3> The SDL files to parse, instead of building the schema that the processor generated for the modules.
 
 ==== Batched fields
 
@@ -266,7 +291,7 @@ To add data loaders of your own to every request, declare a api:graphql.DataLoad
 
 ==== Interfaces and unions
 
-The object type of a value returned for an interface or a union is the one its class maps to: the type named by the class's `@GraphQLName`, or its simple name, searching up through its superclasses and the interfaces they implement. The types of the JDK and of the languages, such as `Record`, `Enum` or `Serializable`, are not searched, so a value does not resolve to a schema type that shares their name. A `Map` value names its type in a `__typename` entry. To resolve the types another way, register a type resolver with a `RuntimeWiringConfigurer`.
+The object type of a value returned for an interface or a union is the one its class maps to: the type named by the class's `@GraphQLName`, or its simple name, searching up through its superclasses and the interfaces they implement. The annotation processor records, in the class it generates for the module, the object type of each class that the schema's object types are bound to, or that the generated schema has an object type of, so such a class resolves without its annotations being read: a class that a schema file binds to an object type of another name resolves to that type. A class that two modules bind to different types is resolved from its own names. The types of the JDK and of the languages, such as `Record`, `Enum` or `Serializable`, are not searched, so a value does not resolve to a schema type that shares their name. A `Map` value names its type in a `__typename` entry. To resolve the types another way, register a type resolver with a `RuntimeWiringConfigurer`.
 
 ==== Runtime wiring
 

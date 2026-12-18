@@ -15,12 +15,16 @@
  */
 package io.micronaut.graphql.processor
 
+import graphql.language.AstPrinter
+import graphql.language.Document
+import graphql.language.StringValue
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaParser
+import io.micronaut.graphql.binding.GeneratedGraphQLModule
 import spock.lang.TempDir
 
 import javax.tools.JavaFileObject
@@ -123,7 +127,7 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
         sdl.contains('''type Query {
   book(id: ID!): Book
   bookPage(first: Int!, after: String): BookConnection!
-  """Lists the books"""
+  "Lists the books"
   books(first: Int, genre: Genre): [Book!]!
   search(text: String!): [SearchResult]
 }''')
@@ -133,7 +137,7 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
         sdl.contains('''type Subscription {
   bookAdded: Book!
 }''')
-        sdl.contains('''"""A published book"""
+        sdl.contains('''"A published book"
 type Book {
   id: ID!
   title: String!
@@ -146,14 +150,15 @@ type Book {
   author: Author!
 }''')
         !sdl.contains("secret")
-        sdl.contains('''"""The genre of a book"""
+        sdl.contains('''"The genre of a book"
 enum Genre {
   FICTION
   HISTORY @deprecated
   SCIENCE_FICTION
 }''')
         sdl.contains('''input BookInput {
-  "The title" title: String!
+  "The title"
+  title: String!
   genre: Genre
   pages: Int
 }''')
@@ -173,6 +178,76 @@ enum Genre {
 
         and: "the generated schema is valid"
         new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(sdl), RuntimeWiring.MOCKED_WIRING)
+    }
+
+    void "the class generated for the module lists the object type of each class the schema has an object type of"() {
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import java.util.List;
+
+            @Introspected
+            record Book(String title, Writer writer) {}
+
+            @Introspected
+            @GraphQLName("Author")
+            record Writer(String name) {}
+
+            sealed interface SearchResult permits Article, Library.Shelf {}
+
+            @Introspected
+            record Article(String headline) implements SearchResult {}
+
+            final class Library {
+                @Introspected
+                @GraphQLName("Shelf")
+                record Shelf(String label) implements SearchResult {}
+            }
+
+            sealed interface Node permits Person, Robot {
+                String id();
+            }
+
+            @Introspected
+            record Person(String id, String name) implements Node {}
+
+            @Introspected
+            @GraphQLName("Android")
+            record Robot(String id, int model) implements Node {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                List<Book> books() { return List.of(); }
+
+                @Query
+                List<SearchResult> search(String text) { return List.of(); }
+
+                @Query
+                Node node(String id) { return null; }
+
+                @Query
+                Connection<Book> bookPage(int first) { return null; }
+            }
+            ''')
+        GeneratedGraphQLModule module = GeneratedModules.load(files)
+
+        then: "the classes are named as Class.getName() names them, a nested class with a dollar sign"
+        module.typeNames().toList() == [
+                "io.micronaut.graphql.pagination.PageInfo=PageInfo",
+                "test.Article=Article",
+                "test.Book=Book",
+                "test.Library\$Shelf=Shelf",
+                "test.Person=Person",
+                "test.Robot=Android",
+                "test.Writer=Author"]
+
+        and: "the generic classes of the connections, whose values have a type of each node type, are not listed"
+        module.typeNames().every { !it.startsWith("io.micronaut.graphql.pagination.Connection=") && !it.startsWith("io.micronaut.graphql.pagination.Edge=") }
     }
 
     void "a sealed type with properties becomes an interface that its subtypes implement"() {
@@ -278,7 +353,108 @@ enum Genre {
             ''')
 
         then:
-        sdl.contains('find(ids: [Int] = [1, 2], text: String = "a\\"b"): String')
+        def find = new SchemaParser().parse(sdl).getType('Query').get().fieldDefinitions.find { it.name == 'find' }
+        find.inputValueDefinitions*.name == ['ids', 'text']
+        AstPrinter.printAst(find.inputValueDefinitions[0].defaultValue) == '[1, 2]'
+        (find.inputValueDefinitions[1].defaultValue as StringValue).value == 'a"b'
+    }
+
+    void "a name that is not a valid GraphQL name fails the build"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Book(@GraphQLName("book-title") String title) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.find(~/META-INF\/micronaut\/graphql\/generated\/([^\/]+)\/schema\.graphqls:\d+:\d+: The GraphQL schema file META-INF\/micronaut\/graphql\/generated\/\1\/schema\.graphqls is invalid: Invalid syntax/)
+    }
+
+    void "a description is written so that no text in it can end it or add to the schema"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                @GraphQLDescription("ends \\"\\"\\" type Hack { x: Int } \\"\\"\\" here \\\\ and\\nnext")
+                Kind find(@GraphQLDescription("an \\"argument\\"") Filter filter) { return null; }
+            }
+
+            @Introspected
+            @GraphQLDescription("a \\"\\"\\" type")
+            record Filter(@GraphQLDescription("a \\"\\"\\" field") String text) {}
+
+            enum Kind { @GraphQLDescription("a \\"\\"\\" value") ONE }
+            ''')
+        def registry = new SchemaParser().parse(sdl)
+        def find = registry.getType("Query").get().fieldDefinitions.find { it.name == "find" }
+        def filter = registry.getType("FilterInput").get()
+
+        then: "the schema parses back to the same descriptions, and to nothing more"
+        !registry.getType("Hack").present
+        find.description.content == 'ends """ type Hack { x: Int } """ here \\ and\nnext'
+        find.inputValueDefinitions[0].description.content == 'an "argument"'
+        filter.description.content == 'a """ type'
+        filter.inputValueDefinitions[0].description.content == 'a """ field'
+        registry.getType("Kind").get().enumValueDefinitions[0].description.content == 'a """ value'
+    }
+
+    void "the arguments of a field are each on a line of their own when one of them has a description"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Nullable;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String day(@GraphQLDescription("The date") @Nullable String date, @Nullable @GraphQLDescription("Line one\\nline two") String zone) { return null; }
+
+                @Query
+                @GraphQLDescription("The week")
+                @Deprecated
+                String week(@Nullable String date) { return null; }
+
+                @Query
+                String year(@Nullable String date, int offset) { return null; }
+            }
+            ''')
+
+        then: "each argument is indented below the field, and a field without described arguments, described or not, keeps them on its line"
+        sdl.contains('''type Query {
+  day(
+    "The date"
+    date: String
+    """
+    Line one
+    line two
+    """
+    zone: String
+  ): String
+  "The week"
+  week(date: String): String @deprecated
+  year(date: String, offset: Int!): String
+}''')
+        new SchemaParser().parse(sdl).getType("Query").get().fieldDefinitions*.name == ["day", "week", "year"]
     }
 
     void "a default value of a field that a dependency declares fails the build"() {
@@ -1099,7 +1275,7 @@ enum Genre {
             ''')
 
         then:
-        sdl.contains('type BookEdge {\n  node: Book!\n  """The old cursor"""\n  cursor: String! @deprecated(reason: "Use the new cursor")\n}')
+        sdl.contains('type BookEdge {\n  node: Book!\n  "The old cursor"\n  cursor: String! @deprecated(reason: "Use the new cursor")\n}')
         sdl.contains('  pageInfo: PageInfo! @deprecated(reason: "Use pages")\n')
         sdl.count('cursor: String!') == 1
     }
@@ -1396,6 +1572,41 @@ directive @key(fields: String!) repeatable on OBJECT | INTERFACE
         buildSchema(sdl).getObjectType("Product").getAppliedDirective("key") != null
     }
 
+    void "the block strings that describe a directive definition and its arguments keep their text"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            @GraphQLDirectiveDefinition("\\"\\"\\"\\nAudits a field.\\n\\nOn every read.\\n\\"\\"\\"\\ndirective @audited(\\"\\"\\"\\nThe log,\\nby name\\n\\"\\"\\" log: String) on FIELD_DEFINITION")
+            class Api {
+                @Query
+                @GraphQLDirective("@audited(log: \\"reads\\")")
+                String hello() { return null; }
+            }
+            ''')
+
+        then: "both descriptions are block strings on lines of their own, the argument's within the definition's argument list"
+        sdl.contains('''"""
+Audits a field.
+
+On every read.
+"""
+directive @audited(
+  """
+  The log,
+  by name
+  """
+  log: String
+) on FIELD_DEFINITION
+''')
+        def directive = buildSchema(sdl).getDirective("audited")
+        directive.description == "Audits a field.\n\nOn every read."
+        directive.getArgument("log").description == "The log,\nby name"
+    }
+
     void "a directive that is applied but not declared fails the build"() {
         when:
         generate('''
@@ -1415,9 +1626,10 @@ directive @key(fields: String!) repeatable on OBJECT | INTERFACE
             }
             ''')
 
-        then:
+        then: "the error names where the generated schema applies it"
         def e = thrown(RuntimeException)
         e.message.contains("key")
+        e.message.find(~/META-INF\/micronaut\/graphql\/generated\/[^\/]+\/schema\.graphqls:\d+:\d+: The GraphQL schema is invalid: .*key/)
     }
 
     void "a directive definition is checked"() {
@@ -1544,6 +1756,149 @@ directive @key(fields: String!) repeatable on OBJECT | INTERFACE
         buildSchema(sdl) != null
     }
 
+    void "a @GraphQLDirective whose text has definitions after its directives fails the build: #text"() {
+        when:
+        generate("""
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                @GraphQLDirective("${text}")
+                String hello() { return ""; }
+            }
+            """)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("Invalid @GraphQLDirective '" + text + "': it may contain only directives")
+
+        where:
+        text << ["tag scalar Extra", "@tag type Extra { id: ID }"]
+    }
+
+    void "a primitive optional inside a list, an Optional or an InputValue has the type of its value"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.binding.InputValue;
+            import java.util.List;
+            import java.util.Optional;
+            import java.util.OptionalDouble;
+            import java.util.OptionalInt;
+            import java.util.OptionalLong;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(List<OptionalInt> pages, InputValue<OptionalLong> after, Optional<OptionalDouble> score) { return ""; }
+
+                @Query
+                List<OptionalLong> totals() { return List.of(); }
+            }
+            ''')
+
+        then:
+        sdl.contains('search(pages: [Int], after: Long, score: Float): String')
+        sdl.contains('totals: [Long]')
+        !sdl.contains('input OptionalInt')
+        !sdl.contains('input OptionalLong')
+    }
+
+    void "a deprecated Java type gives no @deprecated, which a type cannot have, while its deprecated members do"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Deprecated
+            @Introspected
+            record Book(String title, @Deprecated String isbn) {}
+
+            @Deprecated
+            @Introspected
+            record BookInput(String title) {}
+
+            @Deprecated
+            enum Genre { FICTION, @Deprecated POETRY }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book(Genre genre) { return null; }
+
+                @Mutation
+                Book addBook(BookInput book) { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type Book {')
+        sdl.contains('input BookInput {')
+        sdl.contains('enum Genre {')
+        sdl.contains('isbn: String @deprecated')
+        sdl.contains('POETRY @deprecated')
+        !sdl.contains('title: String @deprecated')
+
+        and: "the schema is valid"
+        new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(sdl), RuntimeWiring.MOCKED_WIRING)
+                .getObjectType('Book') != null
+    }
+
+    void "a dependency's type that gains a local field and a local interface is extended once, and keeps its own fields"() {
+        given:
+        String library = '''
+                type Query { book: Book }
+                type Book { title: String! }
+                '''
+
+        when:
+        String sdl = withDependency(library, ['@query.book']) {
+            generate('''
+                package test;
+
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.graphql.annotation.*;
+
+                sealed interface Item permits Book {
+                    String getTitle();
+                }
+
+                @Introspected
+                record Book(String title) implements Item {
+                    public String getTitle() { return title; }
+                }
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    Item item() { return null; }
+
+                    @Field
+                    String summary(@Source Book book) { return ""; }
+                }
+                ''')
+        }
+
+        then: "the dependency's type is extended, not declared again"
+        !sdl.contains('\ntype Book')
+        sdl.contains('extend type Book implements Item {\n  summary: String\n}')
+
+        and: "merged with the dependency's schema, it keeps its field, and has the new field and the interface"
+        TypeDefinitionRegistry registry = new SchemaParser().parse(library)
+        registry.merge(new SchemaParser().parse(sdl))
+        def book = new SchemaGenerator().makeExecutableSchema(registry, RuntimeWiring.MOCKED_WIRING).getObjectType('Book')
+        book.getFieldDefinition('title') != null
+        book.getFieldDefinition('summary') != null
+        book.interfaces*.name == ['Item']
+    }
+
     static final String DOCUMENTED = '''
         package test;
 
@@ -1664,18 +2019,26 @@ directive @key(fields: String!) repeatable on OBJECT | INTERFACE
 
         then: "a method by its main description, or else its @return tag, and its arguments by their @param tags"
         sdl.contains('''type Query {
-  """the author of the books"""
+  "the author of the books"
   author: Author
-  """Lists the books, at most `first`."""
-  books("the number of books" first: Int, "the genre, see Genre.HISTORY" genre: Genre): [Book!]!
-  """Counts the books"""
+  "Lists the books, at most `first`."
+  books(
+    "the number of books"
+    first: Int
+    "the genre, see Genre.HISTORY"
+    genre: Genre
+  ): [Book!]!
+  "Counts the books"
   count: Int!
-  """Finds anything with a title."""
+  "Finds anything with a title."
   titled: Titled
 }''')
         sdl.contains('''type Mutation {
-  """Adds a book."""
-  addBook("the book to add" input: BookInput!): Book
+  "Adds a book."
+  addBook(
+    "the book to add"
+    input: BookInput!
+  ): Book
 }''')
 
         and: "a record and its components by its main description and its @param tags, with the markup turned into text and the paragraphs kept"
@@ -1685,39 +2048,40 @@ A published book, with a `title`.
 Books are immutable & shared.
 """
 type Book {
-  """the identifier"""
+  "the identifier"
   id: String!
-  """the title, as in a<b>"""
+  "the title, as in a<b>"
   title: String!
-  """the genre of the book"""
+  "the genre of the book"
   genre: Genre
 }''')
 
         and: "a property by the comment of its field, or of its getter"
-        sdl.contains('"""An author."""\ntype Author {')
-        sdl.contains('  """The name of the author."""\n  name: String\n')
-        sdl.contains('  """the age of the author, in years"""\n  age: Int!\n')
+        sdl.contains('"An author."\ntype Author {')
+        sdl.contains('  "The name of the author."\n  name: String\n')
+        sdl.contains('  "the age of the author, in years"\n  age: Int!\n')
 
         and: "an enum and its values"
-        sdl.contains('''"""The genre of a book."""
+        sdl.contains('''"The genre of a book."
 enum Genre {
-  """Invented stories."""
+  "Invented stories."
   FICTION
-  """Stories of the past, see Book."""
+  "Stories of the past, see Book."
   HISTORY
 }''')
 
         and: "an input type and its fields built through the constructor"
-        sdl.contains('''"""The data of a new book."""
+        sdl.contains('''"The data of a new book."
 input BookInput {
-  "the title of the new book" title: String!
+  "the title of the new book"
+  title: String!
   genre: Genre
 }''')
 
         and: "an interface and its fields"
-        sdl.contains('''"""Something that has a title."""
+        sdl.contains('''"Something that has a title."
 interface Titled {
-  """The title of the item."""
+  "The title of the item."
   title: String
 }''')
 
@@ -1857,11 +2221,11 @@ interface Titled {
 
         then:
         !sdl.toLowerCase().contains("javadoc")
-        sdl.contains('"""Annotated genre"""\nenum Genre {\n  """Annotated value"""\n  FICTION\n}')
-        sdl.contains('"""Annotated book"""\ntype Book {\n  """Annotated title"""\n  title: String!')
-        sdl.contains('"""Annotated input"""\ninput BookInput {\n  "Annotated input title" title: String!\n}')
-        sdl.contains('  """Annotated books"""\n  books("Annotated first" first: Int): [Book!]!')
-        sdl.contains('  """Annotated addBook"""\n  addBook("Annotated input argument" input: BookInput!): Book')
+        sdl.contains('"Annotated genre"\nenum Genre {\n  "Annotated value"\n  FICTION\n}')
+        sdl.contains('"Annotated book"\ntype Book {\n  "Annotated title"\n  title: String!')
+        sdl.contains('"Annotated input"\ninput BookInput {\n  "Annotated input title"\n  title: String!\n}')
+        sdl.contains('  "Annotated books"\n  books(\n    "Annotated first"\n    first: Int\n  ): [Book!]!')
+        sdl.contains('  "Annotated addBook"\n  addBook(\n    "Annotated input argument"\n    input: BookInput!\n  ): Book')
     }
 
     void "the descriptions option set to none leaves the documentation comments out of the schema"() {
@@ -1872,8 +2236,8 @@ interface Titled {
         String sdl = generate(DOCUMENTED)
 
         then: "only @GraphQLDescription describes the schema"
-        sdl.count('"') == 6
-        sdl.contains('  """Counts the books"""\n  count: Int!')
+        sdl.count('"') == 2
+        sdl.contains('  "Counts the books"\n  count: Int!')
         sdl.contains('type Query {\n  author: Author\n  books(first: Int, genre: Genre): [Book!]!')
     }
 
@@ -1889,7 +2253,7 @@ interface Titled {
         e.message.contains("The annotation processor option micronaut.graphql.schema.descriptions is kdoc, which is none of javadoc and none")
     }
 
-    void "a multi-line description, and one that ends with a quote, are block strings on lines of their own"() {
+    void "a multi-line description is a block string on lines of its own, and a single line one, which may end with a quote, an escaped string"() {
         when:
         String sdl = generate('''
             package test;
@@ -1916,9 +2280,7 @@ interface Titled {
 
         then:
         sdl.contains('''type Query {
-  """
-  Says "bye"
-  """
+  "Says \\"bye\\""
   bye: String
   """
   Says hello.
@@ -1932,7 +2294,7 @@ interface Titled {
         schema.queryType.getFieldDefinition("bye").description == 'Says "bye"'
     }
 
-    void "a one-line description that ends with a backslash keeps it, as a block string on lines of its own"() {
+    void "a one-line description that ends with a backslash keeps it, escaped"() {
         when:
         String sdl = generate('''
             package test;
@@ -1949,10 +2311,8 @@ interface Titled {
             }
             ''')
 
-        then: "the closing quotes are on a line of their own, which the backslash cannot escape"
-        sdl.contains('''  """
-  The root directory, C:\\
-  """
+        then: "the backslash is escaped, so that it cannot escape the closing quote"
+        sdl.contains('''  "The root directory, C:\\\\"
   root: String''')
 
         and: "the schema parses, and the description keeps its final backslash"
@@ -2008,9 +2368,17 @@ interface Titled {
         def packageName = source =~ /package\s+([\w.]+)\s*;/
         String simpleName = publicType.find() ? publicType.group(1) : (anyType.find() ? anyType.group(1) : "Api")
         String className = (packageName.find() ? packageName.group(1) + "." : "") + simpleName
-        JavaFileObject file = newJavaParser().generate(className, source)
-                .find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/generated/[^/]+/schema\\.graphqls") }
-        return file?.getCharContent(true)?.toString()
+        def files = newJavaParser().generate(className, source)
+        JavaFileObject file = files.find { it.toUri().toString().matches(".*/META-INF/micronaut/graphql/generated/[^/]+/schema\\.graphqls") }
+        String sdl = file?.getCharContent(true)?.toString()
+        if (sdl != null) {
+            // the class generated for the module builds the definitions of the generated schema
+            GeneratedGraphQLModule module = GeneratedModules.load(files)
+            int index = module.files().findIndexOf { it.startsWith("META-INF/micronaut/graphql/generated/") }
+            assert AstPrinter.printAst(new Document(module.definitions()[index].toList())) ==
+                    AstPrinter.printAst(new Document(GeneratedModuleWriter.parse(sdl)))
+        }
+        return sdl
     }
 
     @Override

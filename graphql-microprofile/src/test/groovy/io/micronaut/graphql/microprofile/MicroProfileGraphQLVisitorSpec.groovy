@@ -209,10 +209,10 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
 
         then:
         !sdl.toLowerCase().contains("javadoc")
-        sdl.contains('  """Described book"""\n  book("Described title argument" title: String): Book\n')
-        sdl.contains('  """Lists the books."""\n  books("the genre of the books" genre: Genre): [Book]\n')
-        sdl.contains('"""A published book."""\ntype Book {\n  """Described title"""\n  title: String\n  """The genre of the book."""\n  genre: Genre\n}')
-        sdl.contains('"""Described genre"""\nenum Genre {\n  """Described fiction"""\n  FICTION\n  """Stories of the past."""\n  HISTORY\n}')
+        sdl.contains('  "Described book"\n  book(\n    "Described title argument"\n    title: String\n  ): Book\n')
+        sdl.contains('  "Lists the books."\n  books(\n    "the genre of the books"\n    genre: Genre\n  ): [Book]\n')
+        sdl.contains('"A published book."\ntype Book {\n  "Described title"\n  title: String\n  "The genre of the book."\n  genre: Genre\n}')
+        sdl.contains('"Described genre"\nenum Genre {\n  "Described fiction"\n  FICTION\n  "Stories of the past."\n  HISTORY\n}')
     }
 
     void "#description fails the build"() {

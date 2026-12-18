@@ -60,6 +60,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
@@ -100,6 +101,10 @@ final class SchemaValidator {
      */
     private final Set<String> enumValues = new LinkedHashSet<>();
     private final Set<String> constructedInputs = new TreeSet<>();
+    /**
+     * The object types that each class is bound to, by binary class name.
+     */
+    private final Map<String, ObjectBinding> objectBindings = new TreeMap<>();
     /**
      * For each schema enum, the Java constant each of its values is bound to, with what binds it.
      */
@@ -229,6 +234,32 @@ final class SchemaValidator {
      */
     Set<String> enumValues() {
         return enumValues;
+    }
+
+    /**
+     * The object type of each class that the schema's object types are bound to, which the runtime
+     * resolves a value of the class to without reading the class. A class is listed with the type
+     * that the runtime would resolve it to from the names of the class, its superclasses and their
+     * interfaces, when the class is bound to that type, and else with the one type it is bound to.
+     * It is not listed when its names resolve it to a type it is not bound to, or when it is bound
+     * to several types, as a generic class, such as that of a connection, can be: the runtime then
+     * resolves it as it does a class of no module.
+     *
+     * @return the object type of each class, by binary class name
+     */
+    Map<String, String> typeNames() {
+        Map<String, String> names = new TreeMap<>();
+        objectBindings.forEach((className, binding) -> {
+            String resolved = binding.resolved();
+            if (resolved != null) {
+                if (binding.types().contains(resolved)) {
+                    names.put(className, resolved);
+                }
+            } else if (binding.types().size() == 1 && !binding.generic()) {
+                names.put(className, binding.types().iterator().next());
+            }
+        });
+        return names;
     }
 
     private @Nullable TypeDefinitionRegistry parse() {
@@ -583,6 +614,10 @@ final class SchemaValidator {
     private void checkObject(String typeName, ClassElement type) {
         if (JavaTypes.isMap(type) || !checkedOutputs.add(typeName + "|" + type.getName())) {
             return;
+        }
+        if (!isPlatformType(type)) {
+            objectBindings.computeIfAbsent(type.getName(), name -> new ObjectBinding(objectType(type),
+                    !type.getDeclaredGenericPlaceholders().isEmpty(), new TreeSet<>())).types().add(typeName);
         }
         Map<String, PropertyElement> properties = properties(type);
         // the default property fetcher checks access annotations only through bean introspection
@@ -1072,5 +1107,16 @@ final class SchemaValidator {
      * @param element the element
      */
     private record Problem(String message, @Nullable Element element) {
+    }
+
+    /**
+     * The object types a class is bound to.
+     *
+     * @param resolved the object type that the runtime resolves a value of the class to from its
+     *                 names, if any
+     * @param generic  whether the class declares type parameters
+     * @param types    the object types it is bound to
+     */
+    private record ObjectBinding(@Nullable String resolved, boolean generic, Set<String> types) {
     }
 }

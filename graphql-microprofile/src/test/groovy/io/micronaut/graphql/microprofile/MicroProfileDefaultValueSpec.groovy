@@ -15,6 +15,12 @@
  */
 package io.micronaut.graphql.microprofile
 
+import graphql.language.AstPrinter
+import graphql.language.InputValueDefinition
+import graphql.language.ObjectTypeDefinition
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeDefinitionRegistry
+
 import java.nio.file.Path
 
 class MicroProfileDefaultValueSpec extends CompilingSpec {
@@ -214,12 +220,21 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
             ''')
 
         then:
-        schema(api).contains('code: String = "007"): Int')
-        schema(api).contains('codes: [String] = ["001", "012"]): [Int]')
-        schema(api).contains('agents: [String] = ["007"]): [Int]')
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+        AstPrinter.printAst(argument(registry, "code", "code").type) == "String"
+        AstPrinter.printAst(argument(registry, "code", "code").defaultValue) == '"007"'
+        AstPrinter.printAst(argument(registry, "codes", "codes").type) == "[String]"
+        AstPrinter.printAst(argument(registry, "codes", "codes").defaultValue) == '["001", "012"]'
+        AstPrinter.printAst(argument(registry, "agents", "agents").type) == "[String]"
+        AstPrinter.printAst(argument(registry, "agents", "agents").defaultValue) == '["007"]'
 
         expect:
         query('{ code codes agents }', api) == [code: 7, codes: [1, 12], agents: [7]]
         query('{ code(code: "012") }', api) == [code: 12]
+    }
+
+    private static InputValueDefinition argument(TypeDefinitionRegistry registry, String fieldName, String name) {
+        ObjectTypeDefinition query = (ObjectTypeDefinition) registry.getType("Query").orElseThrow()
+        query.fieldDefinitions.find { it.name == fieldName }.inputValueDefinitions.find { it.name == name }
     }
 }
