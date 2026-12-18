@@ -12,12 +12,12 @@ import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.websocket.WebSocketClient
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
+import io.micronaut.http.context.ServerRequestContext
 import reactor.core.publisher.Flux
+import reactor.core.publisher.Mono
 import spock.lang.AutoCleanup
-import spock.lang.Ignore
 import spock.lang.Specification
 
-@Ignore("InstantiationError during WebSocket message binding to the abstract Message class")
 class GraphQLWsHandlerSpec extends Specification {
 
     @AutoCleanup
@@ -25,10 +25,33 @@ class GraphQLWsHandlerSpec extends Specification {
 
     GraphQLWsClient graphQLWsClient
 
+    WebSocketClient wsClient
+
     def setup() {
+        GraphQLWsFactory.CANCELLED.set(0)
         embeddedServer = ApplicationContext.run(EmbeddedServer, ["spec.name": GraphQLWsHandlerSpec.simpleName], "websocket") as EmbeddedServer
-        WebSocketClient wsClient = embeddedServer.applicationContext.createBean(WebSocketClient, embeddedServer.getURI())
-        graphQLWsClient = Flux.from(wsClient.connect(GraphQLWsClient, "/graphql-ws")).blockFirst()
+        wsClient = embeddedServer.applicationContext.createBean(WebSocketClient, embeddedServer.getURI())
+        graphQLWsClient = connect()
+    }
+
+    private GraphQLWsClient connect() {
+        return Flux.from(wsClient.connect(GraphQLWsClient, "/graphql-ws")).blockFirst()
+    }
+
+    private static Message initialise(GraphQLWsClient client) {
+        client.send(new ConnectionInitMessage())
+        return client.nextResponse()
+    }
+
+    private static boolean eventually(Closure<Boolean> condition) {
+        long deadline = System.currentTimeMillis() + 5000
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) {
+                return true
+            }
+            Thread.sleep(50)
+        }
+        return condition()
     }
 
     void "connection initialization"() {
@@ -143,6 +166,44 @@ class GraphQLWsHandlerSpec extends Specification {
         completeResult != null && completeResult instanceof CompleteMessage && "change_id" == completeResult.getId()
     }
 
+    void "client subscribes to an operation whose invocation throws and can reuse the id" () {
+        given:
+        initialise(graphQLWsClient)
+
+        when:
+        graphQLWsClient.send(new SubscribeMessage("throw_id", new SubscribeMessage.SubscribePayload("{ foo } # throw")))
+        Message errorResult = graphQLWsClient.nextResponse()
+
+        then: "the operation ends with an error message"
+        errorResult instanceof ErrorMessage
+        errorResult.id == "throw_id"
+        !graphQLWsClient.closed
+
+        when: "the id is used again"
+        graphQLWsClient.send(new SubscribeMessage("throw_id", new SubscribeMessage.SubscribePayload("{ foo }")))
+        Message nextResult = graphQLWsClient.nextResponse()
+        Message completeResult = graphQLWsClient.nextResponse()
+
+        then: "the id was released"
+        nextResult instanceof NextMessage
+        nextResult.getPayload().get("data") == [foo: "bar"]
+        completeResult instanceof CompleteMessage
+        !graphQLWsClient.closed
+    }
+
+    void "client subscribes to an operation whose invocation reads the reactor context" () {
+        given:
+        initialise(graphQLWsClient)
+
+        when:
+        graphQLWsClient.send(new SubscribeMessage("change_id", new SubscribeMessage.SubscribePayload("mutation{ change( newValue: \"\$[contextPath]\" ){ current }}")))
+        Message nextResult = graphQLWsClient.nextResponse()
+
+        then: "the originating request is in the context the operation runs with"
+        nextResult instanceof NextMessage
+        nextResult.getPayload().get("data") == [change: [current: "/graphql-ws"]]
+    }
+
     void "client subscribes to an operation with invalid query and receives error result" () {
         given:
         Message connect = new ConnectionInitMessage()
@@ -203,6 +264,97 @@ class GraphQLWsHandlerSpec extends Specification {
         then:
         nextResult1 != null && nextResult1 instanceof NextMessage && nextResult1.getPayload().get("data") == [counter: 0]
         responses.stream().noneMatch(message -> message instanceof CompleteMessage)
+
+        and: "the operation is cancelled at once, so no further results arrive"
+        responses.isEmpty()
+        GraphQLWsFactory.CANCELLED.get() == 1
+    }
+
+    void "client pings while a subscription runs and receives a pong before the next result" () {
+        given:
+        initialise(graphQLWsClient)
+
+        when:
+        graphQLWsClient.send(new SubscribeMessage("counter_id", new SubscribeMessage.SubscribePayload("subscription{ counter }")))
+        graphQLWsClient.send(new PingMessage())
+        Message first = graphQLWsClient.nextResponse()
+
+        then: "the running subscription does not hold back the next message"
+        first instanceof PongMessage
+    }
+
+    void "client runs two subscriptions at once on one connection" () {
+        given:
+        initialise(graphQLWsClient)
+
+        when:
+        graphQLWsClient.send(new SubscribeMessage("a", new SubscribeMessage.SubscribePayload("subscription{ counter }")))
+        graphQLWsClient.send(new SubscribeMessage("b", new SubscribeMessage.SubscribePayload("subscription{ counter }")))
+        List<Message> responses = []
+        8.times { responses << graphQLWsClient.nextResponse() }
+
+        then:
+        responses.findAll { it instanceof NextMessage }*.id.countBy { it } == [a: 3, b: 3]
+        responses.findAll { it instanceof CompleteMessage }*.id.toSet() == ["a", "b"] as Set
+    }
+
+    void "two connections use the same operation id independently" () {
+        given:
+        GraphQLWsClient other = connect()
+        initialise(graphQLWsClient)
+        initialise(other)
+
+        when:
+        graphQLWsClient.send(new SubscribeMessage("same_id", new SubscribeMessage.SubscribePayload("subscription{ counter }")))
+        other.send(new SubscribeMessage("same_id", new SubscribeMessage.SubscribePayload("subscription{ counter }")))
+        Message firstResult = graphQLWsClient.nextResponse()
+        Message otherResult = other.nextResponse()
+
+        then:
+        firstResult instanceof NextMessage
+        otherResult instanceof NextMessage
+        !graphQLWsClient.closed
+        !other.closed
+
+        when: "one connection completes the operation"
+        graphQLWsClient.send(new CompleteMessage("same_id"))
+        Message otherSecond = other.nextResponse()
+
+        then: "the other connection's operation runs on"
+        otherSecond instanceof NextMessage
+        otherSecond.getPayload().get("data") == [counter: 1]
+
+        cleanup:
+        other?.close()
+    }
+
+    void "closing the connection cancels its operations" () {
+        given:
+        initialise(graphQLWsClient)
+        graphQLWsClient.send(new SubscribeMessage("counter_id", new SubscribeMessage.SubscribePayload("subscription{ counter }")))
+        graphQLWsClient.nextResponse()
+
+        when:
+        graphQLWsClient.close()
+
+        then:
+        eventually { GraphQLWsFactory.CANCELLED.get() == 1 }
+    }
+
+    void "client receives field errors with partial data in a next message" () {
+        given:
+        initialise(graphQLWsClient)
+
+        when:
+        graphQLWsClient.send(new SubscribeMessage("query_id", new SubscribeMessage.SubscribePayload("query{ foo partial }")))
+        Message nextResult = graphQLWsClient.nextResponse()
+        Message completeResult = graphQLWsClient.nextResponse()
+
+        then:
+        nextResult instanceof NextMessage
+        nextResult.getPayload().get("data") == [foo: "bar", partial: null]
+        !(nextResult.getPayload().get("errors") as List).isEmpty()
+        completeResult instanceof CompleteMessage
     }
 
     void "reject subscription without a connection" () {
@@ -278,10 +430,22 @@ class GraphQLWsHandlerSpec extends Specification {
 @Requires(property = "spec.name", value = "GraphQLWsHandlerSpec")
 class SetValueFromRequestInputCustomizer implements GraphQLExecutionInputCustomizer {
     private final static String PATH_PLACEHOLDER = "\$[path]"
+    private final static String CONTEXT_PATH_PLACEHOLDER = "\$[contextPath]"
 
     @Override
     Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
                                         MutableHttpResponse<String> httpResponse) {
+        if (executionInput.getQuery().contains("# throw")) {
+            throw new IllegalStateException("Customizer failed")
+        }
+        if (executionInput.getQuery().contains(CONTEXT_PATH_PLACEHOLDER)) {
+            return Mono.deferContextual { context ->
+                String path = context.<HttpRequest<?>>getOrEmpty(ServerRequestContext.KEY).map { it.path }.orElse("none")
+                Mono.just(executionInput.transform({
+                    builder -> builder.query(executionInput.getQuery().replace(CONTEXT_PATH_PLACEHOLDER, path))
+                }))
+            }
+        }
         if (executionInput.getQuery().contains(PATH_PLACEHOLDER)) {
             return Publishers.just(executionInput.transform({
                 builder -> builder.query(executionInput.getQuery().replace(PATH_PLACEHOLDER, httpRequest.getPath()))

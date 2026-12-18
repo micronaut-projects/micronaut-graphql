@@ -12,6 +12,7 @@ type Values {
 type QueryRoot {
     foo: String!
     error: String!
+    partial: String
 }
 
 type MutationRoot {
