@@ -96,7 +96,7 @@ public class BookNotFoundHandler implements GraphQLExceptionHandler<BookNotFound
 ----
 <1> Reported with the path and the locations of the field that failed.
 
-A method annotated with api:graphql.GraphQLError[], on any bean, handles exceptions too. Its first parameter is the exception, whose type is the type it handles; it may also take the `DataFetchingEnvironment` of the field that failed, and the `graphql.GraphQLError` that GraphQL Java made of the exception. It returns a `graphql.GraphQLError`, a list of them, or `null` to leave the exception to the next handler. The methods are found when the application starts, from the metadata Micronaut computes at compile time, and are called without reflection; one with another signature fails the startup. They are chosen as the `GraphQLExceptionHandler` beans are, by the most specific type.
+A method annotated with api:graphql.GraphQLError[], on any bean, handles exceptions too. Its first parameter is the exception, whose type is the type it handles; it may also take the `DataFetchingEnvironment` of the field that failed, and the `graphql.GraphQLError` that GraphQL Java made of the exception. It returns a `graphql.GraphQLError`, a list of them, or `null` to leave the exception to the next handler. The methods are found when the application starts, from the metadata Micronaut computes at compile time, and are called without reflection; one with another signature fails the startup. With the `micronaut-graphql-processor` annotation processor, the signatures are checked at compile time, and an invalid one fails the build instead. They are chosen as the `GraphQLExceptionHandler` beans are, by the most specific type.
 
 [source,java]
 ----

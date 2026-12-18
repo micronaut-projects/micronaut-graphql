@@ -30,6 +30,8 @@ dependencies {
     sampleKsp(projects.micronautGraphqlProcessor)
     sampleKsp(mn.micronaut.inject.kotlin)
     sampleCompile(projects.micronautGraphqlAnnotations)
+    // the types of graphql-java that @GraphQLError methods take and return
+    sampleCompile(libs.managed.graphql.java)
     sampleRuntime(projects.micronautGraphql)
     sampleRuntime(mn.kotlinx.coroutines.core)
     sampleRuntime(mn.kotlinx.coroutines.reactive)

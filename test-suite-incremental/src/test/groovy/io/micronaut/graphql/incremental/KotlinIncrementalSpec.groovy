@@ -344,6 +344,57 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, valid @GraphQLError methods compile, and invalid ones fail the build"() {
+        given:
+        sample(tool)
+        errors("""
+            @GraphQLError
+            open fun single(exception: IllegalStateException): graphql.GraphQLError? = null
+
+            @GraphQLError
+            open fun list(exception: IllegalArgumentException, environment: DataFetchingEnvironment, error: graphql.GraphQLError): List<graphql.GraphQLError> = listOf()
+
+            @GraphQLError
+            open fun any(exception: UnsupportedOperationException, error: graphql.GraphQLError, environment: DataFetchingEnvironment): List<Any> = listOf()
+            """)
+
+        when:
+        def result = build("compileKotlin")
+
+        then:
+        result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
+
+        when:
+        errors("""
+            @GraphQLError
+            open fun none(): graphql.GraphQLError? = null
+
+            @GraphQLError
+            open fun text(exception: IllegalStateException): String = ""
+
+            @GraphQLError
+            open fun texts(exception: IllegalStateException): List<String> = listOf()
+
+            @GraphQLError
+            open fun other(exception: IllegalStateException, other: String): graphql.GraphQLError? = null
+
+            @GraphQLError
+            open suspend fun later(exception: IllegalStateException): graphql.GraphQLError? = null
+            """)
+        result = fail("compileKotlin")
+        report(result)
+
+        then:
+        result.output.contains("The @GraphQLError method app.Errors.none is invalid: its first parameter must be the exception it handles")
+        result.output.contains("The @GraphQLError method app.Errors.text is invalid: it must return a graphql.GraphQLError or a list of them")
+        result.output.contains("The @GraphQLError method app.Errors.texts is invalid: it must return a graphql.GraphQLError or a list of them, not a collection of java.lang.String")
+        result.output.contains("The @GraphQLError method app.Errors.other is invalid: a parameter after the exception can only be the DataFetchingEnvironment or the graphql.GraphQLError")
+        result.output.contains("The @GraphQLError method app.Errors.later is invalid: it cannot be a suspend function, as it is called without a coroutine")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
     void "with #tool, the KDoc of a code-first module describes its generated schema"() {
         given: "a code-first module whose classes and functions have KDoc"
         sample(tool)
@@ -415,6 +466,20 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
                 .collect { Files.readString(it) } as Set
         assert schemas.size() == 1: schemas
         return schemas.first()
+    }
+
+    void errors(String methods) {
+        file("src/main/kotlin/app/Errors.kt", """
+            package app
+
+            import graphql.schema.DataFetchingEnvironment
+            import io.micronaut.graphql.annotation.GraphQLError
+
+            @jakarta.inject.Singleton
+            open class Errors {
+                ${methods}
+            }
+            """)
     }
 
     /**
