@@ -1,0 +1,192 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.microprofile
+
+import graphql.ExecutionResult
+import graphql.language.AstPrinter
+import graphql.language.FieldDefinition
+import graphql.language.InputObjectTypeDefinition
+import graphql.language.ObjectTypeDefinition
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeDefinitionRegistry
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+class MicroProfileScalarsSpec extends CompilingSpec {
+
+    static final String OPTION = "-Amicronaut.graphql.microprofile.scalars=microprofile"
+
+    static final String API = '''
+            package test;
+
+            import java.time.LocalDateTime;
+            import java.time.OffsetDateTime;
+            import java.util.List;
+            import java.util.OptionalLong;
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Event {
+                @Id
+                private long id;
+                private long count;
+                private Long total;
+                private LocalDateTime at;
+                private List<Long> counts;
+                private List<LocalDateTime> times;
+
+                public long getId() { return id; }
+                public void setId(long id) { this.id = id; }
+                public long getCount() { return count; }
+                public void setCount(long count) { this.count = count; }
+                public Long getTotal() { return total; }
+                public void setTotal(Long total) { this.total = total; }
+                public LocalDateTime getAt() { return at; }
+                public void setAt(LocalDateTime at) { this.at = at; }
+                public List<Long> getCounts() { return counts; }
+                public void setCounts(List<Long> counts) { this.counts = counts; }
+                public List<LocalDateTime> getTimes() { return times; }
+                public void setTimes(List<LocalDateTime> times) { this.times = times; }
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public long count(long count) { return count; }
+
+                @Query
+                public Long total(Long total) { return total; }
+
+                @Query
+                public OptionalLong maybe() { return OptionalLong.of(7); }
+
+                @Query
+                public LocalDateTime at(LocalDateTime at) { return at; }
+
+                @Query
+                public OffsetDateTime offset(OffsetDateTime offset) { return offset; }
+
+                @Query
+                public List<Long> counts(List<Long> counts) { return counts; }
+
+                @Query
+                public Event event(Event event) { return event; }
+            }
+            '''
+
+    void "with the option, long, Long and LocalDateTime map to BigInteger and DateTime, in lists and inputs too, and values round-trip"() {
+        when:
+        Path api = compileWithOptions("test.Api", API, [OPTION])
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then:
+        field(registry, "Query", "count") == 'count(count: BigInteger!): BigInteger!'
+        field(registry, "Query", "total") == 'total(total: BigInteger): BigInteger'
+        field(registry, "Query", "maybe") == 'maybe: BigInteger'
+        field(registry, "Query", "at") == 'at(at: DateTime): DateTime'
+        field(registry, "Query", "offset") == 'offset(offset: DateTime): DateTime'
+        field(registry, "Query", "counts") == 'counts(counts: [BigInteger]): [BigInteger]'
+        field(registry, "Event", "id") == 'id: ID!'
+        field(registry, "Event", "count") == 'count: BigInteger!'
+        field(registry, "Event", "total") == 'total: BigInteger'
+        field(registry, "Event", "at") == 'at: DateTime'
+        field(registry, "Event", "counts") == 'counts: [BigInteger]'
+        field(registry, "Event", "times") == 'times: [DateTime]'
+        inputField(registry, "EventInput", "id") == 'id: ID!'
+        inputField(registry, "EventInput", "count") == 'count: BigInteger!'
+        inputField(registry, "EventInput", "at") == 'at: DateTime'
+        inputField(registry, "EventInput", "times") == 'times: [DateTime]'
+        !registry.scalars().containsKey("Long")
+        !registry.scalars().containsKey("LocalDateTime")
+        Files.exists(api.resolve(MicroProfileScalarsConfigurer.RESOURCE))
+
+        expect:
+        query('{ count(count: 9007199254740993) total(total: -5) maybe counts(counts: [1, 2]) }', api) ==
+                [count: 9007199254740993G, total: -5G, maybe: 7G, counts: [1G, 2G]]
+        query('{ at(at: "2020-01-12T10:00:00") offset(offset: "2020-01-12T10:00:00Z") }', api) ==
+                [at: "2020-01-12T10:00", offset: "2020-01-12T10:00Z"]
+        query('{ event(event: {id: "3", count: 4, total: 5, at: "2019-10-23T11:46:34.263", counts: [6], times: ["2019-10-23T11:46:34"]}) { id count total at counts times } }', api) ==
+                [event: [id: "3", count: 4G, total: 5G, at: "2019-10-23T11:46:34.263", counts: [6G], times: ["2019-10-23T11:46:34"]]]
+
+        and: "a value beyond 64 bits is not cut to its low bits"
+        ExecutionResult tooLarge = execute('{ count(count: 18446744073709551617) }', api)
+        tooLarge.errors.size() == 1
+        tooLarge.errors[0].message.endsWith('Invalid value for count: expected a 64-bit integer')
+
+        and: "a value that is not an ISO-8601 date and time does not validate"
+        ExecutionResult invalid = execute('{ at(at: "Today") }', api)
+        invalid.errors*.message == ["Validation error (WrongType@[at]) : argument 'at' with value 'StringValue{value='Today'}' is not a valid 'DateTime' - Expected an ISO-8601 DateTime but was Today"]
+    }
+
+    void "without the option, long, Long and LocalDateTime keep the Long and LocalDateTime scalars"() {
+        when:
+        Path api = compileWithOptions("test.Api", API, option == null ? [] : [option])
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then:
+        field(registry, "Query", "count") == 'count(count: Long!): Long!'
+        field(registry, "Query", "at") == 'at(at: LocalDateTime): LocalDateTime'
+        field(registry, "Query", "offset") == 'offset(offset: DateTime): DateTime'
+        field(registry, "Event", "id") == 'id: ID!'
+        field(registry, "Event", "counts") == 'counts: [Long]'
+        inputField(registry, "EventInput", "times") == 'times: [LocalDateTime]'
+        !Files.exists(api.resolve(MicroProfileScalarsConfigurer.RESOURCE))
+
+        expect:
+        query('{ count(count: 9007199254740993) at(at: "2020-01-12T10:00:00") }', api) == [count: 9007199254740993L, at: "2020-01-12T10:00"]
+
+        and: "the DateTime scalar still takes an offset only"
+        execute('{ offset(offset: "2020-01-12T10:00:00") }', api).errors*.message ==
+                ["Validation error (WrongType@[offset]) : argument 'offset' with value 'StringValue{value='2020-01-12T10:00:00'}' is not a valid 'DateTime' - Expected an ISO-8601 DateTime but was 2020-01-12T10:00:00"]
+
+        where:
+        option << [null, "-Amicronaut.graphql.microprofile.scalars=micronaut"]
+    }
+
+    void "the scalars that micronaut.graphql.schema.scalars maps take precedence over the option"() {
+        when:
+        Path api = compileWithOptions("test.Api", API, [OPTION, "-Amicronaut.graphql.schema.scalars=java.lang.Long=Long"])
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then:
+        field(registry, "Query", "count") == 'count(count: BigInteger!): BigInteger!'
+        field(registry, "Query", "total") == 'total(total: Long): Long'
+    }
+
+    void "a value of the option that is none of micronaut and microprofile fails the build"() {
+        when:
+        compileWithOptions("test.Api", API, ["-Amicronaut.graphql.microprofile.scalars=spec"])
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The annotation processor option micronaut.graphql.microprofile.scalars is spec, which is none of micronaut and microprofile")
+    }
+
+    private static String field(TypeDefinitionRegistry registry, String type, String name) {
+        ObjectTypeDefinition object = registry.getType(type, ObjectTypeDefinition).orElseThrow()
+        FieldDefinition field = object.fieldDefinitions.find { it.name == name }
+        String arguments = field.inputValueDefinitions.isEmpty() ? "" :
+                "(" + field.inputValueDefinitions.collect { it.name + ": " + AstPrinter.printAst(it.type) }.join(", ") + ")"
+        return field.name + arguments + ": " + AstPrinter.printAst(field.type)
+    }
+
+    private static String inputField(TypeDefinitionRegistry registry, String type, String name) {
+        InputObjectTypeDefinition input = registry.getType(type, InputObjectTypeDefinition).orElseThrow()
+        def field = input.inputValueDefinitions.find { it.name == name }
+        return field.name + ": " + AstPrinter.printAst(field.type)
+    }
+}

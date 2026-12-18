@@ -119,14 +119,41 @@ public final class FormattedValues {
     }
 
     /**
-     * Parses the formatted value of an argument or an input field.
+     * Parses the formatted value of an argument or an input field. A value that does not match
+     * the format is the client's error, which the converter of arguments reports as a
+     * {@link io.micronaut.graphql.GraphQLErrorType#BAD_REQUEST} error that names the argument,
+     * with the message of the parse error.
      *
      * @param value             the formatted value
      * @param target            the type to parse it to, with the annotation metadata of {@link Format}
      * @param conversionService the conversion service, which parses dates and times
      * @return the parsed value
+     * @throws IllegalArgumentException if the value does not match the format, with the message of
+     * the parse error
      */
     static Object parse(CharSequence value, Argument<?> target, ConversionService conversionService) {
+        try {
+            return parseFormatted(value, target, conversionService);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException(message(e), e);
+        }
+    }
+
+    /**
+     * @return the message of the innermost cause of a parse error that has one, such as that of
+     * the {@link java.time.format.DateTimeParseException} of a conversion error
+     */
+    private static String message(Throwable error) {
+        String message = error.getMessage();
+        for (Throwable cause = error.getCause(); cause != null; cause = cause.getCause()) {
+            if (cause.getMessage() != null) {
+                message = cause.getMessage();
+            }
+        }
+        return message == null ? "Invalid value" : message;
+    }
+
+    private static Object parseFormatted(CharSequence value, Argument<?> target, ConversionService conversionService) {
         AnnotationMetadata annotationMetadata = target.getAnnotationMetadata();
         Locale configured = locale(annotationMetadata);
         Locale locale = configured != null ? configured : Locale.getDefault();

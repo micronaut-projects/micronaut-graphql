@@ -15,7 +15,9 @@
  */
 package io.micronaut.graphql.binding;
 
+import graphql.GraphQLContext;
 import graphql.GraphqlErrorException;
+import graphql.execution.ValuesResolver;
 import graphql.schema.GraphQLInputObjectField;
 import graphql.schema.GraphQLInputObjectType;
 import graphql.schema.GraphQLInputType;
@@ -33,6 +35,7 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.GenericPlaceholder;
 import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
+import io.micronaut.graphql.annotation.GraphQLInputDefault;
 import io.micronaut.graphql.annotation.GraphQLName;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -41,6 +44,7 @@ import org.slf4j.LoggerFactory;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
+import java.math.BigInteger;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
@@ -48,15 +52,18 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Converts the coerced value of an argument, as GraphQL Java gives it, to the type of the
@@ -72,6 +79,10 @@ final class InputConverter {
     private static final Logger LOG = LoggerFactory.getLogger(InputConverter.class);
 
     private static final String KOTLIN_METADATA = "kotlin.Metadata";
+    /**
+     * The {@code @DefaultValue} of MicroProfile GraphQL, whose API this module does not depend on.
+     */
+    private static final String MICROPROFILE_DEFAULT_VALUE = "org.eclipse.microprofile.graphql.DefaultValue";
     private static final boolean KOTLIN = ClassUtils.isPresent(KOTLIN_METADATA, InputConverter.class.getClassLoader());
 
     private static final ClassValue<InputPlan<?>> PLANS = new ClassValue<>() {
@@ -82,9 +93,67 @@ final class InputConverter {
     };
 
     private final ConversionService conversionService;
+    /**
+     * The constructor parameter or property that the annotation processor bound each input
+     * field to, by field, keyed by {@code inputType|className} (or {@code className} as fallback).
+     */
+    private final Map<String, Map<String, String>> boundProperties;
+    /**
+     * The input field that sets each constructor parameter or property of an input type and class,
+     * by its Java name: those the annotation processor bound, empty for a pair it bound none of.
+     */
+    private final Map<String, Map<String, String>> boundFields = new ConcurrentHashMap<>();
 
+    /**
+     * @param conversionService the conversion service
+     */
     InputConverter(ConversionService conversionService) {
+        this(conversionService, Map.of());
+    }
+
+    /**
+     * @param conversionService the conversion service
+     * @param boundProperties   the constructor parameter or property that each input field
+     *                          sets, by field, by the name of the class it builds
+     */
+    InputConverter(ConversionService conversionService, Map<String, Map<String, String>> boundProperties) {
         this.conversionService = conversionService;
+        this.boundProperties = boundProperties;
+    }
+
+    /**
+     * Reads the lines of the indexes of the annotation processor: an input field that modules
+     * compiled separately bound to properties of different names is left to the introspection.
+     *
+     * @param lines the {@code inputType|class#field=property} (or {@code class#field=property}) lines
+     * @return the property that each input field sets, by field, keyed by {@code inputType|class} (or {@code class})
+     */
+    static Map<String, Map<String, String>> boundProperties(Iterable<String> lines) {
+        Map<String, Map<String, String>> properties = new HashMap<>();
+        Set<String> ambiguous = new HashSet<>();
+        for (String line : lines) {
+            int hash = line.indexOf('#');
+            int equals = line.indexOf('=', hash + 1);
+            if (hash <= 0 || equals <= hash + 1 || equals == line.length() - 1) {
+                continue;
+            }
+            String owner = line.substring(0, hash);
+            String field = line.substring(hash + 1, equals);
+            String property = line.substring(equals + 1);
+            String previous = properties.computeIfAbsent(owner, name -> new HashMap<>()).putIfAbsent(field, property);
+            if (previous != null && !previous.equals(property)) {
+                ambiguous.add(owner + "#" + field);
+            }
+        }
+        Map<String, Map<String, String>> unambiguous = new HashMap<>();
+        properties.forEach((owner, fields) -> {
+            Map<String, String> kept = new HashMap<>(fields);
+            kept.keySet().removeIf(field -> ambiguous.contains(owner + "#" + field));
+            if (!kept.isEmpty()) {
+                unambiguous.put(owner, Map.copyOf(kept));
+            }
+        });
+        return Map.copyOf(unambiguous);
     }
 
     /**
@@ -237,12 +306,22 @@ final class InputConverter {
                 return dateTime.toZonedDateTime();
             }
         }
+        if (value instanceof BigInteger integer && wrapper == Long.class) {
+            // the BigInteger scalar, which MicroProfile GraphQL maps long and Long to: a value
+            // beyond 64 bits is not cut to its low bits, as a conversion of the number would
+            try {
+                return integer.longValueExact();
+            } catch (ArithmeticException e) {
+                throw new InvalidInputException(target, e, "expected a 64-bit integer");
+            }
+        }
         if (value instanceof CharSequence text && FormattedValues.isFormatted(target.getAnnotationMetadata())) {
             // a date, a time or a number in the format of its @Format
             try {
                 return FormattedValues.parse(text, target, conversionService);
             } catch (RuntimeException e) {
-                throw new InvalidInputException(target, e);
+                // the message of the parse error tells the client what the format expects
+                throw new InvalidInputException(target, e, e.getMessage());
             }
         }
         return convertRequired(value, target);
@@ -323,6 +402,7 @@ final class InputConverter {
 
     @SuppressWarnings("unchecked")
     private <T> T instantiate(Map<?, ?> values, Argument<T> target, @Nullable GraphQLInputObjectType objectType, int depth) {
+        Map<String, String> bound = boundProperties.isEmpty() ? Map.of() : boundFieldsFor(target.getType(), objectType);
         InputPlan<T> plan = (InputPlan<T>) PLANS.get(target.getType());
         Map<String, Argument<?>> typeVariables = target.getTypeVariables();
         int argCount = plan.constructorArguments.length;
@@ -334,15 +414,18 @@ final class InputConverter {
         for (int i = 0; i < argCount; i++) {
             ConstructorArgPlan argPlan = plan.constructorArguments[i];
             Argument<?> argType = resolveArgument(argPlan.argument, typeVariables);
-            boolean present = !argPlan.ignored && values.containsKey(argPlan.graphQLName);
+            String name = bound.isEmpty()
+                    ? argPlan.graphQLName
+                    : fieldName(bound, argPlan.argument.getAnnotationMetadata(), argPlan.argument.getName());
+            boolean present = !argPlan.ignored && name != null && values.containsKey(name);
             if (!present) {
                 if (useDefaults && masks != null) {
                     masks[i / Integer.SIZE] |= (1 << (i % Integer.SIZE));
                 }
                 arguments[i] = omittedConstructorValue(argType);
             } else {
-                Object converted = field(argPlan.graphQLName, values.get(argPlan.graphQLName), argType,
-                        fieldType(objectType, argPlan.graphQLName), depth);
+                Object value = nullOrDefault(values.get(name), objectType, name, argType, argPlan.argument.getAnnotationMetadata());
+                Object converted = field(name, value, argType, fieldType(objectType, name), depth);
                 arguments[i] = converted == null && argType.isPrimitive() ? defaultPrimitiveValue(argType.getType()) : converted;
             }
         }
@@ -359,9 +442,15 @@ final class InputConverter {
 
         for (PropertyPlan<T> propPlan : plan.writableProperties) {
             Argument<?> propType = resolveArgument(propPlan.argument, typeVariables);
-            if (values.containsKey(propPlan.graphQLName)) {
-                propPlan.property.set(bean, field(propPlan.graphQLName, values.get(propPlan.graphQLName), propType,
-                        fieldType(objectType, propPlan.graphQLName), depth));
+            String name = bound.isEmpty()
+                    ? propPlan.graphQLName
+                    : fieldName(bound, propPlan.property.getAnnotationMetadata(), propPlan.property.getName());
+            if (name == null) {
+                continue;
+            }
+            if (values.containsKey(name)) {
+                Object value = nullOrDefault(values.get(name), objectType, name, propType, propPlan.property.getAnnotationMetadata());
+                propPlan.property.set(bean, field(name, value, propType, fieldType(objectType, name), depth));
             } else if (InputValue.class.equals(propPlan.property.getType())) {
                 // an omitted field is told apart from an explicit null, as for a constructor parameter
                 propPlan.property.set(bean, InputValue.omitted());
@@ -370,9 +459,64 @@ final class InputConverter {
         return bean;
     }
 
+    /**
+     * The value of an input field, which may have been sent as an explicit null: a primitive,
+     * which cannot be null, and a field with the {@code @DefaultValue} of MicroProfile GraphQL then
+     * take the default value of the field, as an argument does; any other field is null, as
+     * GraphQL sends it, even one whose default value {@code @Bindable(defaultValue = ...)} gives,
+     * which GraphQL Java gives an omitted field only.
+     */
+    private static @Nullable Object nullOrDefault(@Nullable Object value, @Nullable GraphQLInputObjectType objectType, String name,
+                                                  Argument<?> target, AnnotationMetadata annotationMetadata) {
+        if (value != null || objectType == null || !target.isPrimitive() && !hasMicroProfileDefault(annotationMetadata)) {
+            return value;
+        }
+        GraphQLInputObjectField field = objectType.getField(name);
+        if (field == null || !field.hasSetDefaultValue()) {
+            return null;
+        }
+        return ValuesResolver.valueToInternalValue(field.getInputFieldDefaultValue(), field.getType(), GraphQLContext.getDefault(),
+                Locale.getDefault());
+    }
+
+    /**
+     * @return whether an input field has the {@code @DefaultValue} of MicroProfile GraphQL: as
+     * {@code @GraphQLInputDefault} for a JSON object or list, or else the annotation itself, read
+     * by its name, which Micronaut GraphQL for MicroProfile gives the element whose
+     * {@code @Bindable} carries a simple default
+     */
+    private static boolean hasMicroProfileDefault(AnnotationMetadata annotationMetadata) {
+        return annotationMetadata.hasAnnotation(GraphQLInputDefault.class) || annotationMetadata.hasAnnotation(MICROPROFILE_DEFAULT_VALUE);
+    }
+
     private static @Nullable GraphQLInputType fieldType(@Nullable GraphQLInputObjectType objectType, String name) {
         GraphQLInputObjectField field = objectType == null ? null : objectType.getField(name);
         return field == null ? null : field.getType();
+    }
+
+    private Map<String, String> boundFieldsFor(Class<?> type, @Nullable GraphQLInputObjectType objectType) {
+        if (objectType != null) {
+            String scopedKey = objectType.getName() + "|" + type.getName();
+            if (boundProperties.containsKey(scopedKey)) {
+                return boundFields.computeIfAbsent(scopedKey, this::computeBoundFields);
+            }
+        }
+        String fallbackKey = type.getName();
+        return boundProperties.containsKey(fallbackKey)
+                ? boundFields.computeIfAbsent(fallbackKey, this::computeBoundFields)
+                : Map.of();
+    }
+
+    private Map<String, String> computeBoundFields(String ownerKey) {
+        Map<String, String> fields = new HashMap<>();
+        Set<String> ambiguous = new HashSet<>();
+        boundProperties.getOrDefault(ownerKey, Map.of()).forEach((field, property) -> {
+            if (fields.putIfAbsent(property, field) != null) {
+                ambiguous.add(property);
+            }
+        });
+        fields.keySet().removeAll(ambiguous);
+        return Map.copyOf(fields);
     }
 
     private static <T> T instantiateKotlinDefaults(Constructor<T> ctor, Object[] args, int[] masks) {
@@ -471,6 +615,25 @@ final class InputConverter {
     }
 
     /**
+     * The input field that sets a constructor parameter or property: the one the annotation
+     * processor bound it to, else the one its introspection names, unless the processor bound
+     * that field to another.
+     *
+     * @param bound              the input field of each constructor parameter or property the processor bound, by its Java name
+     * @param annotationMetadata the annotation metadata of the constructor parameter or property
+     * @param name               its Java name
+     * @return the name of its input field, or {@code null} if no field sets it
+     */
+    private static @Nullable String fieldName(Map<String, String> bound, AnnotationMetadata annotationMetadata, String name) {
+        String field = bound.get(name);
+        if (field != null) {
+            return field;
+        }
+        field = graphQLName(annotationMetadata, name);
+        return bound.containsValue(field) ? null : field;
+    }
+
+    /**
      * @param annotationMetadata the annotation metadata of a property or parameter
      * @param name               its Java name
      * @return its GraphQL name
@@ -525,11 +688,20 @@ final class InputConverter {
     private static final class InvalidInputException extends RuntimeException {
 
         private final Argument<?> target;
+        private final @Nullable String detail;
         private final Deque<String> path = new ArrayDeque<>();
 
         private InvalidInputException(Argument<?> target, RuntimeException cause) {
+            this(target, cause, null);
+        }
+
+        /**
+         * @param detail what the value fails, for the client, instead of the type expected
+         */
+        private InvalidInputException(Argument<?> target, RuntimeException cause, @Nullable String detail) {
             super(cause.getMessage(), cause, false, false);
             this.target = target;
+            this.detail = detail;
         }
 
         private InvalidInputException at(String segment) {
@@ -549,9 +721,12 @@ final class InputConverter {
                 LOG.debug("The value of {} cannot be converted to {}: {}", location, target.getTypeName(), getMessage());
             }
             return GraphqlErrorException.newErrorException()
-                    .message("Invalid value for " + location + ": expected " + expected)
+                    .message("Invalid value for " + location + ": " + (detail != null ? detail : "expected " + expected))
                     .errorClassification(GraphQLErrorType.BAD_REQUEST)
                     .extensions(Map.of("argument", location.toString(), "expectedType", expected))
+                    // the conversion error, such as a DateTimeParseException, which an exception
+                    // resolver may report instead
+                    .cause(failure())
                     .build();
         }
     }

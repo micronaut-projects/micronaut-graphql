@@ -15,7 +15,9 @@
  */
 package io.micronaut.graphql.microprofile;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationValue;
+import io.micronaut.core.annotation.AnnotationValueBuilder;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.format.Format;
 import io.micronaut.core.naming.NameUtils;
@@ -31,6 +33,7 @@ import io.micronaut.inject.ast.TypedElement;
 import io.micronaut.inject.visitor.VisitorContext;
 
 import java.lang.annotation.Annotation;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -44,7 +47,20 @@ import java.util.stream.Stream;
  * of them or of the elements of its list. The value of the element is a {@code String} in the
  * schema, formatted and parsed by Micronaut's {@link Format} with the pattern of the annotation,
  * and in its locale by {@link GraphQLFormatLocale}, and its description is followed by the pattern, as MicroProfile GraphQL
- * describes it.
+ * describes it. A date or a time without a format, which its GraphQL scalar formats, is described
+ * by the format of the scalar, {@code ISO-8601}, the same way.
+ *
+ * <p>As MicroProfile GraphQL does, it maps {@code @JsonbDateFormat} and {@code @JsonbNumberFormat}
+ * of JSON-B the same way, on a method, a parameter, a field, a getter or a setter or its
+ * parameter, unless a format of MicroProfile GraphQL formats the same value, which takes
+ * precedence. It reads them as Micronaut Serialization maps them, onto the pattern and the locale
+ * of its {@code @SerdeConfig}, and so the {@code @JsonFormat} of Jackson too, and formats the value
+ * as a date or a number by its type; without Micronaut Serialization, it reads the annotations of
+ * JSON-B themselves. A {@code @JsonbDateFormat} without a pattern, or in milliseconds, leaves the
+ * value as it is, and so does a format of JSON-B or Jackson on a type that Micronaut does not
+ * format with a pattern, such as an {@code Instant}: that is left to Micronaut Serialization, with
+ * a warning if the value is one of a {@code @GraphQLApi}. A format of MicroProfile GraphQL on such
+ * a type fails the build.</p>
  *
  * @since 6.0.0
  */
@@ -59,11 +75,32 @@ final class FormatMapping {
      * The name of {@code @NumberFormat}.
      */
     static final String NUMBER_FORMAT = MicroProfileAnnotationMapper.PACKAGE + "NumberFormat";
+    /**
+     * The annotation that Micronaut Serialization maps the formats of JSON-B and Jackson onto.
+     */
+    static final String SERDE_CONFIG = "io.micronaut.serde.config.annotation.SerdeConfig";
+    /**
+     * The name of {@code @JsonbDateFormat}, which Micronaut Serialization replaces, if it is there.
+     */
+    static final String JSONB_DATE_FORMAT = "jakarta.json.bind.annotation.JsonbDateFormat";
+    /**
+     * The name of {@code @JsonbNumberFormat}, which Micronaut Serialization replaces, if it is there.
+     */
+    static final String JSONB_NUMBER_FORMAT = "jakarta.json.bind.annotation.JsonbNumberFormat";
 
     /**
      * The value of a member of the annotations that is not given.
      */
     private static final String DEFAULT = "##default";
+    /**
+     * The pattern of {@code @JsonbDateFormat} for a date in milliseconds since the epoch.
+     */
+    private static final String TIME_IN_MILLIS = "##time-in-millis";
+    /**
+     * The pattern that Micronaut Serialization gives a {@code @JsonbDateFormat} without one: the
+     * description of the formatter of RFC 1123, which is not a pattern.
+     */
+    private static final String SERDE_DEFAULT_DATE = DateTimeFormatter.RFC_1123_DATE_TIME.toString();
 
     /**
      * The dates and times that Micronaut formats and parses with a pattern.
@@ -76,6 +113,26 @@ final class FormatMapping {
         "java.time.OffsetTime",
         "java.time.ZonedDateTime",
         "java.util.Date");
+
+    private static final String DATES =
+        "a LocalDate, a LocalTime, a LocalDateTime, an OffsetDateTime, an OffsetTime, a ZonedDateTime or a Date";
+    private static final String NUMBERS = "a number (byte, short, int, long, float, double, BigInteger or BigDecimal, or their wrappers)";
+
+    /**
+     * The format of the scalars of the dates and times without a format of their own.
+     */
+    private static final String ISO_8601 = "ISO-8601";
+
+    /**
+     * The dates and times that the GraphQL scalars of Micronaut GraphQL format in ISO-8601.
+     */
+    private static final Set<String> ISO_TYPES = Set.of(
+        "java.time.LocalDate",
+        "java.time.LocalTime",
+        "java.time.LocalDateTime",
+        "java.time.OffsetDateTime",
+        "java.time.ZonedDateTime",
+        "java.time.Instant");
 
     private static final Set<String> NUMBER_TYPES = Set.of(
         "byte", "java.lang.Byte",
@@ -101,7 +158,7 @@ final class FormatMapping {
     static boolean map(Element element, VisitorContext context) {
         ClassElement type = element instanceof MethodElement method ? method.getGenericReturnType()
             : ((ParameterElement) element).getGenericType();
-        return map(List.of(element), type, List.of(element), element, context);
+        return map(List.of(element), type, List.of(element), element, true, context);
     }
 
     /**
@@ -112,10 +169,12 @@ final class FormatMapping {
      *
      * @param property    the property
      * @param constructor the parameters of the constructor of the class
+     * @param graphQL     whether the class is a model of a {@code @GraphQLApi} of the compilation,
+     *                    which is warned of a format of JSON-B or Jackson that is not applied
      * @param context     the visitor context
      * @return whether the format, if any, is supported
      */
-    static boolean map(PropertyElement property, ParameterElement[] constructor, VisitorContext context) {
+    static boolean map(PropertyElement property, ParameterElement[] constructor, boolean graphQL, VisitorContext context) {
         List<Element> sources = new ArrayList<>();
         property.getField().ifPresent(sources::add);
         property.getReadMethod().ifPresent(sources::add);
@@ -135,11 +194,11 @@ final class FormatMapping {
                 targets.add(parameter);
             }
         }
-        return map(sources, property.getGenericType(), targets, property, context);
+        return map(sources, property.getGenericType(), targets, property, graphQL, context);
     }
 
     private static boolean map(List<Element> sources, ClassElement type, List<Element> targets, Element describes,
-                               VisitorContext context) {
+                               boolean graphQL, VisitorContext context) {
         if (targets.stream().anyMatch(target -> target.hasDeclaredAnnotation(Format.class))) {
             // mapped already, as the classes of a module are, in each of its annotation processors
             return true;
@@ -153,25 +212,39 @@ final class FormatMapping {
                 typeUses(typed.getGenericType(), formats);
             }
         }
-        if (formats.isEmpty()) {
-            return true;
-        }
+        ClassElement leaf = IdTypes.leaf(value(type));
         Element failAt = sources.get(0);
-        if (formats.stream().map(AnnotationValue::getAnnotationName).distinct().count() > 1) {
-            context.fail("@DateFormat and @NumberFormat of MicroProfile GraphQL cannot both format a value", failAt);
-            return false;
+        boolean date;
+        if (formats.isEmpty()) {
+            // a format of MicroProfile GraphQL takes precedence over one of JSON-B or Jackson
+            AnnotationValue<Annotation> format = serializationFormat(sources, NUMBER_TYPES.contains(leaf.getName()));
+            if (format == null) {
+                describeDefaultFormat(sources, leaf, targets, describes);
+                return true;
+            }
+            formats.add(format);
+            date = DATE_TYPES.contains(leaf.getName());
+            if (!date && !NUMBER_TYPES.contains(leaf.getName())) {
+                // a type that Micronaut Serialization may format, such as an Instant: left to it, as it is in GraphQL
+                if (graphQL) {
+                    context.warn("The format of JSON-B or Jackson of a " + leaf.getName() + " is not applied in GraphQL, which"
+                        + " formats " + DATES + ", or " + NUMBERS + ", with a pattern: the value keeps its GraphQL type", failAt);
+                }
+                return true;
+            }
+        } else {
+            if (formats.stream().map(AnnotationValue::getAnnotationName).distinct().count() > 1) {
+                context.fail("@DateFormat and @NumberFormat of MicroProfile GraphQL cannot both format a value", failAt);
+                return false;
+            }
+            date = formats.get(0).getAnnotationName().equals(DATE_FORMAT);
+            if (!(date ? DATE_TYPES : NUMBER_TYPES).contains(leaf.getName())) {
+                context.fail("@" + NameUtils.getSimpleName(formats.get(0).getAnnotationName()) + " of MicroProfile GraphQL formats "
+                    + (date ? DATES : NUMBERS) + ", or an array, a collection or an Optional of them, not " + leaf.getName(), failAt);
+                return false;
+            }
         }
         AnnotationValue<Annotation> format = formats.get(0);
-        boolean date = format.getAnnotationName().equals(DATE_FORMAT);
-        String simpleName = "@" + NameUtils.getSimpleName(format.getAnnotationName());
-        ClassElement leaf = IdTypes.leaf(value(type));
-        if (!(date ? DATE_TYPES : NUMBER_TYPES).contains(leaf.getName())) {
-            context.fail(simpleName + " of MicroProfile GraphQL formats " + (date
-                ? "a LocalDate, a LocalTime, a LocalDateTime, an OffsetDateTime, an OffsetTime, a ZonedDateTime or a Date"
-                : "a number (byte, short, int, long, float, double, BigInteger or BigDecimal, or their wrappers)")
-                + ", or an array, a collection or an Optional of them, not " + leaf.getName(), failAt);
-            return false;
-        }
         String pattern = format.stringValue().filter(value -> !DEFAULT.equals(value)).orElse("");
         String locale = format.stringValue("locale").filter(value -> !DEFAULT.equals(value) && !value.isEmpty()).orElse(null);
         if (date && pattern.isEmpty()) {
@@ -180,9 +253,6 @@ final class FormatMapping {
         }
         String described = Stream.of(pattern, locale).filter(value -> value != null && !value.isEmpty())
             .reduce((a, b) -> a + " " + b).orElse("");
-        String description = describes.stringValue(GraphQLDescription.class).filter(value -> !value.isEmpty())
-            .map(value -> value + " (" + described + ")")
-            .orElse(described);
         for (Element target : targets) {
             target.annotate(Format.class, builder -> builder.value(pattern));
             if (locale != null) {
@@ -190,15 +260,89 @@ final class FormatMapping {
             }
             target.annotate(GraphQLScalar.class, builder -> builder.value("String"));
         }
-        if (!description.isEmpty()) {
-            for (Element source : sources) {
-                if (!(source instanceof ClassElement)) {
-                    source.removeAnnotation(GraphQLDescription.class);
+        describe(sources, targets, describes, described);
+        return true;
+    }
+
+    /**
+     * Describes a date or a time that its GraphQL scalar formats, without a format of its own, by
+     * the format of the scalar, as MicroProfile GraphQL describes it: {@value #ISO_8601}, after
+     * the description of the element, if any.
+     */
+    private static void describeDefaultFormat(List<Element> sources, ClassElement leaf, List<Element> targets, Element describes) {
+        if (!ISO_TYPES.contains(leaf.getName())
+            || sources.stream().anyMatch(source -> !(source instanceof ClassElement) && source.hasAnnotation(GraphQLScalar.class))) {
+            // not a date or a time, or one with a scalar of its own, which may format it otherwise
+            return;
+        }
+        String given = describes.stringValue(GraphQLDescription.class).orElse("");
+        if (given.equals(ISO_8601) || given.endsWith("(" + ISO_8601 + ")")) {
+            // described already, as the classes of a module are, in each of its annotation processors
+            return;
+        }
+        describe(sources, targets, describes, ISO_8601);
+    }
+
+    /**
+     * Puts the description of the format of an element after its own description, if any, on the
+     * first of the targets, and removes the description of the other elements, so that the
+     * annotations of the field and the accessors of a property are not merged.
+     */
+    private static void describe(List<Element> sources, List<Element> targets, Element describes, String described) {
+        String description = describes.stringValue(GraphQLDescription.class).filter(value -> !value.isEmpty())
+            .map(value -> value + " (" + described + ")")
+            .orElse(described);
+        if (description.isEmpty()) {
+            return;
+        }
+        for (Element source : sources) {
+            if (!(source instanceof ClassElement)) {
+                source.removeAnnotation(GraphQLDescription.class);
+            }
+        }
+        targets.get(0).annotate(GraphQLDescription.class, builder -> builder.value(description));
+    }
+
+    /**
+     * The format of a value by JSON-B or Jackson: the pattern and the locale of the
+     * {@code @SerdeConfig} that Micronaut Serialization maps their formats onto, or else, without
+     * Micronaut Serialization, of {@code @JsonbDateFormat} or {@code @JsonbNumberFormat}.
+     *
+     * @param sources the elements that may have it
+     * @param number  whether the value is a number, which a locale formats without a pattern
+     * @return the format, with the pattern as its value and its locale, or {@code null}
+     */
+    private static AnnotationValue<Annotation> serializationFormat(List<Element> sources, boolean number) {
+        for (Element source : sources) {
+            if (source instanceof ClassElement) {
+                continue;
+            }
+            for (String name : List.of(SERDE_CONFIG, JSONB_DATE_FORMAT, JSONB_NUMBER_FORMAT)) {
+                AnnotationValue<Annotation> format = source.findDeclaredAnnotation(name).orElse(null);
+                if (format == null) {
+                    continue;
+                }
+                String pattern = format.stringValue(name.equals(SERDE_CONFIG) ? "pattern" : AnnotationMetadata.VALUE_MEMBER)
+                    .filter(value -> !value.isEmpty() && !DEFAULT.equals(value)).orElse(null);
+                if (SERDE_DEFAULT_DATE.equals(pattern) || TIME_IN_MILLIS.equals(pattern)
+                    || name.equals(JSONB_DATE_FORMAT) && pattern == null) {
+                    // a date without a pattern, or in milliseconds, which is left as it is
+                    continue;
+                }
+                String locale = format.stringValue("locale").filter(value -> !value.isEmpty() && !DEFAULT.equals(value)).orElse(null);
+                if (pattern != null || number && locale != null) {
+                    AnnotationValueBuilder<Annotation> builder = AnnotationValue.builder(name);
+                    if (pattern != null) {
+                        builder.value(pattern);
+                    }
+                    if (locale != null) {
+                        builder.member("locale", locale);
+                    }
+                    return builder.build();
                 }
             }
-            targets.get(0).annotate(GraphQLDescription.class, builder -> builder.value(description));
         }
-        return true;
+        return null;
     }
 
     private static void find(Element element, List<AnnotationValue<Annotation>> formats) {

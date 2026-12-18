@@ -18,6 +18,7 @@ package io.micronaut.graphql.processor;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
+import io.micronaut.graphql.annotation.GraphQLInputDefault;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -34,6 +35,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 
@@ -69,6 +71,18 @@ final class JavaTypes {
             "jakarta.annotation.security.DenyAll");
 
     private static final String GRAPHQL_ANNOTATIONS = "io.micronaut.graphql.annotation.";
+    /**
+     * The {@code @Name} of MicroProfile GraphQL, by name: the processor does not depend on its API.
+     */
+    private static final String MICROPROFILE_NAME = "org.eclipse.microprofile.graphql.Name";
+
+    /**
+     * Whether the mappers of Micronaut GraphQL for MicroProfile map the annotations of the
+     * compilation: they are with the processor, on the annotation processor path, when its
+     * {@code NameMapper} can be loaded where this class is.
+     */
+    private static final boolean MICROPROFILE_MAPPED = isLoadable("io.micronaut.graphql.microprofile.NameMapper");
+
     private static final String KOTLIN_CLASS_ELEMENT = "io.micronaut.kotlin.processing.visitor.KotlinClassElement";
 
     /**
@@ -347,6 +361,18 @@ final class JavaTypes {
     }
 
     /**
+     * @param element the constructor parameter or the property of an input field
+     * @return the default value, as a constant GraphQL value, that Micronaut GraphQL for
+     * MicroProfile gives an input field with a JSON object or list, or another default that
+     * {@code @Bindable} cannot carry, as the {@code @DefaultValue} of MicroProfile GraphQL, or
+     * {@code null} for none
+     * @see BindableDefaults
+     */
+    static @Nullable String inputDefaultValue(Element element) {
+        return element.stringValue(GraphQLInputDefault.class).orElse(null);
+    }
+
+    /**
      * @param property a property
      * @return whether {@code @GraphQLIgnore} leaves it out of the object type of its class
      */
@@ -607,16 +633,77 @@ final class JavaTypes {
      * @return the name of the GraphQL type it maps to
      */
     static String graphQLName(ClassElement type) {
-        return type.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElseGet(type::getSimpleName);
+        return type.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElseGet(() -> simpleName(type));
     }
 
     /**
-     * @param element a parameter or property
+     * @param type a type
+     * @return its simple name as {@link Class#getSimpleName()} gives it at runtime: without the
+     * names of the classes that enclose a nested class
+     */
+    private static String simpleName(ClassElement type) {
+        String name = type.getSimpleName();
+        if (type.isInner()) {
+            int nested = name.lastIndexOf('$');
+            if (nested >= 0) {
+                return name.substring(nested + 1);
+            }
+        }
+        return name;
+    }
+
+    /**
+     * The GraphQL name of a parameter, a property or an enum constant: its {@link GraphQLName},
+     * else its Java name. When the mappers of MicroProfile GraphQL are with the processor, its
+     * {@code @Name} takes precedence.
+     *
+     * <p>Micronaut GraphQL for MicroProfile maps both {@code @Name} and the {@code @JsonbProperty}
+     * of JSON-B onto {@link GraphQLName}, and the annotation metadata keeps the value of the one
+     * the element declares first. MicroProfile GraphQL gives {@code @Name} the precedence, as its
+     * visitor does for the classes of the compilation: so does this, for the classes of the
+     * classpath, which the visitor does not see. Without the mappers, {@code @Name} names nothing,
+     * since the runtime does not read it either: an element with a {@link GraphQLName} and a
+     * {@code @Name} is named by its {@link GraphQLName}.</p>
+     *
+     * @param element a parameter, a property or an enum constant
      * @param name    its Java name
      * @return its GraphQL name
      */
     static String graphQLName(Element element, String name) {
-        return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(name);
+        Optional<String> graphQLName = Optional.empty();
+        if (MICROPROFILE_MAPPED) {
+            if (element instanceof PropertyElement property) {
+                graphQLName = property.getReadMethod().flatMap(JavaTypes::declaredMicroProfileName)
+                        .or(() -> property.getField().flatMap(JavaTypes::declaredMicroProfileName));
+            } else {
+                graphQLName = declaredMicroProfileName(element);
+            }
+        }
+        return graphQLName
+                .or(() -> element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()))
+                .orElse(name);
+    }
+
+    private static Optional<String> declaredMicroProfileName(Element element) {
+        return element.findDeclaredAnnotation(MICROPROFILE_NAME)
+                .flatMap(a -> a.stringValue())
+                .filter(s -> !s.isEmpty());
+    }
+
+    /**
+     * @return whether the mappers of Micronaut GraphQL for MicroProfile are on the annotation processor path
+     */
+    static boolean isMicroProfileMapped() {
+        return MICROPROFILE_MAPPED;
+    }
+
+    private static boolean isLoadable(String className) {
+        try {
+            Class.forName(className, false, JavaTypes.class.getClassLoader());
+            return true;
+        } catch (ClassNotFoundException | LinkageError e) {
+            return false;
+        }
     }
 
     /**
@@ -625,6 +712,20 @@ final class JavaTypes {
      * @return its name as a field of the input type: {@code @GraphQLName(input = ...)}, or else its GraphQL name
      */
     static String inputName(Element element, String name) {
+        if (MICROPROFILE_MAPPED && element instanceof PropertyElement property) {
+            Optional<String> mpInput = property.getWriteMethod().flatMap(JavaTypes::declaredMicroProfileName)
+                    .or(() -> property.getField().flatMap(JavaTypes::declaredMicroProfileName));
+            if (mpInput.isPresent()) {
+                return mpInput.get();
+            }
+            Optional<String> explicitInput = property.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty());
+            if (explicitInput.isPresent()) {
+                return explicitInput.get();
+            }
+            if (property.getReadMethod().flatMap(JavaTypes::declaredMicroProfileName).isPresent()) {
+                return name;
+            }
+        }
         return element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty())
                 .orElseGet(() -> graphQLName(element, name));
     }

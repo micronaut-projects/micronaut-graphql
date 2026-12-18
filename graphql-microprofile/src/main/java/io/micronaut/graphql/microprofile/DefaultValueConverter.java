@@ -18,10 +18,13 @@ package io.micronaut.graphql.microprofile;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.annotation.GraphQLScalar;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.ast.TypedElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
@@ -66,6 +69,20 @@ final class DefaultValueConverter {
         "java.time.Period"
     );
 
+    /**
+     * The scalars of a string value whose default {@code @Bindable} carries: those that the
+     * annotation processor reads a default of {@code @Bindable} for.
+     */
+    private static final Set<String> BINDABLE_STRING_SCALARS = Set.of(
+        "java.util.UUID",
+        "java.time.LocalDate",
+        "java.time.LocalTime",
+        "java.time.LocalDateTime",
+        "java.time.OffsetDateTime",
+        "java.time.ZonedDateTime",
+        "java.time.Instant"
+    );
+
     private static final Set<String> NUMBER_SCALARS = Set.of(
         "byte", "java.lang.Byte",
         "short", "java.lang.Short",
@@ -96,18 +113,26 @@ final class DefaultValueConverter {
         return raw.substring(start, end);
     }
 
-    static @Nullable String toGraphQLLiteral(String raw, ParameterElement parameter, VisitorContext context) {
-        ClassElement type = unwrapOptional(parameter.getGenericType());
+    /**
+     * @param raw     the value of {@code @DefaultValue}
+     * @param element the parameter of an argument, or the field, setter or constructor parameter of
+     *                an input field, whose type the value is read as
+     * @param context the visitor context, which a value that is not valid fails
+     * @return the default value as a constant GraphQL value, or {@code null} if it is not valid,
+     * which has been reported
+     */
+    static @Nullable String toGraphQLLiteral(String raw, TypedElement element, VisitorContext context) {
+        ClassElement type = unwrapOptional(element.getGenericType());
         String stripped = raw.strip();
         // a list or an object is JSON, which is surrounded only by the whitespace of JSON
         String json = stripJson(raw);
         // a value that @DateFormat or @NumberFormat formats is a String in the schema, whatever
         // its Java type, and its default is the formatted text, which the argument is parsed from
-        boolean formatted = "String".equals(parameter.stringValue(GraphQLScalar.class).orElse(null));
+        boolean formatted = "String".equals(element.stringValue(GraphQLScalar.class).orElse(null));
         // a list or an input object is read as JSON, so its null is surrounded only by the whitespace of JSON
         boolean jsonValue = isListLike(type) || !type.isPrimitive() && !isScalar(type) && !type.isEnum();
         // an OptionalInt, OptionalLong or OptionalDouble is empty for null, though its value is a primitive
-        boolean optionalPrimitive = PRIMITIVE_OPTIONALS.contains(parameter.getGenericType().getName());
+        boolean optionalPrimitive = PRIMITIVE_OPTIONALS.contains(element.getGenericType().getName());
         // a list, even an array of strings or of primitives, which are assignable to their component type, may be null
         if ("null".equals(jsonValue ? json : stripped)
             && (isListLike(type) || optionalPrimitive || !type.isPrimitive() && !isStringScalar(type))) {
@@ -117,10 +142,10 @@ final class DefaultValueConverter {
             // before the scalars: an array, such as a String[], is assignable to its component type,
             // and the default of a list, formatted or not, is a JSON array
             if (json.startsWith("[")) {
-                return convertJson(json, type, formatted, parameter, context);
+                return convertJson(json, type, formatted, element, context);
             }
-            context.fail("@DefaultValue of MicroProfile GraphQL is not a JSON array for the list parameter "
-                + parameter.getName() + ": " + raw, parameter);
+            context.fail("@DefaultValue of MicroProfile GraphQL is not a JSON array for the list " + describe(element) + ": " + raw,
+                element);
             return null;
         }
         if (formatted || isStringScalar(type)) {
@@ -129,7 +154,7 @@ final class DefaultValueConverter {
             return quoted(raw);
         }
         if (type.isEnum()) {
-            return enumLiteral(stripped, parameter, context);
+            return enumLiteral(stripped, element, context);
         }
         if (isBooleanScalar(type) && ("true".equals(stripped) || "false".equals(stripped))) {
             return stripped;
@@ -138,23 +163,57 @@ final class DefaultValueConverter {
             return stripped;
         }
         if (!type.isPrimitive() && !isScalar(type) && json.startsWith("{")) {
-            return convertJson(json, type, false, parameter, context);
+            return convertJson(json, type, false, element, context);
         }
-        context.fail("@DefaultValue of MicroProfile GraphQL is not valid for parameter " + parameter.getName() + ": " + raw, parameter);
+        context.fail("@DefaultValue of MicroProfile GraphQL is not valid for " + describe(element) + ": " + raw, element);
+        return null;
+    }
+
+    /**
+     * The text that {@code @Bindable(defaultValue = ...)} carries for a simple default of an input
+     * field: a string, a number, a boolean, the name of an enum constant, a date, a time or a
+     * UUID, which Micronaut's conversion service converts from the text to the type of the field,
+     * as Micronaut Serialization does when it builds the deserializer of the class. A JSON object
+     * or list, a null, a formatted value, a custom scalar and a value in an {@code Optional} are
+     * not carried by {@code @Bindable}, whose conversion would fail.
+     *
+     * @param raw     the value of {@code @DefaultValue}, which {@link #toGraphQLLiteral} has checked
+     * @param literal the GraphQL value it converts to
+     * @param element the field, setter or constructor parameter of the input field
+     * @return the text, without the surrounding whitespace for a value but a string, or
+     * {@code null} if {@code @Bindable} does not carry the default
+     */
+    static @Nullable String toBindableValue(String raw, String literal, TypedElement element) {
+        ClassElement type = element.getGenericType();
+        if ("null".equals(literal) || element.hasAnnotation(GraphQLScalar.class) || unwrapOptional(type) != type) {
+            return null;
+        }
+        String name = type.getName();
+        if ("java.lang.String".equals(name) || "char".equals(name) || "java.lang.Character".equals(name)) {
+            return raw;
+        }
+        if (isNumberScalar(type) || isBooleanScalar(type) || BINDABLE_STRING_SCALARS.contains(name)) {
+            return raw.strip();
+        }
+        if (type instanceof EnumElement enumElement
+            && enumElement.elements().stream().anyMatch(constant -> constant.getName().equals(literal))) {
+            // the name of the constant, without the quotes of a quoted default
+            return literal;
+        }
         return null;
     }
 
     /**
      * @param strings whether the values of the list are formatted, so strings in the schema
      */
-    private static @Nullable String convertJson(String json, ClassElement targetType, boolean strings, ParameterElement parameter,
+    private static @Nullable String convertJson(String json, ClassElement targetType, boolean strings, TypedElement element,
                                                 VisitorContext context) {
         try {
             Object parsed = new JsonReader(json).parseRoot();
             return formatJsonValue(parsed, targetType, strings);
         } catch (IllegalArgumentException e) {
-            context.fail("@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter "
-                + parameter.getName() + ": " + e.getMessage(), parameter);
+            context.fail("@DefaultValue of MicroProfile GraphQL has invalid JSON for " + describe(element) + ": " + e.getMessage(),
+                element);
             return null;
         }
     }
@@ -219,7 +278,18 @@ final class DefaultValueConverter {
         throw new IllegalArgumentException("unsupported value: " + value);
     }
 
-    private static @Nullable String enumLiteral(String stripped, ParameterElement parameter, VisitorContext context) {
+    /**
+     * @return the element as the messages name it: the parameter of an argument, or the field of an input type
+     */
+    private static String describe(TypedElement element) {
+        return (element instanceof ParameterElement && !isConstructorParameter(element) ? "parameter " : "field ") + element.getName();
+    }
+
+    private static boolean isConstructorParameter(TypedElement element) {
+        return element instanceof ParameterElement parameter && parameter.getMethodElement() instanceof ConstructorElement;
+    }
+
+    private static @Nullable String enumLiteral(String stripped, TypedElement element, VisitorContext context) {
         String candidate = stripped;
         if (stripped.length() >= 2 && stripped.startsWith("\"") && stripped.endsWith("\"")) {
             try {
@@ -232,7 +302,7 @@ final class DefaultValueConverter {
             }
         }
         if (!GRAPHQL_NAME.matcher(candidate).matches()) {
-            context.fail("@DefaultValue for enum parameter " + parameter.getName() + " is not a valid GraphQL enum value: " + stripped, parameter);
+            context.fail("@DefaultValue for enum " + describe(element) + " is not a valid GraphQL enum value: " + stripped, element);
             return null;
         }
         return candidate;

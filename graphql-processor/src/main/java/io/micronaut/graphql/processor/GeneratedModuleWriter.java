@@ -173,16 +173,21 @@ final class GeneratedModuleWriter {
      * @param hashes      the hex SHA-256 digest of each file, by classpath path
      * @param resolvers   the resolver methods of the module
      * @param enumValues  the enum values its Java enums bind
+     * @param fieldProperties the property of each field of an object type that no resolver method
+     *                    resolves, as {@code class#field=property}
+     * @param inputProperties the constructor parameter or property that each input field sets, as
+     *                    {@code inputType|class#field=property}
      * @param apis        the names of the module's {@code @GraphQLApi} classes
      * @param originating the module's {@code @GraphQLApi} classes
      * @return whether the class was written: it is not when an SDL file does not parse, which the
      * validation of the schema reports
      */
     static boolean write(VisitorContext context, String id, @Nullable String root, Map<String, String> files, Map<String, String> hashes,
-                         List<Resolver> resolvers, Iterable<String> enumValues, Iterable<String> apis, Element... originating) {
+                         List<Resolver> resolvers, Iterable<String> enumValues, Iterable<String> fieldProperties,
+                         Iterable<String> inputProperties, Iterable<String> apis, Element... originating) {
         Map<String, byte[]> classes;
         try {
-            classes = generate(context, id, root, files, hashes, resolvers, enumValues, apis);
+            classes = generate(context, id, root, files, hashes, resolvers, enumValues, fieldProperties, inputProperties, apis);
         } catch (UnparsedFileException e) {
             // an SDL file that does not parse, which the validation of the schema reports
             return false;
@@ -219,12 +224,16 @@ final class GeneratedModuleWriter {
      * @param hashes     the hex SHA-256 digest of each file, by classpath path
      * @param resolvers  the resolver methods of the module
      * @param enumValues the enum values its Java enums bind
+     * @param fieldProperties the property of each field of an object type that no resolver method
+     *                   resolves, as {@code class#field=property}
+     * @param inputProperties the constructor parameter or property that each input field sets, as
+     *                   {@code inputType|class#field=property}
      * @param apis       the names of the module's {@code @GraphQLApi} classes
      * @return the bytecode of each class, by class name, the class of the module first
      */
     static Map<String, byte[]> generate(@Nullable VisitorContext context, String id, @Nullable String root, Map<String, String> files,
                                         Map<String, String> hashes, List<Resolver> resolvers, Iterable<String> enumValues,
-                                        Iterable<String> apis) {
+                                        Iterable<String> fieldProperties, Iterable<String> inputProperties, Iterable<String> apis) {
         Map<String, List<SDLDefinition<?>>> definitions = new LinkedHashMap<>();
         files.forEach((path, content) -> {
             try {
@@ -235,7 +244,7 @@ final class GeneratedModuleWriter {
         });
         GeneratedModuleWriter writer = new GeneratedModuleWriter(className(id));
         Map<String, byte[]> classes = new LinkedHashMap<>();
-        for (ClassDef classDef : writer.classes(id, root, definitions, hashes, resolvers, enumValues, apis)) {
+        for (ClassDef classDef : writer.classes(id, root, definitions, hashes, resolvers, enumValues, fieldProperties, inputProperties, apis)) {
             classes.put(classDef.getName(), ByteCodeWriterUtils.writeByteCode(classDef, context));
         }
         return classes;
@@ -282,7 +291,8 @@ final class GeneratedModuleWriter {
     }
 
     private List<ClassDef> classes(String id, @Nullable String root, Map<String, List<SDLDefinition<?>>> definitions, Map<String, String> hashes,
-                                   List<Resolver> resolvers, Iterable<String> enumValues, Iterable<String> apis) {
+                                   List<Resolver> resolvers, Iterable<String> enumValues, Iterable<String> fieldProperties,
+                                   Iterable<String> inputProperties, Iterable<String> apis) {
         List<String> paths = new ArrayList<>(definitions.keySet());
         List<String> fileHashes = new ArrayList<>();
         List<ExpressionDef> files = new ArrayList<>();
@@ -306,6 +316,8 @@ final class GeneratedModuleWriter {
         main.methods.add(publicMethod("definitions", definitionsArray,
                 array(definitionsArray, files, call -> CALL_BYTES, call -> call, false)));
         main.methods.add(publicMethod("enumValues", STRING_ARRAY, strings(enumValues)));
+        main.methods.add(publicMethod("fieldProperties", STRING_ARRAY, strings(fieldProperties)));
+        main.methods.add(publicMethod("inputProperties", STRING_ARRAY, strings(inputProperties)));
         main.methods.add(publicMethod("apis", STRING_ARRAY, strings(apis)));
         TypeDef resolverArray = TypeDef.array(RESOLVER);
         main.methods.add(publicMethod("resolvers", resolverArray,

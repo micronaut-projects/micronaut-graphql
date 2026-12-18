@@ -285,6 +285,16 @@ class GeneratedModulesSpec extends Specification {
             }
 
             @Override
+            String[] fieldProperties() {
+                return new String[0]
+            }
+
+            @Override
+            String[] inputProperties() {
+                return new String[0]
+            }
+
+            @Override
             String[] apis() {
                 return apis as String[]
             }
@@ -295,7 +305,7 @@ class GeneratedModulesSpec extends Specification {
             }
         }
         List<GraphQLModules.SchemaFile> schemaFiles = files.keySet().collect { new GraphQLModules.SchemaFile(it, "sha-of-" + it) }
-        return new GraphQLModules(id, schemaFiles, [], generated, null)
+        return new GraphQLModules(id, schemaFiles, [], [], [], generated, null)
     }
 
     /**

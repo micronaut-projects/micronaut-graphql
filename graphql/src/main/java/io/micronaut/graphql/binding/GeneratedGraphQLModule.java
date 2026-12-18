@@ -68,6 +68,18 @@ public interface GeneratedGraphQLModule {
     String[] enumValues();
 
     /**
+     * @return the property that each field of an object type that no resolver method resolves is
+     * read from, as {@code class#field=property}
+     */
+    String[] fieldProperties();
+
+    /**
+     * @return the constructor parameter or property that each field of an input type sets, as
+     * {@code inputType|class#field=property}
+     */
+    String[] inputProperties();
+
+    /**
      * @return the names of the module's {@code @GraphQLApi} classes
      */
     String[] apis();

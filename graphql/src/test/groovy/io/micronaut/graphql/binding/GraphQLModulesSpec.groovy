@@ -278,6 +278,16 @@ class GraphQLModulesSpec extends Specification {
         }
 
         @Override
+        String[] fieldProperties() {
+            return new String[0]
+        }
+
+        @Override
+        String[] inputProperties() {
+            return new String[0]
+        }
+
+        @Override
         String[] apis() {
             return new String[0]
         }

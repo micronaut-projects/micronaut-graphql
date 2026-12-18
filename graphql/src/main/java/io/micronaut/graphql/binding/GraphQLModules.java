@@ -28,18 +28,23 @@ import java.util.TreeMap;
  * The modules compiled with the GraphQL annotation processor. The processor generates a class for
  * each module, {@link GeneratedGraphQLModule}, registered as a service, which holds the
  * definitions of the module's SDL files, the digests of the files, the enum values its Java enums
- * bind and its resolver methods. The runtime reads no resource of a module.
+ * bind, the properties that the fields of its types bind and its resolver methods. The runtime
+ * reads no resource of a module.
  *
  * @param id         the module's id
  * @param files      the SDL files the module was compiled with
  * @param enumValues the enum values its Java enums bind, as {@code Enum.VALUE=CONSTANT}
+ * @param fieldProperties the property that each field of an object type that no resolver method
+ *                   resolves is read from, as {@code class#field=property}
+ * @param inputProperties the constructor parameter or property that each field of an input type
+ *                   sets, as {@code inputType|class#field=property}
  * @param generated  the generated class of the module
  * @param root       the classpath path of the module's schema directory, if it has SDL files
  * @since 6.0.0
  */
 @Internal
-record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues, GeneratedGraphQLModule generated,
-                      @Nullable String root) {
+record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues, List<String> fieldProperties,
+                      List<String> inputProperties, GeneratedGraphQLModule generated, @Nullable String root) {
 
     /**
      * @param module the generated class of a module
@@ -52,7 +57,8 @@ record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues
         for (int i = 0; i < paths.length; i++) {
             files.add(new SchemaFile(paths[i], hashes[i]));
         }
-        return new GraphQLModules(module.id(), files, List.of(module.enumValues()), module, module.root());
+        return new GraphQLModules(module.id(), files, List.of(module.enumValues()), List.of(module.fieldProperties()),
+                List.of(module.inputProperties()), module, module.root());
     }
 
     /**

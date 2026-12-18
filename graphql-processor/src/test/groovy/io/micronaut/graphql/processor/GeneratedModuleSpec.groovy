@@ -229,7 +229,7 @@ class GeneratedModuleSpec extends Specification {
 
         when:
         Map<String, byte[]> classes = GeneratedModuleWriter.generate(null, "large", null, ["graphql/schema.graphqls": schema],
-                ["graphql/schema.graphqls": ModuleWriter.sha256(schema)], [], [], [])
+                ["graphql/schema.graphqls": ModuleWriter.sha256(schema)], [], [], [], [], [])
         GeneratedGraphQLModule module = load(classes)
 
         then:
@@ -251,7 +251,7 @@ class GeneratedModuleSpec extends Specification {
 
         when:
         Map<String, byte[]> classes = GeneratedModuleWriter.generate(null, "huge", null, ["graphql/schema.graphqls": schema],
-                ["graphql/schema.graphqls": ModuleWriter.sha256(schema)], [], [], [])
+                ["graphql/schema.graphqls": ModuleWriter.sha256(schema)], [], [], [], [], [])
         GeneratedGraphQLModule module = load(classes)
 
         then:
@@ -270,7 +270,7 @@ class GeneratedModuleSpec extends Specification {
         Map<String, String> hashes = files.collectEntries { path, content -> [path, ModuleWriter.sha256(content)] }
 
         when:
-        Map<String, byte[]> classes = GeneratedModuleWriter.generate(null, "many", "graphql", files, hashes, [], [], [])
+        Map<String, byte[]> classes = GeneratedModuleWriter.generate(null, "many", "graphql", files, hashes, [], [], [], [], [])
         GeneratedGraphQLModule module = load(classes)
 
         then:
@@ -288,7 +288,7 @@ class GeneratedModuleSpec extends Specification {
 
         when: "the digest of a file is missing"
         boolean written = GeneratedModuleWriter.write(context, "broken", null, ["graphql/schema.graphqls": "type Query { a: Int }"], [:],
-                [], [], [])
+                [], [], [], [], [])
 
         then:
         !written
@@ -296,7 +296,7 @@ class GeneratedModuleSpec extends Specification {
 
         when: "a file does not parse"
         written = GeneratedModuleWriter.write(context, "unparsed", null, ["graphql/schema.graphqls": "type Query {"],
-                ["graphql/schema.graphqls": "x"], [], [], [])
+                ["graphql/schema.graphqls": "x"], [], [], [], [], [])
 
         then:
         !written
@@ -335,9 +335,9 @@ class GeneratedModuleSpec extends Specification {
 
     void "the generated classes do not depend on the order of anything but the module"() {
         expect:
-        GeneratedModuleWriter.generate(null, "rich", null, ["graphql/schema.graphqls": RICH], ["graphql/schema.graphqls": "x"], [], ["A.B=C"], ["a.Api"])
+        GeneratedModuleWriter.generate(null, "rich", null, ["graphql/schema.graphqls": RICH], ["graphql/schema.graphqls": "x"], [], ["A.B=C"], [], [], ["a.Api"])
                 .collectEntries { name, bytes -> [name, bytes.encodeHex().toString()] } ==
-                GeneratedModuleWriter.generate(null, "rich", null, ["graphql/schema.graphqls": RICH], ["graphql/schema.graphqls": "x"], [], ["A.B=C"], ["a.Api"])
+                GeneratedModuleWriter.generate(null, "rich", null, ["graphql/schema.graphqls": RICH], ["graphql/schema.graphqls": "x"], [], ["A.B=C"], [], [], ["a.Api"])
                         .collectEntries { name, bytes -> [name, bytes.encodeHex().toString()] }
     }
 
@@ -355,14 +355,14 @@ class GeneratedModuleSpec extends Specification {
         print(generated) == print(parsed)
     }
 
-    void "the module lists its files, enum values, classes and resolver methods"() {
+    void "the module lists its files, enum values, bound properties, classes and resolver methods"() {
         when:
         GeneratedGraphQLModule module = load(GeneratedModuleWriter.generate(null, "listed", "graphql",
                 ["a.graphqls": "type Query { a: Int }", "b.graphqls": "extend type Query { b: Int }"],
                 ["a.graphqls": "1", "b.graphqls": "2"],
                 [new GeneratedModuleWriter.Resolver("app.Api", "a", ["java.lang.String", "int[]"], "query", null, "a", false, false),
                  new GeneratedModuleWriter.Resolver("app.Api", "b", [], null, "Book", "b", true, false)],
-                ["Genre.FICTION=NOVEL"], ["app.Api"]))
+                ["Genre.FICTION=NOVEL"], ["app.Book#name=title"], ["BookInput|app.BookInput#name=title"], ["app.Api"]))
 
         then:
         module.files() == ["a.graphqls", "b.graphqls"] as String[]
@@ -371,6 +371,8 @@ class GeneratedModuleSpec extends Specification {
         module.definitions().length == 2
         module.definitions()[1][0].name == "Query"
         module.enumValues() == ["Genre.FICTION=NOVEL"] as String[]
+        module.fieldProperties() == ["app.Book#name=title"] as String[]
+        module.inputProperties() == ["BookInput|app.BookInput#name=title"] as String[]
         module.apis() == ["app.Api"] as String[]
         module.resolvers().length == 2
         with(module.resolvers()[0]) {
@@ -391,7 +393,7 @@ class GeneratedModuleSpec extends Specification {
 
     private static GeneratedGraphQLModule module(String id, Map<String, String> files) {
         Map<String, String> hashes = files.collectEntries { path, content -> [path, ModuleWriter.sha256(content)] }
-        return load(GeneratedModuleWriter.generate(null, id, null, files, hashes, [], [], []))
+        return load(GeneratedModuleWriter.generate(null, id, null, files, hashes, [], [], [], [], []))
     }
 
     private static GeneratedGraphQLModule load(Map<String, byte[]> classes) {

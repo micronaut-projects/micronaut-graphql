@@ -141,6 +141,218 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition.getExecutableMethods().size() == 4
     }
 
+    void "a schema file must give an input field with @Bindable(defaultValue) the same default value: #description"() {
+        given:
+        schema('''
+            type Query { search(search: SearchInput): String }
+            input SearchInput {
+                title: String''' + declared + '''
+                limit: Int = 10
+                genre: Genre = SCIENCE_FICTION
+                since: Date = "2020-01-31"
+            }
+            enum Genre { FICTION SCIENCE_FICTION }
+            scalar Date
+            ''')
+
+        when:
+        Exception failure = null
+        try {
+            buildBeanDefinition('test.Api', '''
+                package test;
+
+                import io.micronaut.core.annotation.Introspected;
+                import io.micronaut.core.bind.annotation.Bindable;
+                import io.micronaut.graphql.annotation.*;
+                import java.time.LocalDate;
+
+                enum Genre { FICTION, @GraphQLName("SCIENCE_FICTION") SCIFI }
+
+                @Introspected
+                record Search(@Bindable(defaultValue = "Dune") String title, @Bindable(defaultValue = "10") int limit,
+                              @Bindable(defaultValue = "SCIFI") Genre genre, @Bindable(defaultValue = "2020-01-31") LocalDate since) {}
+
+                @GraphQLApi
+                class Api {
+                    @Query
+                    String search(Search search) { return ""; }
+                }
+                ''')
+        } catch (RuntimeException e) {
+            failure = e
+        }
+
+        then:
+        if (message == null) {
+            assert failure == null
+        } else {
+            assert failure != null
+            assert failure.message.contains(message)
+        }
+
+        where:
+        description        | declared      | message
+        "the same default" | ' = "Dune"'   | null
+        "another default"  | ' = "Other"'  | 'The input field SearchInput.title has the default value "Other" in the schema, but the @Bindable of title gives it "Dune"'
+        "no default"       | ''            | 'The input field SearchInput.title has no default value in the schema, but the @Bindable of title gives it "Dune"'
+    }
+
+    void "the property each field is read from is indexed for each class of its type, but for a field a resolver resolves"() {
+        given:
+        schema('''
+            type Query { paint: Paint otherPaint: Paint }
+            type Paint { shade: String tone: String name: String }
+            ''')
+
+        when:
+        List<String> index = moduleIndex("field", '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Paint(@GraphQLName("shade") String color, @GraphQLName("tone") String tint, String name) {}
+
+            @Introspected
+            @GraphQLName("Paint")
+            record OtherPaint(String shade, @GraphQLName("tone") String tint, String name) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Paint paint() { return null; }
+
+                @Query
+                OtherPaint otherPaint() { return null; }
+
+                @Field
+                String name(@Source Paint paint) { return ""; }
+            }
+            ''')
+
+        then:
+        index == ["test.Paint#shade=color", "test.Paint#tone=tint", "test.OtherPaint#shade=shade", "test.OtherPaint#tone=tint"]
+    }
+
+    void "an input field bound only to a property that a constructor parameter of the same Java name sets fails the build"() {
+        given:
+        schema('''
+            type Query { version: String }
+            type Mutation { mix(paint: PaintInput!, mixed: MixedInput!): String }
+            input PaintInput { shade: String finish: String }
+            input MixedInput { shade: String gloss: String }
+            ''')
+
+        when:
+        List<String> index = moduleIndex("input", '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            @GraphQLName("PaintInput")
+            record Paint(@GraphQLName("shade") String color, String finish) {}
+
+            @Introspected
+            @GraphQLName("MixedInput")
+            class Mixed {
+                private String color;
+                Mixed(@GraphQLName("shade") String color) { this.color = color; }
+                public String getColor() { return color; }
+                @GraphQLName("gloss")
+                public void setColor(String color) { this.color = color; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+
+                @Mutation
+                String mix(Paint paint, Mixed mixed) { return ""; }
+            }
+            ''')
+
+        then: "not the property that the runtime never sets, as a constructor parameter has its name"
+        def e = thrown(RuntimeException)
+        e.message.contains("The input type MixedInput has the field gloss, but test.Mixed has no constructor parameter or writable"
+                + " property named gloss")
+    }
+
+    void "the constructor parameter or property each input field sets is indexed for each class it builds"() {
+        given:
+        schema('''
+            type Query { version: String }
+            type Mutation { mix(paint: PaintInput!): String }
+            input PaintInput { shade: String finish: String }
+            ''')
+
+        when:
+        List<String> index = moduleIndex("input", '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            @GraphQLName("PaintInput")
+            record Paint(@GraphQLName("shade") String color, String finish) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+
+                @Mutation
+                String mix(Paint paint) { return ""; }
+            }
+            ''')
+
+        then:
+        index == ["PaintInput|test.Paint#shade=color", "PaintInput|test.Paint#finish=finish"]
+    }
+
+    void "one Java input class mapped to two GraphQL input types indexes each input type separately"() {
+        given:
+        schema('''
+            type Query { version: String }
+            type Mutation {
+                first(filter: FirstInput!): String
+                second(filter: SecondInput!): String
+            }
+            input FirstInput { shade: String }
+            input SecondInput { shade: String }
+            ''')
+
+        when:
+        List<String> index = moduleIndex("input", '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            record Filter(@GraphQLName("shade") String color) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+
+                @Mutation
+                String first(Filter filter) { return ""; }
+
+                @Mutation
+                String second(Filter filter) { return ""; }
+            }
+            ''')
+
+        then:
+        index == ["FirstInput|test.Filter#shade=color", "SecondInput|test.Filter#shade=color"]
+    }
+
     void "#description fails the build"() {
         given:
         schema(sdl)
@@ -1551,6 +1763,15 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
      * The class that {@link #module} last defined.
      */
     private Class<?> lastModuleClass
+
+    /**
+     * @return the bound properties of a kind, {@code field} or {@code input}, that the class the
+     * processor generates for the module that the source compiles to lists
+     */
+    private List<String> moduleIndex(String kind, String source) {
+        GeneratedGraphQLModule generated = GeneratedModules.load(newJavaParser().generate('test.Api', source))
+        return (kind == "field" ? generated.fieldProperties() : generated.inputProperties()).toList()
+    }
 
     void "the generated module classes do not depend on the order in which the compiler visits the API classes"() {
         given:

@@ -237,6 +237,112 @@ class MicroProfileFormatSpec extends CompilingSpec {
         result.data == [day: null]
     }
 
+    void "a date or a time without a format is described by the format of its scalar, ISO-8601, after its description"() {
+        given:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import java.time.*;
+            import java.util.List;
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Hero {
+                private LocalDate birthday;
+                @Description("The patrol")
+                private LocalTime patrol;
+                private LocalDateTime lastBattle;
+                private OffsetDateTime lastSeen;
+                private ZonedDateTime nextMission;
+                private Instant created;
+                private List<LocalDate> holidays;
+                private String name;
+
+                public LocalDate getBirthday() { return birthday; }
+                public void setBirthday(LocalDate birthday) { this.birthday = birthday; }
+                public LocalTime getPatrol() { return patrol; }
+                public void setPatrol(LocalTime patrol) { this.patrol = patrol; }
+                @Description("The last battle")
+                public LocalDateTime getLastBattle() { return lastBattle; }
+                public void setLastBattle(LocalDateTime lastBattle) { this.lastBattle = lastBattle; }
+                public OffsetDateTime getLastSeen() { return lastSeen; }
+                public void setLastSeen(OffsetDateTime lastSeen) { this.lastSeen = lastSeen; }
+                public ZonedDateTime getNextMission() { return nextMission; }
+                public void setNextMission(ZonedDateTime nextMission) { this.nextMission = nextMission; }
+                public Instant getCreated() { return created; }
+                public void setCreated(Instant created) { this.created = created; }
+                public List<LocalDate> getHolidays() { return holidays; }
+                public void setHolidays(List<LocalDate> holidays) { this.holidays = holidays; }
+                public String getName() { return name; }
+                public void setName(String name) { this.name = name; }
+            }
+
+            @io.micronaut.core.annotation.Introspected
+            record Mission(LocalDate day, @Description("The name") String name) {
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                @Description("The day")
+                public LocalDate today() {
+                    return LocalDate.parse("2016-08-16");
+                }
+
+                @Query
+                public String day(LocalDate date) {
+                    return date.toString();
+                }
+
+                @Query
+                public Hero hero() {
+                    Hero hero = new Hero();
+                    hero.setBirthday(LocalDate.parse("1963-03-01"));
+                    hero.setPatrol(LocalTime.parse("21:30:15"));
+                    return hero;
+                }
+
+                @Mutation
+                public Hero update(Hero hero) {
+                    return hero;
+                }
+
+                @Query
+                public Mission mission() {
+                    return new Mission(LocalDate.parse("2020-05-04"), "Moon");
+                }
+            }
+            ''')
+
+        when:
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then: "the value keeps its scalar"
+        description(registry, "Query", "today") == "The day (ISO-8601)"
+        type(registry, "Query", "today") == "Date"
+        argument(registry, "day", "date").description.content == "ISO-8601"
+        AstPrinter.printAst(argument(registry, "day", "date").type) == "Date"
+
+        and: "on a field, a getter and a record component, for both types"
+        ["Hero", "HeroInput"].every { name ->
+            description(registry, name, "birthday") == "ISO-8601" && type(registry, name, "birthday") == "Date"
+                    && description(registry, name, "patrol") == "The patrol (ISO-8601)" && type(registry, name, "patrol") == "Time"
+                    && description(registry, name, "lastBattle") == "The last battle (ISO-8601)"
+                    && type(registry, name, "lastBattle") == "LocalDateTime"
+                    && description(registry, name, "lastSeen") == "ISO-8601" && type(registry, name, "lastSeen") == "DateTime"
+                    && description(registry, name, "nextMission") == "ISO-8601"
+                    && description(registry, name, "created") == "ISO-8601"
+                    && description(registry, name, "holidays") == "ISO-8601" && type(registry, name, "holidays") == "[Date]"
+                    && description(registry, name, "name") == null
+        }
+        description(registry, "Mission", "day") == "ISO-8601"
+        description(registry, "Mission", "name") == "The name"
+
+        and: "the value is formatted by its scalar"
+        query('{ today day(date: "2020-05-04") hero { birthday patrol } }', api) ==
+            [today: "2016-08-16", day: "2020-05-04", hero: [birthday: "1963-03-01", patrol: "21:30:15"]]
+    }
+
     private static Node field(TypeDefinitionRegistry registry, String type, String name) {
         def definition = registry.getType(type).orElseThrow()
         List<Node> fields = definition instanceof ObjectTypeDefinition

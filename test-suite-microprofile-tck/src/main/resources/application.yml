@@ -1,0 +1,9 @@
+micronaut:
+  application:
+    name: microprofile-graphql-tck
+graphql:
+  microprofile:
+    # a date or a time that does not parse is reported as the TCK expects
+    legacy-date-parse-errors: true
+    # a request that fails validation is reported with the messages and the data entry the TCK expects
+    legacy-validation-errors: true

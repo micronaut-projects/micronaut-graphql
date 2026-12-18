@@ -22,6 +22,7 @@ import io.micronaut.core.order.Ordered;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
+import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Subscription;
@@ -46,8 +47,9 @@ import java.util.Set;
  *
  * <ul>
  *     <li>names a query, a mutation or a subscription as MicroProfile GraphQL does: by its
- *     annotation, by {@code @Name}, or by the method's name without a {@code get} or {@code is}
- *     prefix for a query or a field, and without a {@code set} prefix for a mutation;</li>
+ *     annotation, by {@code @Name}, by the {@code @JsonbProperty} of JSON-B, or by the method's
+ *     name without a {@code get} or {@code is} prefix for a query or a field, and without a
+ *     {@code set} prefix for a mutation;</li>
  *     <li>makes a method with a {@code @Source} parameter a {@link Field} of the source's type,
  *     named the same way or by the name of {@code @Source}, and {@link Batched} if the
  *     parameter is a list of sources, as well as a root field if it is a {@code @Query} or a
@@ -146,6 +148,8 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         if (!FormatMapping.map(method, context) || !IdTypes.check(method, context)) {
             return;
         }
+        // as NamePrecedenceVisitor did in the isolating processor, if that saw the class
+        NamePrecedenceVisitor.preferName(method);
         if (method.hasAnnotation(DEFAULT_VALUE)) {
             context.fail("@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only", method);
             return;
@@ -256,7 +260,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         // the declaration of the class: the annotations added to a use of it, such as the type of a
         // parameter, would be annotations of that type use only
         ClassElement declaration = context.getClassElement(name).orElse(type);
-        MicroProfileModelVisitor.map(declaration, context);
+        MicroProfileModelVisitor.map(declaration, true, context);
         for (PropertyElement property : declaration.getBeanProperties()) {
             mapModel(property.getGenericType(), seen, context);
         }
@@ -266,7 +270,9 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
     }
 
     private static String name(MethodElement method, List<String> prefixes) {
-        Optional<String> named = method.stringValue(NAME).filter(s -> !s.isEmpty());
+        // as @Name, or else @JsonbProperty of JSON-B, maps it
+        Optional<String> named = method.stringValue(NAME).filter(s -> !s.isEmpty())
+            .or(() -> method.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()));
         if (named.isPresent()) {
             return named.get();
         }

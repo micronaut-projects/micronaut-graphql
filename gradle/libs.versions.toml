@@ -13,7 +13,15 @@ shadow = '9.6.1'
 # the Spock of test-suite-incremental, built for the Groovy 4 that the Gradle TestKit runs with
 spock-groovy4 = "2.4-groovy-4.0"
 
+# MicroProfile GraphQL TCK, run by test-suite-microprofile-tck
+arquillian = "1.10.2.Final"
+testng = "7.12.0"
 jakarta-cdi = "4.1.0"
+jakarta-json-bind = "3.0.1"
+yasson = "3.0.4"
+parsson = "1.1.7"
+commons-io = "2.11.0"
+jsonassert = "1.5.0"
 
 micronaut = "5.3.1"
 micronaut-platform = "5.2.4"
@@ -53,6 +61,19 @@ opentelemetry-api = { module = "io.opentelemetry:opentelemetry-api" }
 opentelemetry-sdk = { module = "io.opentelemetry:opentelemetry-sdk" }
 opentelemetry-sdk-testing = { module = "io.opentelemetry:opentelemetry-sdk-testing" }
 jakarta-cdi-api = { module = "jakarta.enterprise:jakarta.enterprise.cdi-api", version.ref = "jakarta-cdi" }
+
+# MicroProfile GraphQL TCK, run by test-suite-microprofile-tck
+microprofile-graphql-tck = { module = 'org.eclipse.microprofile.graphql:microprofile-graphql-tck', version.ref = 'managed-microprofile-graphql' }
+arquillian-bom = { module = "org.jboss.arquillian:arquillian-bom", version.ref = "arquillian" }
+arquillian-testng-container = { module = "org.jboss.arquillian.testng:arquillian-testng-container" }
+arquillian-container-spi = { module = "org.jboss.arquillian.container:arquillian-container-spi" }
+arquillian-container-test-spi = { module = "org.jboss.arquillian.container:arquillian-container-test-spi" }
+testng = { module = "org.testng:testng", version.ref = "testng" }
+jakarta-json-bind-api = { module = "jakarta.json.bind:jakarta.json.bind-api", version.ref = "jakarta-json-bind" }
+yasson = { module = "org.eclipse:yasson", version.ref = "yasson" }
+parsson = { module = "org.eclipse.parsson:parsson", version.ref = "parsson" }
+commons-io = { module = "commons-io:commons-io", version.ref = "commons-io" }
+jsonassert = { module = "org.skyscreamer:jsonassert", version.ref = "jsonassert" }
 
 # Gradle plugins
 shadow-plugin = { module = "com.gradleup.shadow:com.gradleup.shadow.gradle.plugin", version.ref = "shadow" }
