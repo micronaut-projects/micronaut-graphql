@@ -1,6 +1,7 @@
 package io.micronaut.graphql.ws
 
 import graphql.ExecutionResult
+import io.micronaut.graphql.GraphQLExecutionConfiguration
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.http.HttpRequest
 import io.micronaut.scheduling.ScheduledExecutorTaskScheduler
@@ -27,6 +28,7 @@ class GraphQLWsHandlerSendSpec extends Specification {
         get(_, _) >> { args -> Optional.ofNullable(attributes[args[0]]) }
         isOpen() >> true
         getId() >> "session"
+        getSubprotocol() >> Optional.of("graphql-transport-ws")
         send(_) >> { args -> send(args[0] as Message) }
         close(_) >> { args -> closeReasons << (args[0] as CloseReason) }
     }
@@ -46,6 +48,47 @@ class GraphQLWsHandlerSendSpec extends Specification {
             return pendingErrorSend.asMono()
         }
         return Mono.just(message)
+    }
+
+    void "the error message of a result that cannot be sent is the configured one"() {
+        given:
+        GraphQLWsHandler configured = new GraphQLWsHandler(Stub(ScheduledExecutorTaskScheduler), executor,
+                new GraphQLWsConfiguration(), [], executionConfiguration("Send broke (configured)"))
+        pendingErrorSend.tryEmitEmpty()
+        configured.onOpen(session, HttpRequest.GET("/graphql-ws"))
+        Mono.from(configured.onMessage(new ConnectionInitMessage(), session)).block()
+
+        when:
+        Mono.from(configured.onMessage(subscribe("op"), session)).block()
+
+        then:
+        sent.last() instanceof ErrorMessage
+        ((ErrorMessage) sent.last()).payload == [[message: "Send broke (configured)"]]
+    }
+
+    void "the error message of an operation that fails is the configured one"() {
+        given:
+        GraphQLExecutor failing = Stub() {
+            execute(_) >> { CompletableFuture.failedFuture(new IllegalStateException("secret detail")) }
+        }
+        GraphQLWsHandler configured = new GraphQLWsHandler(Stub(ScheduledExecutorTaskScheduler), failing,
+                new GraphQLWsConfiguration(), [], executionConfiguration("Execution broke (configured)"))
+        pendingErrorSend.tryEmitEmpty()
+        configured.onOpen(session, HttpRequest.GET("/graphql-ws"))
+        Mono.from(configured.onMessage(new ConnectionInitMessage(), session)).block()
+
+        when:
+        Mono.from(configured.onMessage(subscribe("op"), session)).block()
+
+        then:
+        sent.last() instanceof ErrorMessage
+        ((ErrorMessage) sent.last()).payload == [[message: "Execution broke (configured)"]]
+    }
+
+    private static GraphQLExecutionConfiguration executionConfiguration(String defaultMessage) {
+        GraphQLExecutionConfiguration configuration = new GraphQLExecutionConfiguration()
+        configuration.errors.defaultMessage = defaultMessage
+        return configuration
     }
 
     void "the id of an operation whose send failed is held until the client has been told"() {
@@ -104,8 +147,38 @@ class GraphQLWsHandlerSendSpec extends Specification {
         closeReasons.isEmpty()
     }
 
+    void "rejects server-only messages from client, echoes ping payload, and caps 4409 close reason"() {
+        given:
+        handler.onOpen(session, HttpRequest.GET("/graphql-ws"))
+        Mono.from(handler.onMessage(new ConnectionInitMessage(), session)).block()
+
+        when: "client sends a ping with a payload"
+        def ping = new PingMessage([token: "abc"])
+        Mono.from(handler.onMessage(ping, session)).block()
+
+        then: "pong echoes the payload"
+        sent.last() instanceof PongMessage
+        ((PongMessage) sent.last()).payload == [token: "abc"]
+
+        when: "client subscribes with a very long operation id twice"
+        String longId = "x" * 200
+        Mono.from(handler.onMessage(subscribe(longId), session)).block()
+        Mono.from(handler.onMessage(subscribe(longId), session)).block()
+
+        then: "4409 close reason stays within 123 UTF-8 bytes"
+        closeReasons.last().code == 4409
+        closeReasons.last().reason.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 123
+
+        when: "client sends a server-only ConnectionAckMessage"
+        closeReasons.clear()
+        Mono.from(handler.onMessage(new ConnectionAckMessage(), session)).block()
+
+        then:
+        closeReasons*.code == [4400]
+    }
+
     private GraphQLWsHandler.SessionState state() {
-        return attributes[GraphQLWsHandler.STATE_KEY] as GraphQLWsHandler.SessionState
+        return handler.state(session)
     }
 
     private static SubscribeMessage subscribe(String id) {

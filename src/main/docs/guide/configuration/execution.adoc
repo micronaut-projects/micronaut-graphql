@@ -184,7 +184,7 @@ graphql:
 
 The limits apply even when they are not configured, so an application that sends deeper, more complex or longer operations must raise them. A limit set to `0` or less is disabled, which a properties file or an environment variable can express too, for example `GRAPHQL_EXECUTION_LIMITS_MAX_DEPTH=0`.
 
-Cancelling the `CompletionStage` that `GraphQLExecutor` returns also stops the execution, and, with a timeout, interrupts the request's thread; the HTTP endpoint does this when the client disconnects, and the graphql-ws handler when the client completes an operation or closes the connection.
+Cancelling the `CompletionStage` that `GraphQLExecutor` returns also stops the execution, and, with a timeout, interrupts the request's thread; the HTTP endpoint does this when the client closes the connection, or resets the HTTP/2 stream, before the response is written, and the graphql-ws handler when the client completes an operation or closes the connection.
 
 [[document-cache]]
 === Document cache

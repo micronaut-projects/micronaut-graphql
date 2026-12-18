@@ -161,6 +161,20 @@ abstract sealed class RequiredPayloadMessage<T> extends Message {
 final class ConnectionInitMessage extends PayloadMessage<Map<String, Object>> {
 
     /**
+     * A message with no payload.
+     */
+    ConnectionInitMessage() {
+    }
+
+    /**
+     * @param payload the parameters the client sends for the connection, such as a token
+     */
+    @JsonCreator
+    ConnectionInitMessage(@Nullable @JsonProperty("payload") Map<String, Object> payload) {
+        super(payload);
+    }
+
+    /**
      * Get the required value of the message's <code>type</code> field.
      *
      * @return The message's type
@@ -177,6 +191,20 @@ final class ConnectionInitMessage extends PayloadMessage<Map<String, Object>> {
  */
 @Serdeable
 final class ConnectionAckMessage extends PayloadMessage<Map<String, Object>> {
+
+    /**
+     * A message with no payload.
+     */
+    ConnectionAckMessage() {
+    }
+
+    /**
+     * @param payload the parameters the server sends for the connection
+     */
+    @JsonCreator
+    ConnectionAckMessage(@Nullable @JsonProperty("payload") Map<String, Object> payload) {
+        super(payload);
+    }
 
     /**
      * Get the required value of the message's <code>type</code> field.
@@ -196,6 +224,14 @@ final class ConnectionAckMessage extends PayloadMessage<Map<String, Object>> {
 @Serdeable
 final class PingMessage extends PayloadMessage<Map<String, Object>> {
 
+    PingMessage() {
+    }
+
+    @JsonCreator
+    PingMessage(@Nullable @JsonProperty("payload") Map<String, Object> payload) {
+        super(payload);
+    }
+
     /**
      * Get the required value of the message's <code>type</code> field.
      *
@@ -213,6 +249,14 @@ final class PingMessage extends PayloadMessage<Map<String, Object>> {
  */
 @Serdeable
 final class PongMessage extends PayloadMessage<Map<String, Object>> {
+
+    PongMessage() {
+    }
+
+    @JsonCreator
+    PongMessage(@Nullable @JsonProperty("payload") Map<String, Object> payload) {
+        super(payload);
+    }
 
     /**
      * Get the required value of the message's <code>type</code> field.
@@ -281,7 +325,8 @@ final class NextMessage extends RequiredPayloadMessage<Map<String, Object>> {
  * A graphql-ws message for subscribing to the execution of a query.
  */
 @Serdeable
-final class SubscribeMessage extends RequiredPayloadMessage<Map<String, Object>> {
+final class SubscribeMessage extends RequiredPayloadMessage<SubscribeMessage.SubscribePayload> {
+
     private final String id;
 
     /**
@@ -292,7 +337,7 @@ final class SubscribeMessage extends RequiredPayloadMessage<Map<String, Object>>
      */
     @JsonCreator
     public SubscribeMessage(@JsonProperty("id") String id, @JsonProperty("payload") SubscribePayload payload) {
-        super(payload.toMap());
+        super(payload);
         checkRequiredId(id);
         this.id = id;
     }
@@ -324,7 +369,7 @@ final class SubscribeMessage extends RequiredPayloadMessage<Map<String, Object>>
      */
     @JsonIgnore
     SubscribePayload getSubscribePayload() {
-        return SubscribePayload.fromMap(getPayload());
+        return getPayload();
     }
 
     @Serdeable
