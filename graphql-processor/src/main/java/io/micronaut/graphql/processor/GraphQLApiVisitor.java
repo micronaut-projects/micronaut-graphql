@@ -21,6 +21,8 @@ import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.ContextValue;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
+import io.micronaut.graphql.annotation.GraphQLDirectiveDefinition;
+import io.micronaut.graphql.annotation.GraphQLDirectiveDefinitions;
 import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
@@ -43,6 +45,7 @@ import java.io.Writer;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +71,12 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      * relative to the project directory. Default {@code src/main/resources/graphql}.
      */
     public static final String SCHEMA_DIR_OPTION = "micronaut.graphql.schema.dir";
+
+    /**
+     * The annotation processor option that maps Java type names to GraphQL scalar names for
+     * code-first schemas, as comma-separated {@code fully.qualified.Type=ScalarName} entries.
+     */
+    public static final String SCALARS_OPTION = "micronaut.graphql.schema.scalars";
 
     /**
      * The native image configuration that registers the constructors of input types, relative to
@@ -101,7 +110,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
 
     @Override
     public Set<String> getSupportedOptions() {
-        return Set.of(SCHEMA_DIR_OPTION, SchemaFiles.MODE_OPTION, ModuleWriter.MODULE_OPTION);
+        return Set.of(SCHEMA_DIR_OPTION, SchemaFiles.MODE_OPTION, ModuleWriter.MODULE_OPTION, SCALARS_OPTION, Descriptions.OPTION);
     }
 
     @Override
@@ -155,9 +164,11 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         List<ResolverBinding> bindings = new ArrayList<>();
         SchemaValidator validator;
         SchemaFiles schema;
+        String generated = null;
         try {
             List<ClassElement> classes = new ArrayList<>(apis.size());
-            for (String name : apis) {
+            // in the order of their names, which does not depend on the order the compiler visits them in
+            for (String name : new TreeSet<>(apis)) {
                 ClassElement api = context.getClassElement(name).orElse(null);
                 if (api == null) {
                     // not resolvable in this round
@@ -177,6 +188,27 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             originating = classes.toArray(Element[]::new);
             id = ModuleWriter.id(context, apis);
             schema = SchemaFiles.load(context, ModuleWriter.className(id));
+            if (schema.mode() == SchemaFiles.Mode.CODE_FIRST) {
+                // the schema is derived from the resolver methods and the types they reach
+                Map<String, String> scalars = configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, classes.get(0));
+                String descriptionsOption = ProcessorOptions.get(context, Descriptions.OPTION);
+                Descriptions descriptions = Descriptions.of(context, descriptionsOption);
+                if (descriptions == null) {
+                    written = true;
+                    context.fail("The annotation processor option " + Descriptions.OPTION + " is " + descriptionsOption + ", which is none of "
+                            + Descriptions.JAVADOC + " and " + Descriptions.NONE, classes.get(0));
+                    return;
+                }
+                generated = new SchemaGenerator(context, bindings, schema, scalars, classes, descriptions, classes.get(0)).generate();
+                if (generated == null) {
+                    // a type could not be mapped, which was reported
+                    written = true;
+                    return;
+                }
+                if (!generated.isEmpty()) {
+                    schema = schema.withOwnFile(ModuleWriter.generatedSchema(id), generated);
+                }
+            }
             validator = schema.isEmpty() ? null : new SchemaValidator(context, schema, bindings);
             if (validator != null) {
                 validator.validate();
@@ -193,6 +225,14 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             throw e;
         }
         written = true;
+        if (schema.mode() != SchemaFiles.Mode.CODE_FIRST) {
+            for (Element api : originating) {
+                if (api.hasAnnotation(GraphQLDirectiveDefinition.class) || api.hasAnnotation(GraphQLDirectiveDefinitions.class)) {
+                    context.fail("@GraphQLDirectiveDefinition defines a directive of the schema that the processor generates for"
+                            + " a code-first module, but this module has SDL files. Define the directive in an SDL file", api);
+                }
+            }
+        }
         if (validator != null) {
             validator.report();
             writeReflectConfig(context, id, validator.constructedInputs(), originating);
@@ -201,6 +241,10 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         String name = option != null && !option.isBlank() ? "the module " + option : "the module of " + new TreeSet<>(apis).first();
         ModuleWriter.write(context, id, name, schema.mode(), schema.root(), schema.ownFiles(), schema.externalModules(), bindingCoordinates(bindings),
                 validator != null ? validator.enumValues() : Set.of(), originating);
+        if (generated != null && !generated.isEmpty()) {
+            // the generated schema, at a path of the module's own, to read, diff or publish
+            ModuleWriter.writeResource(context, ModuleWriter.generatedSchema(id), generated, originating);
+        }
         if (KspSources.isKsp(context)) {
             // an incremental KSP compilation deletes the module after any change, and processes again
             // the files of the classes it is generated from only if they are associated with it
@@ -216,6 +260,26 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             }
             KspSources.associate(context, ModuleWriter.className(id), files);
         }
+    }
+
+    private static Map<String, String> configuredScalars(@Nullable String option, VisitorContext context, Element fallback) {
+        if (option == null || option.isBlank()) {
+            return Map.of();
+        }
+        Map<String, String> scalars = new LinkedHashMap<>();
+        for (String entry : option.split(",")) {
+            String trimmed = entry.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            int equals = trimmed.indexOf('=');
+            if (equals <= 0 || equals == trimmed.length() - 1) {
+                context.fail("Invalid " + SCALARS_OPTION + " entry '" + trimmed + "'. Expected fully.qualified.Type=ScalarName", fallback);
+                continue;
+            }
+            scalars.put(trimmed.substring(0, equals).trim(), trimmed.substring(equals + 1).trim());
+        }
+        return Map.copyOf(scalars);
     }
 
     /**

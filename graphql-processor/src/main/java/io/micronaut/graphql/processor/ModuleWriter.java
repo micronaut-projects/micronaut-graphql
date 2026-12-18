@@ -72,6 +72,13 @@ final class ModuleWriter {
     private static final String DEPENDENCY_FIELD = "dependency";
 
     /**
+     * The directory of the schemas that the processor generates, one directory per module: none
+     * of them holds the copies of the module's files, which the runtime check of the SDL files
+     * on the classpath would take for files added since the compilation.
+     */
+    private static final String GENERATED_SCHEMAS = "META-INF/micronaut/graphql/generated/";
+
+    /**
      * The largest number of UTF-8 bytes of a constant in a class file is 65535.
      */
     private static final int CHUNK_BYTES = 60_000;
@@ -212,6 +219,27 @@ final class ModuleWriter {
      * @param id the module's id
      * @return the path of the module's resources, relative to {@code META-INF}
      */
+    /**
+     * @param id the module's id
+     * @return the classpath path of the schema that the processor generates for a code-first
+     * module, which the index lists as the module's SDL file
+     */
+    static String generatedSchema(String id) {
+        return GENERATED_SCHEMAS + id + "/schema.graphqls";
+    }
+
+    /**
+     * Writes a resource of the module.
+     *
+     * @param context     the visitor context
+     * @param path        its classpath path, which starts with {@code META-INF/}
+     * @param content     its content
+     * @param originating the module's {@code @GraphQLApi} classes
+     */
+    static void writeResource(VisitorContext context, String path, String content, Element... originating) {
+        write(context, path.substring("META-INF/".length()), content, originating);
+    }
+
     static String resources(String id) {
         return GraphQLModule.RESOURCES.substring("META-INF/".length()) + id + "/";
     }

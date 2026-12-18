@@ -463,16 +463,15 @@ final class SchemaValidator {
                 ? JavaTypes.unwrapSuspendResult(method)
                 : method.getGenericReturnType();
         // The Java signature of a suspend function returns a nullable Object, whatever the function returns
-        boolean nullable = method.isSuspend() ? JavaTypes.isNullableType(type) : JavaTypes.isNullable(method, type);
+        boolean nullable = method.isSuspend() ? JavaTypes.isNullableSuspendResult(method, type) : JavaTypes.isNullable(method, type);
         if (binding.kind() == ResolverBinding.Kind.SUBSCRIPTION) {
             type = JavaTypes.elementType(type);
             nullable = false;
         }
-        ClassElement value = GraphQLApiVisitor.unwrapSingle(type);
-        if (value != type) {
-            // the value that a stage or single completes with, which may be nullable itself
-            nullable = nullable || JavaTypes.isNullableType(value);
-            type = value;
+        if (JavaTypes.isSingle(type)) {
+            type = GraphQLApiVisitor.unwrapSingle(type);
+            // a stage declared non-null can still complete with null
+            nullable = nullable || JavaTypes.isNullableType(type);
         }
         if (binding.batched()) {
             List<ClassElement> arguments = JavaTypes.typeArguments(type);
@@ -782,7 +781,7 @@ final class SchemaValidator {
         TypeDefinition<?> typeDefinition = registry.getTypeOrNull(name);
         if (JavaTypes.isCollection(javaType)
                 && (!(typeDefinition instanceof ScalarTypeDefinition) || BUILT_IN_SCALARS.contains(name))) {
-            // a custom scalar's coercing may produce a collection, as it may consume one on output
+            // a collection class bound to a custom scalar is one value, which its coercer builds
             fail(what + " is not a list in the schema, but " + javaType.getName() + " is a collection", at, definition);
             return;
         }
@@ -814,6 +813,17 @@ final class SchemaValidator {
                 constructedInputs.add(type.getName());
             }
             for (ParameterElement parameter : constructor.getParameters()) {
+                if (JavaTypes.isIgnored(type, parameter.getName())) {
+                    // not an input field: the runtime passes null, or InputValue.omitted()
+                    // InputValue.omitted() is not null
+                    boolean inputValue = parameter.getType().getName().equals(JavaTypes.INPUT_VALUE);
+                    if (parameter.getType().isPrimitive() || !inputValue && JavaTypes.isNonNull(parameter, parameter.getGenericType())) {
+                        fail("The constructor parameter " + parameter.getName() + " of " + type.getName() + " is ignored"
+                                + " with @GraphQLIgnore, but the input type cannot be built without it. Make it nullable, or do"
+                                + " not ignore it", parameter, registry.getTypeOrNull(typeName));
+                    }
+                    continue;
+                }
                 String name = JavaTypes.graphQLName(parameter, parameter.getName());
                 constructedJavaNames.add(parameter.getName());
                 targets.put(name, parameter);
@@ -826,7 +836,8 @@ final class SchemaValidator {
         }
         for (PropertyElement property : type.getBeanProperties()) {
             String name = JavaTypes.graphQLName(property, property.getName());
-            if (!property.isReadOnly() && !constructedJavaNames.contains(property.getName()) && !targets.containsKey(name)) {
+            // the runtime never sets an ignored property, so an input field cannot bind to it
+            if (!property.isReadOnly() && !constructedJavaNames.contains(property.getName()) && !targets.containsKey(name) && !property.hasAnnotation(GraphQLIgnore.class)) {
                 targets.put(name, property);
                 targetTypes.put(name, property.getGenericType());
             }

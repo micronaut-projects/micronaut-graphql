@@ -315,6 +315,35 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, a code-first module generates its schema from every resolver, also when only a file that is no resolver changes"() {
+        given: "no SDL files, in a module that says it is code first, as its schema directory is set"
+        sample(tool)
+        Files.delete(projectDir.resolve("src/main/resources/graphql/schema.graphqls"))
+        Path buildFile = projectDir.resolve("build.gradle")
+        Files.writeString(buildFile, Files.readString(buildFile) + (tool == "ksp"
+                ? "\nksp { arg('micronaut.graphql.schema.mode', 'code-first') }\n"
+                : "\nkapt { arguments { arg('micronaut.graphql.schema.mode', 'code-first') } }\n"))
+        build("compileKotlin")
+        String first = generatedSchema()
+
+        when:
+        unrelated("hi")
+        def result = build("compileKotlin", "--info")
+        report(result)
+
+        then: "the schema has the root fields of both classes, before and after"
+        result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
+        // Kotlin compiles no nullability annotation onto a type argument, so the elements are nullable
+        first.contains("type Query {\n  books: [Book]!\n  count: Int!\n}")
+        first.contains("type Book {\n  title: String!\n}")
+        generatedSchema() == first
+        moduleClass().contains("@query.count")
+        moduleClass().contains("@query.books")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
     void "with #tool, valid @GraphQLError methods compile, and invalid ones fail the build"() {
         given:
         sample(tool)
@@ -364,6 +393,79 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
 
         where:
         tool << ["ksp", "kapt"]
+    }
+
+    void "with #tool, the KDoc of a code-first module describes its generated schema"() {
+        given: "a code-first module whose classes and functions have KDoc"
+        sample(tool)
+        Files.delete(projectDir.resolve("src/main/resources/graphql/schema.graphqls"))
+        Path buildFile = projectDir.resolve("build.gradle")
+        Files.writeString(buildFile, Files.readString(buildFile) + (tool == "ksp"
+                ? "\nksp { arg('micronaut.graphql.schema.mode', 'code-first') }\n"
+                : "\nkapt { arguments { arg('micronaut.graphql.schema.mode', 'code-first') } }\n"))
+        file("src/main/kotlin/app/Book.kt", """
+            package app
+
+            /**
+             * A published book.
+             *
+             * @property title the title of the book
+             */
+            @io.micronaut.core.annotation.Introspected
+            data class Book(val title: String)
+            """)
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            open class BookApi {
+                /**
+                 * Lists the [Book]s, with `code`.
+                 *
+                 * @param first at most this many
+                 */
+                @Query
+                open fun books(first: Int?): List<Book> = listOf()
+
+                /**
+                 * Finds a [Book].
+                 *
+                 * @param[title] the exact title
+                 */
+                @Query
+                open fun book(title: String): Book? = null
+            }
+            """)
+
+        when:
+        def result = build("compileKotlin", "--info")
+        report(result)
+        String schema = generatedSchema()
+
+        then: "the main description of the KDoc describes a type or field, its @property tags the constructor properties, and its @param tags the arguments"
+        schema.contains('"""A published book."""\ntype Book {\n  """the title of the book"""\n  title: String!\n}')
+        schema.contains('  """Lists the Books, with `code`."""\n  books("at most this many" first: Int): [Book]!\n')
+        // KDoc's @param[name] form
+        schema.contains('  """Finds a Book."""\n  book("the exact title" title: String!): Book\n')
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
+    /**
+     * @return the schema that the processor generated for the module
+     */
+    String generatedSchema() {
+        // the processor's output, and its copies in the compiler's output
+        Set<String> schemas = Files.walk(projectDir.resolve("build"))
+                // a path on Windows separates its names with backslashes
+                .filter { it.toString().replace('\\', '/').contains("META-INF/micronaut/graphql/generated/") && it.fileName.toString() == "schema.graphqls" }
+                .filter { !it.toString().contains("kspCaches") }
+                .collect { Files.readString(it) } as Set
+        assert schemas.size() == 1: schemas
+        return schemas.first()
     }
 
     void errors(String methods) {

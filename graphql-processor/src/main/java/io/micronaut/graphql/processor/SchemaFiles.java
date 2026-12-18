@@ -90,6 +90,17 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
     }
 
     /**
+     * @param path    the classpath path of a generated SDL file
+     * @param content its content
+     * @return these files, with the generated one as the module's own
+     */
+    SchemaFiles withOwnFile(String path, String content) {
+        Map<String, String> own = new LinkedHashMap<>(ownFiles);
+        own.put(path, content);
+        return new SchemaFiles(mode, own, externalFiles, externalBindings, externalEnumValues, externalModules, root);
+    }
+
+    /**
      * @param context   the visitor context
      * @param ownModule the name of the class that describes this module, which a later round of
      *                  the compilation may already see

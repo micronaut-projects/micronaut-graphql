@@ -5,6 +5,7 @@ quickStart: Quick Start
 configuration:
   title: Configuration
   annotated-resolvers: Annotated Resolvers
+  code-first: Code-first Schemas
   graphql-bean: Configuring the GraphQL Bean
   http-requests: HTTP Requests
   execution: Interceptors, Errors and Limits

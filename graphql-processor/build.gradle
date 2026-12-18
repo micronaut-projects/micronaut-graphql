@@ -19,7 +19,8 @@ dependencies {
     testImplementation(mn.micronaut.http.server.netty)
     testImplementation(mn.micronaut.http.client)
     testImplementation(mnSerde.micronaut.serde.jackson)
-    // the kotlin.Metadata of a class that stands for one from a Kotlin library
+    // the Continuation of the stubs kapt writes for suspend functions, and the kotlin.Metadata
+    // of a class that stands for one from a Kotlin library
     testImplementation("org.jetbrains.kotlin:kotlin-stdlib")
     testRuntimeOnly(mn.snakeyaml)
 }
