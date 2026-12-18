@@ -47,6 +47,7 @@ import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
@@ -487,13 +488,13 @@ final class SchemaValidator {
             type = JavaTypes.elementType(type);
             nullable = true;
         } else if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
-            type = ClassElement.of(int.class);
+            type = PrimitiveElement.INT;
             nullable = true;
         } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
-            type = ClassElement.of(long.class);
+            type = PrimitiveElement.LONG;
             nullable = true;
         } else if (type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
-            type = ClassElement.of(double.class);
+            type = PrimitiveElement.DOUBLE;
             nullable = true;
         }
         if (type.getName().equals("void") || type.getName().equals("java.lang.Void") || type.getName().equals("kotlin.Unit")) {
@@ -591,13 +592,13 @@ final class SchemaValidator {
                 propertyType = JavaTypes.elementType(propertyType);
                 nullable = true;
             } else if (propertyType.getName().equals(JavaTypes.OPTIONAL_INT)) {
-                propertyType = ClassElement.of(int.class);
+                propertyType = PrimitiveElement.INT;
                 nullable = true;
             } else if (propertyType.getName().equals(JavaTypes.OPTIONAL_LONG)) {
-                propertyType = ClassElement.of(long.class);
+                propertyType = PrimitiveElement.LONG;
                 nullable = true;
             } else if (propertyType.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
-                propertyType = ClassElement.of(double.class);
+                propertyType = PrimitiveElement.DOUBLE;
                 nullable = true;
             }
             checkOutput(field.getType(), propertyType, nullable, property, field, "The field " + coordinate);
@@ -744,11 +745,11 @@ final class SchemaValidator {
         if (javaType.getName().equals(JavaTypes.OPTIONAL) || javaType.getName().equals(JavaTypes.INPUT_VALUE)) {
             javaType = JavaTypes.elementType(javaType);
         } else if (javaType.getName().equals(JavaTypes.OPTIONAL_INT)) {
-            javaType = ClassElement.of(int.class);
+            javaType = PrimitiveElement.INT;
         } else if (javaType.getName().equals(JavaTypes.OPTIONAL_LONG)) {
-            javaType = ClassElement.of(long.class);
+            javaType = PrimitiveElement.LONG;
         } else if (javaType.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
-            javaType = ClassElement.of(double.class);
+            javaType = PrimitiveElement.DOUBLE;
         }
         if (schemaType instanceof NonNullType nonNull) {
             checkInputValue(nonNull.getType(), javaType, at, definition, what);

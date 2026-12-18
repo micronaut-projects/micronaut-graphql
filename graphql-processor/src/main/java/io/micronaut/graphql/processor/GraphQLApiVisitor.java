@@ -31,6 +31,7 @@ import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.utils.JsonWriter;
 import io.micronaut.inject.visitor.ElementPostponedToNextRoundException;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
@@ -250,17 +251,15 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (classes.isEmpty()) {
             return;
         }
-        StringBuilder json = new StringBuilder("[\n");
+        JsonWriter json = JsonWriter.indented("  ").beginArray();
         for (String type : classes) {
-            if (json.length() > 2) {
-                json.append(",\n");
-            }
-            json.append("  {\n    \"name\": \"").append(type).append("\",\n")
-                    .append("    \"queryAllDeclaredConstructors\": true,\n")
-                    .append("    \"allDeclaredConstructors\": true\n  }");
+            json.beginObject()
+                    .name("name").value(type)
+                    .name("queryAllDeclaredConstructors").value(true)
+                    .name("allDeclaredConstructors").value(true)
+                    .endObject();
         }
-        json.append("\n]\n");
-        String content = json.toString();
+        String content = json.endArray() + "\n";
         String path = INPUTS_REFLECT_CONFIG + id + "/reflect-config.json";
         GeneratedFile file = context.visitMetaInfFile(path, originating).orElse(null);
         if (file == null) {
