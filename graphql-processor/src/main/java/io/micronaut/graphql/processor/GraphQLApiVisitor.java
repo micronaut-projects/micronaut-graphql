@@ -15,6 +15,9 @@
  */
 package io.micronaut.graphql.processor;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationValue;
+import io.micronaut.core.expressions.EvaluatedExpressionReference;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Batched;
@@ -43,6 +46,7 @@ import java.io.IOException;
 import java.io.Writer;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -75,6 +79,16 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      * code-first schemas, as comma-separated {@code fully.qualified.Type=ScalarName} entries.
      */
     public static final String SCALARS_OPTION = "micronaut.graphql.schema.scalars";
+
+    /**
+     * The access annotation of Micronaut Security, whose rules are checked for each field.
+     */
+    static final String SECURED = "io.micronaut.security.annotation.Secured";
+
+    /**
+     * The Jakarta access annotation that grants roles.
+     */
+    static final String ROLES_ALLOWED = "jakarta.annotation.security.RolesAllowed";
 
     /**
      * The native image configuration that registers the constructors of input types, relative to
@@ -339,6 +353,19 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             reporter.fail("A resolver method must be a non-private instance method", method);
             return null;
         }
+        if (hasSecuredExpression(method.getDeclaredMetadata()) || hasSecuredExpression(method.getOwningType().getDeclaredMetadata())) {
+            // the rules of a resolver are checked for each field, against the roles of the user
+            reporter.fail("The @Secured rule of a resolver method is an expression, which resolver methods do not support."
+                    + " Use roles, isAuthenticated(), isAnonymous() or denyAll()", method);
+            return null;
+        }
+        if (mixesAccessAnnotations(method.getDeclaredMetadata()) || mixesAccessAnnotations(method.getOwningType().getDeclaredMetadata())) {
+            // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are not rules of their own.
+            // A @Secured with other values, even only some of the roles, is declared of its own
+            reporter.fail("The resolver method, or its bean, has both @RolesAllowed and @Secured with rules of its own,"
+                    + " which cannot be combined. Use one of them", method);
+            return null;
+        }
         ResolverBinding.Kind kind = KINDS.get(annotation);
         String fieldName = method.stringValue(annotation).filter(s -> !s.isEmpty()).orElse(method.getName());
         if (JavaTypes.isBlockingFuture(method.getGenericReturnType())) {
@@ -375,7 +402,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             } else if (batched) {
                 if (!JavaTypes.isBatchEnvironment(parameter.getGenericType())) {
                     reporter.fail("A @Batched method takes no field arguments. Its parameters are the @Source list and,"
-                            + " optionally, a GraphQLRequest, Locale, HttpRequest or BatchLoaderEnvironment", parameter);
+                            + " optionally, a GraphQLRequest, Locale, HttpRequest, Authentication or other Principal, or BatchLoaderEnvironment", parameter);
                     return null;
                 }
             } else if (parameter.getGenericType().getName().equals(JavaTypes.BATCH_LOADER_ENVIRONMENT)) {
@@ -451,6 +478,47 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     static ClassElement unwrapSingle(ClassElement type) {
         ClassElement value = JavaTypes.singleValue(type);
         return value != null ? value : type;
+    }
+
+    private static boolean mixesAccessAnnotations(AnnotationMetadata metadata) {
+        if (!metadata.hasStereotype(ROLES_ALLOWED) || !metadata.hasStereotype(SECURED)) {
+            return false;
+        }
+        Set<String> rules = new LinkedHashSet<>(Arrays.asList(metadata.stringValues(SECURED)));
+        Set<String> roles = new LinkedHashSet<>(Arrays.asList(metadata.stringValues(ROLES_ALLOWED)));
+        return !rules.equals(roles);
+    }
+
+    private static boolean hasSecuredExpression(AnnotationMetadata metadata) {
+        AnnotationValue<Annotation> secured = metadata.getAnnotation(SECURED);
+        if (secured == null) {
+            return false;
+        }
+        for (Object value : secured.getValues().values()) {
+            if (containsExpression(value)) {
+                return true;
+            }
+        }
+        for (String rule : metadata.stringValues(SECURED)) {
+            if (rule.contains("#{")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsExpression(@Nullable Object value) {
+        if (value instanceof EvaluatedExpressionReference) {
+            return true;
+        }
+        if (value instanceof Object[] array) {
+            for (Object element : array) {
+                if (containsExpression(element)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

@@ -1,0 +1,200 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.binding;
+
+import graphql.execution.DataFetcherResult;
+import graphql.schema.DataFetchingEnvironment;
+import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.graphql.annotation.GraphQLAccessChecked;
+import io.micronaut.graphql.security.GraphQLRolesResolver;
+import org.jspecify.annotations.Nullable;
+
+import java.lang.annotation.Annotation;
+import java.lang.reflect.AnnotatedElement;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+/**
+ * The access rule of a property that the default property fetcher reads, from the access
+ * annotations of the property, or of its type, as for a resolver method and its bean.
+ *
+ * @since 6.0.0
+ */
+@Internal
+public final class PropertyAccess {
+
+    private static final PropertyAccess DENY_ALL = new PropertyAccess(AccessRule.DENY);
+
+    private final AccessRule rule;
+
+    private PropertyAccess(AccessRule rule) {
+        this.rule = rule;
+    }
+
+    /**
+     * @param property the annotation metadata of the property
+     * @param type     the annotation metadata of the type the property belongs to
+     * @return the rule of the property, or {@code null} if it has none, or one that permits everyone
+     */
+    public static @Nullable PropertyAccess of(AnnotationMetadata property, AnnotationMetadata type) {
+        AccessRule rule = AccessRule.ofProperty(property, type).orElse(null);
+        return rule == null || rule.permitAll() ? null : new PropertyAccess(rule);
+    }
+
+    /**
+     * Whether the introspection of a property carries what decides its access, so that nothing is
+     * to be looked for by reflection: the property has an access annotation of its own, even one
+     * that permits everyone, such as {@code @Secured("isAnonymous()")}, which takes precedence over
+     * any other, or the GraphQL annotation processor checked at compile time that the
+     * introspection carries every access annotation of the type. An annotation of the type alone
+     * does not decide it, as one that a getter declares in an interface takes precedence.
+     *
+     * @param property the annotation metadata of the property
+     * @param type     the annotation metadata of the type the property belongs to
+     * @return whether the introspection decides the access of the property
+     */
+    public static boolean isDecided(AnnotationMetadata property, AnnotationMetadata type) {
+        return type.hasDeclaredAnnotation(GraphQLAccessChecked.class)
+                || AccessRule.ofProperty(property, AnnotationMetadata.EMPTY_METADATA).isPresent();
+    }
+
+    /**
+     * @return the access rule that denies every user
+     */
+    public static PropertyAccess denyAll() {
+        return DENY_ALL;
+    }
+
+    /**
+     * Whether a property of a type has an access annotation that restricts it, as the class
+     * declares it: on its getter, its record accessor or its field, in the type, a superclass or
+     * an interface, or else on the type or a superclass, unless the property's own annotation
+     * permits everyone. It finds what the introspection of a type may not carry, such as one
+     * generated without annotation metadata, or that excludes the property.
+     * <p>It reads the declared methods and fields of the type, and their annotations, by
+     * reflection, which a native image may not allow for a type that is not registered for
+     * reflection: it then throws a {@link LinkageError}.</p>
+     *
+     * @param type         the type
+     * @param propertyName the name of the property
+     * @return whether an access annotation restricts the property
+     */
+    public static boolean isRestricted(Class<?> type, String propertyName) {
+        Access own = Access.NONE;
+        String capitalized = propertyName.isEmpty() ? propertyName
+                : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
+        Set<String> accessors = Set.of("get" + capitalized, "is" + capitalized, propertyName);
+        for (Class<?> current : hierarchy(type)) {
+            for (Method method : current.getDeclaredMethods()) {
+                if (method.getParameterCount() == 0 && accessors.contains(method.getName())) {
+                    own = own.and(access(method));
+                }
+            }
+            if (!current.isInterface()) {
+                for (Field field : current.getDeclaredFields()) {
+                    if (field.getName().equals(propertyName)) {
+                        own = own.and(access(field));
+                    }
+                }
+            }
+        }
+        if (own != Access.NONE) {
+            return own == Access.RESTRICTED;
+        }
+        for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
+            if (access(current) == Access.RESTRICTED) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Set<Class<?>> hierarchy(Class<?> type) {
+        Set<Class<?>> types = new LinkedHashSet<>();
+        Deque<Class<?>> pending = new ArrayDeque<>();
+        pending.add(type);
+        while (!pending.isEmpty()) {
+            Class<?> current = pending.poll();
+            if (current == null || current == Object.class || !types.add(current)) {
+                continue;
+            }
+            if (current.getSuperclass() != null) {
+                pending.add(current.getSuperclass());
+            }
+            pending.addAll(Arrays.asList(current.getInterfaces()));
+        }
+        return types;
+    }
+
+    private static Access access(AnnotatedElement element) {
+        Access access = Access.NONE;
+        for (Annotation annotation : element.getAnnotations()) {
+            access = access.and(access(annotation.annotationType(), new HashSet<>()));
+        }
+        return access;
+    }
+
+    /**
+     * @return the access that an annotation, or the annotations it is annotated with, sets
+     */
+    private static Access access(Class<? extends Annotation> annotationType, Set<Class<?>> seen) {
+        String name = annotationType.getName();
+        if (name.equals(AccessRule.PERMIT_ALL)) {
+            return Access.PERMITTED;
+        }
+        if (AccessRule.ANNOTATIONS.contains(name)) {
+            return Access.RESTRICTED;
+        }
+        if (name.startsWith("java.lang.annotation.") || !seen.add(annotationType)) {
+            return Access.NONE;
+        }
+        Access access = Access.NONE;
+        for (Annotation meta : annotationType.getAnnotations()) {
+            access = access.and(access(meta.annotationType(), seen));
+        }
+        return access;
+    }
+
+    /**
+     * What the access annotations of an element say: none, everyone, or a restriction, which
+     * wins over everyone.
+     */
+    private enum Access {
+        NONE, PERMITTED, RESTRICTED;
+
+        Access and(Access other) {
+            return this.ordinal() >= other.ordinal() ? this : other;
+        }
+    }
+
+    /**
+     * @param rolesResolver finds the roles of the request's user, or {@code null} if no bean does,
+     *                      which denies the property to every user
+     * @param environment   the environment of the field
+     * @return {@code null} if the user may read the property, or otherwise the result of the
+     * field, with the error
+     */
+    public @Nullable DataFetcherResult<Object> check(@Nullable GraphQLRolesResolver rolesResolver, DataFetchingEnvironment environment) {
+        return SecuredDataFetcher.check(rule, rolesResolver, environment);
+    }
+}
