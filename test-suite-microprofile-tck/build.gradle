@@ -95,6 +95,12 @@ def unpackTckApps = tasks.register("unpackTckApps", Sync) {
 
 sourceSets.main.java.srcDir(unpackTckApps)
 
+// the TCK expects the scalars of MicroProfile GraphQL: long and Long map to BigInteger, and
+// LocalDateTime to DateTime, rather than to the Long and LocalDateTime scalars of Micronaut GraphQL
+tasks.named("compileJava", JavaCompile) {
+    options.compilerArgs.add("-Amicronaut.graphql.microprofile.scalars=microprofile")
+}
+
 // The TCK reads its test data from its own jar: the jar without its applications, so that the
 // classes compiled by src/main are the ones that run
 def tckJar = tasks.register("tckJar", Jar) {

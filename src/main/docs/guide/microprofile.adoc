@@ -120,13 +120,26 @@ The table below summarizes what is supported and how it differs from a full CDI/
 |See <<microprofile-runtime, Runtime behavior>>
 
 |`long` and `LocalDateTime` scalars
-|Micronaut GraphQL scalars
-|Mapped to `Long` and `LocalDateTime` scalars (rather than `BigInteger` and `DateTime`)
+|Micronaut GraphQL scalars, or opt-in
+|Mapped to `Long` and `LocalDateTime` scalars (rather than `BigInteger` and `DateTime`) by default; `micronaut.graphql.microprofile.scalars=microprofile` maps them as MicroProfile GraphQL does (see below)
 
 |Separate getter/setter nullability
 |Limited / differs
 |A getter and a setter cannot give a property a different nullability in the object type and the input type
 |===
+
+=== MicroProfile GraphQL scalars
+
+Micronaut GraphQL maps `long` and `Long` to its `Long` scalar, and `LocalDateTime` to its `LocalDateTime` scalar. MicroProfile GraphQL maps them to `BigInteger` and `DateTime`. To map them as MicroProfile GraphQL does, pass the annotation processor option `micronaut.graphql.microprofile.scalars` with the value `microprofile` (the default is `micronaut`):
+
+[source,groovy]
+----
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs += "-Amicronaut.graphql.microprofile.scalars=microprofile"
+}
+----
+
+A generated schema then gives `long`, `Long` and `OptionalLong` the `BigInteger` scalar and `LocalDateTime` the `DateTime` scalar, in lists and input types too; an `@Id` stays an `ID`, and the scalars that `micronaut.graphql.schema.scalars` maps take precedence (see <<code-first, Code-first Schemas>>). At runtime, the `DateTime` scalar then takes and gives a `LocalDateTime` as an ISO-8601 date and time without an offset, such as `2020-01-12T10:00:00`, as well as an `OffsetDateTime`, `ZonedDateTime` or `Instant` with one, and a `BigInteger` value bound to a `long` or `Long` that does not fit in 64 bits is an error rather than cut. The option needs `micronaut-graphql-microprofile` on the annotation processor path, and the module on the classpath at runtime, whose `DateTime` scalar is wired when a module was compiled with the option. Set it on each module that has `@GraphQLApi` classes, as a schema that one module generates without it keeps the scalars of Micronaut GraphQL.
 
 [[microprofile-runtime]]
 == Runtime behavior

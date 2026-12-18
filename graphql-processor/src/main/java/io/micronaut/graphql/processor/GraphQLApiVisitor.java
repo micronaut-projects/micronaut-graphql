@@ -80,6 +80,43 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     public static final String SCALARS_OPTION = "micronaut.graphql.schema.scalars";
 
     /**
+     * The annotation processor option of Micronaut GraphQL for MicroProfile that picks the scalars
+     * of the types whose scalars Micronaut GraphQL and MicroProfile GraphQL name differently:
+     * {@value #MICRONAUT_SCALARS}, the default, maps {@code long}, {@code Long} and
+     * {@code OptionalLong} to {@code Long}, and {@code LocalDateTime} to {@code LocalDateTime};
+     * {@value #MICROPROFILE_SCALARS_VALUE} maps them as MicroProfile GraphQL does, to
+     * {@code BigInteger} and {@code DateTime}. The scalars that {@link #SCALARS_OPTION} maps take
+     * precedence.
+     */
+    public static final String MICROPROFILE_SCALARS_OPTION = "micronaut.graphql.microprofile.scalars";
+
+    /**
+     * The value of {@link #MICROPROFILE_SCALARS_OPTION} that keeps the scalars of Micronaut GraphQL.
+     */
+    static final String MICRONAUT_SCALARS = "micronaut";
+
+    /**
+     * The value of {@link #MICROPROFILE_SCALARS_OPTION} that maps the scalars as MicroProfile GraphQL does.
+     */
+    static final String MICROPROFILE_SCALARS_VALUE = "microprofile";
+
+    /**
+     * The resource that tells the runtime of Micronaut GraphQL for MicroProfile that a module maps
+     * the scalars as MicroProfile GraphQL does, so that it wires a {@code DateTime} scalar that
+     * takes a {@code LocalDateTime} as well.
+     */
+    static final String MICROPROFILE_SCALARS_RESOURCE = "META-INF/micronaut/graphql/microprofile/spec-scalars";
+
+    /**
+     * The scalars of MicroProfile GraphQL that {@link #MICROPROFILE_SCALARS_OPTION} maps types to.
+     */
+    static final Map<String, String> MICROPROFILE_SCALARS = Map.of(
+            "long", "BigInteger",
+            "java.lang.Long", "BigInteger",
+            JavaTypes.OPTIONAL_LONG, "BigInteger",
+            "java.time.LocalDateTime", "DateTime");
+
+    /**
      * The access annotation of Micronaut Security, whose rules are checked for each field.
      */
     static final String SECURED = "io.micronaut.security.annotation.Secured";
@@ -116,7 +153,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
 
     @Override
     public Set<String> getSupportedOptions() {
-        return Set.of(SCHEMA_DIR_OPTION, SchemaFiles.MODE_OPTION, ModuleWriter.MODULE_OPTION, SCALARS_OPTION, Descriptions.OPTION);
+        return Set.of(SCHEMA_DIR_OPTION, SchemaFiles.MODE_OPTION, ModuleWriter.MODULE_OPTION, SCALARS_OPTION, Descriptions.OPTION,
+                MICROPROFILE_SCALARS_OPTION);
     }
 
     @Override
@@ -170,6 +208,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         SchemaValidator validator;
         SchemaFiles schema;
         String generated = null;
+        boolean microProfileScalars;
         try {
             List<ClassElement> classes = new ArrayList<>(apis.size());
             // in the order of their names, which does not depend on the order the compiler visits them in
@@ -193,9 +232,20 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             originating = classes.toArray(Element[]::new);
             id = ModuleWriter.id(context, apis);
             schema = SchemaFiles.load(context, ModuleWriter.className(id));
+            Boolean mapped = microProfileScalars(context, classes.get(0));
+            if (mapped == null) {
+                written = true;
+                return;
+            }
+            microProfileScalars = mapped;
             if (schema.mode() == SchemaFiles.Mode.CODE_FIRST) {
                 // the schema is derived from the resolver methods and the types they reach
                 Map<String, String> scalars = configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, classes.get(0));
+                if (microProfileScalars) {
+                    Map<String, String> merged = new LinkedHashMap<>(MICROPROFILE_SCALARS);
+                    merged.putAll(scalars);
+                    scalars = Map.copyOf(merged);
+                }
                 String descriptionsOption = ProcessorOptions.get(context, Descriptions.OPTION);
                 Descriptions descriptions = Descriptions.of(context, descriptionsOption);
                 if (descriptions == null) {
@@ -258,6 +308,10 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             // the generated schema, at a path of the module's own, to read, diff or publish
             ModuleWriter.writeResource(context, ModuleWriter.generatedSchema(id), generated, originating);
         }
+        if (microProfileScalars) {
+            // the runtime of Micronaut GraphQL for MicroProfile then wires a DateTime that takes a LocalDateTime too
+            ModuleWriter.writeResource(context, MICROPROFILE_SCALARS_RESOURCE, id + "\n", originating);
+        }
         Map<String, String> hashes = new LinkedHashMap<>();
         schema.ownFiles().forEach((path, content) -> hashes.put(path, ModuleWriter.sha256(content)));
         GeneratedModuleWriter.write(context, id, schema.ownFiles().isEmpty() ? null : schema.root(), schema.ownFiles(), hashes,
@@ -280,6 +334,29 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     !field && binding.method().hasStereotype(Field.class)));
         }
         return resolvers;
+    }
+
+    /**
+     * @return whether {@link #MICROPROFILE_SCALARS_OPTION} maps the scalars as MicroProfile GraphQL
+     * does, or {@code null} if its value is not valid, or Micronaut GraphQL for MicroProfile, which
+     * wires them at runtime, is not on the annotation processor path, which has been reported
+     */
+    private static @Nullable Boolean microProfileScalars(VisitorContext context, Element fallback) {
+        String option = ProcessorOptions.get(context, MICROPROFILE_SCALARS_OPTION);
+        if (option == null || option.isBlank() || option.trim().equals(MICRONAUT_SCALARS)) {
+            return false;
+        }
+        if (!option.trim().equals(MICROPROFILE_SCALARS_VALUE)) {
+            context.fail("The annotation processor option " + MICROPROFILE_SCALARS_OPTION + " is " + option
+                    + ", which is none of " + MICRONAUT_SCALARS + " and " + MICROPROFILE_SCALARS_VALUE, fallback);
+            return null;
+        }
+        if (!JavaTypes.isMicroProfileMapped()) {
+            context.fail("The annotation processor option " + MICROPROFILE_SCALARS_OPTION + " maps the scalars as MicroProfile"
+                    + " GraphQL does, which needs micronaut-graphql-microprofile on the annotation processor path", fallback);
+            return null;
+        }
+        return true;
     }
 
     private static Map<String, String> configuredScalars(@Nullable String option, VisitorContext context, Element fallback) {

@@ -688,6 +688,13 @@ final class JavaTypes {
                 .filter(s -> !s.isEmpty());
     }
 
+    /**
+     * @return whether the mappers of Micronaut GraphQL for MicroProfile are on the annotation processor path
+     */
+    static boolean isMicroProfileMapped() {
+        return MICROPROFILE_MAPPED;
+    }
+
     private static boolean isLoadable(String className) {
         try {
             Class.forName(className, false, JavaTypes.class.getClassLoader());

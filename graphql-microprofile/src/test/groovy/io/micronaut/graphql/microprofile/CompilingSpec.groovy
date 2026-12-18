@@ -84,6 +84,22 @@ abstract class CompilingSpec extends AbstractTypeElementSpec {
         return compileWith(parser, className, source, [])
     }
 
+    /**
+     * Compiles a class as {@link #compile} does, with annotation processor options of its own as well.
+     */
+    protected Path compileWithOptions(String className, String source, List<String> processorOptions) {
+        JavaParser parser = new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                Set<String> options = new LinkedHashSet<>(super.getCompilerOptions())
+                options.addAll(CODE_FIRST)
+                options.addAll(processorOptions)
+                return options
+            }
+        }
+        return compileWith(parser, className, source, [])
+    }
+
     private static Path compileWith(JavaParser javaParser, String className, String source, List<String> warnings) {
         Path output = Files.createTempDirectory("classes")
         javaParser.withCloseable { parser ->

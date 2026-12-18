@@ -441,7 +441,8 @@ final class SchemaGenerator {
             fail(what + " has no value: its resolver returns " + type.getName(), method);
             return null;
         }
-        Type<?> ref = outputRef(type, nonNull, isId(method, type), customScalarName(method, type), method, what);
+        boolean id = isId(method, type);
+        Type<?> ref = outputRef(type, nonNull, id, customScalarName(method, type, id), method, what);
         if (ref == null) {
             return null;
         }
@@ -504,7 +505,7 @@ final class SchemaGenerator {
             required = false;
             id = id || JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLId.class);
             if (scalarOverride == null) {
-                scalarOverride = customScalarName(null, type);
+                scalarOverride = customScalarName(null, type, id);
             }
         }
         // also inside an Optional or an InputValue
@@ -530,7 +531,7 @@ final class SchemaGenerator {
         if (JavaTypes.isCollection(type) || JavaTypes.isMulti(type)) {
             ClassElement element = JavaTypes.elementType(type);
             boolean elementId = id || JavaTypes.typeAnnotationMetadata(element).hasAnnotation(GraphQLId.class);
-            String elementScalar = customScalarName(null, element);
+            String elementScalar = customScalarName(null, element, elementId);
             if (elementScalar == null) {
                 elementScalar = scalarOverride;
             }
@@ -631,7 +632,8 @@ final class SchemaGenerator {
             ClassElement propertyType = property.getGenericType();
             boolean nonNull = !JavaTypes.isNullable(property, propertyType)
                     && (propertyType.isPrimitive() && !propertyType.isArray() || JavaTypes.isNonNull(property, propertyType));
-            Type<?> ref = outputRef(propertyType, nonNull, isId(property, propertyType), customScalarName(property, propertyType),
+            boolean id = isId(property, propertyType);
+            Type<?> ref = outputRef(propertyType, nonNull, id, customScalarName(property, propertyType, id),
                     property, "The field " + typeName + "." + name);
             if (ref != null) {
                 fields.add(field(name, ref, descriptions.ofProperty(property, type), property, context).build());
@@ -737,7 +739,8 @@ final class SchemaGenerator {
             ClassElement returnType = method.getGenericReturnType();
             boolean nonNull = !JavaTypes.isNullable(method, returnType)
                     && (returnType.isPrimitive() && !returnType.isArray() || JavaTypes.isNonNull(method, returnType));
-            Type<?> ref = outputRef(returnType, nonNull, isId(method, returnType), customScalarName(method, returnType),
+            boolean id = isId(method, returnType);
+            Type<?> ref = outputRef(returnType, nonNull, id, customScalarName(method, returnType, id),
                     method, "The field " + typeName + "." + name);
             if (ref != null) {
                 fields.add(field(name, ref, descriptions.of(method), method, context).build());
@@ -802,7 +805,7 @@ final class SchemaGenerator {
             fail(what + " is a Connection without a node type. Declare it as Connection<T> of a concrete type", at);
             return null;
         }
-        Type<?> nodeType = outputType(node, false, customScalarName(null, node), at, what + " node");
+        Type<?> nodeType = outputType(node, false, customScalarName(null, node, false), at, what + " node");
         if (nodeType == null) {
             return null;
         }
@@ -905,14 +908,14 @@ final class SchemaGenerator {
     private @Nullable Type<?> inputRef(ClassElement declared, Element element, String what) {
         ClassElement type = declared;
         boolean id = isId(element, type);
-        String scalarOverride = customScalarName(element, type);
+        String scalarOverride = customScalarName(element, type, id);
         boolean required = !JavaTypes.isNullable(element, type) && (type.isPrimitive() && !type.isArray() || JavaTypes.isNonNull(element, type));
         if (type.getName().equals(JavaTypes.OPTIONAL) || type.getName().equals(JavaTypes.INPUT_VALUE)) {
             type = JavaTypes.elementType(type);
             required = false;
             id = id || JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLId.class);
             if (scalarOverride == null) {
-                scalarOverride = customScalarName(null, type);
+                scalarOverride = customScalarName(null, type, id);
             }
         }
         // also inside an Optional or an InputValue
@@ -938,7 +941,7 @@ final class SchemaGenerator {
         if (JavaTypes.isCollection(type)) {
             ClassElement element = JavaTypes.elementType(type);
             boolean elementId = id || JavaTypes.typeAnnotationMetadata(element).hasAnnotation(GraphQLId.class);
-            String elementScalar = customScalarName(null, element);
+            String elementScalar = customScalarName(null, element, elementId);
             if (elementScalar == null) {
                 elementScalar = scalarOverride;
             }
@@ -1052,7 +1055,14 @@ final class SchemaGenerator {
         return name;
     }
 
-    private @Nullable String customScalarName(@Nullable Element at, ClassElement type) {
+    /**
+     * @param id whether the value is an {@code ID}, which a scalar that the build options map its
+     *           type to does not replace: a {@code long} with {@code @GraphQLId} is an {@code ID}
+     *           whatever scalar {@code long} is mapped to
+     * @return the scalar that an annotation, or else the build options, map the type to, or
+     * {@code null} for none
+     */
+    private @Nullable String customScalarName(@Nullable Element at, ClassElement type, boolean id) {
         if (at != null && at.hasAnnotation(GraphQLScalar.class)) {
             return at.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
         }
@@ -1063,7 +1073,7 @@ final class SchemaGenerator {
         if (type.hasAnnotation(GraphQLScalar.class)) {
             return type.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
         }
-        return configuredScalars.get(type.getName());
+        return id ? null : configuredScalars.get(type.getName());
     }
 
     /**

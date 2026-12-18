@@ -159,13 +159,6 @@ final class GraphQLApiFactory {
                 InputConverter.boundProperties(modules.stream().flatMap(module -> module.inputProperties().stream()).toList()));
         new ResolverBinder(beanContext, configuration, converter, rootTypes(registry), rolesResolver, wiring)
                 .bind(modules);
-        registry.scalars().forEach((name, scalar) -> {
-            GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
-            if (builtIn != null) {
-                // a configurer that wires a scalar of the same name replaces it
-                wiring.scalar(builtIn);
-            }
-        });
         wireRenamedEnumValues(modules, registry, wiring);
         for (TypeDefinition<?> type : registry.types().values()) {
             if (type instanceof InterfaceTypeDefinition || type instanceof UnionTypeDefinition) {
@@ -177,6 +170,15 @@ final class GraphQLApiFactory {
         for (RuntimeWiringConfigurer configurer : sorted) {
             configurer.configure(wiring);
         }
+        // after the configurers: a configurer that wires a scalar of the same name replaces it,
+        // which the strict mode of the wiring would refuse to wire twice
+        Set<String> wiredScalars = wiring.build().getScalars().keySet();
+        registry.scalars().forEach((name, scalar) -> {
+            GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
+            if (builtIn != null && !wiredScalars.contains(name)) {
+                wiring.scalar(builtIn);
+            }
+        });
         RuntimeWiring runtimeWiring = wiring.build();
         GraphQLCodeRegistry codeRegistry = runtimeWiring.getCodeRegistry();
         if (GraphQLCodeRegistry.newCodeRegistry(codeRegistry).getDefaultDataFetcherFactory() == SingletonPropertyDataFetcher.singletonFactory()) {

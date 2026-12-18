@@ -44,6 +44,7 @@ import org.slf4j.LoggerFactory;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
+import java.math.BigInteger;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
@@ -299,6 +300,15 @@ final class InputConverter {
             }
             if (type == ZonedDateTime.class) {
                 return dateTime.toZonedDateTime();
+            }
+        }
+        if (value instanceof BigInteger integer && wrapper == Long.class) {
+            // the BigInteger scalar, which MicroProfile GraphQL maps long and Long to: a value
+            // beyond 64 bits is not cut to its low bits, as a conversion of the number would
+            try {
+                return integer.longValueExact();
+            } catch (ArithmeticException e) {
+                throw new InvalidInputException(target, e, "expected a 64-bit integer");
             }
         }
         if (value instanceof CharSequence text && FormattedValues.isFormatted(target.getAnnotationMetadata())) {
