@@ -21,8 +21,6 @@ import graphql.parser.InvalidSyntaxException;
 import graphql.parser.Parser;
 import graphql.parser.ParserEnvironment;
 import graphql.parser.ParserOptions;
-import io.micronaut.http.HttpStatus;
-import io.micronaut.http.exceptions.HttpStatusException;
 import org.jspecify.annotations.Nullable;
 
 import java.io.Serial;
@@ -89,9 +87,9 @@ final class GetOperations {
     /**
      * Signals that a request received over {@code GET} would execute a mutation or subscription,
      * for example because a {@link GraphQLExecutionInputCustomizer} replaced its query. Nothing was
-     * executed.
+     * executed. {@link GraphQLController} answers it with {@code 405 Method Not Allowed}.
      */
-    static final class NotAllowedException extends HttpStatusException {
+    static final class NotAllowedException extends RuntimeException {
 
         @Serial
         private static final long serialVersionUID = 1L;
@@ -100,7 +98,8 @@ final class GetOperations {
          * Default constructor.
          */
         NotAllowedException() {
-            super(HttpStatus.METHOD_NOT_ALLOWED, NOT_ALLOWED_MESSAGE);
+            // a signal to the controller, so no stack trace is needed
+            super(NOT_ALLOWED_MESSAGE, null, false, false);
         }
     }
 }
