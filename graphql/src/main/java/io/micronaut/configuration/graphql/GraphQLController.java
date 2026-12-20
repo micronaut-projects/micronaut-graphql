@@ -171,7 +171,7 @@ public class GraphQLController {
         // a GraphQLExecutionInputCustomizer can replace the query, so the invocation checks the
         // document it executes again, and fails with NotAllowedException if it is not a query
         MutableHttpResponse<String> httpResponse = HttpResponse.status(HttpStatus.OK);
-        GraphQLInvocationData invocationData = new GraphQLInvocationData(query, operationName, variablesMap, true);
+        GraphQLInvocationData invocationData = GraphQLInvocationData.checkedQueryOnly(query, operationName, variablesMap);
         return Flux.from(executeRequest(invocationData, httpRequest, httpResponse))
                 .onErrorResume(GetOperations.NotAllowedException.class, e -> Mono.just(methodNotAllowed()));
     }

@@ -125,15 +125,21 @@ public class DefaultGraphQLInvocation implements GraphQLInvocation {
      * {@link GraphQLExecutionInputCustomizer} can replace the query, for example with a persisted
      * query, so the document checked before the customizer ran is not always the one executed.
      *
-     * @param invocationData the invocation data the controller checked
+     * <p>The check is skipped only when {@link GraphQLController} already checked this query and
+     * operation name, and the customizer left both unchanged. Query-only data that was created
+     * through the public constructor was not checked, so it is always parsed and checked.</p>
+     *
+     * @param invocationData the invocation data
      * @param executionInput the customized execution input
      * @return {@code null} if the input can be executed, otherwise the result to return instead
      */
     private static @Nullable Mono<ExecutionResult> checkQueryOnly(GraphQLInvocationData invocationData, ExecutionInput executionInput) {
         String query = executionInput.getQuery();
         String operationName = executionInput.getOperationName();
-        if (Objects.equals(query, invocationData.getQuery()) && Objects.equals(operationName, invocationData.getOperationName())) {
-            // unchanged, and already checked
+        if (invocationData.isQueryOnlyChecked()
+                && Objects.equals(query, invocationData.getQuery())
+                && Objects.equals(operationName, invocationData.getOperationName())) {
+            // unchanged, and already checked by the controller
             return null;
         }
         Document document;
