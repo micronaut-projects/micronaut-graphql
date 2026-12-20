@@ -20,10 +20,12 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import graphql.GraphQL;
+import graphql.schema.DataFetcher;
 import graphql.schema.idl.RuntimeWiring;
 import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.RuntimeBeanDefinition;
 import io.micronaut.context.env.DevelopmentMode;
 import io.micronaut.dev.tck.ReloadHarness;
 import io.micronaut.dev.tck.ReloadTck;
@@ -53,6 +55,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -135,6 +138,38 @@ class GraphQLReloadTest {
 
             public void setText(String text) {
                 this.text = text;
+            }
+        }
+        """;
+
+    /**
+     * Builds the {@code GraphQL} bean from the data fetcher named {@code extra} if one is defined. It looks it up
+     * rather than receiving it, so that only the development reloader, watching the data fetcher definitions, has the
+     * {@code GraphQL} bean built again when one is registered.
+     */
+    private static final String LOOKUP_FACTORY = """
+        package example;
+
+        import graphql.GraphQL;
+        import graphql.schema.DataFetcher;
+        import graphql.schema.idl.RuntimeWiring;
+        import graphql.schema.idl.SchemaGenerator;
+        import graphql.schema.idl.SchemaParser;
+        import io.micronaut.context.BeanContext;
+        import io.micronaut.context.annotation.Factory;
+        import io.micronaut.inject.qualifiers.Qualifiers;
+        import jakarta.inject.Singleton;
+
+        @Factory
+        public class GraphQLFactory {
+            @Singleton
+            public GraphQL graphQL(BeanContext beanContext) {
+                DataFetcher<?> extra = beanContext.findBean(DataFetcher.class, Qualifiers.byName("extra"))
+                    .orElse(environment -> "none");
+                RuntimeWiring wiring = RuntimeWiring.newRuntimeWiring()
+                    .type("Query", type -> type.dataFetcher("extra", extra))
+                    .build();
+                return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse("type Query { extra: String }"), wiring)).build();
             }
         }
         """;
@@ -257,6 +292,26 @@ class GraphQLReloadTest {
             harness.reload();
             assertTrue(harness.generation() > generation, "Enabling GraphQL starts a new generation");
             assertEquals("{\"data\":{\"hello\":\"one\"}}", query(harness, "{ hello }"));
+        }
+    }
+
+    @Test
+    void aDataFetcherDefinitionRegisteredInPlaceRebuildsTheGraphQLBeanInTheSameGeneration() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.property("micronaut.server.port", "-1");
+            harness.source("example.GraphQLFactory", LOOKUP_FACTORY);
+            harness.start();
+            assertEquals("{\"data\":{\"extra\":\"none\"}}", query(harness, "{ extra }"));
+            GraphQL before = harness.context().getBean(GraphQL.class);
+
+            // a data fetcher definition registered in place, without a reload: the watch of the data fetcher definitions
+            // has the GraphQL bean built again, in the same generation, and the next query runs the new fetcher
+            int generation = harness.generation();
+            DataFetcher<String> extra = environment -> "extra";
+            harness.context().registerBeanDefinition(RuntimeBeanDefinition.builder(DataFetcher.class, () -> extra).named("extra").build());
+            assertEquals(generation, harness.generation());
+            assertNotSame(before, harness.context().getBean(GraphQL.class), "The GraphQL bean is built again");
+            assertEquals("{\"data\":{\"extra\":\"extra\"}}", query(harness, "{ extra }"));
         }
     }
 

@@ -143,6 +143,16 @@ final class DevelopmentGraphQLReloader {
      */
     private static final String GRAPHIQL = GraphQLConfiguration.PREFIX + "." + GraphQLConfiguration.GraphiQLConfiguration.PREFIX;
 
+    /**
+     * The start of the log reason of a configuration change.
+     */
+    private static final String CONFIGURATION_UNDER = "the configuration under ";
+
+    /**
+     * The end of a log reason.
+     */
+    private static final String CHANGED = " changed";
+
     private static final Logger LOG = LoggerFactory.getLogger(DevelopmentGraphQLReloader.class);
 
     private final BeanContext beanContext;
@@ -176,7 +186,7 @@ final class DevelopmentGraphQLReloader {
 
     private void onSchemaChange(ResourceChange change) {
         if (!change.initial() && !change.isEmpty()) {
-            recreateOrWarn(false, "the schema files " + change.changed() + change.removed() + " changed");
+            recreateOrWarn(false, "the schema files " + change.changed() + change.removed() + CHANGED);
         }
     }
 
@@ -200,11 +210,11 @@ final class DevelopmentGraphQLReloader {
         } else if (change.touches(GRAPHIQL)) {
             // the controller renders the GraphiQL page once: a new one renders it from the new configuration, and the
             // development router, which builds its table again when a controller is destroyed, routes to the new one
-            routes = recreate(List.of(GraphiQLController.class), "the configuration under " + GRAPHIQL + " changed");
+            routes = recreate(List.of(GraphiQLController.class), CONFIGURATION_UNDER + GRAPHIQL + CHANGED);
         } else {
             routes = ReloadingConfigurationWatcher.Outcome.IGNORED;
         }
-        ReloadingConfigurationWatcher.Outcome graphQL = recreate(false, "the configuration under " + GraphQLConfiguration.PREFIX + " changed");
+        ReloadingConfigurationWatcher.Outcome graphQL = recreate(false, CONFIGURATION_UNDER + GraphQLConfiguration.PREFIX + CHANGED);
         return combine(routes, graphQL);
     }
 
