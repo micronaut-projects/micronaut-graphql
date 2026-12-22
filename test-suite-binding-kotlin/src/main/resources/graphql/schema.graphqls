@@ -11,6 +11,17 @@ type Query {
     opposite(marked: MarkedInput!): Marked!
     reversed(shades: [Shade!]!): [Shade!]!
     toggled(drafts: [DraftInput!]!): [Draft!]!
+    ordered(by: Sorting!): Order!
+}
+
+input Sorting {
+    first: Order = NEWEST
+    then: Order
+}
+
+enum Order {
+    NEWEST
+    OLDEST
 }
 
 type Price {

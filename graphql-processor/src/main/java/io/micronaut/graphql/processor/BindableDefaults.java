@@ -112,7 +112,7 @@ final class BindableDefaults {
         if (!(type instanceof TypeName named)) {
             throw new IllegalArgumentException("a list has no default value from @Bindable");
         }
-        ClassElement javaType = unwrap(declared);
+        ClassElement javaType = JavaTypes.resolved(unwrap(declared));
         String stripped = raw.strip();
         try {
             return switch (named.getName()) {

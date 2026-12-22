@@ -16,6 +16,7 @@
 package example.kotlin
 
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.bind.annotation.Bindable
 import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
@@ -42,6 +43,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import java.math.BigDecimal
+import java.util.Optional
 import java.util.concurrent.CountDownLatch
 
 fun main(args: Array<String>) {
@@ -96,6 +98,18 @@ enum class DraftState {
 @Introspected
 open class Draft(val state: DraftState?)
 
+enum class Order {
+    @GraphQLName("NEWEST")
+    LATEST,
+    OLDEST
+}
+
+/**
+ * The default value names the constant of an enum that is a type argument.
+ */
+@Introspected
+data class Sorting(@param:Bindable(defaultValue = "LATEST") val first: Optional<Order>, val then: Order?)
+
 @GraphQLApi
 open class KotlinApi {
 
@@ -146,6 +160,9 @@ open class KotlinApi {
         delay(1)
         return drafts.map { Draft(if (it.state == DraftState.EDITABLE) DraftState.CLOSED else DraftState.EDITABLE) }
     }
+
+    @Query
+    open fun ordered(by: Sorting): Order = by.first.orElseGet { by.then ?: Order.OLDEST }
 
     @Query
     open fun shelf(): List<Book> = listOf(Book("Dune", null), Book("Dune Messiah", "Book two"))
