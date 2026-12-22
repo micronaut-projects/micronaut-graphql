@@ -101,36 +101,50 @@ final class LegacyValidationErrorsInstrumentation implements Instrumentation {
         }
         GraphQLSchema schema = parameters.getSchema();
         List<GraphQLError> errors = new ArrayList<>(executionResult.getErrors().size());
-        Map<String, Object> data = null;
+        // the root fields that are null in the data entry
+        Map<String, @Nullable Object> data = new LinkedHashMap<>();
         for (GraphQLError error : executionResult.getErrors()) {
-            ValidationError validationError = (ValidationError) error;
-            String description = description(validationError);
-            Matcher notValid = description == null ? null : NOT_VALID.matcher(description);
-            if (notValid != null && notValid.matches()) {
-                if (schema != null && schema.getType(notValid.group(2)) instanceof GraphQLScalarType) {
-                    description = notValid.group(1);
-                    List<String> path = validationError.getQueryPath();
-                    if (path != null && !path.isEmpty()) {
-                        if (data == null) {
-                            data = new LinkedHashMap<>();
-                        }
-                        data.put(path.get(0), null);
-                    }
-                } else if (notValid.group(3) != null) {
-                    Matcher enumValue = NOT_AN_ENUM_VALUE.matcher(notValid.group(3));
-                    if (enumValue.matches()) {
-                        description = notValid.group(1) + " - Expected enum literal value not in allowable values -  " + enumValue.group(1) + ".";
-                    }
-                }
-            }
-            errors.add(GraphqlErrorBuilder.newError()
-                .message(message(validationError, description))
-                .locations(validationError.getLocations())
-                .errorType(validationError.getErrorType())
-                .extensions(validationError.getExtensions())
-                .build());
+            errors.add(legacyError((ValidationError) error, schema, data));
         }
-        return CompletableFuture.completedFuture(new LegacyValidationResult(errors, data));
+        return CompletableFuture.completedFuture(new LegacyValidationResult(errors, data.isEmpty() ? null : data));
+    }
+
+    /**
+     * @param data the data entry, to which the root field of a literal that is not a valid value of a
+     *             scalar is added
+     */
+    private static GraphQLError legacyError(ValidationError error, @Nullable GraphQLSchema schema, Map<String, @Nullable Object> data) {
+        String description = description(error);
+        Matcher notValid = description == null ? null : NOT_VALID.matcher(description);
+        if (notValid != null && notValid.matches()) {
+            if (schema != null && schema.getType(notValid.group(2)) instanceof GraphQLScalarType) {
+                description = notValid.group(1);
+                List<String> path = error.getQueryPath();
+                if (path != null && !path.isEmpty()) {
+                    data.put(path.get(0), null);
+                }
+            } else {
+                description = notValid.group(1) + enumExplanation(notValid.group(3));
+            }
+        }
+        return GraphqlErrorBuilder.newError()
+            .message(message(error, description))
+            .locations(error.getLocations())
+            .errorType(error.getErrorType())
+            .extensions(error.getExtensions())
+            .build();
+    }
+
+    /**
+     * @return the explanation of a literal, as the older graphql-java gave it if the literal is not a
+     * value of an enum
+     */
+    private static String enumExplanation(@Nullable String explanation) {
+        if (explanation == null) {
+            return "";
+        }
+        Matcher enumValue = NOT_AN_ENUM_VALUE.matcher(explanation);
+        return enumValue.matches() ? " - Expected enum literal value not in allowable values -  " + enumValue.group(1) + "." : explanation;
     }
 
     private static @Nullable String description(ValidationError error) {
