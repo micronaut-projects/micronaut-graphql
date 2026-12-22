@@ -36,10 +36,10 @@ import java.util.Set;
  * Marks with {@link GraphQLAccessChecked} each introspected class whose introspection carries every
  * access annotation that the default property fetcher would otherwise look for by reflection: those
  * of the getters, record accessors and fields of each property, in the class, its superclasses and
- * its interfaces, and those of the class and its superclasses. The fetcher then reads the
- * properties of the class from its introspection alone, which a native image needs no reflection
- * for. A class whose introspection misses one, such as one that a getter of an interface carries,
- * is not marked, and the fetcher keeps looking for it by reflection.
+ * its interfaces, and those of these types. The fetcher then reads the properties of the class from
+ * its introspection alone, which a native image needs no reflection for. A class whose introspection
+ * misses one, such as {@code @RolesAllowed} on an interface or on a getter of it, which a class does
+ * not inherit, is not marked, and the fetcher keeps looking for it by reflection.
  *
  * <p>It runs before the visitor that writes the introspection, which carries the annotation.</p>
  *
@@ -65,17 +65,17 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
                 || !element.booleanValue(JavaTypes.INTROSPECTED, "annotationMetadata").orElse(true)) {
             return;
         }
+        Set<ClassElement> hierarchy = JavaTypes.hierarchy(element);
         Set<String> typeAccess = new HashSet<>();
-        for (ClassElement current = element; current != null && !current.getName().equals("java.lang.Object");
-             current = current.getSuperType().orElse(null)) {
-            typeAccess.addAll(access(current.getDeclaredMetadata()));
+        for (ClassElement current : hierarchy) {
+            typeAccess.addAll(access(current.getAnnotationMetadata()));
         }
         if (!access(element.getAnnotationMetadata()).containsAll(typeAccess)) {
             return;
         }
         Map<String, Set<String>> methodAccess = new HashMap<>();
         Map<String, Set<String>> fieldAccess = new HashMap<>();
-        index(JavaTypes.hierarchy(element), methodAccess, fieldAccess);
+        index(hierarchy, methodAccess, fieldAccess);
         for (PropertyElement property : element.getBeanProperties()) {
             if (!access(property.getAnnotationMetadata()).containsAll(declaredAccess(methodAccess, fieldAccess, property.getName()))) {
                 return;

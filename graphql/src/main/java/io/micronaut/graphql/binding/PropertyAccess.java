@@ -88,8 +88,8 @@ public final class PropertyAccess {
     /**
      * Whether a property of a type has an access annotation that restricts it, as the class
      * declares it: on its getter, its record accessor or its field, in the type, a superclass or
-     * an interface, or else on the type or a superclass, unless the property's own annotation
-     * permits everyone. It finds what the introspection of a type may not carry, such as one
+     * an interface, or else on the type, a superclass or an interface, unless the property's own
+     * annotation permits everyone. It finds what the introspection of a type may not carry, such as one
      * generated without annotation metadata, or that excludes the property.
      * <p>It reads the declared methods and fields of the type, and their annotations, by
      * reflection, which a native image may not allow for a type that is not registered for
@@ -104,11 +104,13 @@ public final class PropertyAccess {
         String capitalized = propertyName.isEmpty() ? propertyName
                 : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
         Set<String> accessors = Set.of("get" + capitalized, "is" + capitalized, propertyName);
-        for (Class<?> current : hierarchy(type)) {
+        Set<Class<?>> hierarchy = hierarchy(type);
+        for (Class<?> current : hierarchy) {
             own = own.and(declaredAccess(current, propertyName, accessors));
         }
         // the annotation of a property takes precedence over an annotation of the type
-        return own != Access.NONE ? own == Access.RESTRICTED : isTypeRestricted(type);
+        return own != Access.NONE ? own == Access.RESTRICTED
+                : hierarchy.stream().anyMatch(current -> access(current) == Access.RESTRICTED);
     }
 
     /**
@@ -131,15 +133,6 @@ public final class PropertyAccess {
             }
         }
         return declared;
-    }
-
-    private static boolean isTypeRestricted(Class<?> type) {
-        for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
-            if (access(current) == Access.RESTRICTED) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static Set<Class<?>> hierarchy(Class<?> type) {
