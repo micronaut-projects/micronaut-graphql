@@ -25,6 +25,7 @@ import io.micronaut.graphql.annotation.GraphQLFormatLocale;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Array;
+import java.math.BigDecimal;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.text.NumberFormat;
@@ -152,27 +153,35 @@ public final class FormattedValues {
     }
 
     private static Object parseFormatted(CharSequence value, Argument<?> target, ConversionService conversionService) {
-        AnnotationMetadata annotationMetadata = target.getAnnotationMetadata();
-        Locale configured = locale(annotationMetadata);
+        Locale configured = locale(target.getAnnotationMetadata());
         Locale locale = configured != null ? configured : Locale.getDefault();
-        Class<?> type = target.getWrapperType();
-        if (Number.class.isAssignableFrom(type)) {
-            String pattern = annotationMetadata.stringValue(Format.class).orElse("");
-            NumberFormat format = numberFormat(pattern, locale);
-            if (format instanceof DecimalFormat decimal && type != Number.class) {
-                // every digit, as a long or a double is the nearest one to a number that it cannot hold
-                decimal.setParseBigDecimal(true);
-            }
-            String text = value.toString();
-            ParsePosition position = new ParsePosition(0);
-            Number number = format.parse(text, position);
-            if (number == null || position.getIndex() != text.length()) {
-                throw new IllegalArgumentException(new ParseException("'" + text + "' does not match the number format '"
-                    + pattern + "'", position.getErrorIndex() < 0 ? position.getIndex() : position.getErrorIndex()));
-            }
-            return NumberConversion.convertRequired(number, target, conversionService);
+        if (Number.class.isAssignableFrom(target.getWrapperType())) {
+            return NumberConversion.convertRequired(parseNumber(value.toString(), target, locale), target, conversionService);
         }
         return conversionService.convertRequired(value, ConversionContext.of(target, locale, null));
+    }
+
+    private static Number parseNumber(String text, Argument<?> target, Locale locale) {
+        if (text.length() > BuiltInScalars.MAX_LENGTH) {
+            throw new IllegalArgumentException("A number has " + BuiltInScalars.MAX_LENGTH + " characters at most");
+        }
+        Class<?> type = target.getWrapperType();
+        String pattern = target.getAnnotationMetadata().stringValue(Format.class).orElse("");
+        NumberFormat format = numberFormat(pattern, locale);
+        if (format instanceof DecimalFormat decimal && type != Number.class) {
+            // every digit, as a long or a double is the nearest one to a number that it cannot hold
+            decimal.setParseBigDecimal(true);
+        }
+        ParsePosition position = new ParsePosition(0);
+        Number number = format.parse(text, position);
+        if (number == null || position.getIndex() != text.length()) {
+            throw new IllegalArgumentException(new ParseException("'" + text + "' does not match the number format '"
+                + pattern + "'", position.getErrorIndex() < 0 ? position.getIndex() : position.getErrorIndex()));
+        }
+        if (type == BigDecimal.class && number instanceof BigDecimal && BuiltInScalars.toBigDecimal(number) == null) {
+            throw new IllegalArgumentException("'" + text + "' has more than " + BuiltInScalars.MAX_DIGITS + " digits");
+        }
+        return number;
     }
 
     /**

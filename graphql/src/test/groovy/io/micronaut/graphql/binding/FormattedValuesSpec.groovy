@@ -37,6 +37,7 @@ import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
+import java.time.Duration
 import java.time.LocalDate
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
@@ -180,6 +181,26 @@ class FormattedValuesSpec extends Specification {
         '{ whole(v: "1.5") }'                                         | "whole"    | "Invalid value for v: 1.5 is not a value of the type Integer"
         '{ integers(v: ["1.0", "1.5"]) }'                             | "integers" | "Invalid value for v[1]: 1.5 is not a value of the type BigInteger"
         '{ decimal(v: "1E400") }'                                     | "decimal"  | "Invalid value for v: 1E+400 is not a value of the type double"
+    }
+
+    void "a formatted number of more digits than the limit is refused at once: #description"() {
+        when:
+        long start = System.nanoTime()
+        ExecutionResult result = context.getBean(GraphQLExecutor)
+            .execute(GraphQLRequest.builder(query).variables([v: text]).build()).toCompletableFuture().join()
+
+        then:
+        result.errors*.message == [message]
+        result.errors[0].errorType == GraphQLErrorType.BAD_REQUEST
+        // a slow machine takes far less, and reading or writing all the digits far more
+        Duration.ofNanos(System.nanoTime() - start) < Duration.ofSeconds(5)
+
+        where:
+        description          | query                                       | text            | message
+        "many digits"        | 'query($v: String) { large(v: $v) }'        | "9" * 1_000_000 | "Invalid value for v: A number has 1016 characters at most"
+        "a large integer"    | 'query($v: String) { integers(v: [$v]) }'   | "1E100000000"   | "Invalid value for v[0]: 1E+100000000 is not a value of the type BigInteger"
+        "a large decimal"    | 'query($v: String) { pay(amount: $v) }'     | "1E5000"        | "Invalid value for amount: '1E5000' has more than 1000 digits"
+        "a small decimal"    | 'query($v: String) { pay(amount: $v) }'     | "1E-5000"       | "Invalid value for amount: '1E-5000' has more than 1000 digits"
     }
 
     void "a formatted number that its Java type can hold is parsed"() {
