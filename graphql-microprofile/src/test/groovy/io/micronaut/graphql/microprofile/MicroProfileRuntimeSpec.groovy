@@ -37,6 +37,8 @@ import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLHttpConfiguration
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.GraphQLSchemaController
+import io.micronaut.http.HttpRequest
+import io.micronaut.http.context.ServerRequestContext
 import org.eclipse.microprofile.graphql.GraphQLException
 import spock.lang.Shared
 
@@ -45,6 +47,7 @@ import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.function.Supplier
 
 import static graphql.Scalars.GraphQLString
 
@@ -451,6 +454,27 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         [field, failure] << [["lair", "lairLater", "lairs", "lairsLater"], ["exception", "error"]].combinations()
     }
 
+    void "the partial results of a GraphQLException are read in the context of the request, as its message is: #field"() {
+        given:
+        Path lookouts = compile("test.LookoutApi", LOOKOUTS)
+        ApplicationContext context = start([:], lookouts)
+
+        when:
+        ExecutionResult result = ServerRequestContext.with(HttpRequest.GET("/lookout"), {
+            execute(context, "{ lookouts { $field } }")
+        } as Supplier<ExecutionResult>)
+
+        then:
+        result.data == [lookouts: [[(field): "Seen at /lookout"]]]
+        result.errors*.message == ["Failed at /lookout"]
+
+        cleanup:
+        context.close()
+
+        where:
+        field << ["report", "reportLater", "reports", "reportsNow", "reportsLater"]
+    }
+
     void "a field ends when the message of its GraphQLException cannot be read"() {
         given:
         GraphQLException exception = new GraphQLException("Failed", ["Iron Man"]) {
@@ -588,6 +612,82 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
 
             public List<String> none(@Source List<Hero> heroes) throws GraphQLException {
                 throw new GraphQLException("No teams");
+            }
+        }
+        '''
+
+    private static final String LOOKOUTS = '''
+        package test;
+
+        import io.micronaut.core.annotation.NonBlocking;
+        import io.micronaut.http.context.ServerRequestContext;
+        import java.util.List;
+        import java.util.concurrent.CompletableFuture;
+        import java.util.concurrent.CompletionStage;
+        import org.eclipse.microprofile.graphql.*;
+
+        @io.micronaut.core.annotation.Introspected
+        record Lookout(String name) { }
+
+        /**
+         * Looks up what it gives when it is asked.
+         */
+        class LookoutException extends GraphQLException {
+            private final boolean batch;
+
+            LookoutException(boolean batch) {
+                this.batch = batch;
+            }
+
+            @Override
+            public String getMessage() { return "Failed at " + path(); }
+
+            @Override
+            public Object getPartialResults() { return batch ? List.of("Seen at " + path()) : "Seen at " + path(); }
+
+            private static String path() {
+                return ServerRequestContext.currentRequest().map(request -> request.getPath()).orElse("no request");
+            }
+        }
+
+        @GraphQLApi
+        public class LookoutApi {
+
+            // the fields below are fetched on a thread that does not have the request
+            @Query
+            public CompletionStage<List<Lookout>> lookouts() {
+                CompletableFuture<List<Lookout>> lookouts = new CompletableFuture<>();
+                onAnotherThread(() -> lookouts.complete(List.of(new Lookout("Heimdall"))));
+                return lookouts;
+            }
+
+            public String report(@Source Lookout lookout) throws GraphQLException { throw new LookoutException(false); }
+
+            public CompletionStage<String> reportLater(@Source Lookout lookout) { return failed(false); }
+
+            public List<String> reports(@Source List<Lookout> lookouts) throws GraphQLException { throw new LookoutException(true); }
+
+            @NonBlocking
+            public List<String> reportsNow(@Source List<Lookout> lookouts) throws GraphQLException { throw new LookoutException(true); }
+
+            public CompletionStage<List<String>> reportsLater(@Source List<Lookout> lookouts) { return failed(true); }
+
+            private static <T> CompletableFuture<T> failed(boolean batch) {
+                CompletableFuture<T> failed = new CompletableFuture<>();
+                onAnotherThread(() -> failed.completeExceptionally(new LookoutException(batch)));
+                return failed;
+            }
+
+            private static void onAnotherThread(Runnable action) {
+                new Thread(() -> {
+                    try {
+                        // the value is waited for by then
+                        Thread.sleep(50);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    action.run();
+                }).start();
             }
         }
         '''

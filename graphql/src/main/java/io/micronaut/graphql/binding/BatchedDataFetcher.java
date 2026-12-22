@@ -27,6 +27,7 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.InFlightFetches;
 import io.micronaut.graphql.OperationContextProvider;
+import io.micronaut.graphql.OperationPropagatedContext;
 import io.micronaut.graphql.StreamErrors;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Source;
@@ -161,7 +162,7 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         try {
             result = method.invoke(arguments, ResolverMethod.ResultAdapter.batch(method.singleValued()), propagatedContext);
         } catch (Throwable e) {
-            Object partial = partialValues(e, keys);
+            Object partial = partialValues(e, keys, propagatedContext);
             if (partial == null) {
                 throw e;
             }
@@ -170,13 +171,13 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         // cancelling the values that the fields loaded does not reach the result, of which the
         // data loader holds a dependent stage: it is cancelled when the operation is cancelled
         InFlightFetches.register(graphQLContext, result);
-        return result instanceof CompletionStage<?> stage ? values(stage, keys) : CompletableFuture.completedFuture(values(result, keys));
+        return result instanceof CompletionStage<?> stage ? values(stage, keys, propagatedContext) : CompletableFuture.completedFuture(values(result, keys));
     }
 
-    private CompletionStage<Object> values(CompletionStage<?> stage, Collection<?> keys) {
+    private CompletionStage<Object> values(CompletionStage<?> stage, Collection<?> keys, @Nullable PropagatedContext propagatedContext) {
         CompletionStage<Object> values = stage.thenApply(result -> values(result, keys));
         return partialResults == null ? values : values.exceptionally(e -> {
-            Object partial = partialValues(e, keys);
+            Object partial = partialValues(e, keys, propagatedContext);
             if (partial == null) {
                 throw e instanceof CompletionException completion ? completion : new CompletionException(e);
             }
@@ -202,9 +203,11 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
      *
      * @return the values as the data loader takes them, or {@code null} if the exception has none
      */
-    private @Nullable Object partialValues(Throwable e, Collection<?> keys) {
+    private @Nullable Object partialValues(Throwable e, Collection<?> keys, @Nullable PropagatedContext propagatedContext) {
         Throwable failure = StreamErrors.unwrap(e);
-        Object results = partialResults == null ? null : partialResults.read(failure);
+        // read in the context of the operation, which the thread that fails the batch need not have
+        Object results = partialResults == null ? null
+                : OperationPropagatedContext.call(propagatedContext, () -> partialResults.read(failure));
         if (results == null) {
             return null;
         }

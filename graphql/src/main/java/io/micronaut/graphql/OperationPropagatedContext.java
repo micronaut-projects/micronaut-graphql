@@ -22,6 +22,7 @@ import io.micronaut.core.propagation.PropagatedContextElement;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * The propagated context of an operation: the context it started in, which the executor puts in
@@ -91,6 +92,21 @@ public final class OperationPropagatedContext {
             }
         }
         return operation;
+    }
+
+    /**
+     * Calls a function in the context of the operation, as its resolver methods run, on whatever
+     * thread this is called.
+     *
+     * @param operation the context of the operation, or {@code null} to call it in the current one
+     * @param function  the function
+     * @param <T>       the type of its result
+     * @return the result of the function
+     * @see #withCurrent(PropagatedContext)
+     */
+    public static <T extends @Nullable Object> T call(@Nullable PropagatedContext operation, Supplier<T> function) {
+        PropagatedContext context = withCurrent(operation);
+        return context == null ? function.get() : context.propagate(function);
     }
 
     /**
