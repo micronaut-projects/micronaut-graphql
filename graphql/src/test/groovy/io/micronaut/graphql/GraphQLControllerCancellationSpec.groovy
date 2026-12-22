@@ -43,6 +43,7 @@ import java.time.Duration
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
@@ -318,6 +319,46 @@ class GraphQLControllerCancellationSpec extends Specification {
         1 * body.toByteArray() >> '{"query":"{ slow }"}'.getBytes(StandardCharsets.UTF_8)
         0 * body.close()
         executions.size() == 1
+    }
+
+    void "the response of a POST request fails when its body cannot be copied"() {
+        given:
+        CompletableFuture<CloseableAvailableByteBody> buffered = new CompletableFuture<>()
+        CloseableAvailableByteBody body = Stub(CloseableAvailableByteBody) {
+            toByteArray() >> { throw new OutOfMemoryError("Java heap space") }
+        }
+        ByteBody byteBody = Stub(CloseableByteBody) {
+            buffer() >> buffered
+        }
+
+        when:
+        CompletionStage<?> response = controller.post(null, null, null, null, serverRequest(json('{"query":"{ slow }"}'), byteBody))
+        buffered.complete(body)
+        response.toCompletableFuture().get(1, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        e.cause instanceof OutOfMemoryError
+        executions.empty
+    }
+
+    void "a request for #accept is answered with an error when the executor throws an Error"() {
+        given:
+        httpConfiguration.sse.enabled = true
+        def failing = new GraphQLController({ GraphQLRequest executed -> throw new NoClassDefFoundError("example/Executor") } as GraphQLExecutor,
+                new JacksonGraphQLJsonSerializer(JsonMapper.createDefault()), httpConfiguration, new GraphQLExecutionConfiguration(), blocking)
+
+        when:
+        CompletionStage<HttpResponse<?>> response = failing.post(null, null, null, null, request)
+
+        then:
+        response.toCompletableFuture().get(1, TimeUnit.SECONDS).status() == HttpStatus.INTERNAL_SERVER_ERROR
+
+        where:
+        accept              | request
+        "JSON"              | json('{"query":"{ slow }"}')
+        "an event stream"   | eventStream('{"query":"{ slow }"}')
+        "one or the other"  | eventStreamOrJson('{"query":"{ slow }"}')
     }
 
     void "a multipart request whose operation the blocking executor rejects is answered with an error"() {

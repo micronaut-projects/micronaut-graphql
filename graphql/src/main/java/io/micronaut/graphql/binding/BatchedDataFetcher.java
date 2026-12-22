@@ -128,16 +128,7 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         // give a later event the value an equal object had in an earlier one: an object is
         // cached only until its value is loaded, so the objects of one level of an event are
         // still loaded at once
-        CompletableFuture<Object> scoped = new CompletableFuture<>();
-        value.whenComplete((result, error) -> {
-            loader.clear(source);
-            if (error == null) {
-                scoped.complete(result);
-            } else {
-                scoped.completeExceptionally(error);
-            }
-        });
-        return scoped;
+        return value.whenComplete((result, error) -> loader.clear(source));
     }
 
     @SuppressWarnings("unchecked")
