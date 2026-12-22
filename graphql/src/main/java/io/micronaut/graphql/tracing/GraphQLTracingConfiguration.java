@@ -68,17 +68,17 @@ public class GraphQLTracingConfiguration implements Toggleable {
     }
 
     /**
-     * @return whether data fetchers get spans
+     * @return whether data fetchers and the batches of data loaders get spans
      */
     public boolean isDataFetchers() {
         return dataFetchers;
     }
 
     /**
-     * Sets whether each data fetcher that is not a trivial property fetcher gets a span, as a
-     * child of the span of its operation. Default {@value #DEFAULT_DATA_FETCHERS}.
+     * Sets whether each data fetcher that is not a trivial property fetcher, and each batch of a
+     * data loader, gets a span, as a child of the span of its operation. Default true.
      *
-     * @param dataFetchers whether data fetchers get spans
+     * @param dataFetchers whether data fetchers and the batches of data loaders get spans
      */
     public void setDataFetchers(boolean dataFetchers) {
         this.dataFetchers = dataFetchers;
