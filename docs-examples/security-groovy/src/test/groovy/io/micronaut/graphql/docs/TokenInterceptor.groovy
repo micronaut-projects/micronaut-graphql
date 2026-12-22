@@ -16,9 +16,12 @@
 package io.micronaut.graphql.docs
 
 // tag::imports[]
+import graphql.GraphQLContext
 import groovy.transform.CompileStatic
 import io.micronaut.context.annotation.Requires
 import io.micronaut.graphql.ws.GraphQLWsConnectionInterceptor
+import io.micronaut.http.HttpStatus
+import io.micronaut.http.exceptions.HttpStatusException
 import io.micronaut.websocket.WebSocketSession
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
@@ -38,10 +41,11 @@ class TokenInterceptor implements GraphQLWsConnectionInterceptor {
     }
 
     @Override
-    Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
-        Mono.from(validator.validate(payload.token as String))
-                .switchIfEmpty(Mono.error(new IllegalArgumentException("Invalid token")))
-                .thenReturn([:] as Map<String, Object>) // the connection is acknowledged
+    Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session, GraphQLContext context) {
+        Mono.from(validator.validate(payload.token as String)) // <1>
+                .switchIfEmpty(Mono.error(new HttpStatusException(HttpStatus.UNAUTHORIZED, "Invalid token"))) // <2>
+                .doOnNext { context.put(PRINCIPAL_CONTEXT_KEY, it) } // <3>
+                .thenReturn([:] as Map<String, Object>) // <4>
     }
 }
 // end::clazz[]

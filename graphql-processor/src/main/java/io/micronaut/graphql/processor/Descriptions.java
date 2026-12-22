@@ -33,6 +33,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -77,8 +79,17 @@ final class Descriptions {
      */
     static final String NONE = "none";
 
+    /**
+     * The tag of a parameter, or of a record component or a constructor property of a class.
+     */
+    private static final String PARAM = "param";
+    /**
+     * KDoc's tag of a property of a class.
+     */
+    private static final String PROPERTY = "property";
+
     private static final Pattern HTML_TAG = Pattern.compile("</?([a-zA-Z][a-zA-Z0-9]*)\\b[^<>]*>");
-    private static final Pattern ENTITY = Pattern.compile("&(#[0-9]+|#x[0-9a-fA-F]+|[a-zA-Z]+);");
+    private static final Pattern ENTITY = Pattern.compile("&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);");
     private static final Pattern KDOC_LINK = Pattern.compile("\\[([A-Za-z_][\\w.]*)](?![(\\[])");
     /**
      * KDoc's {@code @param[name]} and {@code @property[name]}, which javaparser reads as a tag of
@@ -93,7 +104,7 @@ final class Descriptions {
             "lt", "<", "gt", ">", "amp", "&", "quot", "\"", "apos", "'", "nbsp", " ");
 
     private final VisitorContext context;
-    private final boolean javadoc;
+    private final boolean readsComments;
     /**
      * The comments of the classes of the module that an incremental javac compilation reads from
      * their class files, if it is one.
@@ -101,14 +112,14 @@ final class Descriptions {
     private final @Nullable JavacComments comments;
 
     /**
-     * @param context the visitor context
-     * @param javadoc whether documentation comments describe the elements that have no
-     *                {@link GraphQLDescription}
+     * @param context       the visitor context
+     * @param readsComments whether documentation comments describe the elements that have no
+     *                      {@link GraphQLDescription}
      */
-    Descriptions(VisitorContext context, boolean javadoc) {
+    Descriptions(VisitorContext context, boolean readsComments) {
         this.context = context;
-        this.javadoc = javadoc;
-        this.comments = javadoc && context.getLanguage() == VisitorContext.Language.JAVA ? JavacComments.of(context) : null;
+        this.readsComments = readsComments;
+        this.comments = readsComments && context.getLanguage() == VisitorContext.Language.JAVA ? JavacComments.of(context) : null;
     }
 
     /**
@@ -138,7 +149,7 @@ final class Descriptions {
      */
     @Nullable String of(Element element) {
         String explicit = explicit(element);
-        if (explicit != null || !javadoc) {
+        if (explicit != null || !readsComments) {
             return explicit;
         }
         Doc doc = doc(element);
@@ -155,7 +166,7 @@ final class Descriptions {
      */
     @Nullable String ofProperty(PropertyElement property, ClassElement owner) {
         String explicit = explicit(property);
-        if (explicit != null || !javadoc) {
+        if (explicit != null || !readsComments) {
             return explicit;
         }
         return documented(property, owner);
@@ -168,11 +179,11 @@ final class Descriptions {
      */
     @Nullable String ofArgument(ParameterElement parameter, MethodElement method) {
         String explicit = explicit(parameter);
-        if (explicit != null || !javadoc) {
+        if (explicit != null || !readsComments) {
             return explicit;
         }
         Doc doc = doc(method);
-        return doc == null ? null : doc.tag("param", parameter.getName());
+        return doc == null ? null : doc.tag(PARAM, parameter.getName());
     }
 
     /**
@@ -192,11 +203,11 @@ final class Descriptions {
         if (explicit == null && property != null) {
             explicit = explicit(property);
         }
-        if (explicit != null || !javadoc) {
+        if (explicit != null || !readsComments) {
             return explicit;
         }
         Doc doc = doc(constructor);
-        String described = doc == null ? null : doc.tag("param", parameter.getName());
+        String described = doc == null ? null : doc.tag(PARAM, parameter.getName());
         if (described != null) {
             return described;
         }
@@ -209,7 +220,7 @@ final class Descriptions {
      * comment gives, or of the field or the getter of a property, if any
      */
     @Nullable String deprecation(Element element) {
-        if (!javadoc) {
+        if (!readsComments) {
             return null;
         }
         List<Element> candidates = new ArrayList<>();
@@ -264,8 +275,8 @@ final class Descriptions {
         if (doc == null) {
             return null;
         }
-        String property = doc.tag("property", name);
-        return property != null ? property : doc.tag("param", name);
+        String property = doc.tag(PROPERTY, name);
+        return property != null ? property : doc.tag(PARAM, name);
     }
 
     private @Nullable Doc doc(Element element) {
@@ -354,11 +365,11 @@ final class Descriptions {
             if (bracketed.matches()) {
                 name = bracketed.group(1) + ":" + bracketed.group(2).strip();
             } else if (tag.getType() == JavadocBlockTag.Type.PARAM) {
-                name = "param:" + unbracketed(tag.getName().orElse(""));
-            } else if (name.equals("property")) {
+                name = PARAM + ":" + unbracketed(tag.getName().orElse(""));
+            } else if (name.equals(PROPERTY)) {
                 // KDoc's tag of a constructor property, which javaparser does not know
                 String[] parts = content.strip().split("\\s+", 2);
-                name = "property:" + unbracketed(parts[0]);
+                name = PROPERTY + ":" + unbracketed(parts[0]);
                 content = parts.length > 1 ? parts[1] : "";
             }
             tags.putIfAbsent(name, content);
@@ -390,38 +401,14 @@ final class Descriptions {
         StringBuilder out = new StringBuilder();
         int i = 0;
         while (i < text.length()) {
-            char c = text.charAt(i);
-            if (c == '{' && text.startsWith("{@", i)) {
-                int end = closingBrace(text, i);
-                if (end > 0) {
-                    out.append(inlineTag(text.substring(i + 2, end)));
-                    i = end + 1;
-                    continue;
-                }
-            } else if (c == '<') {
-                Matcher tag = HTML_TAG.matcher(text).region(i, text.length());
-                if (tag.lookingAt()) {
-                    out.append(htmlTag(tag.group(0), tag.group(1).toLowerCase(Locale.ROOT)));
-                    i = tag.end();
-                    continue;
-                }
-            } else if (c == '&') {
-                Matcher entity = ENTITY.matcher(text).region(i, text.length());
-                if (entity.lookingAt()) {
-                    out.append(entity(entity.group(1), entity.group(0)));
-                    i = entity.end();
-                    continue;
-                }
-            } else if (c == '[' && kotlin) {
-                Matcher link = KDOC_LINK.matcher(text).region(i, text.length());
-                if (link.lookingAt()) {
-                    out.append(link.group(1));
-                    i = link.end();
-                    continue;
-                }
+            Markup markup = markup(text, i, kotlin);
+            if (markup != null) {
+                out.append(markup.text());
+                i = markup.end();
+            } else {
+                out.append(text.charAt(i));
+                i++;
             }
-            out.append(c);
-            i++;
         }
         List<String> paragraphs = new ArrayList<>();
         for (String paragraph : out.toString().split("\\n\\s*\\n")) {
@@ -432,6 +419,28 @@ final class Descriptions {
             }
         }
         return paragraphs.isEmpty() ? null : String.join("\n\n", paragraphs);
+    }
+
+    /**
+     * @return the inline tag, HTML tag, entity or KDoc link that starts at the index, or
+     * {@code null} if none does
+     */
+    private static @Nullable Markup markup(String text, int start, boolean kotlin) {
+        return switch (text.charAt(start)) {
+            case '{' -> {
+                int end = text.startsWith("{@", start) ? closingBrace(text, start) : -1;
+                yield end > 0 ? new Markup(inlineTag(text.substring(start + 2, end)), end + 1) : null;
+            }
+            case '<' -> markup(HTML_TAG, text, start, tag -> htmlTag(tag.group(0), tag.group(1).toLowerCase(Locale.ROOT)));
+            case '&' -> markup(ENTITY, text, start, entity -> entity(entity.group(1), entity.group(0)));
+            case '[' -> kotlin ? markup(KDOC_LINK, text, start, link -> link.group(1)) : null;
+            default -> null;
+        };
+    }
+
+    private static @Nullable Markup markup(Pattern pattern, String text, int start, Function<MatchResult, String> plain) {
+        Matcher matcher = pattern.matcher(text).region(start, text.length());
+        return matcher.lookingAt() ? new Markup(plain.apply(matcher), matcher.end()) : null;
     }
 
     /**
@@ -529,6 +538,15 @@ final class Descriptions {
             return new String(Character.toChars(codePoint));
         }
         return ENTITIES.getOrDefault(name, text);
+    }
+
+    /**
+     * A piece of the markup of a documentation comment.
+     *
+     * @param text what it is as plain text
+     * @param end  the index at which the text past it starts
+     */
+    private record Markup(String text, int end) {
     }
 
     /**

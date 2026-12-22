@@ -1,5 +1,3 @@
-import json as json_module
-from contextlib import closing
 from typing import Annotated
 
 from jakarta.inject import Inject
@@ -8,23 +6,15 @@ from micronaut.graphql.test import GraphQLTester
 from micronaut.http import HttpRequest
 from micronaut.http.client import HttpClient
 from micronaut.http.client.annotation import Client
-from micronaut.json import JsonMapper
-from micronaut.runtime.server import EmbeddedServer
 from micronaut.security.authentication import Authentication
 from micronaut.test.extensions.junit5.annotation import MicronautTest
-from micronaut.websocket import WebSocketClient
 from org.junit.jupiter.api import Test
-from reactor.core.publisher import Mono
-
-from .GraphQLWsTestClient import GraphQLWsTestClient
 
 
 @MicronautTest
 class UserApiTest:
 
     client: Annotated[HttpClient, Inject, Client("/")]
-    server: Annotated[EmbeddedServer, Inject]
-    json: Annotated[JsonMapper, Inject]
     tester: Annotated[GraphQLTester, Inject]
 
     @Test
@@ -41,12 +31,9 @@ class UserApiTest:
         assert "\"owner\":\"alice\"" in alice and "\"balance\":null" in alice and "FORBIDDEN" in alice, alice
 
     @Test
-    def test_the_user_of_a_graphql_ws_connection_is_that_of_its_token(self) -> None:
+    def test_a_field_that_takes_the_user_needs_one(self) -> None:
         assert "\"me\":\"alice\"" in self._query("alice", "{ me }")
-        assert "\"me\":null" in self._query(None, "{ me }")
-        assert "\"me\":\"alice\"" in self._operation("token-alice", "{ me }")
-        self._assert_no_user(self._operation("token-unknown", "{ me }"))
-        self._assert_no_user(self._operation(42, "{ me }"))
+        assert "UNAUTHORIZED" in self._query(None, "{ me }")
 
     @Test
     def test_the_tester_runs_requests_as_a_user(self) -> None:
@@ -72,19 +59,3 @@ class UserApiTest:
         if user is not None:
             request.basicAuth(user, "secret")
         return self.client.toBlocking().retrieve(request)
-
-    @staticmethod
-    def _assert_no_user(message: str) -> None:
-        # no user for me, and no errors, as a failed resolver would also give null
-        payload = json_module.loads(str(message))["payload"]
-        assert payload["data"]["me"] is None, message
-        assert "errors" not in payload, message
-
-    def _operation(self, token: object, query: str) -> str:
-        """Returns the first message the server answers an operation with, on a new graphql-ws connection."""
-        with (closing(self.server.getApplicationContext().createBean(WebSocketClient, self.server.getURI())) as client,
-              closing(Mono.from_(client.connect(GraphQLWsTestClient, "/graphql-ws")).block()) as ws):
-            ws.send(self.json.writeValueAsString({"type": "connection_init", "payload": {"token": token}}))
-            assert "connection_ack" in ws.next()
-            ws.send(self.json.writeValueAsString({"id": "1", "type": "subscribe", "payload": {"query": query}}))
-            return ws.next()

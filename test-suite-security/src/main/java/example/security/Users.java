@@ -18,6 +18,7 @@ package example.security;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.security.rules.SecurityRule;
+import io.micronaut.security.authentication.Authentication;
 import io.micronaut.security.authentication.AuthenticationFailureReason;
 import io.micronaut.security.authentication.AuthenticationRequest;
 import io.micronaut.security.authentication.AuthenticationResponse;
@@ -53,6 +54,15 @@ class Users<B> implements HttpRequestAuthenticationProvider<B> {
      */
     static @Nullable List<String> rolesOfToken(String token) {
         return token.startsWith("token-") ? ROLES.get(token.substring("token-".length())) : null;
+    }
+
+    /**
+     * @param token the token of a user
+     * @return the user, or {@code null} if there is none
+     */
+    static @Nullable Authentication ofToken(String token) {
+        List<String> roles = rolesOfToken(token);
+        return roles == null ? null : Authentication.build(token.substring("token-".length()), roles);
     }
 
     @Override

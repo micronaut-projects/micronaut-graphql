@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.microprofile;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.naming.NameUtils;
@@ -300,8 +301,10 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
      */
     private static String fieldName(MethodElement method, List<String> prefixes) {
         // as @Name, or else @JsonbProperty of JSON-B, maps it
-        Optional<String> named = method.stringValue(NAME).filter(s -> !s.isEmpty())
-            .or(() -> method.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()));
+        // the annotations of the method itself, as the @Name of its class is not one of its operations
+        AnnotationMetadata annotations = method.getMethodAnnotationMetadata();
+        Optional<String> named = annotations.stringValue(NAME).filter(s -> !s.isEmpty())
+            .or(() -> annotations.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()));
         if (named.isPresent()) {
             return named.get();
         }

@@ -63,6 +63,13 @@ public class GraphQLWsConfiguration implements Toggleable {
     public static final Duration DEFAULT_CONNECTION_TIMEOUT = Duration.ofSeconds(15L);
 
     /**
+     * The default interval at which the server pings an acknowledged connection.
+     *
+     * @since 6.0.0
+     */
+    public static final Duration DEFAULT_KEEP_ALIVE = Duration.ofSeconds(30L);
+
+    /**
      * The default maximum number of operations a connection may run at once.
      *
      * @since 6.0.0
@@ -89,7 +96,7 @@ public class GraphQLWsConfiguration implements Toggleable {
 
     protected Duration connectionInitWaitTimeout = DEFAULT_CONNECTION_TIMEOUT;
 
-    private @Nullable Duration keepAlive;
+    private @Nullable Duration keepAlive = DEFAULT_KEEP_ALIVE;
 
     private int maxOperations = DEFAULT_MAX_OPERATIONS;
 
@@ -110,7 +117,7 @@ public class GraphQLWsConfiguration implements Toggleable {
     }
 
     /**
-     * Sets whether GraphQL websocket is enabled.
+     * Sets whether GraphQL websocket is enabled. Default false.
      *
      * @param enabled whether GraphQL websocket is enabled
      */
@@ -128,7 +135,7 @@ public class GraphQLWsConfiguration implements Toggleable {
     }
 
     /**
-     * Sets the GraphQL websocket path.
+     * Sets the GraphQL websocket path. Default /graphql-ws.
      *
      * @param path the GraphQL websocket path
      */
@@ -146,7 +153,8 @@ public class GraphQLWsConfiguration implements Toggleable {
     }
 
     /**
-     * Sets the connection initialisation wait timeout.
+     * Sets the connection initialisation wait timeout: how long a connection may take, once it is
+     * open, until it is acknowledged. It must be positive. Default 15s.
      *
      * @param connectionInitWaitTimeout the connection initialisation wait timeout
      */
@@ -158,8 +166,8 @@ public class GraphQLWsConfiguration implements Toggleable {
     }
 
     /**
-     * Returns the interval at which the server pings an acknowledged connection, or {@code null}
-     * to send no pings.
+     * Returns the interval at which the server pings an acknowledged connection, or {@code null},
+     * or zero, to send no pings.
      *
      * @return the keep-alive interval
      * @since 6.0.0
@@ -169,8 +177,8 @@ public class GraphQLWsConfiguration implements Toggleable {
     }
 
     /**
-     * Sets the interval at which the server pings an acknowledged connection, so that proxies
-     * keep it open. Default none.
+     * Sets the interval at which the server pings an acknowledged connection, so that proxies,
+     * and the idle timeouts of the server itself, keep it open. Zero sends no pings. Default 30s.
      *
      * @param keepAlive the keep-alive interval
      * @since 6.0.0
@@ -235,14 +243,14 @@ public class GraphQLWsConfiguration implements Toggleable {
     }
 
     /**
-     * Sets the origins, such as {@code https://app.example.com}, besides that of the server, from
-     * which a browser may open a graphql-ws connection. A WebSocket upgrade request whose
-     * {@code Origin} header names another origin is refused with {@code 403 Forbidden}, so that a
-     * page of another site cannot open a connection with the cookies of the user (cross-site
-     * WebSocket hijacking). The origin of the server is the one whose host and port are those of
-     * the {@code Host} header of the request. A request without an {@code Origin} header, which
-     * is not sent by a browser, is not refused. {@value #ANY_ORIGIN} allows every origin. Default
-     * none.
+     * Sets the origins, such as https://app.example.com, besides that of the server, from which a
+     * browser may open a graphql-ws connection. A WebSocket upgrade request whose Origin header
+     * names another origin is refused with 403 Forbidden, so that a page of another site cannot
+     * open a connection with the cookies of the user (cross-site WebSocket hijacking). The origin
+     * of the server is the one whose host and port are those of the Host header of the request,
+     * and whose scheme is https. A loopback host, such as localhost, may use http, unless the
+     * request is known to have been sent over TLS. A request without an Origin header, which is
+     * not sent by a browser, is not refused. {@value #ANY_ORIGIN} allows every origin. Default none.
      *
      * @param allowedOrigins the allowed origins
      * @since 6.0.0

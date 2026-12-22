@@ -25,14 +25,18 @@ micronaut:
           - isAnonymous()
 ----
 
-User roles are resolved by the api:graphql.security.GraphQLRolesResolver[] bean. When Micronaut Security is on the classpath, it reads the request's `Authentication` (or the upgrade request's authentication for `graphql-ws`). Provide a custom `GraphQLRolesResolver` bean to extract roles from `GraphQLContext` (such as the `graphql-ws` `connection_init` payload):
+The rule applies to `/graphql` only. If you turn on `/graphql-ws`, `/graphiql` or `/graphql/schema`, give each a rule of its own.
+
+User roles are resolved by the api:graphql.security.GraphQLRolesResolver[] bean. When Micronaut Security is on the classpath, it reads the roles of the request's `Authentication`. For <<graphql-ws, graphql-ws>>, that is the `Authentication` that a <<graphql-ws-init, connection interceptor>> put into the context of the connection, or else the one of the request that opened the connection. Provide a custom `GraphQLRolesResolver` bean to find the roles elsewhere. It is given the `GraphQLContext` of the operation, which for `graphql-ws` holds the payload of the `connection_init` message, and what the connection interceptors put into the context of the connection:
 
 snippet::io.micronaut.graphql.docs.TokenRolesResolver[project-base="docs-examples/security", tags="clazz"]
 <1> Return `null` when the request is unauthenticated.
 
+WARNING: The roles resolver is called on the thread that needs the roles, which may be an event loop thread, whatever thread the resolver methods run on. It must not block: look the roles up in memory, for example in a cache that is refreshed in the background, rather than with a call to a database or another service.
+
 The resolver sees the request's context entries, such as the `graphql-ws` session and init payload, even when a `GraphQLExecutionInputCustomizer` gives the input a context of its own. Roles are resolved once for the fields of a query or mutation. For a subscription, they are resolved when it starts and again before each event: the rule of the `@Subscription` method is checked again, and so are the rules of the event's fields. When the `@Subscription` method's rule no longer allows the user, the event is replaced by an error classified `UNAUTHORIZED` or `FORBIDDEN` and the subscription ends: graphql-ws sends that result and then `complete`, and a server-sent events subscription sends it and closes the stream.
 
-Whether a revoked role is seen at the next event depends on where the roles resolver finds the roles. The default resolver reads the `Authentication` of the HTTP request, which for `graphql-ws` is the request that opened the connection. That authentication is fixed for as long as the request or connection lasts, so a role revoked meanwhile, for example by a token's issuer, is not seen until the client sends a new request or opens a new connection. To end subscriptions when a role is revoked, provide a roles resolver that looks the roles up afresh each time, such as the one above, which looks up the roles of the connection's token.
+Whether a revoked role is seen at the next event depends on where the roles resolver finds the roles. The default resolver reads the `Authentication` of the HTTP request, or the one a connection interceptor put into the context of the `graphql-ws` connection. That authentication is fixed for as long as the request or connection lasts, so a role revoked meanwhile, for example by a token's issuer, is not seen until the client sends a new request or opens a new connection. To end subscriptions when a role is revoked, provide a roles resolver that looks the roles up afresh each time, such as the one above, which looks up the roles of the connection's token.
 
 If a resolver declares restricted rules (`@Secured`/`@RolesAllowed`) with no `GraphQLRolesResolver` bean present, startup fails.
 
@@ -41,13 +45,13 @@ IMPORTANT: Over `graphql-ws`, authentication runs on connection establishment/up
 [[security-user]]
 == The user of a request
 
-A resolver method can take Micronaut Security's `Authentication`, or another `java.security.Principal`, of the request's user. As for a controller, it is the user principal of the HTTP request (for `graphql-ws`, the request that opened the connection), and it is not a field argument:
+A resolver method can take Micronaut Security's `Authentication`, or another `java.security.Principal`, of the request's user. As for a controller, it is the user principal of the HTTP request. For `graphql-ws`, it is the one that a <<graphql-ws-init, connection interceptor>> put into the context of the connection, or else that of the request that opened the connection. It is not a field argument:
 
 snippet::io.micronaut.graphql.docs.UserApi[project-base="docs-examples/security", tags="user"]
 <1> The field needs an authenticated request: without one, it is `null`, with an error classified `UNAUTHORIZED`.
 <2> `null` for a request that is not authenticated. An `Optional<Authentication>` is empty instead.
 
-The principal is the one Micronaut Security found for the HTTP request, not one a custom `GraphQLRolesResolver` finds, such as from the token of a `connection_init` message.
+A custom `GraphQLRolesResolver` finds roles, not the user, so it does not change this principal. To authenticate the user from the token of a `connection_init` message, put the user into the context of the connection.
 
 [[security-properties]]
 == Securing properties
@@ -63,7 +67,7 @@ An object whose own class has no introspection, such as one of a subclass in a m
 
 == Introspection and schema access
 
-By default, `__schema` and `__type` queries are permitted (`__typename` is always enabled). Disable introspection in production or restrict it to privileged roles:
+By default, `+__schema+` and `+__type+` queries are permitted (`+__typename+` is always enabled). Disable introspection in production or restrict it to privileged roles:
 
 .src/main/resources/application.yml
 [configuration]
@@ -78,6 +82,68 @@ graphql:
 
 include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLExecutionConfiguration$IntrospectionConfiguration.adoc[]
 
-Requests that fail the introspection check receive an `IntrospectionDisabled` error for `__schema`/`__type` fields (note that Graph__i__QL requires introspection to browse the schema). If `introspection.roles` is set without a `GraphQLRolesResolver` bean, startup fails so schema metadata is never exposed accidentally.
+Requests that fail the introspection check receive an `IntrospectionDisabled` error for `+__schema+`/`+__type+` fields (note that Graph__i__QL requires introspection to browse the schema). If `introspection.roles` is set without a `GraphQLRolesResolver` bean, startup fails so schema metadata is never exposed accidentally.
 
 The optional SDL schema printer endpoint (`/graphql/schema`, disabled by default under `graphql.schema.printer.enabled`) enforces the same `graphql.execution.introspection.enabled` and `roles` rules, returning `403 Forbidden` (or `401 Unauthorized` when no user is authenticated).
+
+[[security-checklist]]
+== Production checklist
+
+Review these settings before the application goes to production:
+
+[cols="3,2,4"]
+|===
+|Setting |Default |In production
+
+|`graphql.graphiql.enabled`
+|`false`
+|Leave it off, or restrict the path of <<graphiql, GraphiQL>> with Micronaut Security.
+
+|`graphql.schema.printer.enabled`
+|`false`
+|Leave it off, unless clients read the schema from the application.
+
+|`graphql.execution.introspection.enabled` and `roles`
+|`true`, for everyone
+|Turn introspection off, or set the roles that may use it.
+
+|`graphql.execution.timeout`
+|None
+|Set the longest time an operation may take.
+
+|`graphql.execution.limits.max-depth` and `max-complexity`
+|`15` and `500`
+|Set them to what your clients need. See <<limits, Timeouts and query limits>>.
+
+|`graphql.execution.limits.max-tokens`, `max-document-length` and `max-errors`
+|`15000`, `100000` and `100`
+|Keep them, or lower them.
+
+|`graphql.execution.errors.show-messages-for`
+|Empty
+|List only exceptions whose messages clients may read. See <<errors, Errors>>.
+
+|`graphql.persisted-documents.trusted-only`
+|`false`
+|Set it to `true` if all clients are your own, so that only their <<persisted-documents, documents>> are executed.
+
+|`graphql.http.batching.enabled` and `max-size`
+|`false` and `10`
+|Turn batching on only if clients need it. The limits above apply to each operation of a batch.
+
+|`graphql.http.multipart.enabled` and `require-preflight-header`
+|`false` and `true`
+|Turn uploads on only if clients need them, and keep the <<multipart-preflight, preflight header>> required.
+
+|`graphql.graphql-ws.allowed-origins`
+|Empty: the server's own origin only
+|List the origins of your other sites. Use `*` only if connections are not authenticated with cookies. See <<graphql-ws-origins, Origins and mutations>>.
+
+|`graphql.graphql-ws.mutations-enabled`
+|`true`
+|Set it to `false` if clients use graphql-ws for subscriptions only.
+
+|`graphql.graphql-ws.max-operations` and `idle-timeout`
+|`100` and none
+|Set them to what your clients need.
+|===

@@ -92,11 +92,11 @@ final class GraphQLStreamWriter {
                 ? Flux.from(publisher).map(ExecutionResult.class::cast)
                 : Flux.just(result);
         Flux<Event<String>> events = results
-                .map(next -> next(graphQLJsonSerializer.serialize(next.toSpecification())))
+                .map(next -> StreamErrors.signalled(() -> next(graphQLJsonSerializer.serialize(next.toSpecification()))))
                 .onErrorResume(e -> {
                     LOG.error("Error streaming GraphQL results: {}", e.getMessage(), e);
-                    return Mono.just(next(graphQLJsonSerializer.serialize(
-                            GraphQLHttpStatusMapper.errors(executionConfiguration.getErrors().getDefaultMessage()))));
+                    return Mono.just(StreamErrors.signalled(() -> next(graphQLJsonSerializer.serialize(
+                            GraphQLHttpStatusMapper.errors(executionConfiguration.getErrors().getDefaultMessage())))));
                 })
                 // the empty data field of a complete event is written as "data:", without which a
                 // client would not dispatch the event

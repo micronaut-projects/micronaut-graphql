@@ -276,9 +276,9 @@ public class GraphQLSchemaConfiguration {
         }
 
         /**
-         * Sets the names of built-in scalars ({@code Long}, {@code BigInteger}, {@code BigDecimal},
-         * {@code Date}, {@code Time}, {@code LocalDateTime}, {@code DateTime}) to disable from
-         * automatic wiring, for example when a custom module supplies them instead.
+         * Sets the names of built-in scalars (Long, BigInteger, BigDecimal, Date, Time,
+         * LocalDateTime, DateTime) to disable from automatic wiring, for example when a custom
+         * module supplies them instead.
          *
          * @param disabled the built-in scalar names to disable
          */
@@ -294,10 +294,9 @@ public class GraphQLSchemaConfiguration {
         }
 
         /**
-         * Sets aliases mapping built-in scalar names (for example {@code Date} or
-         * {@code DateTime}) to alternate SDL scalar names (for example {@code LocalDate} or
-         * {@code OffsetDateTime}). When a built-in scalar is aliased, it is wired under the alias
-         * name instead of its default name.
+         * Sets aliases mapping built-in scalar names (for example Date or DateTime) to alternate
+         * SDL scalar names (for example LocalDate or OffsetDateTime). When a built-in scalar is
+         * aliased, it is wired under the alias name instead of its default name.
          *
          * @param aliases the built-in scalar name to SDL alias name map
          */

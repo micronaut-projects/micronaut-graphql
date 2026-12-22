@@ -16,10 +16,8 @@
 package io.micronaut.graphql.docs
 
 // tag::imports[]
-import io.micronaut.graphql.annotation.ContextValue
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Query
-import io.micronaut.graphql.ws.GraphQLWsConnectionInterceptor
 import io.micronaut.security.authentication.Authentication
 import java.security.Principal
 // end::imports[]
@@ -28,7 +26,7 @@ import java.security.Principal
  * The fields of the examples of the user of a request.
  */
 @GraphQLApi
-class UserApi(private val accountRepository: AccountRepository, private val tokens: Tokens) {
+class UserApi(private val accountRepository: AccountRepository) {
 
     // tag::user[]
     @Query
@@ -42,15 +40,8 @@ class UserApi(private val accountRepository: AccountRepository, private val toke
 
     // tag::me[]
     @Query
-    fun me(@ContextValue(GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY) payload: Map<String, Any>?,
-           authentication: Authentication?): String? {
-        if (payload == null) { // a request over HTTP
-            return authentication?.name
-        }
-        // the token of the connection's connection_init message, which the client may send as any value
-        val token = payload["token"] as? String ?: return null
-        return tokens.user(token)
-    }
+    fun me(authentication: Authentication): String = // over graphql-ws, the user of the token that TokenInterceptor validated
+        authentication.name
     // end::me[]
 
     @Query

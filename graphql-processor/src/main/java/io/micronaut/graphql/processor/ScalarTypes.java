@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.processor;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.graphql.annotation.GraphQLScalar;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -37,9 +38,18 @@ final class ScalarTypes {
     static final String STRING = "String";
     static final String BOOLEAN = "Boolean";
     static final String ID = "ID";
+    static final String INT = "Int";
+    static final String FLOAT = "Float";
+    /**
+     * The scalar of a file of a multipart request, {@code GraphQLUploadScalar}.
+     */
+    static final String UPLOAD = "Upload";
+    /**
+     * The class of the values of {@link #UPLOAD}, known by name: only a module that uses it needs
+     * Micronaut HTTP on its classpath.
+     */
+    static final String FILE_UPLOAD = "io.micronaut.http.multipart.CompletedFileUpload";
 
-    private static final String INT = "Int";
-    private static final String FLOAT = "Float";
     private static final String LONG = "Long";
     private static final String DATE_TIME = "DateTime";
 
@@ -72,6 +82,7 @@ final class ScalarTypes {
             entry("java.time.OffsetDateTime", DATE_TIME),
             entry("java.time.ZonedDateTime", DATE_TIME),
             entry("java.time.Instant", DATE_TIME),
+            entry(FILE_UPLOAD, UPLOAD),
             entry(JavaTypes.OPTIONAL_INT, INT),
             entry(JavaTypes.OPTIONAL_LONG, LONG),
             entry(JavaTypes.OPTIONAL_DOUBLE, FLOAT));
@@ -118,14 +129,13 @@ final class ScalarTypes {
      */
     @Nullable String customScalarName(@Nullable Element at, ClassElement type, boolean id) {
         if (at != null && at.hasAnnotation(GraphQLScalar.class)) {
-            return at.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+            return annotatedName(at, type);
         }
         if (JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLScalar.class)) {
-            return JavaTypes.typeAnnotationMetadata(type).stringValue(GraphQLScalar.class)
-                    .filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+            return annotatedName(JavaTypes.typeAnnotationMetadata(type), type);
         }
         if (type.hasAnnotation(GraphQLScalar.class)) {
-            return type.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+            return annotatedName(type, type);
         }
         return id ? null : configuredScalars.get(type.getName());
     }
@@ -152,6 +162,15 @@ final class ScalarTypes {
         if (declaration == null || !declaration.hasDeclaredAnnotation(GraphQLScalar.class)) {
             return null;
         }
-        return declaration.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(declaration.getSimpleName());
+        return annotatedName(declaration, declaration);
+    }
+
+    /**
+     * @param annotations the annotations with {@code @GraphQLScalar}
+     * @param type        the type that they map to the scalar
+     * @return the name that {@code @GraphQLScalar} gives the scalar, or else the simple name of the type
+     */
+    private static String annotatedName(AnnotationMetadata annotations, ClassElement type) {
+        return annotations.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElseGet(() -> JavaTypes.simpleName(type));
     }
 }

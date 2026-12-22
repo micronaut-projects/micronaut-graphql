@@ -89,14 +89,6 @@ final class GraphQLErrorMapper {
         return withCodeExtension(notExecuted(errorType, message));
     }
 
-    static Throwable unwrap(Throwable e) {
-        Throwable cause = e;
-        while (cause instanceof CompletionException && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        return cause;
-    }
-
     ExecutionResult failed(Throwable e) {
         if (e instanceof AbortExecutionException abort && abort.getUnderlyingErrors() != null && !abort.getUnderlyingErrors().isEmpty()) {
             return withCodeExtension(ExecutionResult.newExecutionResult().errors(limit(abort.getUnderlyingErrors(), 0)).build());
@@ -136,42 +128,47 @@ final class GraphQLErrorMapper {
         ExecutionResult mapped = executionResult;
         List<GraphQLError> errors = executionResult.getErrors();
         if (!errors.isEmpty()) {
-            // the errors beyond the limit are dropped before they are resolved or logged
-            int dropped = maxErrors != null && errors.size() > maxErrors ? errors.size() - maxErrors : 0;
-            List<GraphQLError> kept = dropped > 0 ? errors.subList(0, maxErrors) : errors;
-            List<GraphQLError> mappedErrors = dropped > 0 ? new ArrayList<>(kept.size() + 1) : null;
-            for (int i = 0; i < kept.size(); i++) {
-                GraphQLError error = kept.get(i);
-                if (error instanceof ExceptionWhileDataFetching fetchError) {
-                    if (mappedErrors == null) {
-                        mappedErrors = new ArrayList<>(errors.subList(0, i));
-                    }
-                    mappedErrors.addAll(resolve(fetchError.getException(), fetchError,
-                            environments == null ? null : environments.remove(fetchError)));
-                } else if (mappedErrors != null) {
-                    mappedErrors.add(error);
-                }
-            }
-            if (environments != null && dropped > 0) {
-                // the environments of the errors that are dropped are forgotten without being
-                // used: a subscription records those of every event in the same environments
-                for (GraphQLError error : errors.subList(kept.size(), errors.size())) {
-                    environments.remove(error);
-                }
-            }
-            if (mappedErrors != null) {
-                List<GraphQLError> finalErrors = limit(mappedErrors, dropped);
-                mapped = executionResult.transform(builder -> builder.errors(finalErrors));
+            List<GraphQLError> mappedErrors = mapErrors(errors, environments);
+            if (mappedErrors != errors) {
+                mapped = executionResult.transform(builder -> builder.errors(mappedErrors));
             }
             mapped = withCodeExtension(mapped);
         }
         if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
             // a subscription: map the errors of each event
-            Flux<ExecutionResult> mappedEvents = Flux.from(events).map(event ->
-                    event instanceof ExecutionResult eventResult ? mapErrors(eventResult, environments) : unexpectedEvent(event));
+            Flux<ExecutionResult> mappedEvents = Flux.from(events).map(event -> StreamErrors.signalled(() ->
+                    event instanceof ExecutionResult eventResult ? mapErrors(eventResult, environments) : unexpectedEvent(event)));
             return mapped.transform(builder -> builder.data(mappedEvents));
         }
         return mapped;
+    }
+
+    /**
+     * @return the errors that a result reports instead of the errors, or the same list if they
+     * are reported as they are
+     */
+    private List<GraphQLError> mapErrors(List<GraphQLError> errors, @Nullable FetchEnvironments environments) {
+        // the errors beyond the limit are dropped before they are resolved or logged
+        int dropped = maxErrors != null && errors.size() > maxErrors ? errors.size() - maxErrors : 0;
+        List<GraphQLError> kept = dropped > 0 ? errors.subList(0, maxErrors) : errors;
+        if (environments != null && dropped > 0) {
+            // the environments of the errors that are dropped are forgotten without being
+            // used: a subscription records those of every event in the same environments
+            errors.subList(kept.size(), errors.size()).forEach(environments::remove);
+        }
+        if (dropped == 0 && kept.stream().noneMatch(ExceptionWhileDataFetching.class::isInstance)) {
+            return errors;
+        }
+        List<GraphQLError> mapped = new ArrayList<>(kept.size() + 1);
+        for (GraphQLError error : kept) {
+            if (error instanceof ExceptionWhileDataFetching fetchError) {
+                mapped.addAll(resolve(StreamErrors.unwrap(fetchError.getException()), fetchError,
+                        environments == null ? null : environments.remove(fetchError)));
+            } else {
+                mapped.add(error);
+            }
+        }
+        return limit(mapped, dropped);
     }
 
     /**
@@ -228,19 +225,8 @@ final class GraphQLErrorMapper {
             return null;
         }
         List<Handler> applicable = new ArrayList<>(2);
-        for (Handler handler : handlers) {
-            if (handler.type().isInstance(exception)) {
-                applicable.add(handler);
-            }
-        }
-        for (Handler handler : methods) {
-            if (handler.type().isInstance(exception)) {
-                applicable.add(handler);
-            }
-        }
-        if (applicable.isEmpty()) {
-            return null;
-        }
+        addApplicable(handlers, exception, applicable);
+        addApplicable(methods, exception, applicable);
         Class<?> exceptionType = exception.getClass();
         applicable.sort(Comparator.<Handler>comparingInt(handler -> distance(exceptionType, handler.type()))
                 .thenComparingInt(Handler::order));
@@ -255,6 +241,14 @@ final class GraphQLErrorMapper {
             }
         }
         return null;
+    }
+
+    private static void addApplicable(List<Handler> handlers, Throwable exception, List<Handler> applicable) {
+        for (Handler handler : handlers) {
+            if (handler.type().isInstance(exception)) {
+                applicable.add(handler);
+            }
+        }
     }
 
     /**

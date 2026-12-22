@@ -19,6 +19,7 @@ import graphql.GraphQLContext;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.Ordered;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.graphql.OperationContextProvider;
 import io.micronaut.graphql.OperationPropagatedContext;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
@@ -77,6 +78,11 @@ final class GraphQLDataLoaderTracing implements DataLoaderInstrumentation, Order
 
     @Override
     public @Nullable DataLoaderInstrumentationContext<Object> beginLoad(DataLoader<?, ?> dataLoader, Object key, Object loadContext) {
+        if (dataLoader.getOptions().getBatchLoaderContextProvider() instanceof OperationContextProvider provider
+                && provider.graphQLContext().hasKey(GraphQLTracingInstrumentation.TRACE_CONTEXT_KEY)) {
+            // each batch finds its operation there, so the map, and its lock, are not needed for each key
+            return null;
+        }
         // a data fetcher loads keys in the propagated context of its field
         Context operation = PropagatedContext.getOrEmpty()
                 .find(GraphQLTracingInstrumentation.ContextElement.class)

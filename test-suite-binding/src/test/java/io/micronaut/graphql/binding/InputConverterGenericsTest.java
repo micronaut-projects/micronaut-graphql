@@ -21,8 +21,12 @@ import io.micronaut.core.type.Argument;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -41,7 +45,117 @@ class InputConverterGenericsTest {
         assertNull(empty.value());
     }
 
+    @Test
+    void bindsArraysOfGenericTypes() {
+        InputConverter converter = new InputConverter(ConversionService.SHARED);
+
+        GenericArrays converted = (GenericArrays) converter.convert(
+                Map.of("optionals", List.of("1"), "lists", List.of(List.of("2", "3"))), Argument.of(GenericArrays.class));
+
+        assertEquals(List.of(Optional.of(1L)), List.of(converted.optionals()));
+        assertEquals(List.of(List.of(2L, 3L)), List.of(converted.lists()));
+    }
+
+    @Test
+    void bindsArraysOfATypeVariableOfAConstructor() {
+        assertArrayEquals(new Long[] {1L, 2L}, constructed("values", List.of("1", "2")).values());
+        assertArrayEquals(new Long[] {1L, null}, constructed("values", Arrays.asList("1", null)).values());
+        assertArrayEquals(new Long[][] {{1L, 2L}, {}}, constructed("rows", List.of(List.of("1", "2"), List.of())).rows());
+        assertEquals(List.of(List.of(1L, 2L)), List.of(constructed("lists", List.of(List.of("1", "2"))).lists()));
+        List<Long[]> arrays = constructed("arrays", List.of(List.of("1", "2"))).arrays();
+        assertEquals(1, arrays.size());
+        assertArrayEquals(new Long[] {1L, 2L}, arrays.get(0));
+    }
+
+    @Test
+    void bindsArraysOfATypeVariableOfAProperty() {
+        assertArrayEquals(new Long[] {1L, 2L}, set("values", List.of("1", "2")).getValues());
+        assertArrayEquals(new Long[][] {{1L, 2L}, {}}, set("rows", List.of(List.of("1", "2"), List.of())).getRows());
+        assertEquals(List.of(List.of(1L, 2L)), List.of(set("lists", List.of(List.of("1", "2"))).getLists()));
+    }
+
+    @Test
+    void bindsArraysOfATypeVariableOfAGenericType() {
+        ArrayBox<List<Long>> lists = boxes("lists", List.of(List.of("1"), List.of("2", "3"))).lists();
+
+        assertEquals(List.of(List.of(1L), List.of(2L, 3L)), List.of(lists.values()));
+    }
+
+    @Test
+    void bindsArraysOfATypeVariableWithABound() {
+        assertArrayEquals(new Long[] {1L, 2L}, boxes("bounded", List.of("1", "2")).bounded().values());
+    }
+
+    @Test
+    void bindsArraysOfATypeVariableOfAWildcard() {
+        assertArrayEquals(new Object[] {"a", 1}, boxes("any", List.of("a", 1)).any().values());
+        assertArrayEquals(new Number[] {1, 2.5}, boxes("numbers", List.of(1, 2.5)).numbers().values());
+    }
+
+    private static ArrayBoxes boxes(String box, List<?> values) {
+        return (ArrayBoxes) new InputConverter(ConversionService.SHARED)
+                .convert(Map.of(box, Map.of("values", values)), Argument.of(ArrayBoxes.class));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ArrayBox<Long> constructed(String field, List<?> value) {
+        return (ArrayBox<Long>) new InputConverter(ConversionService.SHARED).convert(Map.of(field, value), Argument.of(ArrayBox.class, Long.class));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ArrayBean<Long> set(String field, List<?> value) {
+        return (ArrayBean<Long>) new InputConverter(ConversionService.SHARED).convert(Map.of(field, value), Argument.of(ArrayBean.class, Long.class));
+    }
+
     @Introspected
     record GenericBox<T>(@Nullable T value) {
+    }
+
+    @Introspected
+    record GenericArrays(Optional<Long>[] optionals, List<Long>[] lists) {
+    }
+
+    @Introspected
+    record ArrayBox<T>(T @Nullable [] values, T @Nullable [][] rows, List<T> @Nullable [] lists, @Nullable List<T[]> arrays) {
+    }
+
+    @Introspected
+    record NumberBox<T extends Number>(T[] values) {
+    }
+
+    @Introspected
+    record ArrayBoxes(@Nullable ArrayBox<List<Long>> lists, @Nullable NumberBox<Long> bounded,
+                      @Nullable ArrayBox<?> any, @Nullable ArrayBox<? extends Number> numbers) {
+    }
+
+    @Introspected
+    static class ArrayBean<T> {
+        private T @Nullable [] values;
+        private T @Nullable [][] rows;
+        private List<T> @Nullable [] lists;
+
+        public T @Nullable [] getValues() {
+            return values;
+        }
+
+        public void setValues(T @Nullable [] values) {
+            this.values = values;
+        }
+
+        public T @Nullable [][] getRows() {
+            return rows;
+        }
+
+        public void setRows(T @Nullable [][] rows) {
+            this.rows = rows;
+        }
+
+        public List<T> @Nullable [] getLists() {
+            return lists;
+        }
+
+        public void setLists(List<T> @Nullable [] lists) {
+            this.lists = lists;
+        }
     }
 }

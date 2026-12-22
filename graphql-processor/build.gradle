@@ -27,6 +27,8 @@ dependencies {
     // the Continuation of the stubs kapt writes for suspend functions, and the kotlin.Metadata
     // of a class that stands for one from a Kotlin library
     testImplementation("org.jetbrains.kotlin:kotlin-stdlib")
+    // the constraints of the classes that the tests compile
+    testRuntimeOnly(mnValidation.micronaut.validation)
     testRuntimeOnly(mn.snakeyaml)
 }
 

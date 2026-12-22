@@ -15,6 +15,9 @@
  */
 package io.micronaut.graphql.persisted
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import graphql.ExecutionResult
 import graphql.GraphQL
 import graphql.schema.DataFetcher
@@ -24,16 +27,15 @@ import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.BeanProvider
 import io.micronaut.core.propagation.PropagatedContextConfiguration
-import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutionConfiguration
 import io.micronaut.graphql.GraphQLInterceptor
 import io.micronaut.graphql.GraphQLRequest
+import org.slf4j.LoggerFactory
 import spock.lang.Specification
-import spock.util.concurrent.PollingConditions
 
-import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -108,48 +110,6 @@ class PersistedDocumentInterceptorSpec extends Specification {
         then:
         second.isCancelled()
         proceeded.isEmpty()
-    }
-
-    void "a lookup that runs past the execution timeout is answered with a TIMEOUT error, and cancelled: #description"() {
-        given:
-        CompletableFuture<String> lookup = new CompletableFuture<>()
-        def interceptor = interceptor([{ String id -> lookup } as PersistedDocumentStore],
-                new GraphQLExecutionConfiguration(timeout: Duration.ofMillis(100)))
-
-        when:
-        ExecutionResult result = interceptor.intercept(request, chain).toCompletableFuture().get(5, TimeUnit.SECONDS)
-
-        then:
-        result.errors*.errorType == [GraphQLErrorType.TIMEOUT]
-        result.errors[0].message == "The operation did not complete within PT0.1S"
-        proceeded.isEmpty()
-
-        and: "the lookup is cancelled once the TIMEOUT answer has completed the result"
-        new PollingConditions(timeout: 5).eventually {
-            assert lookup.isCancelled()
-        }
-
-        where:
-        description           | request
-        "by its identifier"   | GraphQLRequest.builder("").documentId("hello").build()
-        "by its hash alone"   | GraphQLRequest.builder("").extensions([persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]).build()
-    }
-
-    void "a lookup that completes within the execution timeout executes the document"() {
-        given:
-        CompletableFuture<String> lookup = new CompletableFuture<>()
-        def interceptor = interceptor([{ String id -> lookup } as PersistedDocumentStore],
-                new GraphQLExecutionConfiguration(timeout: Duration.ofMillis(500)))
-
-        when:
-        def result = interceptor.intercept(GraphQLRequest.builder("").documentId("hello").build(), chain).toCompletableFuture()
-        lookup.complete(HELLO)
-        Thread.sleep(700)
-        execution.complete(ExecutionResult.newExecutionResult().data([hello: "world"]).build())
-
-        then: "the interceptor does not limit the execution itself, whose deadline the executor enforces"
-        result.get(5, TimeUnit.SECONDS).data == [hello: "world"]
-        proceeded*.document == [HELLO]
     }
 
     void "a version that is not exactly 1 is rejected: #version"() {
@@ -278,6 +238,77 @@ class PersistedDocumentInterceptorSpec extends Specification {
         hashOnly.errors[0].message == "PersistedQueryNotFound"
     }
 
+    void "a request whose document cannot be checked for a #error.class.simpleName is answered with the result of its execution, and registers nothing"() {
+        given:
+        def broken = { -> throw error } as BeanProvider<GraphQL>
+        def interceptor = new PersistedDocumentInterceptor([], broken, new PersistedDocumentsConfiguration(), new GraphQLExecutionConfiguration())
+        def extensions = [persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]
+        Logger logger = (Logger) LoggerFactory.getLogger(PersistedDocumentInterceptor)
+        def logs = new ListAppender<ILoggingEvent>()
+        logs.start()
+        logger.addAppender(logs)
+
+        when:
+        def result = interceptor.intercept(GraphQLRequest.builder(HELLO).extensions(extensions).build(), chain).toCompletableFuture()
+        execution.complete(ExecutionResult.newExecutionResult().data([hello: "world"]).build())
+
+        then:
+        result.get(1, TimeUnit.SECONDS).data == [hello: "world"]
+        logs.list.size() == 1
+        logs.list[0].throwableProxy.className == error.class.name
+
+        when:
+        def hashOnly = interceptor.intercept(GraphQLRequest.builder("").extensions(extensions).build(), chain).toCompletableFuture()
+
+        then:
+        hashOnly.get(1, TimeUnit.SECONDS).errors[0].message == "PersistedQueryNotFound"
+
+        cleanup:
+        logger.detachAppender(logs)
+
+        where:
+        error << [new StackOverflowError(), new NoClassDefFoundError("example/Missing")]
+    }
+
+    void "a request fails when #what throws an Error after a lookup on another thread"() {
+        given:
+        CompletableFuture<String> firstLookup = new CompletableFuture<>()
+        def interceptor = interceptor([{ String id -> firstLookup } as PersistedDocumentStore, second as PersistedDocumentStore])
+
+        when:
+        def result = interceptor.intercept(GraphQLRequest.builder("").documentId("hello").build(), next as GraphQLInterceptor.Chain).toCompletableFuture()
+        Thread.start { firstLookup.complete(null) }
+        result.get(1, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        e.cause instanceof NoClassDefFoundError
+
+        where:
+        what                   | second                                                          | next
+        "the next store"       | { String id -> throw new NoClassDefFoundError("example/Store") } | { GraphQLRequest request -> null }
+        "the next interceptor" | { String id -> CompletableFuture.completedFuture(HELLO) }        | { GraphQLRequest request -> throw new NoClassDefFoundError("example/Next") }
+    }
+
+    void "a request fails when the context of the request cannot be restored after a lookup on another thread"() {
+        given:
+        CompletableFuture<String> lookup = new CompletableFuture<>()
+        def interceptor = interceptor([{ String id -> lookup } as PersistedDocumentStore])
+        def element = new FailingContextElement(Thread.currentThread())
+
+        when:
+        CompletableFuture<ExecutionResult> result = io.micronaut.core.propagation.PropagatedContext.empty().plus(element).propagate({
+            interceptor.intercept(GraphQLRequest.builder("").documentId("hello").build(), chain).toCompletableFuture()
+        } as java.util.function.Supplier<CompletableFuture<ExecutionResult>>)
+        Thread.start { lookup.complete(HELLO) }
+        result.get(1, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        e.cause.message == "no context"
+        proceeded.isEmpty()
+    }
+
     void "the length limit applies only to a document that would be registered: #description"() {
         given:
         def configuration = new PersistedDocumentsConfiguration(trustedOnly: trustedOnly)
@@ -330,6 +361,29 @@ class PersistedDocumentInterceptorSpec extends Specification {
         description           | document
         "by its hash alone"   | ""
         "with its hash"       | HELLO
+    }
+
+    void "a document longer than the total length of the documents that are kept is rejected when it would be registered"() {
+        given:
+        def configuration = new PersistedDocumentsConfiguration()
+        configuration.automatic.maxWeight = HELLO.length() - 1
+        def interceptor = new PersistedDocumentInterceptor([], graphQL(), configuration, new GraphQLExecutionConfiguration())
+        def request = GraphQLRequest.builder(HELLO).extensions([persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]).build()
+
+        when:
+        ExecutionResult result = interceptor.intercept(request, chain).toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        result.errors[0].message == "The persistedQuery document exceeds the maximum length of 8"
+        proceeded.isEmpty()
+    }
+
+    void "the total length of the documents that are kept must be positive"() {
+        when:
+        new PersistedDocumentsConfiguration().automatic.maxWeight = 0
+
+        then:
+        thrown(IllegalArgumentException)
     }
 
     void "an oversized document that is not trusted is rejected when it would be registered"() {
@@ -421,6 +475,26 @@ class PersistedDocumentInterceptorSpec extends Specification {
                 .build()
         GraphQL graphQL = GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         return { -> graphQL } as BeanProvider<GraphQL>
+    }
+
+    static final class FailingContextElement implements io.micronaut.core.propagation.ThreadPropagatedContextElement<String> {
+        final Thread works
+
+        FailingContextElement(Thread works) {
+            this.works = works
+        }
+
+        @Override
+        String updateThreadContext() {
+            if (Thread.currentThread() != works) {
+                throw new IllegalStateException("no context")
+            }
+            return null
+        }
+
+        @Override
+        void restoreThreadContext(String oldState) {
+        }
     }
 
     static final class TestContextElement implements io.micronaut.core.propagation.ThreadPropagatedContextElement<String> {

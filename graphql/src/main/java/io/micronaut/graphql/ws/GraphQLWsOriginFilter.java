@@ -15,7 +15,9 @@
  */
 package io.micronaut.graphql.ws;
 
+import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.Ordered;
 import io.micronaut.core.util.StringUtils;
@@ -46,7 +48,10 @@ import java.util.regex.Pattern;
  * @since 6.0.0
  */
 @Internal
-@ServerFilter("${" + GraphQLConfiguration.PREFIX + "." + GraphQLWsConfiguration.PATH_CONFIG + ":" + GraphQLWsConfiguration.DEFAULT_PATH + "}")
+@Context // so that a path it cannot check fails the start of the application
+// the route of the endpoint has a leading slash even if the configured path has none, and is under
+// the context path even if the configured path starts with it: "//path" matches "/path" in both cases
+@ServerFilter("/${" + GraphQLConfiguration.PREFIX + "." + GraphQLWsConfiguration.PATH_CONFIG + ":" + GraphQLWsConfiguration.DEFAULT_PATH + "}")
 @Requires(property = GraphQLWsConfiguration.ENABLED_CONFIG, value = StringUtils.TRUE, defaultValue = StringUtils.FALSE)
 final class GraphQLWsOriginFilter implements Ordered {
 
@@ -79,6 +84,11 @@ final class GraphQLWsOriginFilter implements Ordered {
         }
         this.anyOrigin = any;
         this.allowedOrigins = Set.copyOf(origins);
+        if (!any && configuration.getPath().indexOf('{') >= 0) {
+            throw new ConfigurationException(GraphQLConfiguration.PREFIX + "." + GraphQLWsConfiguration.PATH_CONFIG
+                    + " is a URI template, " + configuration.getPath() + ", for which the origin of a connection cannot be checked."
+                    + " Use a path without variables, or allow every origin with graphql.graphql-ws.allowed-origins: '*'");
+        }
     }
 
     /**

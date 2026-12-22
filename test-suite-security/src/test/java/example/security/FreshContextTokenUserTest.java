@@ -13,14 +13,17 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.graphql.docs
+package example.security;
 
-import org.reactivestreams.Publisher
+import io.micronaut.context.annotation.Property;
+import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 
 /**
- * Validates the token of a graphql-ws connection, giving its user.
+ * As {@link TokenUserTest}, with a customizer that gives each input a context of its own: the user
+ * that an interceptor put into the context of the connection is still found.
  */
-interface TokenValidator {
-
-    fun validate(token: String): Publisher<String>
+@MicronautTest
+@Property(name = "example.token-user", value = "true")
+@Property(name = "example.fresh-context", value = "true")
+class FreshContextTokenUserTest extends TokenUserTest {
 }

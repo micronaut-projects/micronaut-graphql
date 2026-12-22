@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLInputDefault;
 import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
@@ -33,7 +34,6 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -63,16 +63,45 @@ final class JavaTypes {
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
     /**
+     * The access annotation of Micronaut Security, whose rules are checked for each field.
+     */
+    static final String SECURED = "io.micronaut.security.annotation.Secured";
+
+    /**
+     * The Jakarta access annotation that grants roles.
+     */
+    static final String ROLES_ALLOWED = "jakarta.annotation.security.RolesAllowed";
+
+    /**
      * The annotations whose access rules are checked for resolver methods, and for the properties
      * that the default property fetcher reads through bean introspection.
      */
     static final List<String> ACCESS_ANNOTATIONS = List.of(
-            "io.micronaut.security.annotation.Secured",
-            "jakarta.annotation.security.RolesAllowed",
+            SECURED,
+            ROLES_ALLOWED,
             "jakarta.annotation.security.PermitAll",
             "jakarta.annotation.security.DenyAll");
 
+    private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
+
+    /**
+     * The user of the request, such as Micronaut Security's {@code Authentication}, which is bound
+     * from the HTTP request, not from field arguments.
+     */
+    private static final String PRINCIPAL = "java.security.Principal";
+
+    private static final String REACTIVE_PUBLISHER = "org.reactivestreams.Publisher";
+    private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
+    /**
+     * {@link #FLOW_PUBLISHER} by its binary name.
+     */
+    private static final String FLOW_PUBLISHER_BINARY = "java.util.concurrent.Flow$Publisher";
+
     private static final String GRAPHQL_ANNOTATIONS = "io.micronaut.graphql.annotation.";
+    /**
+     * The member of {@link GraphQLName} and {@link GraphQLIgnore} for the input type of a class.
+     */
+    private static final String INPUT = "input";
     /**
      * The {@code @Name} of MicroProfile GraphQL, by name: the processor does not depend on its API.
      */
@@ -103,9 +132,9 @@ final class JavaTypes {
      * Types that give any number of values.
      */
     private static final Set<String> MULTI = Set.of(
-            "org.reactivestreams.Publisher",
-            "java.util.concurrent.Flow.Publisher",
-            "java.util.concurrent.Flow$Publisher",
+            REACTIVE_PUBLISHER,
+            FLOW_PUBLISHER,
+            FLOW_PUBLISHER_BINARY,
             "reactor.core.publisher.Flux",
             "io.reactivex.rxjava3.core.Flowable",
             "io.reactivex.rxjava3.core.Observable",
@@ -130,26 +159,16 @@ final class JavaTypes {
     private static final Set<String> BATCH_ENVIRONMENT = Set.of(
             "io.micronaut.graphql.GraphQLRequest",
             "java.util.Locale",
-            "org.dataloader.BatchLoaderEnvironment",
+            BATCH_LOADER_ENVIRONMENT,
             CONTINUATION);
-
-    private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
-
-    /**
-     * The user of the request, such as Micronaut Security's {@code Authentication}, which is bound
-     * from the HTTP request, not from field arguments.
-     */
-    private static final String PRINCIPAL = "java.security.Principal";
-
-    private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
 
     /**
      * The types that declare the elements of the collections and multi-value types that implement them.
      */
     private static final List<String> ELEMENT_SUPERTYPES = List.of(
-            "org.reactivestreams.Publisher",
+            REACTIVE_PUBLISHER,
             FLOW_PUBLISHER,
-            "java.util.concurrent.Flow$Publisher",
+            FLOW_PUBLISHER_BINARY,
             "kotlinx.coroutines.flow.Flow",
             "java.lang.Iterable");
 
@@ -171,9 +190,13 @@ final class JavaTypes {
      * implements the Reactive Streams or the JDK {@code Publisher}, and is not single-valued
      */
     static boolean isMulti(ClassElement type) {
+        if (type.isArray()) {
+            // the name of an array is that of its elements
+            return false;
+        }
         return MULTI.contains(type.getName())
-                || (type.isAssignable("org.reactivestreams.Publisher") || type.isAssignable(FLOW_PUBLISHER)
-                        || type.isAssignable("java.util.concurrent.Flow$Publisher"))
+                || (type.isAssignable(REACTIVE_PUBLISHER) || type.isAssignable(FLOW_PUBLISHER)
+                        || type.isAssignable(FLOW_PUBLISHER_BINARY))
                 && !isSingle(type);
     }
 
@@ -194,6 +217,9 @@ final class JavaTypes {
     }
 
     private static @Nullable String singleType(ClassElement type) {
+        if (type.isArray()) {
+            return null;
+        }
         if (SINGLE.contains(type.getName())) {
             return type.getName();
         }
@@ -285,27 +311,6 @@ final class JavaTypes {
     }
 
     /**
-     * @param type a sealed type
-     * @return its concrete permitted subtypes, found through any sealed interfaces and abstract
-     * classes between them
-     */
-    static List<ClassElement> concreteSubtypes(ClassElement type) {
-        Map<String, ClassElement> subtypes = new LinkedHashMap<>();
-        concreteSubtypes(type, subtypes);
-        return new ArrayList<>(subtypes.values());
-    }
-
-    private static void concreteSubtypes(ClassElement type, Map<String, ClassElement> subtypes) {
-        for (ClassElement subtype : type.getPermittedSubclasses()) {
-            if (subtype.isInterface() || subtype.isAbstract()) {
-                concreteSubtypes(subtype, subtypes);
-            } else {
-                subtypes.putIfAbsent(subtype.getName(), subtype);
-            }
-        }
-    }
-
-    /**
      * @param type a class
      * @return its name with its type arguments and array dimensions, such as {@code test.Box<test.Book[]>}, which tells
      * the GraphQL types of two uses of a generic class apart
@@ -372,13 +377,16 @@ final class JavaTypes {
         for (PropertyElement property : properties) {
             ParameterElement parameter = parameters.get(property.getName());
             if (parameter != null) {
-                addGraphQLAnnotations(property, parameter);
+                annotate(property, parameter);
             }
         }
         return properties;
     }
 
-    private static void addGraphQLAnnotations(PropertyElement property, ParameterElement parameter) {
+    /**
+     * Gives a property the GraphQL annotations of a constructor parameter that it does not have.
+     */
+    private static void annotate(PropertyElement property, ParameterElement parameter) {
         for (String annotation : parameter.getAnnotationNames()) {
             if (annotation.startsWith(GRAPHQL_ANNOTATIONS) && !property.hasAnnotation(annotation)) {
                 parameter.findAnnotation(annotation).ifPresent(value -> {
@@ -412,7 +420,7 @@ final class JavaTypes {
      * @return whether {@code @GraphQLIgnore} leaves it out of the input type of its class
      */
     static boolean isIgnoredInput(Element property) {
-        return property.hasAnnotation(GraphQLIgnore.class) && property.booleanValue(GraphQLIgnore.class, "input").orElse(true);
+        return property.hasAnnotation(GraphQLIgnore.class) && property.booleanValue(GraphQLIgnore.class, INPUT).orElse(true);
     }
 
     /**
@@ -441,7 +449,7 @@ final class JavaTypes {
      * name with {@code Input} appended, unless the name already ends with {@code Input}
      */
     static String inputName(ClassElement type) {
-        return type.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).orElseGet(() -> {
+        return type.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty()).orElseGet(() -> {
             String name = graphQLName(type);
             return name.endsWith("Input") ? name : name + "Input";
         });
@@ -538,6 +546,17 @@ final class JavaTypes {
     }
 
     /**
+     * @param method a method
+     * @return the method with its own annotations, and those of the methods it overrides, only: the
+     * annotations of a {@link MethodElement} otherwise include those of its class
+     */
+    static MethodElement withoutClassAnnotations(MethodElement method) {
+        // only a hierarchy replaces the annotations of the class too
+        return method.withAnnotationMetadata(
+                new AnnotationMetadataHierarchy(AnnotationMetadata.EMPTY_METADATA, method.getMethodAnnotationMetadata()));
+    }
+
+    /**
      * @param type a type
      * @return the type annotation metadata, or {@link AnnotationMetadata#EMPTY_METADATA} when the backend (e.g. Python) does not support type-use annotations
      */
@@ -603,7 +622,11 @@ final class JavaTypes {
      * @return whether a non-null annotation marks the type
      */
     static boolean isNonNullType(ClassElement type) {
-        return hasNonNullAnnotation(typeAnnotationMetadata(type)) || "NOT_NULL".equals(kotlinNullability(type));
+        return hasNonNullAnnotation(typeAnnotationMetadata(type)) || isKotlinNonNull(type);
+    }
+
+    private static boolean isKotlinNonNull(ClassElement type) {
+        return "NOT_NULL".equals(kotlinNullability(type));
     }
 
     /**
@@ -639,39 +662,66 @@ final class JavaTypes {
         return false;
     }
 
+    /**
+     * @param element an element
+     * @return whether the element is in the scope of a {@code @NullMarked}: of the element itself
+     * and what encloses it, up to its package, the nearest that has a {@code @NullMarked} or a
+     * {@code @NullUnmarked} decides
+     */
     static boolean isNullMarked(Element element) {
-        if (hasNullUnmarked(element.getAnnotationMetadata())) {
-            return false;
-        }
-        if (hasNullMarked(element.getAnnotationMetadata())) {
-            return true;
-        }
-        ClassElement owner = null;
-        if (element instanceof ClassElement ce) {
-            owner = ce;
-        } else if (element instanceof MemberElement me) {
-            owner = me.getOwningType();
-        } else if (element instanceof ParameterElement pe) {
-            MethodElement method = pe.getMethodElement();
-            if (hasNullUnmarked(method.getAnnotationMetadata())) {
+        for (Element scope = element; scope != null; scope = enclosing(scope)) {
+            // the annotations of a method include those of the class it is read from
+            AnnotationMetadata annotationMetadata = scope instanceof MethodElement method
+                    ? method.getMethodAnnotationMetadata() : scope.getAnnotationMetadata();
+            if (hasNullUnmarked(annotationMetadata)) {
                 return false;
             }
-            if (hasNullMarked(method.getAnnotationMetadata())) {
+            if (hasNullMarked(annotationMetadata)) {
                 return true;
             }
-            owner = method.getOwningType();
-        }
-        if (owner != null) {
-            if (hasNullUnmarked(owner.getAnnotationMetadata())) {
-                return false;
-            }
-            if (hasNullMarked(owner.getAnnotationMetadata())) {
-                return true;
-            }
-            AnnotationMetadata pkgMeta = owner.getPackage().getAnnotationMetadata();
-            return !hasNullUnmarked(pkgMeta) && hasNullMarked(pkgMeta);
         }
         return false;
+    }
+
+    /**
+     * @return what declares the element in its source: an inherited member is declared by the class
+     * it is inherited from, whatever the class it is read from
+     */
+    private static @Nullable Element enclosing(Element element) {
+        if (element instanceof ParameterElement parameter) {
+            return parameter.getMethodElement();
+        }
+        if (element instanceof ClassElement type) {
+            ClassElement outer = type.getEnclosingType().orElse(null);
+            return outer != null ? outer : type.getPackage();
+        }
+        return element instanceof MemberElement member ? member.getDeclaringType() : null;
+    }
+
+    /**
+     * @param at     the element that declares the type
+     * @param type   its type, or that of the elements of the list that it is
+     * @param nested whether the type is that of the elements of the list
+     * @return whether the type is declared non-null, by an annotation or as it is in the scope of a
+     * {@code @NullMarked}. A validation constraint does not declare it: it rejects a null that the
+     * type allows
+     */
+    static boolean excludesNull(Element at, ClassElement type, boolean nested) {
+        if (isNullableType(type) || !nested && isNullable(at.getAnnotationMetadata())) {
+            return false;
+        }
+        return hasNonNullAnnotation(typeAnnotationMetadata(type), false)
+                || !nested && hasNonNullAnnotation(at.getAnnotationMetadata(), false)
+                // whether the value of a type variable is nullable depends on its type argument
+                || !(type instanceof GenericPlaceholderElement) && (isNullMarked(at) || isKotlinNonNull(type));
+    }
+
+    /**
+     * @param type a type
+     * @return the type itself, or the type argument that a type variable is given
+     */
+    static ClassElement resolved(ClassElement type) {
+        return type instanceof GenericPlaceholderElement placeholder ? placeholder.getResolved().orElse(type) : type;
     }
 
     private static boolean hasNullMarked(AnnotationMetadata annotationMetadata) {
@@ -683,11 +733,19 @@ final class JavaTypes {
     }
 
     private static boolean hasNonNullAnnotation(AnnotationMetadata annotationMetadata) {
+        return hasNonNullAnnotation(annotationMetadata, true);
+    }
+
+    /**
+     * @param constraints whether the {@code @NotNull} of Bean Validation is one
+     */
+    private static boolean hasNonNullAnnotation(AnnotationMetadata annotationMetadata, boolean constraints) {
         if (annotationMetadata.hasStereotype(AnnotationUtil.NON_NULL)) {
             return true;
         }
         for (String name : annotationMetadata.getAnnotationNames()) {
-            if (name.endsWith(".NonNull") || name.endsWith(".NotNull") || name.endsWith(".Nonnull")) {
+            boolean nonNull = name.endsWith(".NonNull") || name.endsWith(".NotNull") || name.endsWith(".Nonnull");
+            if (nonNull && (constraints || !name.contains(".validation.constraints."))) {
                 return true;
             }
         }
@@ -796,7 +854,7 @@ final class JavaTypes {
             if (mpInput.isPresent()) {
                 return mpInput.get();
             }
-            Optional<String> explicitInput = property.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty());
+            Optional<String> explicitInput = property.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty());
             if (explicitInput.isPresent()) {
                 return explicitInput.get();
             }
@@ -804,7 +862,7 @@ final class JavaTypes {
                 return name;
             }
         }
-        return element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty())
+        return element.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty())
                 .orElseGet(() -> graphQLName(element, name));
     }
 
@@ -829,6 +887,6 @@ final class JavaTypes {
 
     private static boolean hasName(Element element) {
         return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()
-                || element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).isPresent();
+                || element.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty()).isPresent();
     }
 }

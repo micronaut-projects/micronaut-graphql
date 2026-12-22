@@ -141,6 +141,19 @@ class CodeFirstTest {
     }
 
     @Test
+    void aNestedClassIsTheScalarOfItsSimpleName() throws IOException {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
+            assertNotNull(in);
+            String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(sdl.contains("nextMark(mark: Mark): Mark"), sdl);
+            assertTrue(sdl.contains("scalar Mark\n"), sdl);
+        }
+
+        // the provider names its scalar with Class.getSimpleName()
+        assertEquals(Map.of("nextMark", "B8"), data("{ nextMark(mark: \"B7\") }"));
+    }
+
+    @Test
     void aResolverAnswersTheGeneratedPageInfoField() throws IOException {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
             assertNotNull(in);

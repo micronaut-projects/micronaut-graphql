@@ -16,12 +16,14 @@
 package io.micronaut.graphql.ws
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.exceptions.ConfigurationException
 import io.micronaut.runtime.server.EmbeddedServer
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 import spock.lang.Unroll
 
 import java.nio.charset.StandardCharsets
+import java.util.stream.Stream
 
 class GraphQLWsOriginSpec extends Specification {
 
@@ -166,6 +168,45 @@ class GraphQLWsOriginSpec extends Specification {
 
         expect:
         upgrade("https://evil.example").startsWith("HTTP/1.1 101")
+    }
+
+    @Unroll
+    void "the origin is checked at #requestPath for the path #path and the context path #contextPath"() {
+        given:
+        start(["graphql.graphql-ws.path": path] + (contextPath ? ["micronaut.server.context-path": contextPath] : [:]))
+        String host = "localhost:${embeddedServer.port}"
+
+        expect:
+        upgrade("https://other.example", host, requestPath).startsWith("HTTP/1.1 403")
+        upgrade("http://${host}", host, requestPath).startsWith("HTTP/1.1 101")
+
+        where:
+        path              | contextPath | requestPath
+        "/ws/graphql"     | null        | "/ws/graphql"
+        "graphql-ws"      | null        | "/graphql-ws"
+        "ws/graphql"      | null        | "/ws/graphql"
+        "graphql-ws/"     | null        | "/graphql-ws/"
+        "/graphql-ws"     | "/app"      | "/app/graphql-ws"
+        "graphql-ws"      | "/app"      | "/app/graphql-ws"
+        "graphql-ws"      | "app"       | "/app/graphql-ws"
+        "/app/graphql-ws" | "/app"      | "/app/app/graphql-ws"
+    }
+
+    void "the application does not start with a path that has a variable, unless every origin is allowed"() {
+        when:
+        start(["graphql.graphql-ws.path": "/ws/{tenant}"])
+
+        then:
+        def e = thrown(Exception)
+        Stream.iterate(e as Throwable, { it != null }, { it.cause }).anyMatch {
+            it instanceof ConfigurationException && it.message.contains("graphql.graphql-ws.path is a URI template, /ws/{tenant}")
+        }
+
+        when:
+        start(["graphql.graphql-ws.path": "/ws/{tenant}", "graphql.graphql-ws.allowed-origins": ["*"]])
+
+        then:
+        upgrade("https://other.example", "localhost:${embeddedServer.port}", "/ws/one").startsWith("HTTP/1.1 101")
     }
 
     void "on a path the HTTP endpoint shares, only the upgrade request is checked"() {
