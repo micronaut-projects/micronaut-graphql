@@ -232,6 +232,40 @@ class GraphQLWsHandlerSendSpec extends Specification {
         closeReasons*.code == [4400]
     }
 
+    void "an operation that #how while it starts is cancelled, and sends nothing"() {
+        given: "an executor that runs the operation on the thread that subscribes to it"
+        def result = new CompletableFuture<ExecutionResult>()
+        GraphQLWsHandler starting = null
+        GraphQLExecutor synchronous = Stub() {
+            execute(_) >> {
+                stop.call(starting, session)
+                if (!pending) {
+                    result.complete(ExecutionResult.newExecutionResult().data([foo: "bar"]).build())
+                }
+                return result
+            }
+        }
+        starting = new GraphQLWsHandler(Stub(ScheduledExecutorTaskScheduler), synchronous, new GraphQLWsConfiguration())
+        starting.onOpen(session, HttpRequest.GET("/graphql-ws"))
+        Mono.from(starting.onMessage(new ConnectionInitMessage(), session)).block()
+        sent.clear()
+
+        when:
+        Mono.from(starting.onMessage(subscribe("op"), session)).block()
+
+        then:
+        sent.isEmpty()
+        !starting.state(session)?.operations
+        !pending || result.isCancelled()
+
+        where:
+        [how, stop, pending] << [
+                [["the client completes", { handler, session -> Mono.from(handler.onMessage(new CompleteMessage("op"), session)).block() }],
+                 ["is of a connection that closes", { handler, session -> handler.onClose(session, CloseReason.NORMAL) }]],
+                [true, false]
+        ].combinations { it[0] + [it[1]] }
+    }
+
     private GraphQLWsHandler.SessionState state() {
         return handler.state(session)
     }
