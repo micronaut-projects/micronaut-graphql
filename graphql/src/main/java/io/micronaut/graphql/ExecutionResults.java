@@ -23,6 +23,10 @@ import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscription;
 import reactor.core.publisher.BaseSubscriber;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Future;
+
 /**
  * Releases the results of operations that are not delivered.
  *
@@ -68,5 +72,34 @@ public final class ExecutionResults {
                 // no one is told of the failure of what is not delivered
             }
         });
+    }
+
+    /**
+     * Completes the result of a request, or, if it was completed already, for example cancelled
+     * the moment the execution finished, discards what no one will receive.
+     */
+    static void deliver(CompletableFuture<ExecutionResult> future, @Nullable ExecutionResult value, @Nullable Throwable error) {
+        if (error != null) {
+            future.completeExceptionally(error);
+        } else if (!future.complete(value)) {
+            discard(value);
+        }
+    }
+
+    /**
+     * Cancels what gives a result, if it can be cancelled.
+     *
+     * @param stage the stage of the result
+     */
+    static void cancelQuietly(CompletionStage<?> stage) {
+        try {
+            if (stage instanceof Future<?> future) {
+                future.cancel(false);
+            } else {
+                stage.toCompletableFuture().cancel(false);
+            }
+        } catch (UnsupportedOperationException e) {
+            // a stage that cannot be cancelled
+        }
     }
 }

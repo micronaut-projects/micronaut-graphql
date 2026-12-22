@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql;
 
+import graphql.ExecutionInput;
 import graphql.GraphQLContext;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
@@ -96,6 +97,31 @@ public final class InFlightFetches {
         if (fetches != null && value instanceof CompletableFuture<?> future && !future.isDone()) {
             fetches.add(future);
         }
+    }
+
+    /**
+     * Cancels an execution: GraphQL Java starts no further data fetcher, and the pending values
+     * of those that it started, which the context of the execution holds, are cancelled. What their
+     * cancellation runs is the application's, and runs in the context of the operation, on whatever
+     * thread ends it, such as that of the timeout.
+     *
+     * @param executionInput the input of the execution
+     */
+    static void cancel(ExecutionInput executionInput) {
+        executionInput.cancel();
+        InFlightFetches fetches = executionInput.getGraphQLContext().get(KEY);
+        if (fetches != null) {
+            OperationPropagatedContext.of(executionInput.getGraphQLContext()).propagate(() -> fetches.cancel());
+        }
+    }
+
+    /**
+     * @return whether the execution was cancelled, after which no event of a subscription is
+     * delivered
+     */
+    static boolean isCancelled(ExecutionInput executionInput) {
+        InFlightFetches fetches = executionInput.getGraphQLContext().get(KEY);
+        return fetches != null && fetches.isCancelled();
     }
 
     private void add(CompletableFuture<?> future) {

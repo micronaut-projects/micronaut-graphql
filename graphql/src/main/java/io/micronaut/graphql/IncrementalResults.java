@@ -49,6 +49,15 @@ public final class IncrementalResults {
     }
 
     /**
+     * @param request       a request
+     * @param configuration the execution configuration
+     * @return whether the request may receive incremental results, which the configuration allows
+     */
+    static boolean areAccepted(GraphQLRequest request, GraphQLExecutionConfiguration configuration) {
+        return request.isIncrementalDelivery() && configuration.getIncremental().isEnabled();
+    }
+
+    /**
      * @param payload an incremental payload
      * @return whether one of its deferred fragments or streamed items has errors
      */
