@@ -76,9 +76,9 @@ final class LegacyValidationErrorsInstrumentation implements Instrumentation {
     static final String ENABLED = "graphql.microprofile.legacy-validation-errors";
 
     /**
-     * The prefix of graphql-java that a description starts with: the type of the error and the path.
+     * The prefix of graphql-java that a description starts with: the type of the error and the path, if it has one.
      */
-    private static final Pattern PREFIX = Pattern.compile("Validation error \\([^@]*@\\[[^]]*]\\) : (.*)", Pattern.DOTALL);
+    private static final Pattern PREFIX = Pattern.compile("Validation error \\([^@)]*(?:@\\[[^]]*])?\\) : (.*)", Pattern.DOTALL);
 
     /**
      * A literal that is not a valid value of a type, followed by the explanation of graphql-java.
