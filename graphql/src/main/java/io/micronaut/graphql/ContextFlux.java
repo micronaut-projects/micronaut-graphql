@@ -18,19 +18,29 @@ package io.micronaut.graphql;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.async.propagation.ReactorPropagation;
 import io.micronaut.core.propagation.PropagatedContext;
+import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscription;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import reactor.core.CoreSubscriber;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Operators;
 import reactor.util.context.Context;
 
 import java.util.Objects;
+import java.util.concurrent.CompletionException;
 
 /**
- * A stream whose source runs in the context of a request. The thread that delivers a stream, such
- * as the event loop of a connection, subscribes to its source, requests its elements, which a
- * source like {@code Flux.fromIterable} gives within that call, and cancels it. That thread runs in
- * no context, or in that of something else.
+ * A stream whose source is the application's own, and runs in the context of a request. The thread
+ * that delivers a stream, such as the event loop of a connection, subscribes to its source, requests
+ * its elements, which a source like {@code Flux.fromIterable} gives within that call, and cancels
+ * it. That thread runs in no context, or in that of something else.
+ *
+ * <p>The subscriber is told of what the source throws as it is subscribed to or asked for elements,
+ * which Reactor throws to that thread if it is an {@link Error} such as a {@link LinkageError}. What
+ * cancelling the source throws is logged: an operator that cancels it goes on to tell the subscriber
+ * why the stream ended, and a connection that closes goes on to cancel its other streams.</p>
  *
  * <p>The elements are passed on by whatever thread gives them: an operator that needs the context
  * of the request uses {@link StreamErrors#signalled(PropagatedContext, java.util.function.Supplier)}.</p>
@@ -41,10 +51,13 @@ import java.util.Objects;
 @Internal
 public final class ContextFlux<T> extends Flux<T> {
 
-    private final PropagatedContext context;
-    private final Publisher<T> source;
+    private static final Logger LOG = LoggerFactory.getLogger(ContextFlux.class);
 
-    private ContextFlux(PropagatedContext context, Publisher<T> source) {
+    // null for a source that runs in the context of the thread, whatever it is
+    private final @Nullable PropagatedContext context;
+    private final Publisher<? extends T> source;
+
+    private ContextFlux(@Nullable PropagatedContext context, Publisher<? extends T> source) {
         this.context = context;
         this.source = Objects.requireNonNull(source, "source");
     }
@@ -54,29 +67,61 @@ public final class ContextFlux<T> extends Flux<T> {
      * @param <T>    the type of its elements
      * @return the stream of the source, which runs in the context that is current now, if there is one
      */
-    public static <T> Flux<T> inCurrent(Publisher<T> source) {
+    public static <T> Flux<T> inCurrent(Publisher<? extends T> source) {
         PropagatedContext context = PropagatedContext.getOrEmpty();
-        return context.getAllElements().isEmpty() ? Flux.from(source) : new ContextFlux<>(context, source);
+        return new ContextFlux<>(context.getAllElements().isEmpty() ? null : context, source);
     }
 
     @Override
     public void subscribe(CoreSubscriber<? super T> subscriber) {
-        context.propagate(() -> source.subscribe(new ContextSubscriber<>(context, subscriber)));
+        ContextSubscriber<T> signals = new ContextSubscriber<>(context, subscriber);
+        try {
+            run(context, () -> source.subscribe(signals));
+        } catch (Throwable e) {
+            signals.sourceFailed(e);
+        }
+    }
+
+    private static void run(@Nullable PropagatedContext context, Runnable action) {
+        if (context == null) {
+            action.run();
+        } else {
+            context.propagate(action);
+        }
     }
 
     private static final class ContextSubscriber<T> implements CoreSubscriber<T>, Subscription {
 
-        private final PropagatedContext context;
+        private final @Nullable PropagatedContext context;
         private final CoreSubscriber<? super T> subscriber;
         private final Context reactorContext;
-        private Subscription subscription;
+        private @Nullable Subscription subscription;
+        // cancelled, or the subscriber was told that the stream ended
+        private volatile boolean ended;
 
-        ContextSubscriber(PropagatedContext context, CoreSubscriber<? super T> subscriber) {
+        ContextSubscriber(@Nullable PropagatedContext context, CoreSubscriber<? super T> subscriber) {
             this.context = context;
             this.subscriber = subscriber;
             // the operators of the source restore the context of the thread from there, with the
             // hooks of Micronaut Reactor
-            this.reactorContext = ReactorPropagation.addPropagatedContext(subscriber.currentContext(), context);
+            this.reactorContext = context == null ? subscriber.currentContext()
+                    : ReactorPropagation.addPropagatedContext(subscriber.currentContext(), context);
+        }
+
+        /**
+         * Ends the stream with what the source threw, rather than signalled.
+         */
+        void sourceFailed(Throwable e) {
+            if (ended) {
+                LOG.warn("The source of a stream failed after the stream ended", e);
+                return;
+            }
+            if (subscription == null) {
+                subscriber.onSubscribe(Operators.emptySubscription());
+            } else {
+                cancel();
+            }
+            onError(e instanceof Error ? new CompletionException(e) : e);
         }
 
         @Override
@@ -86,8 +131,12 @@ public final class ContextFlux<T> extends Flux<T> {
 
         @Override
         public void onSubscribe(Subscription s) {
-            subscription = s;
-            subscriber.onSubscribe(this);
+            // Reactor gives a source that throws once it is subscribed to another subscription,
+            // before it throws the error
+            if (Operators.validate(subscription, s)) {
+                subscription = s;
+                subscriber.onSubscribe(this);
+            }
         }
 
         @Override
@@ -97,22 +146,35 @@ public final class ContextFlux<T> extends Flux<T> {
 
         @Override
         public void onError(Throwable error) {
+            ended = true;
             subscriber.onError(error);
         }
 
         @Override
         public void onComplete() {
+            ended = true;
             subscriber.onComplete();
         }
 
         @Override
         public void request(long n) {
-            context.propagate(() -> subscription.request(n));
+            Subscription source = Objects.requireNonNull(subscription, "subscription");
+            try {
+                run(context, () -> source.request(n));
+            } catch (Throwable e) {
+                sourceFailed(e);
+            }
         }
 
         @Override
         public void cancel() {
-            context.propagate(subscription::cancel);
+            ended = true;
+            Subscription source = Objects.requireNonNull(subscription, "subscription");
+            try {
+                run(context, source::cancel);
+            } catch (Throwable e) {
+                LOG.warn("The source of a stream could not be cancelled", e);
+            }
         }
     }
 }

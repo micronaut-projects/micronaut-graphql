@@ -28,6 +28,7 @@ import spock.lang.Specification
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Supplier
 
 class ContextFluxSpec extends Specification {
@@ -96,12 +97,71 @@ class ContextFluxSpec extends Specification {
         error.message == "no context"
     }
 
-    void "a stream that is made in no context is that of its source"() {
+    void "a source of a stream that is made in no context runs in that of the subscriber"() {
         given:
-        Flux<String> source = Flux.just("element")
+        Flux<String> stream = ContextFlux.inCurrent(Flux.defer { Flux.just(current()) })
 
         expect:
-        ContextFlux.inCurrent(source).is(source)
+        inContext(new TestContextElement("subscriber")) { stream.collectList().block() } == ["subscriber"]
+    }
+
+    void "a stream made in #where fails when its source throws a #failure.class.simpleName #moment"() {
+        given:
+        Flux<String> stream = make { ContextFlux.inCurrent(source(failure)) }
+
+        when:
+        Throwable error = stream.materialize().collectList().toFuture().get(3, TimeUnit.SECONDS).last().throwable
+
+        then:
+        GraphQLErrorMapper.unwrap(error).is(failure)
+
+        where:
+        [[where, make], [moment, source], failure] << [
+                [["a context", { action -> inContext(new TestContextElement("request"), action) }],
+                 ["no context", { action -> action.call() }]],
+                [["as it is subscribed to", { Throwable e -> { subscriber -> throw e } as Publisher<String> }],
+                 ["once it is subscribed to", { Throwable e -> Flux.create { throw e } }],
+                 ["as it is asked for elements", { Throwable e -> Flux.generate { throw e } }]],
+                [new IllegalStateException("failed"), new NoClassDefFoundError("example/Missing")]
+        ].combinations()
+    }
+
+    void "a source that throws as it is asked for elements is cancelled"() {
+        given:
+        AtomicInteger cancelled = new AtomicInteger()
+        Publisher<String> source = { Subscriber<? super String> subscriber ->
+            subscriber.onSubscribe(new Subscription() {
+                @Override
+                void request(long n) {
+                    throw new NoClassDefFoundError("example/Missing")
+                }
+
+                @Override
+                void cancel() {
+                    cancelled.incrementAndGet()
+                }
+            })
+        } as Publisher<String>
+
+        when:
+        ContextFlux.inCurrent(source).materialize().collectList().toFuture().get(3, TimeUnit.SECONDS)
+
+        then:
+        cancelled.get() == 1
+    }
+
+    void "cancelling a stream whose source throws a #failure.class.simpleName as it is cancelled returns"() {
+        given:
+        Flux<String> stream = ContextFlux.inCurrent(Flux.create { sink -> sink.onCancel { throw failure } })
+
+        when:
+        stream.subscribe().dispose()
+
+        then:
+        noExceptionThrown()
+
+        where:
+        failure << [new IllegalStateException("cannot be cancelled"), new NoClassDefFoundError("example/Missing")]
     }
 
     private static String current() {

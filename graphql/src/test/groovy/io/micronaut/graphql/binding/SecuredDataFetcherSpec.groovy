@@ -170,6 +170,28 @@ class SecuredDataFetcherSpec extends Specification {
         calls.get() == 3
     }
 
+    void "a failed check ends the subscription though cancelling its source throws a #error.class.simpleName"() {
+        given:
+        AtomicInteger calls = new AtomicInteger()
+        GraphQLRolesResolver resolver = { request, context -> calls.getAndIncrement() == 0 ? ["ADMIN"] : ["USER"] } as GraphQLRolesResolver
+        GraphQL graphQL = graphQL(resolver, [
+                Subscription: [ticks: { env ->
+                    Flux.create { sink -> sink.onCancel { throw error }.next([n: 1]) }
+                } as DataFetcher]
+        ], null, true)
+
+        when:
+        ExecutionResult result = graphQL.execute(input("subscription { ticks { n } }"))
+        def events = Flux.from((Publisher<ExecutionResult>) result.data).collectList().toFuture().get(1, TimeUnit.SECONDS)
+
+        then:
+        events*.data == [[ticks: null]]
+        events[0].errors*.errorType == [GraphQLErrorType.FORBIDDEN]
+
+        where:
+        error << [new IllegalStateException("cannot be cancelled"), new NoClassDefFoundError("example/Missing")]
+    }
+
     void "a subscribed field whose stream is given later is checked for each event too"() {
         given:
         List<List<String>> answers = [["ADMIN"], null]

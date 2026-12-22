@@ -24,6 +24,7 @@ import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.graphql.ContextFlux;
 import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.OperationPropagatedContext;
@@ -31,7 +32,6 @@ import io.micronaut.graphql.StreamErrors;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
-import reactor.core.publisher.Flux;
 
 import java.util.Collection;
 import java.util.concurrent.CompletableFuture;
@@ -121,7 +121,7 @@ final class SecuredDataFetcher implements DataFetcher<Object> {
      * no longer receive the events, the event is replaced by the error, and the subscription ends.
      */
     private Publisher<Object> checkEachEvent(Publisher<?> events, DataFetchingEnvironment environment) {
-        return Flux.from(events).handle((event, sink) -> {
+        return ContextFlux.<Object>inCurrent(events).handle((event, sink) -> {
             AccessRule.Decision decision = StreamErrors.signalled(() -> rule.decide(lookupRoles(environment)));
             if (decision == AccessRule.Decision.ALLOWED) {
                 sink.next(event);
