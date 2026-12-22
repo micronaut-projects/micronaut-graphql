@@ -3,7 +3,7 @@ The GraphQL HTTP endpoint implements the https://graphql.github.io/graphql-over-
 [[http-media-types]]
 == Response media types
 
-Responses use `application/graphql-response+json` by default, or `application/json` when the request's `Accept` header strictly prefers it. Requests with no `Accept` header or equal preference (`Accept: */*`) receive `application/graphql-response+json`, unless <<http-legacy-status-codes, legacy status codes>> are configured; requests accepting neither receive `406 Not Acceptable`. Every JSON response sets `charset=utf-8`, and every response appends `Vary: Accept`.
+Responses use `application/graphql-response+json` by default, or `application/json` when the request's `Accept` header strictly prefers it. Requests with no `Accept` header or equal preference (`+Accept: */*+`) receive `application/graphql-response+json`, unless <<http-legacy-status-codes, legacy status codes>> are configured; requests accepting neither receive `406 Not Acceptable`. Every JSON response sets `charset=utf-8`, and every response appends `Vary: Accept`.
 
 Error responses with non-`200` status codes always use `application/graphql-response+json`, as required by the specification.
 
