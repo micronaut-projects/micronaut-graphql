@@ -66,6 +66,7 @@ snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/guide",
 
 When an application defines `@GraphQLApi` beans and no custom `graphql.GraphQL` bean, Micronaut GraphQL builds the `GraphQL` bean automatically. Any `GraphQL` bean you declare takes precedence (see <<graphql-bean, Configuring the GraphQL Bean>>).
 
+[[build-time-validation]]
 == Build-time validation
 
 During compilation, the annotation processor parses your SDL files and validates every `@GraphQLApi` method and referenced Java type against the schema, reporting compilation errors on mismatched elements:
@@ -74,11 +75,11 @@ During compilation, the annotation processor parses your SDL files and validates
 * a field argument that no parameter of the resolver method takes, unless the method takes a `DataFetchingEnvironment`, and an argument of a field that a property or a `@Batched` method resolves, neither of which can take one;
 * a resolver method, or the constructor of an input class, whose parameters have no names, as its class was compiled without the `-parameters` option of `javac`: compile it with the option, or name each parameter with `@GraphQLName`;
 * an unresolved root field, or an object field lacking both a `@Field` method and a matching property;
-* a field that the module adds with `extend type` to an object type of a dependency, when neither a method, nor a property of a class that a method of the module returns for the type, resolves it: the compilation does not see the classes that the resolvers of the dependency return, so add a `@Field` method even if one of them has the property;
+* a field that the module adds with `extend type` to an object type of a dependency, unless a method of the module resolves it, or returns a class for the type that has the property: the compilation does not see the classes that the dependency returns, so add a `@Field` method if only one of them has the property;
 * a nullable return type (`@Nullable` or `Optional`) bound to a non-null field;
 * a list field bound to a non-collection type, or vice versa;
-* a scalar bound to a Java type it cannot be, such as an `Int` to a `String`, a `Date` to a `boolean`, or a `String` or an `ID` to a class, whose `toString()` a client would get. A `String` or an `ID` can be text, a number, a UUID, an enum, a date or time, or a type of the JDK with a text form, such as `URI`, `Path`, `Locale`, `Currency` or `Duration`. To bind another class, map it to the scalar with `@GraphQLScalar`, on the class or where it is used, or with the `micronaut.graphql.schema.scalars` option, as described in <<code-first, Code-first Schemas>>;
-* a nullable argument, input field or list element bound to a primitive, or to a type that is declared non-null, with an annotation such as `@NonNull`, by `@NullMarked`, or in Kotlin. Both can bind to an argument or input field that the schema gives a default value, and a non-null type also to one that sets a parameter with a default argument of a Kotlin constructor. A type that says nothing of `null` can bind to a nullable argument, input field or list element, and so can one with the `@NotNull` constraint of Bean Validation, which rejects the `null` when the method is called;
+* a scalar bound to a Java type it cannot be, such as an `Int` to a `String`, or a `String` or an `ID` to a class of the application. A `String` or an `ID` can be a number, an enum, a date or time, or a type of the JDK with a text form, such as `UUID`, `URI` or `Duration`: map any other class to the scalar with `@GraphQLScalar` or the `micronaut.graphql.schema.scalars` option, see <<code-first, Code-first Schemas>>;
+* a nullable argument, input field or list element bound to a primitive, or to a type that is declared non-null, by an annotation, by `@NullMarked` or in Kotlin. A default value in the schema allows both, and the default argument of the Kotlin constructor that takes an input field allows the non-null type. The `@NotNull` of Bean Validation does not declare a type non-null, as it rejects the `null` when the method is called;
 * enums whose Java constants and GraphQL enum values disagree, or two enums bound to the same GraphQL enum that disagree across modules;
 * non-introspected input types or schema input fields with no matching constructor parameter or writable property;
 * a sealed type whose permitted subtypes are not all possible types of the union or interface it is returned as, or, when the type is named after the union or interface, that has no permitted subtype for one of its possible types;

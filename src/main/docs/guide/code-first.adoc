@@ -169,7 +169,7 @@ Language notes:
 * *Kotlin*: use KSP or `kapt`. `kapt` stubs drop type-argument nullability on collections, so under kapt `List<Book>` generates `[Book]!` with nullable elements. Under kapt, a `suspend` function's result nullability is also lost: its Java stub returns `Object`, so `suspend fun book(): Book` and `suspend fun book(): Book?` both give `Book`, or `Book!` under `@NullMarked`. There, annotate a `suspend` function whose result can be `null` with JSpecify `@NullUnmarked` to keep the field nullable.
 * *Python*: mark non-null types with `Annotated[..., NonNull]`. Python `int` maps to `Int`.
 
-Compilation fails if the processor encounters unmappable types (`Map`, `Object`, type variables), non-sealed abstract types or interfaces, unintrospected or field-less object/input types, duplicate GraphQL type names from distinct Java classes, a resolver method or the constructor of an input class whose parameters have no names, or a module with no `@Query` method. The parameters of a class compiled without the `-parameters` option of `javac` have no names, so the names of its arguments or input fields are not known: compile it with the option, or name each parameter with `@GraphQLName`.
+Compilation fails if the processor encounters unmappable types (`Map`, `Object`, type variables), non-sealed abstract types or interfaces, unintrospected or field-less object/input types, duplicate GraphQL type names from distinct Java classes, a resolver method or the constructor of an input class whose parameters have no names (see <<build-time-validation, Build-time validation>>), or a module with no `@Query` method.
 
 == Names, descriptions, defaults, and directives
 

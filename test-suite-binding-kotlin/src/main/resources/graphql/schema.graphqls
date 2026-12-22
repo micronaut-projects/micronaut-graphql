@@ -8,6 +8,9 @@ type Query {
     slowGreeting: String!
     search(filter: SearchFilter!): TaggedItem!
     price: Price!
+    opposite(marked: MarkedInput!): Marked!
+    reversed(shades: [Shade!]!): [Shade!]!
+    toggled(drafts: [DraftInput!]!): [Draft!]!
 }
 
 type Price {
@@ -35,6 +38,39 @@ type Book {
     blurb: String!
     note: String!
     tagline: String!
+}
+
+type Marked {
+    mark: Mark
+    others: [Mark!]
+}
+
+input MarkedInput {
+    mark: Mark
+    others: [Mark!]
+}
+
+enum Mark {
+    READ
+    UNREAD
+}
+
+type Draft {
+    state: DraftState
+}
+
+input DraftInput {
+    state: DraftState
+}
+
+enum DraftState {
+    OPEN
+    CLOSED
+}
+
+enum Shade {
+    LIGHT
+    DARK
 }
 
 input ShelfFilter {

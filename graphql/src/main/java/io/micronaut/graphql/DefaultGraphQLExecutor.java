@@ -28,6 +28,7 @@ import io.micronaut.context.BeanProvider;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import io.micronaut.context.BeanRegistration;
+import io.micronaut.core.async.propagation.ReactorPropagation;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
@@ -294,6 +295,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         // e.g. with thenApply, which cancelling does not cancel: cancelling the result cancels
         // every stage that Chain.proceed returned as well, and stops one it has not yet returned
         Proceeded proceeded = new Proceeded();
+        PropagatedContext propagatedContext = PropagatedContext.getOrEmpty();
         CompletionStage<ExecutionResult> stage = proceed(0, request, request.getAllowedOperations(), proceeded, threads, observed);
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         stage.whenComplete((executionResult, e) -> {
@@ -306,8 +308,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         });
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
-                cancelQuietly(stage);
-                proceeded.cancel();
+                propagatedContext.propagate(() -> {
+                    cancelQuietly(stage);
+                    proceeded.cancel();
+                });
             }
         });
         return result;
@@ -317,7 +321,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * Passes a request to the next interceptor, or executes it after the last. The operation
      * types a request may execute can only narrow along the chain: an interceptor that passes on
      * a request of its own, built without {@link GraphQLRequest#mutate()}, keeps the restriction
-     * of the request it received, such as the query-only restriction of a GET request.
+     * of the request it received, such as the query-only restriction of a GET request. The rest of
+     * the chain runs in the context that the interceptor was called in, on whatever thread it
+     * proceeds, see {@link InterceptorContext}.
      */
     private CompletionStage<ExecutionResult> proceed(int index, GraphQLRequest request, Set<OperationDefinition.Operation> allowed,
                                                      @Nullable Proceeded proceeded, @Nullable OwnThreads threads,
@@ -336,21 +342,25 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             return executeRequest(restricted, threads, observed);
         }
         Set<OperationDefinition.Operation> restrictedOperations = restricted.getAllowedOperations();
+        InterceptorContext context = new InterceptorContext();
         try {
             return interceptors.get(index).intercept(restricted, next -> {
                 if (proceeded == null) {
-                    return proceed(index + 1, next, restrictedOperations, null, threads, observed);
+                    return context.proceed(() -> proceed(index + 1, next, restrictedOperations, null, threads, observed));
                 }
                 if (proceeded.isCancelled()) {
                     // the result was cancelled before the interceptor proceeded
                     return CompletableFuture.failedFuture(new CancellationException("The operation was cancelled"));
                 }
-                CompletionStage<ExecutionResult> stage = proceed(index + 1, next, restrictedOperations, proceeded, threads, observed);
+                CompletionStage<ExecutionResult> stage = context.proceed(
+                        () -> proceed(index + 1, next, restrictedOperations, proceeded, threads, observed));
                 proceeded.add(stage);
                 return stage;
             });
         } catch (Throwable e) {
             return CompletableFuture.failedFuture(e);
+        } finally {
+            context.returned = true;
         }
     }
 
@@ -452,7 +462,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             // HTTP request, which a request executed without one, e.g. programmatically, lacks
             return execute(executionInput, request, release, threads, propagatedContext);
         }
-        CompletableFuture<ExecutionInput> customized = customize(executionInput, request, httpRequest);
+        CompletableFuture<ExecutionInput> customized = customize(executionInput, request, httpRequest, propagatedContext);
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         CustomizedExecution execution = new CustomizedExecution(result);
         customized.whenComplete((input, error) -> {
@@ -462,27 +472,35 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 // a customizer that completes empty stops the request, as it did before 6.0
                 result.complete(errorMapper.notExecutedResult(GraphQLErrorType.BAD_REQUEST, "The request was not executed"));
             } else {
-                carryOverContext(executionInput.getGraphQLContext(), input.getGraphQLContext());
-                execution.start(input, () -> execute(input, request, release, threads, propagatedContext));
+                continueIn(propagatedContext, result, () -> {
+                    carryOverContext(executionInput.getGraphQLContext(), input.getGraphQLContext());
+                    execution.start(input, () -> execute(input, request, release, threads, propagatedContext));
+                });
             }
         });
         // cancelling the result cancels the stage in progress: the customizer, or the execution
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
-                customized.cancel(false);
-                execution.cancel();
+                runIn(propagatedContext, () -> {
+                    customized.cancel(false);
+                    execution.cancel();
+                });
             }
         });
         return result;
     }
 
-    private CompletableFuture<ExecutionInput> customize(ExecutionInput executionInput, GraphQLRequest request, HttpRequest<?> httpRequest) {
+    private CompletableFuture<ExecutionInput> customize(ExecutionInput executionInput, GraphQLRequest request, HttpRequest<?> httpRequest,
+                                                        @Nullable PropagatedContext propagatedContext) {
         @SuppressWarnings("unchecked")
         MutableHttpResponse<String> httpResponse = (MutableHttpResponse<String>) request.getHttpResponse();
         try {
             return Mono.from(executionInputCustomizer.customize(executionInput, httpRequest, httpResponse))
                     // a customizer may read the originating request from the Reactor context
-                    .contextWrite(context -> context.put(ServerRequestContext.KEY, httpRequest))
+                    .contextWrite(context -> (propagatedContext == null
+                            ? context
+                            : ReactorPropagation.addPropagatedContext(context, propagatedContext))
+                            .put(ServerRequestContext.KEY, httpRequest))
                     .toFuture();
         } catch (Throwable e) {
             return CompletableFuture.failedFuture(e);
@@ -586,10 +604,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         // Java's own cancellation only stops it from starting further data fetchers
         InFlightFetches fetches = new InFlightFetches();
         executionInput.getGraphQLContext().put(InFlightFetches.KEY, fetches);
-        Runnable cancel = () -> {
+        Runnable cancel = () -> runIn(propagatedContext, () -> {
             executionInput.cancel();
             fetches.cancel();
-        };
+        });
         // cancelling the result, for example because the client went away or the deadline passed,
         // cancels the execution
         result.whenComplete((r, e) -> {
@@ -621,8 +639,38 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         } else {
             execution = startExecution(executionInput, request, propagatedContext);
         }
-        execution.whenComplete((executionResult, e) -> completeExecution(result, executionInput, fetches, cancel, release, executionResult, e));
+        // the exception handlers and resolvers run in the context of the request too, on the thread
+        // that completed the last value the execution waited for
+        execution.whenComplete((executionResult, e) -> continueIn(propagatedContext, result,
+                () -> completeExecution(result, executionInput, fetches, cancel, release, executionResult, e)));
         return result;
+    }
+
+    /**
+     * Runs an action in the context of the request, whatever thread it runs on.
+     *
+     * @param context the context of the request, if it has one
+     * @param action  the action
+     */
+    private static void runIn(@Nullable PropagatedContext context, Runnable action) {
+        (context == null ? PropagatedContext.empty() : context).propagate(action);
+    }
+
+    /**
+     * Runs the rest of a request in its context, on the thread that completed what it waited for.
+     * The request fails with whatever the action, or restoring the context, throws, which nothing
+     * else would tell it.
+     *
+     * @param context the context of the request, if it has one
+     * @param result  the result of the request
+     * @param action  the rest of the request, which completes the result
+     */
+    private static void continueIn(@Nullable PropagatedContext context, CompletableFuture<ExecutionResult> result, Runnable action) {
+        try {
+            runIn(context, action);
+        } catch (Throwable e) {
+            result.completeExceptionally(e);
+        }
     }
 
     /**
@@ -789,6 +837,29 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             if (input != null) {
                 input.cancel();
             }
+        }
+    }
+
+    /**
+     * The context that an interceptor was called in, for the rest of the chain. An interceptor that
+     * waits for a value proceeds on the thread that completes it, which runs in no context, or in
+     * that of whatever else it serves, such as another request.
+     */
+    private static final class InterceptorContext {
+        private final PropagatedContext called = PropagatedContext.getOrEmpty();
+        private final Thread caller = Thread.currentThread();
+        /**
+         * Whether the interceptor returned. Only the thread that called it reads and writes it.
+         */
+        private boolean returned;
+
+        CompletionStage<ExecutionResult> proceed(Supplier<CompletionStage<ExecutionResult>> next) {
+            PropagatedContext current = PropagatedContext.getOrEmpty();
+            // the interceptor chose the context that it proceeds in before it returns, and one
+            // that has every element of its own later: it added the others
+            boolean chosen = Thread.currentThread() == caller && !returned
+                    || current.getAllElements().containsAll(called.getAllElements());
+            return chosen ? next.get() : called.propagate(next);
         }
     }
 

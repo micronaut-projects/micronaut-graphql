@@ -26,6 +26,8 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.BeanProvider
 import io.micronaut.context.scope.AbstractConcurrentCustomScope
 import io.micronaut.context.scope.CreatedBean
+import io.micronaut.http.HttpRequest
+import io.micronaut.http.context.ServerRequestContext
 import io.micronaut.inject.BeanIdentifier
 import jakarta.annotation.PreDestroy
 import jakarta.inject.Scope
@@ -48,6 +50,7 @@ import java.lang.annotation.RetentionPolicy
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.function.Supplier
 
 class DataLoaderRegistryLifecycleSpec extends Specification {
 
@@ -104,6 +107,23 @@ class DataLoaderRegistryLifecycleSpec extends Specification {
         result.cancelled
         registries.created[0].closed
         registries.dependencies[0].disposed
+    }
+
+    void "a prototype registry is destroyed in the context of its request when another thread ends the operation"() {
+        given:
+        start("prototype")
+        def registries = context.getBean(Registries)
+
+        when:
+        CompletableFuture<ExecutionResult> result = ServerRequestContext.with(HttpRequest.GET("/graphql?n=1"), {
+            context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder("{ pending }").build()).toCompletableFuture()
+        } as Supplier<CompletableFuture<ExecutionResult>>)
+        // outside the request, as a thread that times it out is
+        result.cancel(false)
+
+        then:
+        registries.created[0].closed
+        registries.created[0].closedIn == "/graphql?n=1"
     }
 
     void "a registry that a custom scope holds is not destroyed when a query ends"() {
@@ -186,9 +206,11 @@ class DataLoaderRegistryLifecycleSpec extends Specification {
 
     static class ClosingRegistry extends DataLoaderRegistry {
         volatile boolean closed
+        volatile String closedIn
 
         void close() {
             closed = true
+            closedIn = ServerRequestContext.currentRequest().map { it.uri.toString() }.orElse("none")
         }
     }
 

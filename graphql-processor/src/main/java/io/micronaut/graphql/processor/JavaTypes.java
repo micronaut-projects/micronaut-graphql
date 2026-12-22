@@ -23,12 +23,14 @@ import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.GenericElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.ast.WildcardElement;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -546,6 +548,25 @@ final class JavaTypes {
     }
 
     /**
+     * @param type a wildcard, or a type variable or an optional value that is given one
+     * @return the type that its values have, such as the {@code Book} of {@code ? extends Book}, or
+     * {@code null} if nothing tells it: for {@code ?}, and for {@code ? super Book}, whose values
+     * can be of any supertype. The type can call itself a type variable, as the wildcard does
+     */
+    static @Nullable ClassElement upperBound(ClassElement type) {
+        if (type instanceof WildcardElement || type instanceof GenericPlaceholderElement) {
+            boolean lower = type instanceof WildcardElement wildcard && !wildcard.getLowerBounds().isEmpty();
+            ClassElement bound = lower ? null : ((GenericElement) type).getResolved().orElse(null);
+            return bound == null || bound == type ? null : upperBound(bound);
+        }
+        ClassElement value = unwrapInput(type);
+        if (value != type) {
+            return upperBound(value);
+        }
+        return type.getName().equals("java.lang.Object") ? null : type;
+    }
+
+    /**
      * @param method a method
      * @return the method with its own annotations, and those of the methods it overrides, only: the
      * annotations of a {@link MethodElement} otherwise include those of its class
@@ -718,10 +739,13 @@ final class JavaTypes {
 
     /**
      * @param type a type
-     * @return the type itself, or the type argument that a type variable is given
+     * @return the type itself, or the type that a type variable or a type argument stands for: KSP
+     * gives every type argument, such as the enum of a list, as an element that only wraps its type
      */
     static ClassElement resolved(ClassElement type) {
-        return type instanceof GenericPlaceholderElement placeholder ? placeholder.getResolved().orElse(type) : type;
+        ClassElement resolved = type instanceof GenericElement generic ? generic.getResolved().orElse(type) : type;
+        // a type variable is given such a type argument
+        return resolved == type ? type : resolved(resolved);
     }
 
     private static boolean hasNullMarked(AnnotationMetadata annotationMetadata) {

@@ -63,6 +63,39 @@ data class Price(@Format("#,##0.00") @GraphQLFormatLocale("de") val amount: BigD
 @Introspected
 data class ShelfFilter(val prefix: String, val suffix: String? = " (default)", val limit: Int? = 10, val unit: String = "x")
 
+/**
+ * An enum that the module uses only as the type argument of a class of its own.
+ */
+enum class Mark {
+    @GraphQLName("READ")
+    DONE,
+    UNREAD
+}
+
+@Introspected
+data class Marked<T>(val mark: T?, val others: List<T>? = null)
+
+/**
+ * An enum that the module uses only as the element of a list.
+ */
+enum class Shade {
+    @GraphQLName("LIGHT")
+    PALE,
+    DARK
+}
+
+/**
+ * An enum that the module uses only in an open class.
+ */
+enum class DraftState {
+    @GraphQLName("OPEN")
+    EDITABLE,
+    CLOSED
+}
+
+@Introspected
+open class Draft(val state: DraftState?)
+
 @GraphQLApi
 open class KotlinApi {
 
@@ -95,6 +128,24 @@ open class KotlinApi {
 
     @Query
     open fun price(): Price = Price(BigDecimal("1234.5"))
+
+    @Query
+    open fun opposite(marked: Marked<Mark>): Marked<Mark> =
+        Marked(opposite(marked.mark), marked.others?.map(::opposite))
+
+    private fun opposite(mark: Mark?): Mark = if (mark == Mark.DONE) Mark.UNREAD else Mark.DONE
+
+    @Query
+    open fun reversed(shades: List<Shade>): List<Shade> = shades.map { if (it == Shade.PALE) Shade.DARK else Shade.PALE }
+
+    /**
+     * The lists are of wildcards in Java: the class is open, and the result is that of a continuation.
+     */
+    @Query
+    open suspend fun toggled(drafts: List<Draft>): List<Draft> {
+        delay(1)
+        return drafts.map { Draft(if (it.state == DraftState.EDITABLE) DraftState.CLOSED else DraftState.EDITABLE) }
+    }
 
     @Query
     open fun shelf(): List<Book> = listOf(Book("Dune", null), Book("Dune Messiah", "Book two"))

@@ -101,28 +101,15 @@ final class SchemaValidator {
     private final Map<String, String> rootTypes;
     /**
      * What the checks of the output types have recorded, replaced by a copy for a check that may be
-     * undone, so it is always read from this field.
+     * undone, so it is always read from this field, as that of the input types is.
      */
     private Outputs outputs;
+    private Inputs inputs = new Inputs(new CheckedUses(), new TreeSet<>(), new LinkedHashMap<>(), new HashSet<>());
     private final ScalarTypes scalarTypes;
     /**
      * The fields that the resolver methods of the module and of its dependencies resolve.
      */
     private final Set<String> resolvedFields = new HashSet<>();
-    private final CheckedUses checkedInputs = new CheckedUses();
-    private final Set<String> constructedInputs = new TreeSet<>();
-    /**
-     * The constructor parameter or writable property that each field of an input object type
-     * sets, by GraphQL input type, the class it builds, and the name of the field, as
-     * {@code inputType|class#field}: the runtime sets it from the field of this name rather than
-     * of the GraphQL name its introspection gives it.
-     */
-    private final Map<String, String> inputProperties = new LinkedHashMap<>();
-    /**
-     * The input fields of an input type and class that set constructor parameters or properties
-     * of different names.
-     */
-    private final Set<String> ambiguousInputs = new HashSet<>();
     private final Map<String, Map<String, FieldDefinition>> fieldsByType = new HashMap<>();
 
     /**
@@ -196,7 +183,7 @@ final class SchemaValidator {
      * built through bean introspection alone
      */
     Set<String> constructedInputs() {
-        return constructedInputs;
+        return inputs.constructed();
     }
 
     /**
@@ -245,7 +232,7 @@ final class SchemaValidator {
      * lines
      */
     Set<String> inputProperties() {
-        return lines(inputProperties, ambiguousInputs);
+        return lines(inputs.properties(), inputs.ambiguous());
     }
 
     private static Set<String> lines(Map<String, String> properties, Set<String> ambiguous) {
@@ -260,9 +247,9 @@ final class SchemaValidator {
 
     private void setFrom(String inputTypeName, ClassElement type, String field, String property) {
         String key = inputTypeName + "|" + type.getName() + "#" + field;
-        String previous = inputProperties.putIfAbsent(key, property);
+        String previous = inputs.properties().putIfAbsent(key, property);
         if (previous != null && !previous.equals(property)) {
-            ambiguousInputs.add(key);
+            inputs.ambiguous().add(key);
         }
     }
 
@@ -492,6 +479,46 @@ final class SchemaValidator {
         }
     }
 
+    /**
+     * Checks the upper bound of a wildcard, such as that of the elements of a
+     * {@code List<? extends Book>}. The values of a bound that is not final can fit where the bound
+     * does not, such as those of a subclass that has the property of a field. A mismatch is then not
+     * reported, and the wildcard is left unchecked.
+     *
+     * @param bound the bound, or {@code null} if nothing tells it
+     * @param check checks the bound
+     */
+    private void checkBound(@Nullable ClassElement bound, Runnable check) {
+        if (bound == null) {
+            return;
+        }
+        if (isExact(bound)) {
+            check.run();
+            return;
+        }
+        int found = problems.size();
+        Outputs outputsBefore = outputs;
+        Inputs inputsBefore = inputs;
+        outputs = outputs.copy();
+        inputs = inputs.copy();
+        check.run();
+        if (problems.size() > found) {
+            problems.truncate(found);
+            outputs = outputsBefore;
+            inputs = inputsBefore;
+        }
+    }
+
+    /**
+     * @return whether the values of a wildcard have no other class than its bound, and the wildcard is
+     * declared so. Kotlin writes one for a {@code List<Book>} of an open class, and also of an enum
+     * or a generic class, which can be final: a module that declares no wildcard gets no error for it
+     */
+    private static boolean isExact(ClassElement bound) {
+        ClassElement type = JavaTypes.resolved(bound);
+        return type.isFinal() && !type.isEnum() && type.getTypeArguments().isEmpty();
+    }
+
     private void checkOutput(Type<?> schemaType, Result result, Usage usage) {
         ClassElement type = result.type();
         if (schemaType instanceof NonNullType nonNull) {
@@ -503,9 +530,18 @@ final class SchemaValidator {
             return;
         }
         if (JavaTypes.isUntyped(type)) {
-            addUntyped(TypeInfo.typeInfo(schemaType).getName());
+            ClassElement bound = JavaTypes.upperBound(type);
+            if (bound == null || !isExact(bound)) {
+                // a class that is not known can have the properties that the bound does not
+                addUntyped(TypeInfo.typeInfo(schemaType).getName());
+            }
+            checkBound(bound, () -> checkOutputType(schemaType, bound, usage));
             return;
         }
+        checkOutputType(schemaType, type, usage);
+    }
+
+    private void checkOutputType(Type<?> schemaType, ClassElement type, Usage usage) {
         if (schemaType instanceof ListType list) {
             checkOutputList(list, type, usage);
             return;
@@ -916,8 +952,14 @@ final class SchemaValidator {
 
     private void checkInputValue(Type<?> schemaType, ClassElement javaType, Usage usage) {
         if (JavaTypes.isUntyped(javaType)) {
+            ClassElement bound = JavaTypes.upperBound(javaType);
+            checkBound(bound, () -> checkInputType(schemaType, bound, usage));
             return;
         }
+        checkInputType(schemaType, javaType, usage);
+    }
+
+    private void checkInputType(Type<?> schemaType, ClassElement javaType, Usage usage) {
         if (schemaType instanceof ListType list) {
             if (!JavaTypes.isCollection(javaType)) {
                 problems.fail(usage, " is a list in the schema, but " + javaType.getName() + " is not a collection");
@@ -940,7 +982,7 @@ final class SchemaValidator {
     }
 
     private void checkInputObject(String typeName, ClassElement type, Usage usage) {
-        if (JavaTypes.isMap(type) || !checkedInputs.add(typeName, type)) {
+        if (JavaTypes.isMap(type) || !inputs.checked().add(typeName, type)) {
             return;
         }
         if (!type.hasStereotype(JavaTypes.INTROSPECTED)) {
@@ -1017,7 +1059,7 @@ final class SchemaValidator {
                 .map(MethodElement::getParameters)
                 .orElse(ParameterElement.ZERO_PARAMETER_ELEMENTS);
         if (parameters.length > 0 && isKotlin(type)) {
-            constructedInputs.add(type.getName());
+            inputs.constructed().add(type.getName());
         }
         return parameters;
     }
@@ -1283,6 +1325,29 @@ final class SchemaValidator {
             return new Outputs(checked.copy(), new HashSet<>(checkedTypes), new HashSet<>(untypedTypes),
                     new LinkedHashMap<>(fieldProperties), new HashSet<>(ambiguousFields), new LinkedHashSet<>(warnings),
                     enums.copy(), objectTypes.copy());
+        }
+    }
+
+    /**
+     * What the checks of the input types have recorded, apart from the problems.
+     *
+     * @param checked     the uses of classes for input types that were checked
+     * @param constructed the classes that {@link #constructedInputs()} gives
+     * @param properties  the constructor parameter or writable property that each field of an input
+     *                    object type sets, by GraphQL input type, the class it builds, and the name
+     *                    of the field, as {@code inputType|class#field}: the runtime sets it from
+     *                    the field of this name rather than of the GraphQL name its introspection
+     *                    gives it
+     * @param ambiguous   the input fields of an input type and class that set constructor parameters
+     *                    or properties of different names
+     */
+    private record Inputs(CheckedUses checked, Set<String> constructed, Map<String, String> properties, Set<String> ambiguous) {
+
+        /**
+         * @return a copy that shares nothing that a check modifies
+         */
+        Inputs copy() {
+            return new Inputs(checked.copy(), new TreeSet<>(constructed), new LinkedHashMap<>(properties), new HashSet<>(ambiguous));
         }
     }
 

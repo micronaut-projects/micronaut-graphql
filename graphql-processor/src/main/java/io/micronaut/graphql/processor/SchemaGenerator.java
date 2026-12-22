@@ -605,7 +605,7 @@ final class SchemaGenerator {
      * @return the enum, object, interface or union type that the schema defines for a class
      */
     private @Nullable String definedType(ClassElement type, Element at, String what) {
-        if (type.isEnum()) {
+        if (isEnum(type)) {
             return enumType(type, at, what);
         }
         if (type.getName().equals(CONNECTION)) {
@@ -885,6 +885,13 @@ final class SchemaGenerator {
         return null;
     }
 
+    /**
+     * @return whether the type is an enum, or a type variable that stands for one, which does not tell it itself
+     */
+    private static boolean isEnum(ClassElement type) {
+        return JavaTypes.resolved(type).isEnum();
+    }
+
     private @Nullable String enumType(ClassElement type, Element at, String what) {
         String name = JavaTypes.graphQLName(type);
         Claim claim = claim(name, "the enum " + type.getName(), at, what);
@@ -895,7 +902,8 @@ final class SchemaGenerator {
                 .name(name)
                 .description(SchemaFormatting.description(descriptions.of(type)))
                 .directives(typeDirectives(type));
-        if (type instanceof EnumElement enumElement) {
+        // KSP gives an enum that is a type argument, such as that of a list, as an element without the constants
+        if (JavaTypes.resolved(type) instanceof EnumElement enumElement) {
             for (EnumConstantElement constant : enumElement.elements()) {
                 EnumValueDefinition.Builder value = EnumValueDefinition.newEnumValueDefinition()
                         .name(JavaTypes.graphQLName(constant, constant.getName()))
@@ -1020,7 +1028,7 @@ final class SchemaGenerator {
         if (scalar != null) {
             return named(scalar(scalar, at, what));
         }
-        return named(type.isEnum() ? enumType(type, at, what) : inputObject(type, at, what));
+        return named(isEnum(type) ? enumType(type, at, what) : inputObject(type, at, what));
     }
 
     private @Nullable String inputObject(ClassElement type, Element at, String what) {
