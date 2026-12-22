@@ -9,7 +9,7 @@ WebSocket support is disabled by default; turn it on by setting `graphql.graphql
 ----
 graphql:
   graphql-ws:
-    enabled: false
+    enabled: true
     path: /graphql-ws
     connection-init-wait-timeout: 15s
     keep-alive: 30s
@@ -19,6 +19,8 @@ graphql:
       - https://app.example.com
     mutations-enabled: true
 ----
+
+By default, there is no `idle-timeout`, and `allowed-origins` is empty, which allows only the server's own origin. The other values above, except `enabled`, are the defaults.
 
 include::{includedir}configurationProperties/io.micronaut.graphql.ws.GraphQLWsConfiguration.adoc[]
 
@@ -82,5 +84,5 @@ IMPORTANT: *Authentication and token expiration*: Credentials verified during th
 
 == Examples
 
-* Repository WebSocket chat example: https://github.com/{githubSlug}/tree/master/examples/chat[examples/chat]
+* Repository WebSocket chat example: https://github.com/{githubSlug}/tree/6.0.x/examples/chat[examples/chat]
 * Subscriptions with Kafka: https://github.com/openweb-nl/kafka-graphql-examples/tree/ge-micronaut/graphql-endpoint[kafka-graphql-examples]

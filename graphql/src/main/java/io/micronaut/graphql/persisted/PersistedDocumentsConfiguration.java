@@ -98,9 +98,9 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     }
 
     /**
-     * @return whether a request may only execute a document of the manifests: one it names by its
-     * identifier, or one it sends whose SHA-256 hash is the identifier of a manifest document.
-     * Default false
+     * @return whether a request may only execute a trusted document, one of the manifests or of
+     * another PersistedDocumentStore bean: one it names by its identifier, or one it sends whose
+     * SHA-256 hash is the identifier of a trusted document. Default false
      */
     public boolean isTrustedOnly() {
         return trustedOnly;
