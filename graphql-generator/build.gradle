@@ -6,6 +6,9 @@ description = "Build-time GraphQL tooling shared by the Micronaut GraphQL Gradle
 
 dependencies {
     api(libs.managed.graphql.java)
+    implementation(mnSourcegen.micronaut.sourcegen.model)
+    implementation(mnSourcegen.micronaut.sourcegen.generator)
+    implementation(mnSourcegen.micronaut.sourcegen.generator.java)
 
     testImplementation(mnTest.junit.jupiter.api)
     testImplementation(mnTest.junit.jupiter.params)

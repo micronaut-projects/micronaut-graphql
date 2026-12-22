@@ -24,6 +24,7 @@ import org.gradle.api.tasks.InputFiles;
 import org.gradle.api.tasks.Internal;
 import org.gradle.api.tasks.PathSensitive;
 import org.gradle.api.tasks.PathSensitivity;
+import org.gradle.work.DisableCachingByDefault;
 import org.gradle.workers.WorkQueue;
 import org.gradle.workers.WorkerExecutor;
 
@@ -35,6 +36,7 @@ import javax.inject.Inject;
  *
  * @since 6.0.0
  */
+@DisableCachingByDefault(because = "Abstract base task; subclasses declare cacheability")
 public abstract class AbstractGraphQLTask extends DefaultTask {
 
     /**

@@ -85,7 +85,22 @@ public interface GraphQLWorkParameters extends WorkParameters {
     Property<Boolean> getSerdeable();
 
     /**
-     * @return the Java types of scalars by scalar name
+     * @return the Java types of scalars by scalar name or {@code Type.field}
      */
     MapProperty<String, String> getScalars();
+
+    /**
+     * @return the nullability annotation mode ({@code JSPECIFY} or {@code NONE})
+     */
+    Property<String> getNullability();
+
+    /**
+     * @return whether unmapped custom scalars fail generation
+     */
+    Property<Boolean> getFailOnUnmappedScalars();
+
+    /**
+     * @return the client emitter style name
+     */
+    Property<String> getStyle();
 }

@@ -17,6 +17,7 @@ package io.micronaut.graphql.generator;
 
 import io.micronaut.graphql.generator.client.ClientGenerator;
 import io.micronaut.graphql.generator.client.ClientGeneratorConfig;
+import io.micronaut.graphql.generator.client.NullabilityMode;
 import io.micronaut.graphql.generator.diff.SchemaBaseline;
 import io.micronaut.graphql.generator.diff.SchemaDiffReport;
 import io.micronaut.graphql.generator.diff.SchemaDiffer;
@@ -41,7 +42,8 @@ import java.util.Map;
  * diff            --schema &lt;path&gt;... --baseline &lt;file&gt; [--report-dir &lt;dir&gt;] [--allow-breaking] [--write-baseline]
  * update-baseline --schema &lt;path&gt;... --baseline &lt;file&gt;
  * generate-client --schema &lt;path&gt;... --operations &lt;path&gt;... --output-dir &lt;dir&gt; [--package &lt;name&gt;]
- *                 [--serdeable] [--scalar &lt;Scalar&gt;=&lt;Java type&gt;...]
+ *                 [--serdeable] [--scalar &lt;Scalar|Type.field&gt;=&lt;Java type&gt;...]
+ *                 [--nullability &lt;JSPECIFY|NONE&gt;] [--fail-on-unmapped-scalars] [--style &lt;name&gt;]
  * </pre>
  *
  * <p>Each {@code --schema} and {@code --operations} option takes a file or a directory to scan, and can be
@@ -84,7 +86,8 @@ public final class GeneratorMain {
           diff            --schema <path>... --baseline <file> [--report-dir <dir>] [--allow-breaking] [--write-baseline]
           update-baseline --schema <path>... --baseline <file>
           generate-client --schema <path>... --operations <path>... --output-dir <dir> [--package <name>]
-                          [--serdeable] [--scalar <Scalar>=<Java type>...]
+                          [--serdeable] [--scalar <Scalar|Type.field>=<Java type>...]
+                          [--nullability <JSPECIFY|NONE>] [--fail-on-unmapped-scalars] [--style <name>]
         """;
 
     private GeneratorMain() {
@@ -214,6 +217,8 @@ public final class GeneratorMain {
             scalars.put(mapping.substring(0, index).strip(), mapping.substring(index + 1).strip());
         }
         List<String> packages = options.values("--package");
+        List<String> nullabilities = options.values("--nullability");
+        List<String> styles = options.values("--style");
         ClientGenerator.Result result = ClientGenerator.generate(new ClientGeneratorConfig(
             options.required("--schema"),
             options.required("--operations"),
@@ -221,7 +226,10 @@ public final class GeneratorMain {
             packages.isEmpty() ? ClientGeneratorConfig.DEFAULT_PACKAGE : packages.get(packages.size() - 1),
             options.flag("--serdeable"),
             scalars,
-            options.baseDir()
+            options.baseDir(),
+            NullabilityMode.parse(nullabilities.isEmpty() ? null : nullabilities.get(nullabilities.size() - 1)),
+            options.flag("--fail-on-unmapped-scalars"),
+            styles.isEmpty() ? ClientGeneratorConfig.DEFAULT_STYLE : styles.get(styles.size() - 1)
         ));
         result.warnings().forEach(warning -> err.println("warning: " + warning));
         out.println("Generated " + result.files().size() + " GraphQL client source file(s)");
@@ -230,9 +238,10 @@ public final class GeneratorMain {
 
     private record Options(Map<String, List<String>> values) {
 
-        private static final List<String> FLAGS = List.of("--allow-breaking", "--write-baseline", "--serdeable");
+        private static final List<String> FLAGS = List.of("--allow-breaking", "--write-baseline", "--serdeable",
+            "--fail-on-unmapped-scalars");
         private static final List<String> VALUED = List.of("--schema", "--operations", "--base-dir", "--baseline",
-            "--report-dir", "--output-dir", "--package", "--scalar");
+            "--report-dir", "--output-dir", "--package", "--scalar", "--nullability", "--style");
 
         static Options parse(String[] args) {
             Map<String, List<String>> values = new LinkedHashMap<>();

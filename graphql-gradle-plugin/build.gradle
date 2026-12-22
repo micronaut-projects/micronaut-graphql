@@ -82,8 +82,10 @@ abstract class GeneratorTestArguments implements CommandLineArgumentProvider {
 
     @Override
     Iterable<String> asArguments() {
+        def jspecify = classpath.files.findAll { it.name.startsWith("jspecify-") }
         [
             "-Dgraphql.generator.classpath=" + classpath.files.collect { it.absolutePath.replace('\\', '/') }.join(File.pathSeparator),
+            "-Dgraphql.jspecify.classpath=" + jspecify.collect { it.absolutePath.replace('\\', '/') }.join(File.pathSeparator),
             "-Dgraphql.build.repository=" + repository.get().asFile.toURI(),
             "-Dgraphql.java.version=" + graphqlJavaVersion.get()
         ]

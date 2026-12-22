@@ -63,8 +63,19 @@ class GeneratorMainTest {
             "--operations", dir.resolve("ops").toString(), "--output-dir", dir.resolve("out").toString(),
             "--package", "com.example", "--scalar", "Date=java.time.LocalDate", "--serdeable"));
         String source = Fixtures.read(dir.resolve("out/com/example/AQuery.java"));
-        assertTrue(source.contains("java.time.LocalDate published"), source);
+        assertTrue(source.contains("@Nullable LocalDate published"), source);
         assertTrue(source.contains("@Serdeable"), source);
+        assertTrue(Files.isRegularFile(dir.resolve("out/com/example/package-info.java")));
+
+        assertEquals(GeneratorMain.OK, run("generate-client", "--schema", dir.resolve("schema.graphqls").toString(),
+            "--operations", dir.resolve("ops").toString(), "--output-dir", dir.resolve("out-none").toString(),
+            "--package", "com.example", "--nullability", "NONE"));
+        assertTrue(Files.notExists(dir.resolve("out-none/com/example/package-info.java")));
+        assertTrue(Fixtures.read(dir.resolve("out-none/com/example/AQuery.java")).contains("Object published"));
+
+        assertEquals(GeneratorMain.FAILURE, run("generate-client", "--schema", dir.resolve("schema.graphqls").toString(),
+            "--operations", dir.resolve("ops").toString(), "--output-dir", dir.resolve("out-fail").toString(),
+            "--fail-on-unmapped-scalars"));
     }
 
     @Test

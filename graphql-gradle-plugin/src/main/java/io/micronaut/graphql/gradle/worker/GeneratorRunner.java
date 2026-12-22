@@ -22,6 +22,7 @@ import io.micronaut.graphql.generator.SchemaLoader;
 import io.micronaut.graphql.generator.SourceFiles;
 import io.micronaut.graphql.generator.client.ClientGenerator;
 import io.micronaut.graphql.generator.client.ClientGeneratorConfig;
+import io.micronaut.graphql.generator.client.NullabilityMode;
 import io.micronaut.graphql.generator.diff.SchemaBaseline;
 import io.micronaut.graphql.generator.diff.SchemaDiffReport;
 import io.micronaut.graphql.generator.diff.SchemaDiffer;
@@ -131,7 +132,10 @@ final class GeneratorRunner {
                 parameters.getPackageName().get(),
                 parameters.getSerdeable().get(),
                 parameters.getScalars().get(),
-                baseDirectory(parameters)
+                baseDirectory(parameters),
+                NullabilityMode.parse(parameters.getNullability().get()),
+                parameters.getFailOnUnmappedScalars().get(),
+                parameters.getStyle().get()
             ));
         } catch (GraphQLSourceException e) {
             throw new GradleException(e.getMessage());

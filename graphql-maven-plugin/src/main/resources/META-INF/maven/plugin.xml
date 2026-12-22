@@ -370,7 +370,28 @@
           <type>java.util.Map</type>
           <required>false</required>
           <editable>true</editable>
-          <description>The Java types of scalars by scalar name.</description>
+          <description>The Java types of scalars by scalar name or Type.field.</description>
+        </parameter>
+        <parameter>
+          <name>nullability</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The nullability annotation mode (JSPECIFY or NONE).</description>
+        </parameter>
+        <parameter>
+          <name>failOnUnmappedScalars</name>
+          <type>boolean</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>Whether an unmapped custom scalar fails generation.</description>
+        </parameter>
+        <parameter>
+          <name>style</name>
+          <type>java.lang.String</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>The ClientEmitter style name.</description>
         </parameter>
         <parameter>
           <name>outputDirectory</name>
@@ -403,6 +424,9 @@
         <operationsDirectory implementation="java.io.File" default-value="${project.basedir}/src/main/graphql">${graphql.operationsDirectory}</operationsDirectory>
         <packageName implementation="java.lang.String" default-value="graphql.client">${graphql.packageName}</packageName>
         <serdeable implementation="boolean" default-value="false">${graphql.serdeable}</serdeable>
+        <nullability implementation="java.lang.String" default-value="JSPECIFY">${graphql.nullability}</nullability>
+        <failOnUnmappedScalars implementation="boolean" default-value="false">${graphql.failOnUnmappedScalars}</failOnUnmappedScalars>
+        <style implementation="java.lang.String" default-value="records">${graphql.style}</style>
         <outputDirectory implementation="java.io.File" default-value="${project.build.directory}/generated-sources/graphql">${graphql.outputDirectory}</outputDirectory>
         <mojoExecution implementation="org.apache.maven.plugin.MojoExecution" default-value="${mojoExecution}" />
         <project implementation="org.apache.maven.project.MavenProject" default-value="${project}" />

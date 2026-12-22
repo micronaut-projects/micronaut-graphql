@@ -43,7 +43,7 @@ The plugin adds these tasks:
 |Generates Java records for the client operations into `build/generated/sources/graphql-client`, a source directory of the `main` source set, so `compileJava` runs it first. When the operations or the client schema files are removed, it deletes the sources it generated before and keeps the other files of the directory.
 |===
 
-All the tasks are lazily configured, declare their inputs and outputs (so they are up to date when nothing changed), support the configuration cache, and are cacheable except `graphqlUpdateBaseline`, which writes into the source tree, and `graphqlGenerateClient`, whose output directory may hold sources that replace generated files, which a restore from the build cache could remove. They run the generator in an isolated worker: see <<build-plugins-generator-classpath, the generator class path>>.
+All the tasks are lazily configured, declare their inputs and outputs (so they are up to date when nothing changed), support the configuration cache, and are cacheable except `graphqlUpdateBaseline`, which writes into the source tree. `graphqlGenerateClient` owns its `outputDirectory` and refuses to run if it overlaps the project root, `src`, schema inputs, or operation inputs. They run the generator in an isolated worker: see <<build-plugins-generator-classpath, the generator class path>>.
 
 Configure the plugin with the `graphql` extension. The values shown are the defaults:
 
@@ -63,6 +63,9 @@ graphql {
         packageName = "graphql.client"
         serdeable = false
         scalars = [:]
+        nullability = "JSPECIFY"
+        failOnUnmappedScalars = false
+        style = "records"
         outputDirectory = layout.buildDirectory.dir("generated/sources/graphql-client")
     }
 }
@@ -252,7 +255,19 @@ The parameters mirror the Gradle extension, with Maven paths:
 |`generate-client`
 
 |`scalars`
-|none
+|none (supports scalar names and `Type.field` overrides; also discovers `META-INF/micronaut/graphql/scalars.properties` in `fully.qualified.Type=ScalarName` format)
+|`generate-client`
+
+|`nullability` (`graphql.nullability`)
+|`JSPECIFY` (`JSPECIFY` or `NONE`)
+|`generate-client`
+
+|`failOnUnmappedScalars` (`graphql.failOnUnmappedScalars`)
+|`false`
+|`generate-client`
+
+|`style` (`graphql.style`)
+|`records` (resolved via the `ClientEmitter` SPI)
 |`generate-client`
 
 |`outputDirectory` (`graphql.outputDirectory`)
@@ -324,7 +339,9 @@ public record GetBookQuery(
 * Fragment spreads and inline fragments are flattened into the record of the selection: on an interface or a union, the fields of a fragment on one of its object types are `null` for objects of other types (select `__typename` to tell them apart).
 * `Variables` holds the variables of the operation, and `DOCUMENT` holds the operation and the fragments it uses, ready to send with an HTTP client.
 * Enums and input objects used by the operations become top-level types of the package.
-* Scalars map to `String` (`ID`, `String`), `Integer` (`Int`), `Double` (`Float`) and `Boolean` (`Boolean`). Map custom scalars with `scalars` (for example `Date` to `java.time.LocalDate`); those without mapping are generated as `Object`, with a warning.
+* By default (`nullability = "JSPECIFY"`), the generator emits a `@NullMarked` `package-info.java` and JSpecify `@Nullable` type-use annotations on nullable fields, nullable list elements (`List<@Nullable String>`), nullable variables, and conditional selections. Set `nullability = "NONE"` to omit nullability annotations and `package-info.java`.
+* Scalars map to `String` (`ID`, `String`), `Integer` (`Int`), `Double` (`Float`) and `Boolean` (`Boolean`), plus any mappings discovered from `META-INF/micronaut/graphql/scalars.properties` on the generator classpath (`fully.qualified.Type=ScalarName`). Override them per scalar or per field (`Type.field`) with `scalars` (for example `Date` to `java.time.LocalDate`, or `Book.published` to `java.time.Instant`). Unmapped custom scalars are generated as `Object` with a warning, or fail generation when `failOnUnmappedScalars = true`.
+* Generation runs through the `ClientEmitter` SPI (default style `records`, implemented via Micronaut SourceGen). Additional styles can be registered with `ServiceLoader` and selected via `style`.
 * With `serdeable` enabled, the types are annotated with `@Serdeable`, and fields whose name is a Java keyword get a `@JsonProperty` with the GraphQL name; the project then needs `micronaut-serde-api` (and the `micronaut-serde-processor` annotation processor) on its classpath.
 * Names that Java does not accept get a `+_+` suffix: fields and enum values named like a Java keyword, and enums and input objects named like a keyword or a restricted identifier (`record`, `var`, `yield`, `sealed`, `permits`). The suffix is repeated when the name is taken, so the inputs `class` and `+class_+` become `+class__+` and `+class_+`. Enums and input objects named like the first identifier of a qualified name the generated sources use (`java`, `io`, `com`, or that of `packageName` or of a scalar mapping) get the suffix too, since they would hide that package.
 * When an enum or input object has the name of a type the sources use (such as `Integer`, `Double`, `Object`, `List` or `Serdeable`), the sources qualify that type (`java.lang.Integer`). An input object or enum named `Variables` is referred to by its qualified name in operations, where `Variables` is the nested record.
@@ -342,4 +359,4 @@ java -cp micronaut-graphql-generator.jar:graphql-java.jar:... io.micronaut.graph
     validate --schema src/main/resources/graphql --operations src/main/graphql
 ----
 
-The commands are `validate`, `diff`, `update-baseline` and `generate-client`, with the options `--schema`, `--operations`, `--baseline`, `--report-dir`, `--allow-breaking`, `--write-baseline`, `--output-dir`, `--package`, `--serdeable` and `--scalar <Scalar>=<Java type>`. The exit code is `1` when the sources have problems or the schema has breaking changes.
+The commands are `validate`, `diff`, `update-baseline` and `generate-client`, with the options `--schema`, `--operations`, `--baseline`, `--report-dir`, `--allow-breaking`, `--write-baseline`, `--output-dir`, `--package`, `--serdeable`, `--scalar <Scalar|Type.field>=<Java type>`, `--nullability <JSPECIFY|NONE>`, `--fail-on-unmapped-scalars` and `--style <name>`. The exit code is `1` when the sources have problems or the schema has breaking changes.

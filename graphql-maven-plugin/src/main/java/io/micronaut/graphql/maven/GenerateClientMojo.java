@@ -19,6 +19,7 @@ import io.micronaut.graphql.generator.GraphQLSourceException;
 import io.micronaut.graphql.generator.SourceFiles;
 import io.micronaut.graphql.generator.client.ClientGenerator;
 import io.micronaut.graphql.generator.client.ClientGeneratorConfig;
+import io.micronaut.graphql.generator.client.NullabilityMode;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.LifecyclePhase;
@@ -74,11 +75,30 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
     boolean serdeable;
 
     /**
-     * The Java types of scalars by scalar name, overriding the defaults of the built-in scalars; scalars without
-     * mapping are generated as {@code Object}.
+     * The Java types of scalars by scalar name or {@code Type.field}, overriding classpath
+     * {@code META-INF/micronaut/graphql/scalars.properties} descriptors and the defaults of the built-in scalars;
+     * scalars without mapping are generated as {@code Object} unless {@code failOnUnmappedScalars} is {@code true}.
      */
     @Parameter
     Map<String, String> scalars = Map.of();
+
+    /**
+     * The nullability annotation mode ({@code JSPECIFY} or {@code NONE}).
+     */
+    @Parameter(property = "graphql.nullability", defaultValue = "JSPECIFY")
+    String nullability = "JSPECIFY";
+
+    /**
+     * Whether an unmapped custom scalar fails generation instead of emitting {@code Object} with a warning.
+     */
+    @Parameter(property = "graphql.failOnUnmappedScalars", defaultValue = "false")
+    boolean failOnUnmappedScalars;
+
+    /**
+     * The {@code ClientEmitter} style name.
+     */
+    @Parameter(property = "graphql.style", defaultValue = ClientGeneratorConfig.DEFAULT_STYLE)
+    String style = ClientGeneratorConfig.DEFAULT_STYLE;
 
     /**
      * The directory of the generated sources.
@@ -121,7 +141,8 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
         ClientGenerator.Result result;
         try {
             result = ClientGenerator.generate(new ClientGeneratorConfig(schema, List.of(operationsDirectory.toPath()),
-                outputDirectory.toPath(), packageName, serdeable, scalars == null ? Map.of() : scalars, baseDirectory()));
+                outputDirectory.toPath(), packageName, serdeable, scalars == null ? Map.of() : scalars, baseDirectory(),
+                NullabilityMode.parse(nullability), failOnUnmappedScalars, style));
         } catch (GraphQLSourceException e) {
             throw new MojoFailureException(e.getMessage(), e);
         }
@@ -228,10 +249,31 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
     }
 
     /**
-     * @return the Java types of scalars by scalar name
+     * @return the Java types of scalars by scalar name or {@code Type.field}
      */
     public Map<String, String> getScalars() {
         return scalars;
+    }
+
+    /**
+     * @return the nullability annotation mode
+     */
+    public String getNullability() {
+        return nullability;
+    }
+
+    /**
+     * @return whether unmapped custom scalars fail generation
+     */
+    public boolean isFailOnUnmappedScalars() {
+        return failOnUnmappedScalars;
+    }
+
+    /**
+     * @return the {@code ClientEmitter} style name
+     */
+    public String getStyle() {
+        return style;
     }
 
     /**

@@ -318,9 +318,19 @@ class GraphQLMojoTest {
 
         assertEquals(List.of(mojo.outputDirectory.getAbsolutePath()), project.getCompileSourceRoots());
         String source = Files.readString(dir.resolve("target/generated-sources/graphql/example/client/GetBookQuery.java"));
-        assertTrue(source.contains("java.time.LocalDate published"), source);
+        assertTrue(source.contains("@Nullable LocalDate published"), source);
+        assertTrue(Files.exists(dir.resolve("target/generated-sources/graphql/example/client/package-info.java")));
         assertTrue(Files.exists(dir.resolve("target/generated-sources/graphql/example/client/Genre.java")));
 
+        mojo.nullability = "NONE";
+        mojo.execute();
+        assertFalse(Files.exists(dir.resolve("target/generated-sources/graphql/example/client/package-info.java")));
+
+        mojo.scalars = Map.of();
+        mojo.failOnUnmappedScalars = true;
+        assertThrows(MojoFailureException.class, mojo::execute);
+
+        mojo.failOnUnmappedScalars = false;
         write("src/main/graphql/book.graphql", "query GetBook { book(id: 1) { nope } }");
         assertThrows(MojoFailureException.class, mojo::execute);
     }

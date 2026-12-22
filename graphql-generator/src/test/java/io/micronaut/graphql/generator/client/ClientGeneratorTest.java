@@ -61,34 +61,41 @@ class ClientGeneratorTest {
         ClientGenerator.Result result = generate(true, Map.of("Date", "java.time.LocalDate"));
 
         Path pkg = dir.resolve("out/example/client");
-        assertEquals(List.of("AddBookMutation.java", "AuthorInput.java", "BookInput.java", "Genre.java", "GetBookQuery.java", "SearchQuery.java"),
+        assertEquals(List.of("AddBookMutation.java", "AuthorInput.java", "BookInput.java", "Genre.java",
+                "GetBookQuery.java", "SearchQuery.java", "package-info.java"),
             result.files().stream().map(f -> f.getFileName().toString()).toList());
         assertTrue(result.warnings().isEmpty(), result.warnings().toString());
 
+        String packageInfo = Fixtures.read(pkg.resolve("package-info.java"));
+        assertEquals(ClientGenerator.GENERATED_MARKER + "\n@NullMarked\npackage example.client;\n\nimport org.jspecify.annotations.NullMarked;\n", packageInfo);
+
         String getBook = Fixtures.read(pkg.resolve("GetBookQuery.java"));
         assertTrue(getBook.startsWith(ClientGenerator.GENERATED_MARKER + "\npackage example.client;\n"), getBook);
-        assertTrue(getBook.contains("@Serdeable\npublic record GetBookQuery(\n    Book book\n) {"), getBook);
+        assertTrue(getBook.contains("@Serdeable\npublic record GetBookQuery(\n    GetBookQuery. @Nullable Book book\n) {"), getBook);
         assertTrue(getBook.contains("public static final String OPERATION_NAME = \"GetBook\";"), getBook);
         assertTrue(getBook.contains("public static final String DOCUMENT = \"query GetBook($id:ID!){book(id:$id){...BookFields author{name}}} fragment BookFields on Book {id title class primary:author{name}}\";"), getBook);
-        assertTrue(getBook.contains("public record Variables(\n        String id\n    ) {"), getBook);
+        assertTrue(getBook.contains("public record Variables(\n      String id\n  ) {"), getBook);
         // fragment fields flattened, alias and keyword handled
-        assertTrue(getBook.contains("        String id,\n        String title,\n        @com.fasterxml.jackson.annotation.JsonProperty(\"class\") String class_,\n        Primary primary,\n        Author author\n"), getBook);
+        assertTrue(getBook.contains("@JsonProperty(\"class\")"), getBook);
+        assertTrue(getBook.contains("@Nullable String class_,"), getBook);
+        assertTrue(getBook.contains("String id,\n      String title,"), getBook);
+        assertTrue(getBook.contains("Book.Primary primary,\n      Book.Author author"), getBook);
         assertTrue(getBook.contains(" * @param book Finds a book"), getBook);
 
         String search = Fixtures.read(pkg.resolve("SearchQuery.java"));
         assertTrue(search.contains("import java.util.List;"), search);
-        assertTrue(search.contains("List<Search> search,"), search);
-        assertTrue(search.contains("String __typename,\n        String id,\n        String title,\n        String name\n"), search);
+        assertTrue(search.contains("List<SearchQuery.Search> search,"), search);
+        assertTrue(search.contains("String __typename,\n      @Nullable String id,\n      @Nullable String title,\n      @Nullable String name"), search);
 
         String addBook = Fixtures.read(pkg.resolve("AddBookMutation.java"));
-        assertTrue(addBook.contains("Genre genre,\n        java.time.LocalDate published\n"), addBook);
+        assertTrue(addBook.contains("@Nullable Genre genre,\n      @Nullable LocalDate published"), addBook);
         assertTrue(addBook.contains("BookInput input"), addBook);
 
         String genre = Fixtures.read(pkg.resolve("Genre.java"));
-        assertTrue(genre.contains("public enum Genre {\n    FICTION,\n    /**\n     * Science books\n     */\n    SCIENCE,\n    HISTORY\n}"), genre);
+        assertTrue(genre.contains("public enum Genre {\n\n  FICTION,\n  /**\n   * Science books\n   */\n  SCIENCE,\n  HISTORY\n}"), genre);
 
         String bookInput = Fixtures.read(pkg.resolve("BookInput.java"));
-        assertTrue(bookInput.contains("public record BookInput(\n    String title,\n    Genre genre,\n    AuthorInput author\n) {"), bookInput);
+        assertTrue(bookInput.contains("public record BookInput(\n    String title,\n    @Nullable Genre genre,\n    @Nullable AuthorInput author\n) {"), bookInput);
 
         Path classes = dir.resolve("classes");
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
@@ -134,7 +141,7 @@ class ClientGeneratorTest {
 
         List<Path> deleted = ClientGenerator.clean(dir.resolve("out"));
 
-        assertEquals(6, deleted.size(), deleted.toString());
+        assertEquals(7, deleted.size(), deleted.toString());
         assertFalse(Files.exists(dir.resolve("out/example/client/GetBookQuery.java")));
         assertTrue(Files.exists(handWritten));
         assertEquals(List.of(), ClientGenerator.clean(dir.resolve("missing")));
@@ -172,7 +179,7 @@ class ClientGeneratorTest {
         ClientGenerator.generate(config(false, Map.of()));
 
         String source = Fixtures.read(dir.resolve("out/example/client/BookQuery.java"));
-        assertTrue(source.contains("public record Book(\n        Author author,\n        Genre genre\n    )"), source);
+        assertTrue(source.contains("public record Book(\n      Book.Author author,\n      @Nullable Genre genre\n  )"), source);
         assertTrue(source.contains("public record Author2("), source);
         assertTrue(source.contains("public record GenreBook("), source);
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
@@ -199,11 +206,11 @@ class ClientGeneratorTest {
 
         ClientGenerator.Result result = ClientGenerator.generate(config(true, Map.of()));
 
-        assertEquals(List.of("FindQuery.java", "Kind.java", "class_.java", "class__.java", "record_.java", "var_.java"),
+        assertEquals(List.of("FindQuery.java", "Kind.java", "class_.java", "class__.java", "package-info.java", "record_.java", "var_.java"),
             result.files().stream().map(f -> f.getFileName().toString()).toList());
         String var = Fixtures.read(dir.resolve("out/example/client/var_.java"));
         assertTrue(var.contains("public enum var_ {"), var);
-        assertTrue(var.contains("    yield,\n    record,\n    @com.fasterxml.jackson.annotation.JsonProperty(\"class\")\n    class__,\n    class_\n"), var);
+        assertTrue(var.contains("  yield,\n  record,\n  @com.fasterxml.jackson.annotation.JsonProperty(\"class\")\n  class__,\n  class_\n"), var);
         Path classes = dir.resolve("classes");
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
         try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
@@ -246,7 +253,7 @@ class ClientGeneratorTest {
 
         ClientGenerator.Result result = ClientGenerator.generate(config(true, Map.of("Date", "java.time.LocalDate")));
 
-        assertEquals(List.of("GetItemQuery.java", "Integer.java", "com_.java", "example_.java", "io_.java", "java_.java"),
+        assertEquals(List.of("GetItemQuery.java", "Integer.java", "com_.java", "example_.java", "io_.java", "java_.java", "package-info.java"),
             result.files().stream().map(f -> f.getFileName().toString()).toList());
         Path classes = dir.resolve("classes");
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
@@ -655,7 +662,7 @@ class ClientGeneratorTest {
 
         ClientGenerator.Result result = ClientGenerator.generate(config(false, Map.of()));
 
-        assertEquals(List.of("KindsQuery.java", "__DirectiveLocation.java", "__TypeKind.java"),
+        assertEquals(List.of("KindsQuery.java", "__DirectiveLocation.java", "__TypeKind.java", "package-info.java"),
             result.files().stream().map(f -> f.getFileName().toString()).toList());
         Path classes = dir.resolve("classes");
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
@@ -686,7 +693,7 @@ class ClientGeneratorTest {
 
         ClientGenerator.Result result = ClientGenerator.generate(config(false, Map.of()));
 
-        assertEquals(List.of("_1Query.java"), result.files().stream().map(f -> f.getFileName().toString()).toList());
+        assertEquals(List.of("_1Query.java", "package-info.java"), result.files().stream().map(f -> f.getFileName().toString()).toList());
         Path classes = dir.resolve("classes");
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
         try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
@@ -721,7 +728,7 @@ class ClientGeneratorTest {
         ClientGenerator.Result result = ClientGenerator.generate(new ClientGeneratorConfig(List.of(dir.resolve("schema.graphqls")),
             List.of(dir.resolve("ops")), dir.resolve("out"), "java_.client", false, Map.of(), dir));
 
-        assertEquals(List.of("GetItemQuery.java", "Variables.java", "java__.java"),
+        assertEquals(List.of("GetItemQuery.java", "Variables.java", "java__.java", "package-info.java"),
             result.files().stream().map(f -> f.getFileName().toString()).toList());
         Path classes = dir.resolve("classes");
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
@@ -799,6 +806,248 @@ class ClientGeneratorTest {
         assertEquals(3, e.getProblems().size(), e.getMessage());
         assertTrue(e.getMessage().contains("ops/ops.graphql:1:1: Anonymous operation"), e.getMessage());
         assertTrue(e.getMessage().contains("ops/ops.graphql:2:"), e.getMessage());
+    }
+
+    @Test
+    void jspecifyNullabilityAnnotationsCoverFieldsListsAndConditions() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              item: Item
+              items: [Item]
+              requiredItems: [Item!]!
+              tags(a: [String], b: [String!]!): [String]
+              requiredTags: [String!]!
+              search: [SearchResult!]!
+            }
+            type Item {
+              id: ID!
+              note: String
+            }
+            type Other {
+              label: String!
+            }
+            union SearchResult = Item | Other
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query Inspect($withNote: Boolean!, $nullableList: [String], $requiredList: [String!]!) {
+              item { id note @include(if: $withNote) }
+              items { id }
+              requiredItems { id }
+              tags(a: $nullableList, b: $requiredList)
+              requiredTags
+              search { __typename ... on Item { id } ... on Other { label } }
+            }
+            """);
+
+        ClientGenerator.Result result = ClientGenerator.generate(config(false, Map.of()));
+
+        assertTrue(result.files().stream().anyMatch(f -> f.getFileName().toString().equals("package-info.java")));
+        String pkgInfo = Fixtures.read(dir.resolve("out/example/client/package-info.java"));
+        assertTrue(pkgInfo.contains("@NullMarked"), pkgInfo);
+        String source = Fixtures.read(dir.resolve("out/example/client/InspectQuery.java"));
+        assertTrue(source.contains("List<@Nullable String> tags"), source);
+        assertTrue(source.contains("List<String> requiredTags"), source);
+        assertTrue(source.contains("@Nullable List<InspectQuery.@Nullable Items> items")
+            || source.contains("@Nullable List<InspectQuery. @Nullable Items> items"), source);
+        assertTrue(source.contains("List<InspectQuery.RequiredItems> requiredItems"), source);
+        assertTrue(source.contains("List<@Nullable String> nullableList")
+            || source.contains("@Nullable List<@Nullable String> nullableList"), source);
+        assertTrue(source.contains("List<String> requiredList"), source);
+        assertTrue(source.contains("@Nullable String label"), source);
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
+    }
+
+    @Test
+    void nullabilityModeNoneOmitsAnnotationsAndPackageInfo() {
+        Fixtures.write(dir, "schema.graphqls", Fixtures.SCHEMA);
+        Fixtures.write(dir, "ops/ops.graphql", "query Find($id: ID!) { book(id: $id) { id title genre } }");
+
+        ClientGeneratorConfig cfg = new ClientGeneratorConfig(
+            List.of(dir.resolve("schema.graphqls")), List.of(dir.resolve("ops")),
+            dir.resolve("out"), "example.client", false, Map.of(), dir,
+            NullabilityMode.NONE, false, ClientGeneratorConfig.DEFAULT_STYLE
+        );
+        ClientGenerator.Result result = ClientGenerator.generate(cfg);
+
+        assertEquals(List.of("FindQuery.java", "Genre.java"),
+            result.files().stream().map(f -> f.getFileName().toString()).toList());
+        String source = Fixtures.read(dir.resolve("out/example/client/FindQuery.java"));
+        assertFalse(source.contains("Nullable"), source);
+        assertFalse(source.contains("jspecify"), source);
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
+    }
+
+    @Test
+    void typeFieldScalarMappingOverridesScalarMapping() {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query { book: Book }
+            type Book { published: Date, updated: Date }
+            scalar Date
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", "query GetBook { book { published updated } }");
+
+        ClientGenerator.generate(config(false, Map.of(
+            "Date", "java.time.LocalDate",
+            "Book.published", "java.time.Instant"
+        )));
+
+        String source = Fixtures.read(dir.resolve("out/example/client/GetBookQuery.java"));
+        assertTrue(source.contains("@Nullable Instant published"), source);
+        assertTrue(source.contains("@Nullable LocalDate updated"), source);
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
+    }
+
+    @Test
+    void classpathScalarsPropertiesIsDiscoveredAndOverriddenByConfig() throws Exception {
+        Path resources = dir.resolve("cp");
+        Fixtures.write(resources, "META-INF/micronaut/graphql/scalars.properties", """
+            # Test scalar descriptors matching graphql-processor contract
+            java.time.LocalDate=Date
+            java.util.UUID=UUID
+            """);
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query { doc: Doc }
+            type Doc { id: UUID!, created: Date }
+            scalar Date
+            scalar UUID
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", "query GetDoc { doc { id created } }");
+
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {resources.toUri().toURL()}, previous)) {
+            Thread.currentThread().setContextClassLoader(loader);
+            ClientGenerator.Result result = ClientGenerator.generate(config(false, Map.of("Date", "java.time.OffsetDateTime")));
+            assertTrue(result.warnings().isEmpty(), result.warnings().toString());
+        } finally {
+            Thread.currentThread().setContextClassLoader(previous);
+        }
+
+        String source = Fixtures.read(dir.resolve("out/example/client/GetDocQuery.java"));
+        assertTrue(source.contains("UUID id"), source);
+        assertTrue(source.contains("@Nullable OffsetDateTime created"), source);
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
+    }
+
+    @Test
+    void failOnUnmappedScalarsThrowsWithoutWritingFiles() {
+        Fixtures.write(dir, "schema.graphqls", Fixtures.SCHEMA);
+        Fixtures.write(dir, "ops/ops.graphql", "query GetBook { book(id: \"1\") { id published } }");
+
+        ClientGeneratorConfig cfg = new ClientGeneratorConfig(
+            List.of(dir.resolve("schema.graphqls")), List.of(dir.resolve("ops")),
+            dir.resolve("out"), "example.client", false, Map.of(), dir,
+            NullabilityMode.JSPECIFY, true, ClientGeneratorConfig.DEFAULT_STYLE
+        );
+        GraphQLSourceException e = assertThrows(GraphQLSourceException.class, () -> ClientGenerator.generate(cfg));
+
+        assertTrue(e.getMessage().contains("The scalar Date has no Java type mapping"), e.getMessage());
+        assertFalse(Files.exists(dir.resolve("out")));
+    }
+
+    @Test
+    void unknownStyleThrowsAndCustomEmitterSpiIsInvoked() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", "type Query { ping: String! }");
+        Fixtures.write(dir, "ops/ops.graphql", "query Ping { ping }");
+
+        ClientGeneratorConfig badStyle = new ClientGeneratorConfig(
+            List.of(dir.resolve("schema.graphqls")), List.of(dir.resolve("ops")),
+            dir.resolve("out"), "example.client", false, Map.of(), dir,
+            NullabilityMode.JSPECIFY, false, "nonexistent"
+        );
+        IllegalArgumentException iae = assertThrows(IllegalArgumentException.class, () -> ClientGenerator.generate(badStyle));
+        assertTrue(iae.getMessage().contains("Unknown GraphQL client style 'nonexistent'"), iae.getMessage());
+        assertTrue(iae.getMessage().contains("records"), iae.getMessage());
+
+        Path spiDir = dir.resolve("spi");
+        Fixtures.write(spiDir, "META-INF/services/" + ClientEmitter.class.getName(), StubEmitter.class.getName() + "\n");
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {spiDir.toUri().toURL()}, previous)) {
+            Thread.currentThread().setContextClassLoader(loader);
+            ClientGeneratorConfig custom = new ClientGeneratorConfig(
+                List.of(dir.resolve("schema.graphqls")), List.of(dir.resolve("ops")),
+                dir.resolve("out"), "example.client", false, Map.of(), dir,
+                NullabilityMode.JSPECIFY, false, "stub"
+            );
+            ClientGenerator.Result result = ClientGenerator.generate(custom);
+            assertEquals(List.of("Stub.java"), result.files().stream().map(f -> f.getFileName().toString()).toList());
+            assertTrue(Fixtures.read(dir.resolve("out/example/client/Stub.java")).contains("// stub for example.client"));
+        } finally {
+            Thread.currentThread().setContextClassLoader(previous);
+        }
+    }
+
+    @Test
+    void dollarSignsInSchemaDescriptionsDoNotBreakJavaPoet() {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              "Price in $USD, formatted as $1,000.00"
+              price: String!
+            }
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", "query Price { price }");
+
+        ClientGenerator.generate(config(false, Map.of()));
+
+        String source = Fixtures.read(dir.resolve("out/example/client/PriceQuery.java"));
+        assertTrue(source.contains("$USD"), source);
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
+    }
+
+    @Test
+    void siblingShadowedJavaLangTypeWithoutDirectReferenceCompiles() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              kind: Integer
+              count: Int!
+            }
+            enum Integer { ONE }
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query Kind { kind }
+            query Count { count }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of()));
+
+        Path classes = dir.resolve("classes");
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), classes));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            assertEquals(java.lang.Integer.class, loader.loadClass("example.client.CountQuery").getRecordComponents()[0].getType());
+            assertEquals(loader.loadClass("example.client.Integer"),
+                loader.loadClass("example.client.KindQuery").getRecordComponents()[0].getType());
+        }
+    }
+
+    @Test
+    void enumOrgAndNullableDoNotBreakJSpecifyCompilation() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query {
+              unit: org
+              flag: Nullable
+              note: String
+            }
+            enum org { ACME }
+            enum Nullable { YES NO }
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", "query Check { unit flag note }");
+
+        ClientGenerator.Result result = ClientGenerator.generate(config(false, Map.of()));
+
+        assertEquals(List.of("CheckQuery.java", "Nullable_.java", "org_.java", "package-info.java"),
+            result.files().stream().map(f -> f.getFileName().toString()).toList());
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
+    }
+
+    public static final class StubEmitter implements ClientEmitter {
+        @Override
+        public String name() {
+            return "stub";
+        }
+
+        @Override
+        public Map<String, String> emit(ClientModel model) {
+            return Map.of("Stub.java", "package " + model.packageName() + ";\n// stub for " + model.packageName() + "\npublic final class Stub {}\n");
+        }
     }
 
     private static List<String> componentNames(Class<?> record) {

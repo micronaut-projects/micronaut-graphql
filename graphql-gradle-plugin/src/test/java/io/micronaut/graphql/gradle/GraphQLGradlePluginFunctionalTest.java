@@ -55,7 +55,11 @@ class GraphQLGradlePluginFunctionalTest {
     private static final String GENERATOR = "\ndependencies {\n    graphqlGenerator files(" + String.join(", ",
         Arrays.stream(System.getProperty("graphql.generator.classpath").split(File.pathSeparator))
             .map(path -> "'" + path + "'")
-            .toList()) + ")\n}\n";
+            .toList()) + ")\n}\nplugins.withId('java') {\n    dependencies {\n        compileOnly files(" + String.join(", ",
+        Arrays.stream(System.getProperty("graphql.jspecify.classpath").split(File.pathSeparator))
+            .filter(path -> !path.isEmpty())
+            .map(path -> "'" + path + "'")
+            .toList()) + ")\n    }\n}\n";
 
     private static final String BUILD = PLUGINS + GENERATOR;
 
@@ -369,52 +373,54 @@ class GraphQLGradlePluginFunctionalTest {
         BuildResult fromCache = run("--configuration-cache", "--build-cache", "clean", "check", "compileJava");
         assertEquals(TaskOutcome.FROM_CACHE, fromCache.task(":graphqlValidate").getOutcome());
         assertEquals(TaskOutcome.FROM_CACHE, fromCache.task(":graphqlDiff").getOutcome());
-        // not cacheable: see theBuildCacheKeepsTheSourcesTheTaskDidNotWrite
-        assertEquals(TaskOutcome.SUCCESS, fromCache.task(":graphqlGenerateClient").getOutcome());
+        assertEquals(TaskOutcome.FROM_CACHE, fromCache.task(":graphqlGenerateClient").getOutcome());
     }
 
     @Test
-    void theBuildCacheKeepsTheSourcesTheTaskDidNotWrite() {
-        write("settings.gradle", "rootProject.name = 'bc'\nbuildCache { local { directory = new File(rootDir, 'build-cache') } }\n");
-        write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client' } }\n");
+    void rejectsOutputDirectoryOverlappingSourcesOrInputs() {
         write("src/main/resources/graphql/schema.graphqls", SCHEMA);
-        String operation = "query GetBook($id: ID!) { book(id: $id) { id title } }";
-        Path generated = projectDir.resolve("build/generated/sources/graphql-client/example/client/GetBookQuery.java");
-        Path helper = projectDir.resolve("build/generated/sources/graphql-client/example/client/Helper.java");
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        Path userJava = projectDir.resolve("src/main/java/KeepMe.java");
+        write("src/main/java/KeepMe.java", "public class KeepMe {}\n");
 
-        // the outputs of a build without operations, and of one with, are in the build cache
-        run("--build-cache", "compileJava");
-        write("src/main/graphql/book.graphql", operation);
-        run("--build-cache", "compileJava");
-        assertTrue(Files.isRegularFile(generated));
+        write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client'; outputDirectory = layout.projectDirectory.dir('src/main/java') } }\n");
+        BuildResult result = runAndFail("graphqlGenerateClient");
+        assertEquals(TaskOutcome.FAILED, result.task(":graphqlGenerateClient").getOutcome());
+        assertTrue(result.getOutput().contains("must not overlap the source directory"), result.getOutput());
+        assertTrue(Files.isRegularFile(userJava));
 
-        // back to the inputs of the first build, with a source that replaces a generated file: the task runs,
-        // rather than Gradle restoring the cached, empty, output directory over it
-        write("build/generated/sources/graphql-client/example/client/GetBookQuery.java",
-            "package example.client;\n\npublic record GetBookQuery(String id) {\n}\n");
-        delete("src/main/graphql/book.graphql");
-        BuildResult result = run("--build-cache", "compileJava");
-        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
-        assertTrue(read("build/generated/sources/graphql-client/example/client/GetBookQuery.java").startsWith("package example.client;"));
+        write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client'; outputDirectory = layout.projectDirectory.dir('src/main/graphql') } }\n");
+        result = runAndFail("graphqlGenerateClient");
+        assertEquals(TaskOutcome.FAILED, result.task(":graphqlGenerateClient").getOutcome());
+        assertTrue(result.getOutput().contains("must not overlap"), result.getOutput());
+    }
 
-        // the same with another source of the package, also in the builds after the one that found it
-        delete("build/generated/sources/graphql-client/example/client/GetBookQuery.java");
-        write("build/generated/sources/graphql-client/example/client/Helper.java", "package example.client;\n\npublic class Helper {\n}\n");
-        write("src/main/graphql/book.graphql", operation);
-        result = run("--build-cache", "compileJava");
+    @Test
+    void nullabilityNoneCompilesWithoutJspecifyAndSupportsTypeFieldScalarOverride() {
+        String noJspecifyDeps = "\ndependencies {\n    graphqlGenerator files(" + String.join(", ",
+            Arrays.stream(System.getProperty("graphql.generator.classpath").split(File.pathSeparator))
+                .map(path -> "'" + path + "'")
+                .toList()) + ")\n}\n";
+        write("build.gradle", PLUGINS + noJspecifyDeps + """
+            graphql {
+                client {
+                    packageName = 'example.client'
+                    nullability = 'NONE'
+                    scalars = [Date: 'java.time.LocalDate', 'Book.published': 'java.time.Instant']
+                }
+            }
+            """);
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id published } }");
+
+        BuildResult result = run("compileJava");
+
         assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
-        assertTrue(Files.isRegularFile(generated));
-        delete("src/main/graphql/book.graphql");
-        result = run("--build-cache", "compileJava");
-        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
-        assertFalse(Files.exists(generated));
-        assertTrue(Files.isRegularFile(helper));
-        write("src/main/graphql/book.graphql", operation);
-        run("--build-cache", "compileJava");
-        delete("src/main/graphql/book.graphql");
-        result = run("--build-cache", "compileJava");
-        assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
-        assertTrue(Files.isRegularFile(helper));
+        assertEquals(TaskOutcome.SUCCESS, result.task(":compileJava").getOutcome());
+        assertFalse(Files.exists(projectDir.resolve("build/generated/sources/graphql-client/example/client/package-info.java")));
+        String source = read("build/generated/sources/graphql-client/example/client/GetBookQuery.java");
+        assertTrue(source.contains("Instant published"), source);
+        assertFalse(source.contains("Nullable"), source);
     }
 
     @Test

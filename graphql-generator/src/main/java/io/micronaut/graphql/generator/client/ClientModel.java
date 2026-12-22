@@ -1,0 +1,177 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.generator.client;
+
+import org.jspecify.annotations.Nullable;
+
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Immutable intermediate representation of generated GraphQL client sources, consumed by
+ * {@link ClientEmitter} implementations.
+ *
+ * @param packageName      the target Java package name
+ * @param serdeable        whether generated types should be annotated with {@code @Serdeable}
+ * @param nullability      the nullability annotation mode
+ * @param packageTypeNames the simple names of all top-level generated types in the package
+ * @param operations       the lowered operation record models, sorted deterministically
+ * @param inputs           the lowered input object record models, sorted deterministically
+ * @param enums            the lowered enum models, sorted deterministically
+ * @since 6.0.0
+ */
+public record ClientModel(
+    String packageName,
+    boolean serdeable,
+    NullabilityMode nullability,
+    Set<String> packageTypeNames,
+    List<RecordModel> operations,
+    List<RecordModel> inputs,
+    List<EnumModel> enums
+) {
+
+    /**
+     * Compact constructor enforcing immutability.
+     */
+    public ClientModel {
+        packageTypeNames = Set.copyOf(packageTypeNames);
+        operations = List.copyOf(operations);
+        inputs = List.copyOf(inputs);
+        enums = List.copyOf(enums);
+    }
+
+    /**
+     * A lowered Java record representing an operation, nested selection set, variables record, or input object.
+     *
+     * @param name       the simple Java record name
+     * @param javadoc    the raw Javadoc description text (unescaped)
+     * @param components the record components in declaration order
+     * @param constants  the {@code public static final String} constants on the record
+     * @param nested     the nested record models declared inside this record
+     */
+    public record RecordModel(
+        String name,
+        String javadoc,
+        List<ComponentModel> components,
+        List<ConstantModel> constants,
+        List<RecordModel> nested
+    ) {
+        /**
+         * Compact constructor enforcing immutability.
+         */
+        public RecordModel {
+            components = List.copyOf(components);
+            constants = List.copyOf(constants);
+            nested = List.copyOf(nested);
+        }
+    }
+
+    /**
+     * A single component of a generated record.
+     *
+     * @param javaName    the escaped Java identifier of the component
+     * @param graphQLName the original GraphQL field or variable name
+     * @param type        the lowered type reference, including nullability
+     * @param description the optional raw GraphQL description text
+     */
+    public record ComponentModel(
+        String javaName,
+        String graphQLName,
+        TypeRef type,
+        @Nullable String description
+    ) {
+    }
+
+    /**
+     * A {@code public static final String} constant emitted on an operation record.
+     *
+     * @param name    the constant field name
+     * @param javadoc the raw Javadoc description text
+     * @param value   the string value of the constant
+     */
+    public record ConstantModel(String name, String javadoc, String value) {
+    }
+
+    /**
+     * A lowered GraphQL enum type.
+     *
+     * @param javaName    the escaped Java enum name
+     * @param graphQLName the original GraphQL enum name
+     * @param javadoc     the raw Javadoc description text
+     * @param values      the enum constants in schema declaration order
+     */
+    public record EnumModel(
+        String javaName,
+        String graphQLName,
+        String javadoc,
+        List<EnumValueModel> values
+    ) {
+        /**
+         * Compact constructor enforcing immutability.
+         */
+        public EnumModel {
+            values = List.copyOf(values);
+        }
+    }
+
+    /**
+     * A single constant of a generated enum.
+     *
+     * @param javaName    the escaped Java constant identifier
+     * @param graphQLName the original GraphQL enum value name
+     * @param description the optional raw GraphQL description text
+     */
+    public record EnumValueModel(
+        String javaName,
+        String graphQLName,
+        @Nullable String description
+    ) {
+    }
+
+    /**
+     * A lowered Java type reference with explicit nullability.
+     */
+    public sealed interface TypeRef permits TypeRef.Primitive, TypeRef.ClassRef, TypeRef.ListRef {
+
+        /**
+         * A non-null Java primitive type such as {@code long} or {@code int}.
+         *
+         * @param name the primitive keyword name
+         */
+        record Primitive(String name) implements TypeRef {
+        }
+
+        /**
+         * A reference or nested class type.
+         *
+         * @param qualifiedName the fully qualified name (using {@code $} between nested types when {@code nested} is {@code true})
+         * @param samePackage   whether the type is generated in {@link ClientModel#packageName()}
+         * @param nested        whether the type is a nested record inside an operation record
+         * @param nullable      whether the type usage is nullable
+         */
+        record ClassRef(String qualifiedName, boolean samePackage, boolean nested, boolean nullable) implements TypeRef {
+        }
+
+        /**
+         * A {@code java.util.List} type with element nullability.
+         *
+         * @param element  the lowered element type reference
+         * @param nullable whether the list reference itself is nullable
+         */
+        record ListRef(TypeRef element, boolean nullable) implements TypeRef {
+        }
+    }
+}

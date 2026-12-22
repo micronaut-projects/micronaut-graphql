@@ -16,10 +16,12 @@
 package io.micronaut.graphql.gradle;
 
 import io.micronaut.graphql.gradle.worker.GenerateClientAction;
+import org.gradle.api.GradleException;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.DirectoryProperty;
 import org.gradle.api.provider.MapProperty;
 import org.gradle.api.provider.Property;
+import org.gradle.api.tasks.CacheableTask;
 import org.gradle.api.tasks.IgnoreEmptyDirectories;
 import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.InputFiles;
@@ -27,27 +29,26 @@ import org.gradle.api.tasks.OutputDirectory;
 import org.gradle.api.tasks.PathSensitive;
 import org.gradle.api.tasks.PathSensitivity;
 import org.gradle.api.tasks.TaskAction;
-import org.gradle.work.DisableCachingByDefault;
+
+import java.io.File;
+import java.nio.file.Path;
 
 /**
- * Generates Java records for the client operations: a record per operation with nested records for its
- * selections, plus the enums and input objects the operations use. Without operations or without schema
- * files it generates nothing and deletes the sources it generated before, the files that start with the
- * generator's marker, keeping any other file of the output directory.
+ * Generates Java sources for the client operations into an owned output directory: a record per operation
+ * with nested records for its selections, plus the enums and input objects the operations use. Without
+ * operations or without schema files it generates nothing and deletes the sources it generated before.
  *
- * <p>Not cacheable: a restore from the build cache replaces the whole output directory, and Gradle keeps the
- * sources it did not write, such as one that replaces a generated file, only when its file system snapshot has
- * seen them.</p>
+ * <p>The task is cacheable and refuses to run if {@code outputDirectory} overlaps the project root,
+ * {@code src}, schema inputs, or operation inputs.</p>
  *
  * @since 6.0.0
  */
-@DisableCachingByDefault(because = "The output directory may hold sources that the generator did not write")
+@CacheableTask
 public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
 
     /**
      * @return the client operation documents; without any, the task deletes the sources it generated before.
-     * Not {@code @SkipWhenEmpty}: Gradle would delete every output of the task itself, files the generator did
-     * not write included
+     * Not {@code @SkipWhenEmpty}: Gradle would skip cleanup when the last operation file is removed
      */
     @InputFiles
     @PathSensitive(PathSensitivity.RELATIVE)
@@ -67,10 +68,28 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
     public abstract Property<Boolean> getSerdeable();
 
     /**
-     * @return the Java types of scalars by scalar name
+     * @return the Java types of scalars by scalar name or {@code Type.field}
      */
     @Input
     public abstract MapProperty<String, String> getScalars();
+
+    /**
+     * @return the nullability annotation mode ({@code JSPECIFY} or {@code NONE})
+     */
+    @Input
+    public abstract Property<String> getNullability();
+
+    /**
+     * @return whether unmapped custom scalars fail generation
+     */
+    @Input
+    public abstract Property<Boolean> getFailOnUnmappedScalars();
+
+    /**
+     * @return the client emitter style name
+     */
+    @Input
+    public abstract Property<String> getStyle();
 
     /**
      * @return the directory of the generated sources
@@ -83,6 +102,7 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
      */
     @TaskAction
     public void generate() {
+        validateOutputDirectory();
         workQueue().submit(GenerateClientAction.class, parameters -> {
             parameters.getSchemaFiles().from(getSchemaFiles());
             parameters.getOperationFiles().from(getOperationFiles());
@@ -90,7 +110,42 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
             parameters.getPackageName().set(getPackageName());
             parameters.getSerdeable().set(getSerdeable());
             parameters.getScalars().set(getScalars());
+            parameters.getNullability().set(getNullability());
+            parameters.getFailOnUnmappedScalars().set(getFailOnUnmappedScalars());
+            parameters.getStyle().set(getStyle());
             parameters.getBaseDirectory().set(getBaseDirectory());
         });
+    }
+
+    private void validateOutputDirectory() {
+        Path output = getOutputDirectory().get().getAsFile().toPath().toAbsolutePath().normalize();
+        Path base = getBaseDirectory().get().getAsFile().toPath().toAbsolutePath().normalize();
+        if (base.startsWith(output)) {
+            throw new GradleException("GraphQL client outputDirectory (" + output
+                + ") must not be or contain the project directory (" + base + ")");
+        }
+        Path src = base.resolve("src").normalize();
+        if (overlaps(output, src)) {
+            throw new GradleException("GraphQL client outputDirectory (" + output
+                + ") must not overlap the source directory (" + src + ")");
+        }
+        for (File file : getSchemaFiles().getFiles()) {
+            Path path = file.toPath().toAbsolutePath().normalize();
+            if (overlaps(output, path)) {
+                throw new GradleException("GraphQL client outputDirectory (" + output
+                    + ") must not overlap schema input (" + path + ")");
+            }
+        }
+        for (File file : getOperationFiles().getFiles()) {
+            Path path = file.toPath().toAbsolutePath().normalize();
+            if (overlaps(output, path)) {
+                throw new GradleException("GraphQL client outputDirectory (" + output
+                    + ") must not overlap operation input (" + path + ")");
+            }
+        }
+    }
+
+    private static boolean overlaps(Path a, Path b) {
+        return a.startsWith(b) || b.startsWith(a);
     }
 }

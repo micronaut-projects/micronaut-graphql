@@ -45,11 +45,29 @@ public abstract class GraphQLClientExtension {
     public abstract Property<Boolean> getSerdeable();
 
     /**
-     * @return the Java types of scalars by scalar name, overriding the defaults ({@code ID} and
+     * @return the Java types of scalars by scalar name or {@code Type.field}, overriding classpath
+     * {@code META-INF/micronaut/graphql/scalars.properties} descriptors and the defaults ({@code ID} and
      * {@code String} to {@code String}, {@code Int} to {@code Integer}, {@code Float} to {@code Double},
-     * {@code Boolean} to {@code Boolean}); scalars without mapping are generated as {@code Object}
+     * {@code Boolean} to {@code Boolean}); scalars without mapping are generated as {@code Object} unless
+     * {@link #getFailOnUnmappedScalars()} is {@code true}
      */
     public abstract MapProperty<String, String> getScalars();
+
+    /**
+     * @return the nullability annotation mode ({@code JSPECIFY} or {@code NONE}), by default {@code JSPECIFY}
+     */
+    public abstract Property<String> getNullability();
+
+    /**
+     * @return whether an unmapped custom scalar fails generation instead of emitting {@code Object} with a
+     * warning, by default {@code false}
+     */
+    public abstract Property<Boolean> getFailOnUnmappedScalars();
+
+    /**
+     * @return the {@code ClientEmitter} style name, by default {@code records}
+     */
+    public abstract Property<String> getStyle();
 
     /**
      * @return the directory of the generated sources, by default
