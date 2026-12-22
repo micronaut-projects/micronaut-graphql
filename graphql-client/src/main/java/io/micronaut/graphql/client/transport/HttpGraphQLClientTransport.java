@@ -32,6 +32,7 @@ import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.RawHttpClient;
 import io.micronaut.http.client.RawRequestOptions;
 import io.micronaut.http.client.sse.EventStreamDecoder;
+import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.http.exceptions.ContentLengthExceededException;
 import io.micronaut.http.form.MalformedMultipartException;
@@ -401,7 +402,8 @@ public final class HttpGraphQLClientTransport {
             // such as a response that ends within a part, before its closing delimiter
             sink.error(new IllegalStateException("The incremental GraphQL multipart response is malformed: " + e.getMessage(), e));
         } catch (IOException e) {
-            sink.error(new UncheckedIOException(e));
+            // the stream of the body wraps the failure of the HTTP client, such as a read timeout
+            sink.error(e.getCause() instanceof HttpClientException failure ? failure : new UncheckedIOException(e));
         }
     }
 

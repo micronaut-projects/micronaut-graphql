@@ -206,6 +206,17 @@ public class CannedApi {
                         + "{\"data\":{\"id\":\"" + "x".repeat(200_000) + "\"},\"hasNext\":false}\r\n"
                         + "--graphql--\r\n")
                 .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
+            // the first part, with the delimiter that ends it, and then nothing
+            case "defer-multipart-quiet" -> HttpResponse.ok(Flux.concat(
+                    Flux.just(("--graphql\r\nContent-Type: application/json\r\n\r\n"
+                        + "{\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\r\n"
+                        + "--graphql\r\n").getBytes(StandardCharsets.UTF_8)),
+                    Flux.never()))
+                .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
+            case "defer-sse-quiet" -> HttpResponse.ok(Flux.concat(
+                    Flux.just(Event.of(Map.of("data", Map.of("id", "1", "title", "Initial"), "hasNext", true)).name("next")),
+                    Flux.never()))
+                .contentType(MediaType.TEXT_EVENT_STREAM_TYPE);
             case "secret" -> json("{\"data\":{\"value\":{\"secret\":\"s3cr3t-payload\"}}}");
             case "empty-event" -> events("event: next\ndata: {}\n\n");
             case "empty-errors-event" -> events("event: next\ndata: {\"errors\":[]}\n\n");

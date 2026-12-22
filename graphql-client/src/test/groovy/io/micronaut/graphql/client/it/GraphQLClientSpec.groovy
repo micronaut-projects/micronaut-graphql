@@ -720,6 +720,35 @@ class GraphQLClientSpec extends Specification {
         signals[1].throwable.cause instanceof io.micronaut.http.form.MalformedMultipartException
     }
 
+    void "a deferred fragment that takes longer than the read timeout of the client fails with that timeout, after the first result: #kind"() {
+        given:
+        EmbeddedServer impatient = ApplicationContext.run(EmbeddedServer, ["micronaut.http.client.read-timeout": "1s"])
+        CannedClient canned = impatient.applicationContext.getBean(CannedClient)
+
+        when:
+        List<reactor.core.publisher.Signal<CannedClient.DeferredBook>> signals = canned.deferred(kind)
+            .materialize()
+            .collectList()
+            .block(Duration.ofSeconds(30))
+
+        then:
+        signals.size() == 2
+        signals[0].get() == new CannedClient.DeferredBook("1", "Initial", null)
+        signals[1].throwable instanceof ReadTimeoutException
+
+        when: "the method returns one value, which needs every fragment"
+        canned.deferredBlocking(kind)
+
+        then:
+        thrown(ReadTimeoutException)
+
+        cleanup:
+        impatient?.close()
+
+        where:
+        kind << ["defer-multipart-quiet", "defer-sse-quiet"]
+    }
+
     void "client @defer reads multipart/mixed parts whose boundaries, line breaks and characters are split between chunks"() {
         when:
         List<CannedClient.DeferredBook> books = server.applicationContext.getBean(CannedClient)
