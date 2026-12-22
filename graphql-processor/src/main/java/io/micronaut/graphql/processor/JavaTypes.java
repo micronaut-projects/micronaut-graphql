@@ -72,7 +72,26 @@ final class JavaTypes {
             "jakarta.annotation.security.PermitAll",
             "jakarta.annotation.security.DenyAll");
 
+    private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
+
+    /**
+     * The user of the request, such as Micronaut Security's {@code Authentication}, which is bound
+     * from the HTTP request, not from field arguments.
+     */
+    private static final String PRINCIPAL = "java.security.Principal";
+
+    private static final String REACTIVE_PUBLISHER = "org.reactivestreams.Publisher";
+    private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
+    /**
+     * {@link #FLOW_PUBLISHER} by its binary name.
+     */
+    private static final String FLOW_PUBLISHER_BINARY = "java.util.concurrent.Flow$Publisher";
+
     private static final String GRAPHQL_ANNOTATIONS = "io.micronaut.graphql.annotation.";
+    /**
+     * The member of {@link GraphQLName} and {@link GraphQLIgnore} for the input type of a class.
+     */
+    private static final String INPUT = "input";
     /**
      * The {@code @Name} of MicroProfile GraphQL, by name: the processor does not depend on its API.
      */
@@ -103,9 +122,9 @@ final class JavaTypes {
      * Types that give any number of values.
      */
     private static final Set<String> MULTI = Set.of(
-            "org.reactivestreams.Publisher",
-            "java.util.concurrent.Flow.Publisher",
-            "java.util.concurrent.Flow$Publisher",
+            REACTIVE_PUBLISHER,
+            FLOW_PUBLISHER,
+            FLOW_PUBLISHER_BINARY,
             "reactor.core.publisher.Flux",
             "io.reactivex.rxjava3.core.Flowable",
             "io.reactivex.rxjava3.core.Observable",
@@ -130,26 +149,16 @@ final class JavaTypes {
     private static final Set<String> BATCH_ENVIRONMENT = Set.of(
             "io.micronaut.graphql.GraphQLRequest",
             "java.util.Locale",
-            "org.dataloader.BatchLoaderEnvironment",
+            BATCH_LOADER_ENVIRONMENT,
             CONTINUATION);
-
-    private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
-
-    /**
-     * The user of the request, such as Micronaut Security's {@code Authentication}, which is bound
-     * from the HTTP request, not from field arguments.
-     */
-    private static final String PRINCIPAL = "java.security.Principal";
-
-    private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
 
     /**
      * The types that declare the elements of the collections and multi-value types that implement them.
      */
     private static final List<String> ELEMENT_SUPERTYPES = List.of(
-            "org.reactivestreams.Publisher",
+            REACTIVE_PUBLISHER,
             FLOW_PUBLISHER,
-            "java.util.concurrent.Flow$Publisher",
+            FLOW_PUBLISHER_BINARY,
             "kotlinx.coroutines.flow.Flow",
             "java.lang.Iterable");
 
@@ -172,8 +181,8 @@ final class JavaTypes {
      */
     static boolean isMulti(ClassElement type) {
         return MULTI.contains(type.getName())
-                || (type.isAssignable("org.reactivestreams.Publisher") || type.isAssignable(FLOW_PUBLISHER)
-                        || type.isAssignable("java.util.concurrent.Flow$Publisher"))
+                || (type.isAssignable(REACTIVE_PUBLISHER) || type.isAssignable(FLOW_PUBLISHER)
+                        || type.isAssignable(FLOW_PUBLISHER_BINARY))
                 && !isSingle(type);
     }
 
@@ -231,6 +240,18 @@ final class JavaTypes {
             case OPTIONAL_DOUBLE -> PrimitiveElement.DOUBLE;
             default -> type;
         };
+    }
+
+    /**
+     * @param type the type of an argument, an input field, or an element of a list of either
+     * @return the type that an {@code Optional}, an {@code InputValue} or an {@code OptionalInt},
+     * {@code OptionalLong} or {@code OptionalDouble} wraps, whose value is nullable, or the type
+     * itself if it is none of them
+     */
+    static ClassElement unwrapInput(ClassElement type) {
+        ClassElement unwrapped = isNamed(type, OPTIONAL) || isNamed(type, INPUT_VALUE)
+                ? elementType(type) : type;
+        return unwrapOptional(unwrapped);
     }
 
     static boolean isMap(ClassElement type) {
@@ -359,22 +380,28 @@ final class JavaTypes {
         }
         for (PropertyElement property : properties) {
             ParameterElement parameter = parameters.get(property.getName());
-            if (parameter == null) {
-                continue;
-            }
-            for (String annotation : parameter.getAnnotationNames()) {
-                if (annotation.startsWith(GRAPHQL_ANNOTATIONS) && !property.hasAnnotation(annotation)) {
-                    parameter.findAnnotation(annotation).ifPresent(value -> {
-                        try {
-                            property.annotate(value);
-                        } catch (IllegalStateException | UnsupportedOperationException ignored) {
-                            // Some compiler backends (such as Python/Pyronaut) do not support mutating property annotations.
-                        }
-                    });
-                }
+            if (parameter != null) {
+                annotate(property, parameter);
             }
         }
         return properties;
+    }
+
+    /**
+     * Gives a property the GraphQL annotations of a constructor parameter that it does not have.
+     */
+    private static void annotate(PropertyElement property, ParameterElement parameter) {
+        for (String annotation : parameter.getAnnotationNames()) {
+            if (annotation.startsWith(GRAPHQL_ANNOTATIONS) && !property.hasAnnotation(annotation)) {
+                parameter.findAnnotation(annotation).ifPresent(value -> {
+                    try {
+                        property.annotate(value);
+                    } catch (IllegalStateException | UnsupportedOperationException ignored) {
+                        // Some compiler backends (such as Python/Pyronaut) do not support mutating property annotations.
+                    }
+                });
+            }
+        }
     }
 
     /**
@@ -397,7 +424,7 @@ final class JavaTypes {
      * @return whether {@code @GraphQLIgnore} leaves it out of the input type of its class
      */
     static boolean isIgnoredInput(Element property) {
-        return property.hasAnnotation(GraphQLIgnore.class) && property.booleanValue(GraphQLIgnore.class, "input").orElse(true);
+        return property.hasAnnotation(GraphQLIgnore.class) && property.booleanValue(GraphQLIgnore.class, INPUT).orElse(true);
     }
 
     /**
@@ -426,7 +453,7 @@ final class JavaTypes {
      * name with {@code Input} appended, unless the name already ends with {@code Input}
      */
     static String inputName(ClassElement type) {
-        return type.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).orElseGet(() -> {
+        return type.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty()).orElseGet(() -> {
             String name = graphQLName(type);
             return name.endsWith("Input") ? name : name + "Input";
         });
@@ -781,7 +808,7 @@ final class JavaTypes {
             if (mpInput.isPresent()) {
                 return mpInput.get();
             }
-            Optional<String> explicitInput = property.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty());
+            Optional<String> explicitInput = property.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty());
             if (explicitInput.isPresent()) {
                 return explicitInput.get();
             }
@@ -789,7 +816,7 @@ final class JavaTypes {
                 return name;
             }
         }
-        return element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty())
+        return element.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty())
                 .orElseGet(() -> graphQLName(element, name));
     }
 
@@ -814,6 +841,6 @@ final class JavaTypes {
 
     private static boolean hasName(Element element) {
         return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()
-                || element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).isPresent();
+                || element.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty()).isPresent();
     }
 }

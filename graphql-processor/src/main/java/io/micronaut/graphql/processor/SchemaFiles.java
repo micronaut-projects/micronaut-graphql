@@ -71,6 +71,10 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
     static final String SCHEMA_FIRST = "schema-first";
     static final String CODE_FIRST = "code-first";
 
+    /**
+     * How to set the option for a module with no SDL files, for messages.
+     */
+    private static final String CODE_FIRST_ADVICE = MODE_OPTION + " to " + CODE_FIRST + " if the module has none";
     private static final String DEFAULT_DIR = "src/main/resources/graphql";
     private static final String RESOURCES = "resources";
     private static final String DEFAULT_PREFIX = "graphql";
@@ -117,31 +121,14 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
         Map<String, Set<String>> bindings = new LinkedHashMap<>();
         Set<String> enumValues = new LinkedHashSet<>();
         List<String> moduleClasses = new ArrayList<>();
-        List<ClassElement> modules = new ArrayList<>(List.of(context.getClassElements(GraphQLModule.PACKAGE, GraphQLModule.class.getName())));
-        modules.sort(Comparator.comparing(ClassElement::getName));
-        for (ClassElement module : modules) {
-            if (module.getName().equals(ownModule)) {
-                continue;
-            }
+        for (ClassElement module : externalModules(context, ownModule)) {
             moduleClasses.add(module.getName());
             String name = module.stringValue(GraphQLModule.class, "name").orElse(module.getName());
-            String[] files = module.stringValues(GraphQLModule.class, "files");
-            int[] chunks = module.getValue(GraphQLModule.class, "chunks", int[].class).orElse(new int[0]);
-            String[] schema = module.stringValues(GraphQLModule.class, "schema");
-            int next = 0;
-            for (int i = 0; i < files.length && i < chunks.length; i++) {
-                StringBuilder content = new StringBuilder();
-                for (int chunk = 0; chunk < chunks[i] && next < schema.length; chunk++) {
-                    content.append(schema[next++]);
-                }
-                String path = files[i];
-                String text = content.toString();
+            for (Fragment file : fragments(module, name)) {
                 // the same file, which the module compiles against as a dependency's, such as the
                 // main SDL files that the test compilation of the module also finds
-                if (text.equals(own.get(path))) {
-                    own.remove(path);
-                }
-                external.add(new Fragment(name, path, text));
+                own.remove(file.path(), file.content());
+                external.add(file);
             }
             for (String binding : module.stringValues(GraphQLModule.class, "bindings")) {
                 bindings.computeIfAbsent(binding, coordinate -> new LinkedHashSet<>()).add(name);
@@ -149,6 +136,38 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
             enumValues.addAll(List.of(module.stringValues(GraphQLModule.class, "enumValues")));
         }
         return new SchemaFiles(mode, own, external, bindings, enumValues, moduleClasses, own.isEmpty() ? null : root);
+    }
+
+    /**
+     * @return the classes on the classpath that describe the modules this one depends on, in the
+     * order of their names
+     */
+    private static List<ClassElement> externalModules(VisitorContext context, String ownModule) {
+        return Stream.of(context.getClassElements(GraphQLModule.PACKAGE, GraphQLModule.class.getName()))
+                .filter(module -> !module.getName().equals(ownModule))
+                .sorted(Comparator.comparing(ClassElement::getName))
+                .toList();
+    }
+
+    /**
+     * @param module the class that describes a module
+     * @param name   the name of the module, for messages
+     * @return the module's SDL files, each joined from the chunks that the class has it in
+     */
+    private static List<Fragment> fragments(ClassElement module, String name) {
+        String[] files = module.stringValues(GraphQLModule.class, "files");
+        int[] chunks = module.getValue(GraphQLModule.class, "chunks", int[].class).orElse(new int[0]);
+        String[] schema = module.stringValues(GraphQLModule.class, "schema");
+        List<Fragment> fragments = new ArrayList<>();
+        int next = 0;
+        for (int i = 0; i < files.length && i < chunks.length; i++) {
+            StringBuilder content = new StringBuilder();
+            for (int chunk = 0; chunk < chunks[i] && next < schema.length; chunk++) {
+                content.append(schema[next++]);
+            }
+            fragments.add(new Fragment(name, files[i], content.toString()));
+        }
+        return fragments;
     }
 
     /**
@@ -176,7 +195,7 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
             if (explicit) {
                 throw new SchemaLocationException("The directory of the GraphQL schema files, " + dir + ", does not exist. Set the"
                         + " annotation processor option " + GraphQLApiVisitor.SCHEMA_DIR_OPTION + " to the directory of the module's"
-                        + " SDL files, or " + MODE_OPTION + " to " + CODE_FIRST + " if the module has none");
+                        + " SDL files, or " + CODE_FIRST_ADVICE);
             }
             return files;
         }
@@ -196,7 +215,7 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
         if (files.isEmpty() && explicit) {
             throw new SchemaLocationException("The directory of the GraphQL schema files, " + dir + ", has no SDL file ("
                     + String.join(", ", EXTENSIONS) + "). Add the module's SDL files to it, or set the annotation processor option "
-                    + MODE_OPTION + " to " + CODE_FIRST + " if the module has none");
+                    + CODE_FIRST_ADVICE);
         }
         return files;
     }
@@ -217,7 +236,7 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
                 throw new SchemaLocationException("The GraphQL annotation processor cannot find the project directory, so it cannot"
                         + " read the SDL files from " + DEFAULT_DIR + ". Set the annotation processor option "
                         + GraphQLApiVisitor.SCHEMA_DIR_OPTION + " to the absolute path of the directory of the module's SDL files, or "
-                        + MODE_OPTION + " to " + CODE_FIRST + " if the module has none");
+                        + CODE_FIRST_ADVICE);
             }
             return projectDir.resolve(DEFAULT_DIR);
         }
