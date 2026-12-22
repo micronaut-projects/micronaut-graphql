@@ -40,7 +40,7 @@ CAUTION: Synchronous blocking methods throw an `IllegalStateException` if invoke
 
 == Schema validation
 
-At compile time, `micronaut-graphql-processor` validates every client document against `src/main/resources/graphql-client/schema.graphqls` (or `.graphqls` files in a configured directory). Set `@GraphQLClient(schema = "...")` to point to a different file or subdirectory, or `@GraphQLClient(schema = "")` to validate without a service schema.
+At compile time, `micronaut-graphql-processor` validates every client document against `src/main/resources/graphql-client/schema.graphqls` (or `.graphqls` files in a configured directory). Set `@GraphQLClient(schema = "...")` to point to a different file or subdirectory, or `@GraphQLClient(schema = "")` to validate without a service schema. If the schema file does not exist, the default one included, the build fails.
 
 Without a schema, the processor still:
 

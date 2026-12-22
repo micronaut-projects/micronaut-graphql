@@ -321,7 +321,7 @@ Returned objects for GraphQL interfaces and unions are resolved first using the 
 Customize the generated schema and wiring without replacing the whole `GraphQL` bean using four extension interfaces:
 
 * api:graphql.binding.TypeDefinitionRegistryConfigurer[] — runs in `Ordered` order to transform or merge additional SDL definitions into `TypeDefinitionRegistry` before wiring.
-* api:graphql.binding.RuntimeWiringConfigurer[] — registers custom scalars, schema directives, type resolvers, or fallback data fetchers.
+* api:graphql.binding.RuntimeWiringConfigurer[] — registers custom scalars, schema directives, type resolvers, or fallback data fetchers. Configurers run in `Ordered` order after the annotated resolvers are wired, and a later one replaces what a resolver or an earlier one registered for the same scalar, directive, type or field.
 * api:graphql.binding.GraphQLFieldDecorator[] — wraps each annotated resolver field's `DataFetcher` once at startup with access to api:graphql.binding.GraphQLFieldDescriptor[] (coordinate, `ExecutableMethod`, and annotation metadata). Decorators run in `Ordered` order (lowest `getOrder()` wraps outermost) inside any `SchemaDirectiveWiring` and inside `@Secured`/`@RolesAllowed` access checks.
 * api:graphql.binding.ExecutableSchemaFactory[] — customizes `SchemaGenerator#makeExecutableSchema` (for instance, applying Apollo Federation subgraph transformations) while retaining all compiled `@GraphQLApi` resolvers.
 
