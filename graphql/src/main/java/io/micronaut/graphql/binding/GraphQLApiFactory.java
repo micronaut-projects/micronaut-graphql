@@ -124,7 +124,6 @@ final class GraphQLApiFactory {
         registry.scalars().forEach((name, scalar) -> {
             GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
             if (builtIn != null) {
-                // a configurer that wires a scalar of the same name replaces it
                 wiring.scalar(builtIn);
             }
         });
@@ -134,6 +133,8 @@ final class GraphQLApiFactory {
                 wiring.type(TypeRuntimeWiring.newTypeWiring(type.getName()).typeResolver(ClassNameTypeResolver.INSTANCE));
             }
         }
+        // a configurer can replace what is wired above, which the builder refuses in its strict mode
+        wiring.strictMode(false);
         List<RuntimeWiringConfigurer> sorted = new ArrayList<>(configurers);
         OrderUtil.sort(sorted);
         for (RuntimeWiringConfigurer configurer : sorted) {
