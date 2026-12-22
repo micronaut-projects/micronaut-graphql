@@ -280,6 +280,20 @@ class GraphQLOverHttpSpec extends Specification {
         status << [204, 205]
     }
 
+    void "the status of #property must allow a body: #status"() {
+        when:
+        ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLOverHttpSpec.simpleName,
+                ("graphql.http." + property): status])
+        context.getBean(GraphQLHttpConfiguration)
+
+        then:
+        Exception e = thrown()
+        rootCause(e).message.contains("must allow a response body")
+
+        where:
+        [property, status] << [["execution-timeout-status", "execution-rejected-status"], [204, 205, 304]].combinations()
+    }
+
     void "a response declares that it varies by Accept, keeping other Vary values"() {
         when:
         Answer graphql = get([query: "{ hello }"])

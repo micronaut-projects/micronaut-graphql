@@ -160,7 +160,7 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
 
         when:
         long startNanos = System.nanoTime()
-        long complexity = ExecutionLimitsInstrumentation.unweightedComplexity(op.selectionSet, frags, true, new HashMap<>(), new HashSet<>())
+        long complexity = ExecutionLimitsInstrumentation.unweightedComplexity(op.selectionSet, frags, { true }, true, new HashMap<>(), new HashSet<>())
         long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
 
         then:
@@ -249,6 +249,76 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
         context.close()
     }
 
+    void "what @skip and @include leave out is not measured: #counting fragments, calculator #weighted"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.weighted": weighted,
+            "graphql.execution.limits.count-fragments": counting,
+            "graphql.execution.limits.max-depth": 3,
+            "graphql.execution.limits.max-complexity": 5
+        ])
+        Recorder recorder = context.getBean(Recorder)
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+        // the first spread of F, which is left out, does not count as its use
+        String document = """
+            query Conditional(\$more: Boolean = false) {
+              a: node { ...F @include(if: \$more) }
+              node {
+                id
+                child @include(if: \$more) { child { id } }
+                ... @include(if: \$more) { child { child { id } } }
+                ...F
+                ...Deep @include(if: \$more)
+              }
+            }
+            fragment F on Node { id child @skip(if: true) { child { id } } }
+            fragment Deep on Node { child { child { id } } }
+        """
+
+        when:
+        ExecutionResult without = executor.execute(GraphQLRequest.builder(document).build()).toCompletableFuture().join()
+        ExecutionResult with = executor.execute(GraphQLRequest.builder(document).variables([more: true]).build()).toCompletableFuture().join()
+
+        then:
+        without.errors.isEmpty()
+        recorder.measurements[0].depth() == 2
+        recorder.measurements[0].complexity() == 4
+
+        and:
+        with.errors[0].message == "maximum query depth exceeded 4 > 3"
+        recorder.measurements[1].complexityExceeded()
+
+        cleanup:
+        context.close()
+
+        where:
+        [counting, weighted] << [["expanded", "deduplicated"], ["false", "true"]].combinations()
+    }
+
+    void "a FieldComplexityCalculator is given the schema default of an argument that is omitted"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.weighted": "true",
+            "graphql.execution.limits.max-complexity": 50
+        ])
+        Recorder recorder = context.getBean(Recorder)
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+
+        when:
+        List<ExecutionResult> results = ["{ page { id } }", "{ page(first: 10) { id } }"].collect {
+            executor.execute(GraphQLRequest.builder(it).build()).toCompletableFuture().join()
+        }
+
+        then:
+        results.every { it.errors.isEmpty() }
+        recorder.measurements*.complexity() == [11, 11]
+
+        cleanup:
+        context.close()
+    }
+
     @Singleton
     @Requires(property = "spec.name", value = SPEC)
     static class Recorder implements GraphQLProtectionListener {
@@ -283,6 +353,7 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
                 type Query {
                     node: Node
                     items(first: Int!): [Node!]!
+                    page(first: Int = 10): [Node!]!
                 }
                 type Node {
                     id: ID!
@@ -298,6 +369,11 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
         @Query
         Map<String, Object> node() {
             return [id: "1", child: [id: "2", child: [id: "3"]]]
+        }
+
+        @Query
+        List<Map<String, Object>> page(int first) {
+            return [[id: "1"]]
         }
 
         @Query

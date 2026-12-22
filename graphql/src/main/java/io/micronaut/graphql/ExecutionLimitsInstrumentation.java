@@ -22,11 +22,13 @@ import graphql.execution.AbortExecutionException;
 import graphql.execution.CoercedVariables;
 import graphql.execution.ExecutionContext;
 import graphql.execution.ValuesResolver;
+import graphql.execution.conditional.ConditionalNodes;
 import graphql.execution.instrumentation.InstrumentationContext;
 import graphql.execution.instrumentation.InstrumentationState;
 import graphql.execution.instrumentation.SimplePerformantInstrumentation;
 import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperationParameters;
 import graphql.introspection.Introspection;
+import graphql.language.DirectivesContainer;
 import graphql.language.Field;
 import graphql.language.FragmentDefinition;
 import graphql.language.FragmentSpread;
@@ -51,6 +53,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Enforces query depth and complexity limits with memoised expanded fragment counting by default,
@@ -63,6 +66,7 @@ import java.util.Set;
 final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentation {
 
     private static final Logger LOG = LoggerFactory.getLogger(ExecutionLimitsInstrumentation.class);
+    private static final ConditionalNodes CONDITIONAL_NODES = new ConditionalNodes();
 
     private final @Nullable Integer maxDepth;
     private final @Nullable Integer maxComplexity;
@@ -93,14 +97,19 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
         Map<String, FragmentDefinition> fragments = ctx.getFragmentsByName();
         boolean expanded = countFragments == GraphQLExecutionConfiguration.LimitsConfiguration.FragmentCounting.EXPANDED;
 
+        // what a directive leaves out is not executed, so it is not measured
+        Map<String, Object> variables = ctx.getCoercedVariables().toMap();
+        Predicate<DirectivesContainer<?>> included = node ->
+                CONDITIONAL_NODES.shouldInclude(node, variables, ctx.getGraphQLSchema(), ctx.getGraphQLContext());
+
         boolean measureDepth = maxDepth != null || !listeners.isEmpty();
         boolean measureComplexity = maxComplexity != null || !listeners.isEmpty();
 
         Integer depth = measureDepth
-                ? measureDepth(selectionSet, fragments, expanded)
+                ? measureDepth(selectionSet, fragments, included, expanded)
                 : null;
         Integer complexity = measureComplexity
-                ? measureComplexity(ctx, operation, selectionSet, fragments, expanded)
+                ? measureComplexity(ctx, operation, selectionSet, fragments, included, expanded)
                 : null;
 
         boolean depthExceeded = maxDepth != null && depth != null && depth > maxDepth;
@@ -149,14 +158,16 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
 
     private int measureDepth(SelectionSet selectionSet,
                              Map<String, FragmentDefinition> fragments,
+                             Predicate<DirectivesContainer<?>> included,
                              boolean expanded) {
-        return depthOf(selectionSet, fragments, expanded,
+        return depthOf(selectionSet, fragments, included, expanded,
                 expanded ? new HashMap<>() : null,
                 new HashSet<>());
     }
 
     private static int depthOf(@Nullable SelectionSet selectionSet,
                                Map<String, FragmentDefinition> fragments,
+                               Predicate<DirectivesContainer<?>> included,
                                boolean expanded,
                                @Nullable Map<String, Integer> memo,
                                Set<String> visited) {
@@ -165,12 +176,15 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
         }
         int max = 0;
         for (Selection<?> selection : selectionSet.getSelections()) {
+            if (selection instanceof DirectivesContainer<?> node && !included.test(node)) {
+                continue;
+            }
             int current;
             if (selection instanceof Field field) {
-                int child = depthOf(field.getSelectionSet(), fragments, expanded, memo, visited);
+                int child = depthOf(field.getSelectionSet(), fragments, included, expanded, memo, visited);
                 current = satAdd(1, child);
             } else if (selection instanceof InlineFragment inlineFragment) {
-                current = depthOf(inlineFragment.getSelectionSet(), fragments, expanded, memo, visited);
+                current = depthOf(inlineFragment.getSelectionSet(), fragments, included, expanded, memo, visited);
             } else if (selection instanceof FragmentSpread spread) {
                 String name = spread.getName();
                 if (expanded) {
@@ -181,7 +195,7 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
                         try {
                             FragmentDefinition fragment = fragments.get(name);
                             current = fragment != null
-                                    ? depthOf(fragment.getSelectionSet(), fragments, true, memo, visited)
+                                    ? depthOf(fragment.getSelectionSet(), fragments, included, true, memo, visited)
                                     : 0;
                             if (memo != null) {
                                 memo.put(name, current);
@@ -195,7 +209,7 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
                 } else if (visited.add(name)) {
                     FragmentDefinition fragment = fragments.get(name);
                     current = fragment != null
-                            ? depthOf(fragment.getSelectionSet(), fragments, false, null, visited)
+                            ? depthOf(fragment.getSelectionSet(), fragments, included, false, null, visited)
                             : 0;
                 } else {
                     current = 0;
@@ -214,9 +228,10 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
                                   OperationDefinition operation,
                                   SelectionSet selectionSet,
                                   Map<String, FragmentDefinition> fragments,
+                                  Predicate<DirectivesContainer<?>> included,
                                   boolean expanded) {
         if (complexityCalculator == null) {
-            long total = unweightedComplexity(selectionSet, fragments, expanded,
+            long total = unweightedComplexity(selectionSet, fragments, included, expanded,
                     expanded ? new HashMap<>() : null,
                     new HashSet<>());
             return clamp(total);
@@ -231,12 +246,13 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
             return 0;
         }
         long total = weightedComplexity(ctx, schema, ctx.getCoercedVariables(), rootType, null, selectionSet, fragments,
-                expanded, expanded ? new HashMap<>() : null, new HashSet<>());
+                included, expanded, expanded ? new HashMap<>() : null, new HashSet<>());
         return clamp(total);
     }
 
     static long unweightedComplexity(@Nullable SelectionSet selectionSet,
                                              Map<String, FragmentDefinition> fragments,
+                                             Predicate<DirectivesContainer<?>> included,
                                              boolean expanded,
                                              @Nullable Map<String, Long> memo,
                                              Set<String> visited) {
@@ -245,12 +261,15 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
         }
         long total = 0L;
         for (Selection<?> selection : selectionSet.getSelections()) {
+            if (selection instanceof DirectivesContainer<?> node && !included.test(node)) {
+                continue;
+            }
             long cost;
             if (selection instanceof Field field) {
-                long children = unweightedComplexity(field.getSelectionSet(), fragments, expanded, memo, visited);
+                long children = unweightedComplexity(field.getSelectionSet(), fragments, included, expanded, memo, visited);
                 cost = satAdd(1L, children);
             } else if (selection instanceof InlineFragment inlineFragment) {
-                cost = unweightedComplexity(inlineFragment.getSelectionSet(), fragments, expanded, memo, visited);
+                cost = unweightedComplexity(inlineFragment.getSelectionSet(), fragments, included, expanded, memo, visited);
             } else if (selection instanceof FragmentSpread spread) {
                 String name = spread.getName();
                 if (expanded) {
@@ -261,7 +280,7 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
                         try {
                             FragmentDefinition fragment = fragments.get(name);
                             cost = fragment != null
-                                    ? unweightedComplexity(fragment.getSelectionSet(), fragments, true, memo, visited)
+                                    ? unweightedComplexity(fragment.getSelectionSet(), fragments, included, true, memo, visited)
                                     : 0L;
                             if (memo != null) {
                                 memo.put(name, cost);
@@ -275,7 +294,7 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
                 } else if (visited.add(name)) {
                     FragmentDefinition fragment = fragments.get(name);
                     cost = fragment != null
-                            ? unweightedComplexity(fragment.getSelectionSet(), fragments, false, null, visited)
+                            ? unweightedComplexity(fragment.getSelectionSet(), fragments, included, false, null, visited)
                             : 0L;
                 } else {
                     cost = 0L;
@@ -296,6 +315,7 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
                                     @Nullable FieldComplexityEnvironment parentEnv,
                                     @Nullable SelectionSet selectionSet,
                                     Map<String, FragmentDefinition> fragments,
+                                    Predicate<DirectivesContainer<?>> included,
                                     boolean expanded,
                                     @Nullable Map<String, Long> memo,
                                     Set<String> visited) {
@@ -304,13 +324,17 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
         }
         long total = 0L;
         for (Selection<?> selection : selectionSet.getSelections()) {
+            if (selection instanceof DirectivesContainer<?> node && !included.test(node)) {
+                continue;
+            }
             long cost;
             if (selection instanceof Field field) {
                 GraphQLFieldDefinition fieldDef = resolveFieldDefinition(parentType, field.getName());
                 if (fieldDef == null) {
                     continue;
                 }
-                Map<String, Object> args = field.getArguments().isEmpty()
+                // also without arguments in the document, for the defaults of the schema
+                Map<String, Object> args = fieldDef.getArguments().isEmpty()
                         ? Map.of()
                         : ValuesResolver.getArgumentValues(schema.getCodeRegistry(), fieldDef.getArguments(),
                                 field.getArguments(), variables, ctx.getGraphQLContext(), ctx.getLocale());
@@ -320,14 +344,14 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
                     GraphQLType unwrapped = GraphQLTypeUtil.unwrapAll(fieldDef.getType());
                     if (unwrapped instanceof GraphQLCompositeType childParent) {
                         children = weightedComplexity(ctx, schema, variables, childParent, env,
-                                field.getSelectionSet(), fragments, expanded, memo, visited);
+                                field.getSelectionSet(), fragments, included, expanded, memo, visited);
                     }
                 }
                 cost = Math.max(0L, complexityCalculator.calculate(env, clamp(children)));
             } else if (selection instanceof InlineFragment inlineFragment) {
                 GraphQLCompositeType targetType = resolveFragmentType(schema, inlineFragment.getTypeCondition(), parentType);
                 cost = weightedComplexity(ctx, schema, variables, targetType, parentEnv,
-                        inlineFragment.getSelectionSet(), fragments, expanded, memo, visited);
+                        inlineFragment.getSelectionSet(), fragments, included, expanded, memo, visited);
             } else if (selection instanceof FragmentSpread spread) {
                 String name = spread.getName();
                 FragmentDefinition fragment = fragments.get(name);
@@ -343,7 +367,7 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
                     } else if (visited.add(name)) {
                         try {
                             cost = weightedComplexity(ctx, schema, variables, targetType, parentEnv,
-                                    fragment.getSelectionSet(), fragments, true, memo, visited);
+                                    fragment.getSelectionSet(), fragments, included, true, memo, visited);
                             if (memo != null) {
                                 memo.put(memoKey, cost);
                             }
@@ -355,7 +379,7 @@ final class ExecutionLimitsInstrumentation extends SimplePerformantInstrumentati
                     }
                 } else if (visited.add(name)) {
                     cost = weightedComplexity(ctx, schema, variables, targetType, parentEnv,
-                            fragment.getSelectionSet(), fragments, false, null, visited);
+                            fragment.getSelectionSet(), fragments, included, false, null, visited);
                 } else {
                     cost = 0L;
                 }
