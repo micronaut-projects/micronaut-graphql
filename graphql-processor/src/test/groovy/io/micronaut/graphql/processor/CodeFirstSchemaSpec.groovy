@@ -660,6 +660,65 @@ enum Genre {
         new SchemaParser().parse(sdl).getType("Query").get().fieldDefinitions*.name == ["day", "week", "year"]
     }
 
+    void "an input class whose fields are all invalid is not also reported as one without fields: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.bind.annotation.Bindable;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            ''' + type + '''
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(Search search) { return ""; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+        !e.message.contains('has no constructor parameters or writable properties')
+
+        where:
+        description                                | type                                                                      | message
+        "the default value of a component"         | 'record Search(@Bindable(defaultValue = "five") int page) {}'             | 'The default value "five" of @Bindable on page is not valid for the input field SearchInput.page'
+        "the default value of a property"          | 'class Search { @Bindable(defaultValue = "five") private int page; public int getPage() { return page; } public void setPage(int page) { this.page = page; } }' | 'The default value "five" of @Bindable on page is not valid for the input field SearchInput.page'
+        "the type of a component"                  | 'record Search(Object page) {}'                                           | 'The input field SearchInput.page has the type java.lang.Object, which has no GraphQL input type'
+    }
+
+    void "an input class without fields fails the build: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            ''' + type + '''
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(Search search) { return ""; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('test.Search has no constructor parameters or writable properties, so the input type SearchInput would have no fields')
+
+        where:
+        description            | type
+        "no component"         | 'record Search() {}'
+        "a read-only property" | 'class Search { public int getPage() { return 1; } }'
+    }
+
     void "a default value of a field that a dependency declares fails the build"() {
         when:
         withDependency('''

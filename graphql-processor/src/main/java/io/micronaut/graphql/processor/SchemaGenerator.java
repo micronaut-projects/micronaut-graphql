@@ -1014,8 +1014,11 @@ final class SchemaGenerator {
         type.getPrimaryConstructor().ifPresent(fields::addParameters);
         fields.addProperties();
         if (fields.byName.isEmpty()) {
-            fail(type.getName() + " has no constructor parameters or writable properties, so the input type " + name
-                    + " would have no fields", at);
+            // the fields of a class that has some have all been reported
+            if (!fields.declaresAny()) {
+                fail(type.getName() + " has no constructor parameters or writable properties, so the input type " + name
+                        + " would have no fields", at);
+            }
             return null;
         }
         definitions.put(name, InputObjectTypeDefinition.newInputObjectDefinition()
@@ -1248,6 +1251,13 @@ final class SchemaGenerator {
                     failNamedTwice(fieldName, previous + " and the property " + property.getName(), property);
                 }
             }
+        }
+
+        /**
+         * @return whether the class declares a field, even one that cannot be mapped
+         */
+        private boolean declaresAny() {
+            return !parametersByField.isEmpty() || !propertiesByField.isEmpty();
         }
 
         /**
