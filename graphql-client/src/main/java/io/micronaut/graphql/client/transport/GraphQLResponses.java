@@ -114,6 +114,15 @@ public final class GraphQLResponses {
     }
 
     /**
+     * @param payload a payload of incremental delivery
+     * @return whether it says that no other follows
+     */
+    static boolean isLast(JsonNode payload) {
+        JsonNode hasNext = payload.get("hasNext");
+        return hasNext != null && hasNext.isBoolean() && !hasNext.getBooleanValue();
+    }
+
+    /**
      * The body of a response with an error status is taken for a GraphQL response only if it is
      * the response to a request with errors: a non-empty list of errors, each with a message, and
      * data, if any, that is an object or null.
@@ -329,18 +338,27 @@ public final class GraphQLResponses {
         return current instanceof List<?> list ? (List<Object>) list : null;
     }
 
-    @SuppressWarnings("unchecked")
     private static void deepMergeMaps(Map<String, Object> target, Map<String, Object> patch) {
-        for (Map.Entry<String, Object> entry : patch.entrySet()) {
-            String key = entry.getKey();
-            Object incoming = entry.getValue();
-            Object existing = target.get(key);
-            if (existing instanceof Map<?, ?> existingMap && incoming instanceof Map<?, ?> incomingMap) {
-                deepMergeMaps((Map<String, Object>) existingMap, (Map<String, Object>) incomingMap);
-            } else {
-                target.put(key, incoming);
-            }
+        patch.forEach((key, incoming) -> target.put(key, deepMerge(target.get(key), incoming)));
+    }
+
+    /**
+     * @return the value of a field that two payloads give: the fields of both of an object, also of
+     * the objects of a list, and otherwise the later one
+     */
+    @SuppressWarnings("unchecked")
+    private static @Nullable Object deepMerge(@Nullable Object existing, @Nullable Object incoming) {
+        if (existing instanceof Map<?, ?> target && incoming instanceof Map<?, ?> patch) {
+            deepMergeMaps((Map<String, Object>) target, (Map<String, Object>) patch);
+            return target;
         }
+        if (existing instanceof List<?> target && incoming instanceof List<?> patch && target.size() == patch.size()) {
+            for (int i = 0; i < patch.size(); i++) {
+                ((List<Object>) target).set(i, deepMerge(target.get(i), patch.get(i)));
+            }
+            return target;
+        }
+        return incoming;
     }
 
     @SuppressWarnings("unchecked")

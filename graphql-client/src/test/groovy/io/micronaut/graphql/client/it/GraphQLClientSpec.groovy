@@ -16,9 +16,20 @@
 package io.micronaut.graphql.client.it
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.core.type.Argument
 import io.micronaut.graphql.client.GraphQLClientException
 import io.micronaut.graphql.client.GraphQLResponse
+import io.micronaut.graphql.client.transport.GraphQLClientRequest
+import io.micronaut.graphql.client.transport.HttpGraphQLClientTransport
+import io.micronaut.http.HttpRequest
+import io.micronaut.http.HttpResponse
+import io.micronaut.http.body.CloseableByteBody
+import io.micronaut.http.client.BlockingHttpClient
+import io.micronaut.http.client.HttpClient
+import io.micronaut.http.client.RawHttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
+import io.micronaut.http.client.exceptions.ReadTimeoutException
+import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
@@ -27,6 +38,7 @@ import spock.lang.Shared
 import spock.lang.Specification
 import spock.lang.Unroll
 
+import org.reactivestreams.Publisher
 import org.reactivestreams.Subscription
 import reactor.core.publisher.BaseSubscriber
 import reactor.core.publisher.SignalType
@@ -118,6 +130,15 @@ class GraphQLClientSpec extends Specification {
         method | send
         "POST" | { CannedClient c -> c.clearing("variables", new CannedClient.Clearing("", [], null), []) }
         "GET"  | { CannedClient c -> c.clearingViaGet("variables", new CannedClient.Clearing("", [], null), []) }
+    }
+
+    void "the properties of an input object that declare to leave out a null are left out"() {
+        when:
+        Map<String, Object> variables = server.applicationContext.getBean(CannedClient).omittedNulls("variables",
+            new CannedClient.BookBy("1", null), new CannedClient.Page(null, null))
+
+        then:
+        variables == [kind: "variables", by: [id: "1"], page: [after: null]]
     }
 
     void "a null argument leaves out a variable with a default value"() {
@@ -377,6 +398,71 @@ class GraphQLClientSpec extends Specification {
             " graphql.client.max-event-size sets"
     }
 
+    void "a subscription over server-sent events that ends without a complete event fails"() {
+        when:
+        def values = new CopyOnWriteArrayList<String>()
+        server.applicationContext.getBean(CannedClient.Sse).values("truncated-events").doOnNext { values << it }
+            .blockLast(Duration.ofSeconds(10))
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "The event stream of the GraphQL response ended before its complete event"
+        values == ["a"]
+    }
+
+    void "a subscription over server-sent events outlives the read timeout of the client while it is quiet"() {
+        given:
+        EmbeddedServer quiet = ApplicationContext.run(EmbeddedServer, ["micronaut.http.client.read-timeout": "1s"])
+
+        expect:
+        quiet.applicationContext.getBean(CannedClient.Sse).values("quiet-events").collectList().block(Duration.ofSeconds(30)) == ["a", "b"]
+
+        cleanup:
+        quiet?.close()
+    }
+
+    void "a subscription over server-sent events that is quiet for longer than the idle timeout fails"() {
+        given:
+        EmbeddedServer quiet = ApplicationContext.run(EmbeddedServer, ["graphql.client.sse-idle-timeout": "500ms"])
+        def values = new CopyOnWriteArrayList<String>()
+
+        when:
+        quiet.applicationContext.getBean(CannedClient.Sse).values("quiet-events").doOnNext { values << it }
+            .blockLast(Duration.ofSeconds(30))
+
+        then:
+        thrown(ReadTimeoutException)
+        values == ["a"]
+
+        cleanup:
+        quiet?.close()
+    }
+
+    void "cancelling a quiet subscription over server-sent events closes its connection at once"() {
+        given:
+        CannedApi api = server.applicationContext.getBean(CannedApi)
+        int cancelled = api.cancelledStreams
+
+        when:
+        server.applicationContext.getBean(CannedClient.Sse).values("endless-events").blockFirst(Duration.ofSeconds(10))
+
+        then: "well before the client would have stopped draining the response"
+        new PollingConditions(timeout: 3).eventually { assert api.cancelledStreams == cancelled + 1 }
+    }
+
+    void "a subscription over server-sent events runs with a raw client that supports no options"() {
+        given:
+        HttpClient http = HttpClient.create(server.URL)
+        def transport = new HttpGraphQLClientTransport(new PlainRawClient(http), "/canned", server.applicationContext.getBean(JsonMapper))
+
+        expect:
+        transport.executeSubscription(new GraphQLClientRequest("subscription { value }", null, [kind: "quiet-events"], [:]))
+            .collectList().block(Duration.ofSeconds(30))*.get("data")*.get("value")*.stringValue == ["a", "b"]
+
+        cleanup:
+        http?.close()
+    }
+
     void "a value that the return type cannot hold fails with the operation, the path and the type, but not the value"() {
         when:
         server.applicationContext.getBean(CannedClient).number("secret")
@@ -420,16 +506,17 @@ class GraphQLClientSpec extends Specification {
 
         then:
         Exception e = thrown()
-        causes(e).any { it instanceof IllegalArgumentException && it.message == "graphql.client." + property + " must be positive: " + value }
+        causes(e).any { it instanceof IllegalArgumentException && it.message == "graphql.client." + property + " must be positive: " + message }
         invalid.applicationContext.getBean(ConnectionRecorder).payloads.isEmpty()
 
         cleanup:
         invalid?.close()
 
         where:
-        property              | value
-        "max-buffered-events" | 0
-        "max-event-size"      | -1
+        property              | value | message
+        "max-buffered-events" | 0     | "0"
+        "max-event-size"      | -1    | "-1"
+        "sse-idle-timeout"    | "0s"  | "PT0S"
     }
 
     void "query operations can use HTTP GET when enabled"() {
@@ -572,6 +659,21 @@ class GraphQLClientSpec extends Specification {
 
         where:
         method << ["deferredBlocking", "deferredStage", "deferredMono"]
+    }
+
+    void "an incremental response over server-sent events ends with its complete event, or its last payload"() {
+        given:
+        CannedClient canned = server.applicationContext.getBean(CannedClient)
+
+        expect:
+        canned.deferredBlocking("defer-sse-without-complete") == new CannedClient.DeferredBook("1", "Initial", "Deferred")
+
+        when: "the stream ends though its last payload announced another"
+        canned.deferredBlocking("defer-sse-truncated")
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "The event stream of the GraphQL response ended before its complete event"
     }
 
     private static Object result(Object value) {
@@ -739,6 +841,43 @@ class GraphQLClientSpec extends Specification {
         cleanup:
         s?.dispose()
         wsServer?.close()
+    }
+
+    /**
+     * A raw client of before the options of an exchange, which it does not support.
+     */
+    static class PlainRawClient implements HttpClient, RawHttpClient {
+
+        final HttpClient client
+
+        PlainRawClient(HttpClient client) {
+            this.client = client
+        }
+
+        @Override
+        Publisher<? extends HttpResponse<?>> exchange(HttpRequest<?> request, CloseableByteBody body, Thread blockedThread) {
+            ((RawHttpClient) client).exchange(request, body, blockedThread)
+        }
+
+        @Override
+        <I, O, E> Publisher<HttpResponse<O>> exchange(HttpRequest<I> request, Argument<O> bodyType, Argument<E> errorType) {
+            client.exchange(request, bodyType, errorType)
+        }
+
+        @Override
+        BlockingHttpClient toBlocking() {
+            client.toBlocking()
+        }
+
+        @Override
+        boolean isRunning() {
+            client.running
+        }
+
+        @Override
+        void close() {
+            client.close()
+        }
     }
 
     private static List<Throwable> causes(Throwable e) {

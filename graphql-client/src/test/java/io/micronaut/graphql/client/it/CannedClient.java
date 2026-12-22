@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.client.it;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.micronaut.graphql.client.GraphQLResponse;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.annotation.GraphQLOperation;
@@ -89,6 +90,30 @@ public interface CannedClient {
 
     @GraphQLOperation(value = "query ($kind: String!, $input: Clearing, $tags: [String]) { value }", useGet = true)
     @Nullable Map<String, Object> clearingViaGet(String kind, Clearing input, List<String> tags);
+
+    @GraphQLOperation("query ($kind: String!, $by: BookBy, $page: Page) { value }")
+    @Nullable Map<String, Object> omittedNulls(String kind, BookBy by, Page page);
+
+    /**
+     * An input object that takes one field, as a {@code @oneOf} one does.
+     *
+     * @param id   the id
+     * @param isbn the ISBN
+     */
+    @Serdeable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record BookBy(@Nullable String id, @Nullable String isbn) {
+    }
+
+    /**
+     * An input object whose limit has a default value.
+     *
+     * @param limit the limit
+     * @param after a cursor
+     */
+    @Serdeable
+    record Page(@JsonInclude(JsonInclude.Include.NON_NULL) @Nullable Integer limit, @Nullable String after) {
+    }
 
     /**
      * Progressive deferred result payload.

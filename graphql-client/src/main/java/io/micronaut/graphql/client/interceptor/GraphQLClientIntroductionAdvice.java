@@ -396,7 +396,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         HttpClient client = clientRegistry.getClient(HttpVersionSelection.forClientAnnotation(AnnotationMetadata.EMPTY_METADATA),
             endpoint.id(), null);
         return new Transports(endpoint, client, new HttpGraphQLClientTransport(client, endpoint.path(), requestMapper,
-            configuration.getMaxEventSize()));
+            configuration.getMaxEventSize(), configuration.getSseIdleTimeout()));
     }
 
     private static @Nullable Object unwrapOptional(@Nullable Object value) {

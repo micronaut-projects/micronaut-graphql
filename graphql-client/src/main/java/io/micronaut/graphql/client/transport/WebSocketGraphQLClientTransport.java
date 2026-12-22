@@ -41,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -68,6 +69,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
     public static final String PROTOCOL = "graphql-transport-ws";
 
     private static final Argument<JsonNode> MESSAGE = Argument.of(JsonNode.class);
+    private static final long MAX_RECONNECT_DELAY_MILLIS = 30_000;
 
     private final WebSocketClient client;
     private final String path;
@@ -108,8 +110,8 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      * @param connectionParams  gives the payload of {@code connection_init} for each subscription,
      *                          and again for each reconnection
      * @param keepAlive         client ping interval, or null / zero to disable
-     * @param reconnectAttempts max reconnect attempts after unexpected disconnect
-     * @param reconnectDelay    delay before attempting reconnect
+     * @param reconnectAttempts max consecutive reconnect attempts after unexpected disconnect
+     * @param reconnectDelay    delay before the first reconnect attempt, which doubles with each further one
      */
     public WebSocketGraphQLClientTransport(WebSocketClient client, String path, JsonMapper jsonMapper, Duration ackTimeout,
                                            Supplier<Publisher<Map<String, Object>>> connectionParams,
@@ -365,7 +367,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 }
                 failedConnection.operations.clear();
                 connections.put(reconnecting.key, reconnecting);
-                long delayMs = reconnectDelay.toMillis() * attempt;
+                long delayMs = reconnectDelayMillis(reconnectDelay, attempt, ThreadLocalRandom.current().nextDouble());
                 reconnecting.reconnectTask = Schedulers.parallel().schedule(() -> reconnect(reconnecting), delayMs,
                     TimeUnit.MILLISECONDS);
                 return;
@@ -383,6 +385,18 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 sub.sink.error(error);
             }
         }
+    }
+
+    /**
+     * @param initial the delay of the first attempt
+     * @param attempt the number of the attempt, from 1
+     * @param random  a random number from 0 to 1
+     * @return how long the attempt waits: from half to all of a delay that doubles with each attempt
+     */
+    static long reconnectDelayMillis(Duration initial, int attempt, double random) {
+        long first = initial.toMillis();
+        long delay = Math.max(first, (long) Math.min(MAX_RECONNECT_DELAY_MILLIS, first * Math.pow(2, attempt - 1)));
+        return delay / 2 + Math.round((delay - delay / 2) * random);
     }
 
     /**
@@ -478,7 +492,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
     private final class SessionConnection implements GraphQLWsClientEndpoint.Listener {
 
         private final ConnectionKey key;
-        // the reconnections that led to this connection since the last acknowledged one
+        // the reconnections that led to this connection since the last one that carried a message
         private volatile int reconnects;
         // why the connection whose subscriptions this one carries dropped, for those that cannot reconnect
         private volatile @Nullable Throwable dropped;
@@ -513,11 +527,13 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         }
 
         private void openWith(GraphQLWsClientEndpoint ep, Map<String, Object> params) {
+            // set before the check: a connection that closes meanwhile either finds the endpoint and
+            // closes it, or is found closed here
+            this.endpoint = ep;
             if (connectionClosed.get() || closed) {
                 ep.close(CloseReason.NORMAL);
                 return;
             }
-            this.endpoint = ep;
             ep.listen(this);
             Map<String, Object> init = new LinkedHashMap<>();
             init.put("type", "connection_init");
@@ -624,11 +640,15 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
             }
             JsonNode type = message.isObject() ? message.get("type") : null;
             String typeName = type != null && type.isString() ? type.getStringValue() : "";
+            if (acknowledged.get()) {
+                // not at the acknowledgement: a service that fails right after it would be reconnected
+                // to forever
+                reconnects = 0;
+            }
             switch (typeName) {
                 case "connection_ack" -> {
                     if (acknowledged.compareAndSet(false, true)) {
                         cancelAckTimeout();
-                        reconnects = 0;
                         scheduleKeepAlive();
                         for (ActiveSubscription sub : this.operations.values()) {
                             sendSubscribe(sub);

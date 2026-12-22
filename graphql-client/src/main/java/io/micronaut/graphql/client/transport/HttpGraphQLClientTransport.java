@@ -30,6 +30,7 @@ import io.micronaut.http.body.CloseableAvailableByteBody;
 import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.RawHttpClient;
+import io.micronaut.http.client.RawRequestOptions;
 import io.micronaut.http.client.sse.EventStreamDecoder;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.http.exceptions.ContentLengthExceededException;
@@ -52,6 +53,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,7 +65,7 @@ import java.util.function.Consumer;
  * a {@code POST} of a JSON body, whose response is {@code application/graphql-response+json}, or
  * {@code application/json}. A subscription is sent the same way, and its responses read from a
  * stream of server-sent events: a {@code next} event for each, and a {@code complete} event at
- * the end.
+ * the end, without which the stream was cut off, and fails.
  *
  * <p>The body of a response with an error status is read when it is a GraphQL response with
  * errors, as a server answers a request that it did not execute. Any other response fails with
@@ -92,6 +94,7 @@ public final class HttpGraphQLClientTransport {
     private final String path;
     private final JsonMapper jsonMapper;
     private final int maxEventSize;
+    private final RawRequestOptions subscriptionOptions;
 
     /**
      * @param client     the client
@@ -99,20 +102,27 @@ public final class HttpGraphQLClientTransport {
      * @param jsonMapper writes the requests and reads the responses
      */
     public HttpGraphQLClientTransport(HttpClient client, String path, JsonMapper jsonMapper) {
-        this(client, path, jsonMapper, GraphQLClientConfiguration.DEFAULT_MAX_EVENT_SIZE);
+        this(client, path, jsonMapper, GraphQLClientConfiguration.DEFAULT_MAX_EVENT_SIZE,
+            GraphQLClientConfiguration.DEFAULT_SSE_IDLE_TIMEOUT);
     }
 
     /**
-     * @param client       the client
-     * @param path         the path of the GraphQL endpoint, such as {@code /graphql}
-     * @param jsonMapper   writes the requests and reads the responses
-     * @param maxEventSize the most bytes of a server-sent event of a subscription
+     * @param client         the client
+     * @param path           the path of the GraphQL endpoint, such as {@code /graphql}
+     * @param jsonMapper     writes the requests and reads the responses
+     * @param maxEventSize   the most bytes of a server-sent event of a subscription
+     * @param sseIdleTimeout how long a subscription may receive nothing before it fails
      */
-    public HttpGraphQLClientTransport(HttpClient client, String path, JsonMapper jsonMapper, int maxEventSize) {
+    public HttpGraphQLClientTransport(HttpClient client, String path, JsonMapper jsonMapper, int maxEventSize,
+                                      Duration sseIdleTimeout) {
         this.client = client;
         this.path = path;
         this.jsonMapper = jsonMapper;
         this.maxEventSize = maxEventSize;
+        this.subscriptionOptions = RawRequestOptions.builder()
+            .readIdleTimeout(sseIdleTimeout)
+            .closeOnDiscard(true)
+            .build();
     }
 
     /**
@@ -272,9 +282,18 @@ public final class HttpGraphQLClientTransport {
             customize.accept(httpRequest);
             // a raw exchange gives the response whatever its status, so that the body of an error
             // response is read from the one request that was sent
-            return Flux.from(rawClient.exchange(httpRequest, BODIES.adapt(json), null))
+            return Flux.from(exchangeSubscription(rawClient, httpRequest, json))
                 .concatMap(this::results);
         });
+    }
+
+    private Publisher<? extends HttpResponse<?>> exchangeSubscription(RawHttpClient rawClient, HttpRequest<?> httpRequest, byte[] json) {
+        try {
+            return rawClient.exchange(httpRequest, BODIES.adapt(json), null, subscriptionOptions);
+        } catch (UnsupportedOperationException e) {
+            // a raw client that supports no options, which closed the body: its read timeout applies
+            return rawClient.exchange(httpRequest, BODIES.adapt(json), null);
+        }
     }
 
     private Publisher<JsonNode> results(HttpResponse<?> response) {
@@ -301,14 +320,17 @@ public final class HttpGraphQLClientTransport {
             MediaType mediaType = contentType.get();
             if (MediaType.TEXT_EVENT_STREAM_TYPE.matches(mediaType)) {
                 return events(body)
-                    .map(data -> readAndMerge(data, accumulated))
+                    .map(data -> read(data, true))
+                    // the last payload ends the response, also of a server that sends no complete event
+                    .takeUntil(GraphQLResponses::isLast)
+                    .map(chunk -> merge(chunk, accumulated))
                     .doFinally(signal -> bodyResponse.close());
             }
             if (MULTIPART_MIXED.matches(mediaType)) {
                 String boundary = mediaType.getParameters().get("boundary").orElse("");
                 if (!boundary.isEmpty()) {
                     return parts(body, boundary)
-                        .map(payload -> readAndMerge(payload, accumulated))
+                        .map(payload -> merge(read(payload, true), accumulated))
                         .doFinally(signal -> bodyResponse.close());
                 }
             }
@@ -318,12 +340,15 @@ public final class HttpGraphQLClientTransport {
 
     /**
      * @param body the body of an event stream
-     * @return the data of each {@code next} event, up to the {@code complete} event
+     * @return the data of each {@code next} event, up to the {@code complete} event; it fails if
+     * the body ends before
      */
     private Flux<String> events(ByteBody body) {
         EventStreamDecoder decoder = new EventStreamDecoder(maxEventSize);
         return Flux.from(body.toByteArrayPublisher())
             .concatMapIterable(chunk -> decode(decoder, chunk))
+            .concatWith(Mono.error(() -> new IllegalStateException(
+                "The event stream of the GraphQL response ended before its complete event")))
             .takeWhile(event -> !"complete".equals(event.getName()))
             .filter(event -> "next".equals(event.getName()))
             .map(event -> new String(event.getData(), StandardCharsets.UTF_8));
@@ -404,8 +429,7 @@ public final class HttpGraphQLClientTransport {
             .doFinally(signal -> bodyResponse.close());
     }
 
-    private JsonNode readAndMerge(String json, Map<String, Object> accumulated) {
-        JsonNode chunk = read(json, true);
+    private JsonNode merge(JsonNode chunk, Map<String, Object> accumulated) {
         if (!GraphQLResponses.isIncrementalResponse(chunk) && accumulated.isEmpty()) {
             return chunk;
         }

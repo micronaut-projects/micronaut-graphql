@@ -99,7 +99,14 @@ snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/cli
 
 Passing `null` sends `null` as the variable value, unless the operation defines a GraphQL default value — in which case the variable is omitted so the server applies its default. `Optional`, `OptionalInt`, `OptionalLong`, and `OptionalDouble` parameters follow the same rule when empty.
 
-Variables are sent exactly as given. With Micronaut Serialization, whose default inclusion (`NON_EMPTY`) would leave out the properties of an input object that are null, empty strings, or empty collections, the client writes its requests with every property included, so an input meant to clear a list or set a field to `null` sends `[]` or `null`; an empty `Optional` property is sent as `null`. An inclusion declared on a property itself, such as `@JsonInclude(NON_NULL)`, still applies. With Jackson Databind, the inclusion configured with `jackson.serialization-inclusion` applies.
+Variables are sent exactly as given. With Micronaut Serialization, whose default inclusion (`NON_EMPTY`) would leave out the properties of an input object that are null, empty strings, or empty collections, the client writes its requests with every property included, so an input meant to clear a list or set a field to `null` sends `[]` or `null`; an empty `Optional` property is sent as `null`. An inclusion declared on a property itself or on its class, such as `@JsonInclude(NON_NULL)`, still applies. With Jackson Databind, the inclusion configured with `jackson.serialization-inclusion` applies.
+
+Two kinds of input fields need such an inclusion:
+
+* An input type marked `@oneOf` takes exactly one field, and rejects the others even when they are `null`. Annotate its class with `@JsonInclude(NON_NULL)`, or with `@JsonInclude(NON_ABSENT)` when it has `Optional` properties. With Micronaut Serialization, a class that would write a `null` or several fields for a `@oneOf` input fails compilation.
+* A nullable input field with a default value, such as `limit: Int = 10`, gets the default only when it is left out: an explicit `null` replaces the default. Annotate the property with `@JsonInclude(NON_NULL)` to get the default for a `null`.
+
+The records of the <<build-plugins, build plugins>> declare both when they are generated with `serdeable` enabled.
 
 == Request customization and HTTP GET
 
@@ -127,7 +134,7 @@ Return types may be synchronous values, `CompletionStage` / `CompletableFuture`,
 
 snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="async"]
 
-Queries containing `@defer` or `@stream` directives can return `Flux<T>` or `Flux<GraphQLResponse<T>>`. The client negotiates `multipart/mixed` or `text/event-stream`, merges incoming incremental patches by response path, and emits progressively enriched snapshots. Make fields selected solely inside `@defer` fragments nullable on your DTOs.
+Queries containing `@defer` or `@stream` directives can return `Flux<T>` or `Flux<GraphQLResponse<T>>`. The client negotiates `multipart/mixed` or `text/event-stream`, merges incoming incremental patches by response path, and emits progressively enriched snapshots. Make fields selected solely inside `@defer` fragments nullable on your DTOs. An event stream that ends before its `complete` event, or a payload with a `hasNext` of `false`, fails the operation, as patches are missing.
 
 A method that returns a single value, such as `T`, `CompletionStage<T>`, `Mono<T>` or a Kotlin `suspend` function, gives it once the last patch is merged, with every deferred field.
 
@@ -161,8 +168,17 @@ By default, subscriptions run over WebSockets using the `graphql-transport-ws` p
 
 * **Multiplexing**: Concurrent subscriptions to the same endpoint share a `graphql-transport-ws` connection, correlated by unique operation IDs, when they open it the same way: with the same headers and the same `connection_init` payload. Subscriptions with other headers or another payload, such as those of another user, get a connection of their own, so that no subscription runs with another caller's credentials. A subscription whose `subscribe` message cannot be written, such as one with a variable that the `JsonMapper` cannot serialize, fails alone; the others on its connection go on. When no active operations remain, the idle connection closes cleanly.
 * **Authentication**: Register a api:graphql.client.GraphQLWsConnectionParams[] bean to supply the `connection_init` payload. It is called for each subscription, in its context, and the payload it gives decides the connection that the subscription may share.
-* **Keep-alive & Reconnect**: Configure `graphql.client.web-socket-keep-alive` to send periodic client `ping` frames and `graphql.client.web-socket-reconnect-attempts` / `graphql.client.web-socket-reconnect-delay` to automatically re-establish and re-subscribe after unexpected disconnects. Each reconnection resolves the headers (of `@Header` and the api:graphql.client.GraphQLClientHeaderProvider[] beans) and the `connection_init` payload again, so a refreshed token is sent rather than the one the connection was first opened with; subscriptions that resolve different headers or payloads then reconnect on connections of their own.
-* **Server-Sent Events**: Set `@GraphQLClient(subscriptionTransport = SSE)` to stream subscriptions over HTTP SSE (`distinct connections` mode) instead of WebSockets.
+* **Keep-alive & Reconnect**: Configure `graphql.client.web-socket-keep-alive` to send periodic client `ping` frames and `graphql.client.web-socket-reconnect-attempts` / `graphql.client.web-socket-reconnect-delay` to automatically re-establish and re-subscribe after unexpected disconnects. The delay doubles with each attempt, up to 30 seconds (or the configured delay if it is longer), and each attempt waits for a random time between half of its delay and all of it. The attempts are counted until a connection carries a message after its acknowledgement, such as an event or the `pong` that answers a keep-alive `ping`: a service that accepts each connection only to close it again spends them, and the subscriptions fail. For subscriptions that are often quiet, enable the keep-alive, so that disconnects that are hours apart do not add up. Each reconnection resolves the headers (of `@Header` and the api:graphql.client.GraphQLClientHeaderProvider[] beans) and the `connection_init` payload again, so a refreshed token is sent rather than the one the connection was first opened with; subscriptions that resolve different headers or payloads then reconnect on connections of their own.
+* **Server-Sent Events**: Set `@GraphQLClient(subscriptionTransport = SSE)` to stream subscriptions over HTTP SSE (`distinct connections` mode) instead of WebSockets. A stream that ends without a `complete` event, such as one that a proxy cut off, fails the subscription. Cancelling a subscription closes its connection at once.
+
+=== Quiet subscriptions
+
+A subscription may go without an event for a long time. How long depends on the transport:
+
+* Over Server-Sent Events, a subscription fails with a `ReadTimeoutException` when nothing arrives for `graphql.client.sse-idle-timeout`, 24 hours by default. It replaces the `read-timeout` of the HTTP client (10 seconds by default) for subscriptions, the wait for the response headers included. If the service sends comments to keep the connection alive, set it to a few times their interval, so that a connection that is lost without notice is detected soon. HTTP clients that do not support a timeout for each request keep their `read-timeout`: the Netty client supports it.
+* Over a WebSocket, the HTTP client closes a connection on which nothing is sent or received for its `read-idle-timeout`, 5 minutes by default, which fails its subscriptions unless they may reconnect. Set `graphql.client.web-socket-keep-alive` to a shorter interval, which keeps the connection open, or raise `micronaut.http.services.<id>.read-idle-timeout`.
+
+=== Limits
 
 Incoming WebSocket events are bounded by `graphql.client.max-buffered-events` (1024 by default), and SSE events, and each part of a `multipart/mixed` incremental response, are bounded by `graphql.client.max-event-size` (16 MiB by default).
 
