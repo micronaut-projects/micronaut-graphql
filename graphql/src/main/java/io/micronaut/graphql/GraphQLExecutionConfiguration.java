@@ -199,7 +199,7 @@ public class GraphQLExecutionConfiguration {
         /**
          * Sets the maximum total length, in characters, of the cached documents; the least
          * recently used are evicted first. The cache never holds more than the
-         * {@link #getMaximumSize() maximum size} documents either. Default {@value #DEFAULT_MAXIMUM_WEIGHT}.
+         * {@code maximum-size} documents either. Default {@value #DEFAULT_MAXIMUM_WEIGHT}.
          *
          * @param maximumWeight the maximum total length of the cached documents in characters
          * @since 6.0.0
@@ -387,7 +387,7 @@ public class GraphQLExecutionConfiguration {
 
         /**
          * Sets how fragment spreads are counted when measuring query depth and complexity. Default
-         * {@link FragmentCounting#EXPANDED}, which counts every spread so reused fragments cannot
+         * {@code expanded}, which counts every spread so reused fragments cannot
          * bypass limits.
          *
          * @param countFragments the fragment counting mode
@@ -408,7 +408,7 @@ public class GraphQLExecutionConfiguration {
         /**
          * Sets whether both depth and complexity limits run in observe-only mode: operations
          * exceeding the configured limit are logged and reported to
-         * {@link GraphQLProtectionListener} beans instead of rejected. Default {@code false}.
+         * {@code GraphQLProtectionListener} beans instead of rejected. Default {@code false}.
          *
          * @param observeOnly whether to observe limits without rejecting
          * @since 6.0.0
