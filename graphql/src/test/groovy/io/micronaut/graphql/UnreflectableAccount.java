@@ -22,8 +22,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * its class loader from loading, as a native image cannot reflect a type that is not registered for
  * reflection. A Java class, as Groovy would reflect the methods of a class of its own to make it.
  */
-public class UnreflectableAccount {
+public class UnreflectableAccount implements HasOpenBalance {
 
+    @Override
     public Integer getBalance() {
         Calls.COUNT.incrementAndGet();
         return 1;
