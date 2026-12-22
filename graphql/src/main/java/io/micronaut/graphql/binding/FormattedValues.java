@@ -25,8 +25,6 @@ import io.micronaut.graphql.annotation.GraphQLFormatLocale;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Array;
-import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.text.NumberFormat;
@@ -161,7 +159,8 @@ public final class FormattedValues {
         if (Number.class.isAssignableFrom(type)) {
             String pattern = annotationMetadata.stringValue(Format.class).orElse("");
             NumberFormat format = numberFormat(pattern, locale);
-            if (format instanceof DecimalFormat decimal && (type == BigDecimal.class || type == BigInteger.class)) {
+            if (format instanceof DecimalFormat decimal && type != Number.class) {
+                // every digit, as a long or a double is the nearest one to a number that it cannot hold
                 decimal.setParseBigDecimal(true);
             }
             String text = value.toString();
@@ -171,7 +170,7 @@ public final class FormattedValues {
                 throw new IllegalArgumentException(new ParseException("'" + text + "' does not match the number format '"
                     + pattern + "'", position.getErrorIndex() < 0 ? position.getIndex() : position.getErrorIndex()));
             }
-            return conversionService.convertRequired(number, target);
+            return NumberConversion.convertRequired(number, target, conversionService);
         }
         return conversionService.convertRequired(value, ConversionContext.of(target, locale, null));
     }

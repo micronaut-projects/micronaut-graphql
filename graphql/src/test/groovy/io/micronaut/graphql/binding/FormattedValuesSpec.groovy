@@ -144,6 +144,28 @@ class FormattedValuesSpec extends Specification {
         '{ parse(day: "24/12/2023", amount: "1x") }'                  | "parse"    | "Invalid value for amount: '1x' does not match the number format '#0'"
         '{ parseAll(days: ["01/02/2003", "tomorrow"]) }'              | "parseAll" | "Invalid value for days[1]: Text 'tomorrow' could not be parsed at index 0"
         '{ send(event: {day: "31/01/2020", price: "seven EUR"}) }'    | "send"     | "Invalid value for event.price: 'seven EUR' does not match the number format '0 EUR'"
+        '{ small(v: "300") }'                                         | "small"    | "Invalid value for v: 300 is not a value of the type byte"
+        '{ large(v: "99999999999999999999") }'                        | "large"    | "Invalid value for v: 99999999999999999999 is not a value of the type long"
+        '{ whole(v: "1.5") }'                                         | "whole"    | "Invalid value for v: 1.5 is not a value of the type Integer"
+        '{ integers(v: ["1.0", "1.5"]) }'                             | "integers" | "Invalid value for v[1]: 1.5 is not a value of the type BigInteger"
+        '{ decimal(v: "1E400") }'                                     | "decimal"  | "Invalid value for v: 1E+400 is not a value of the type double"
+    }
+
+    void "a formatted number that its Java type can hold is parsed"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder('''
+            {
+                small(v: "-128")
+                large(v: "9223372036854775807")
+                whole(v: "3.0")
+                integers(v: ["99999999999999999999.0"])
+                decimal(v: "25E-1")
+            }
+            ''').build()).toCompletableFuture().join()
+
+        then:
+        result.errors.empty
+        result.getData() == [small: "-128", large: "9223372036854775807", whole: "3", integers: "[99999999999999999999]", decimal: "2.5"]
     }
 
     @Singleton
@@ -165,6 +187,11 @@ class FormattedValuesSpec extends Specification {
                     pay(amount: String): String
                     invoice: Invoice
                     localTotal: String
+                    small(v: String): String
+                    large(v: String): String
+                    whole(v: String): String
+                    integers(v: [String]): String
+                    decimal(v: String): String
                 }
                 type Invoice {
                     price: String
@@ -294,6 +321,31 @@ class FormattedValuesSpec extends Specification {
         @Query
         Invoice invoice() {
             return new Invoice(new BigDecimal("1234.5"), new BigDecimal("1234.5"), new BigDecimal("1234.5"))
+        }
+
+        @Query
+        String small(@Format("0") byte v) {
+            return v as String
+        }
+
+        @Query
+        String large(@Format("0") long v) {
+            return v as String
+        }
+
+        @Query
+        String whole(@Format("0.0") @GraphQLFormatLocale("en") Integer v) {
+            return v as String
+        }
+
+        @Query
+        String integers(@Format("0.0") @GraphQLFormatLocale("en") List<BigInteger> v) {
+            return v as String
+        }
+
+        @Query
+        String decimal(@Format("0E0") @GraphQLFormatLocale("en") double v) {
+            return v as String
         }
 
         @Query
