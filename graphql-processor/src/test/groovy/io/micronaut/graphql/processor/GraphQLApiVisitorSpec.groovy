@@ -618,6 +618,41 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "not introspected, with a getter of the field's name that does not fit" | ""                        | "public java.util.List<String> getLabel() { return null; }" | "The field Book.label is read as the property title of test.Book, which @GraphQLName names label, only if another class introspects test.Book with @Introspected(classes = ...): otherwise the property label is read, which does not fit the field"
     }
 
+    void "a name that the #member of an introspection list twice is read once"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        buildBeanDefinition('test.Api', """
+            package test;
+
+            @io.micronaut.core.annotation.Introspected(${member} = {"${property}", "${property}"})
+            class Book {
+                public String getLabel() {
+                    return null;
+                }
+
+                public String getTitle() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+
+        then:
+        noExceptionThrown()
+
+        where:
+        member     | property
+        "includes" | "label"
+        "excludes" | "title"
+    }
+
     void "a property's empty @GraphQLName keeps its name in Java, whatever its constructor parameter names it"() {
         given:
         schema("type Query { book: Book }\ntype Book { label: String }")
