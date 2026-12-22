@@ -22,6 +22,8 @@ Optional modules add build-time resolver binding, MicroProfile GraphQL compatibi
 |<<testing, Testing>>
 |===
 
+The `io.micronaut.graphql` Gradle plugin and the `micronaut-graphql-maven-plugin` Maven plugin validate schemas and operations, check schema changes against a baseline and generate client records at build time: see <<build-plugins, Build Plugins>>.
+
 By default, the GraphQL endpoint is exposed at `/graphql` and accepts specification-compliant HTTP requests:
 
 * `GET` requests with URL query parameters `query`, `operationName`, `variables` (JSON-encoded), and `extensions`. Only query operations are permitted over `GET`: mutations and subscriptions return `405 Method Not Allowed` with `Allow: POST`.

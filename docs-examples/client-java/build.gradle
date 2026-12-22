@@ -1,0 +1,29 @@
+plugins {
+    id("micronaut-graphql.docs-examples-conventions")
+}
+
+// The examples of the guide's page on the declarative GraphQL client, in Java. The service is in the same application:
+// its schema is in src/main/resources/graphql, and the client's copy of it, which the processor validates the documents
+// of the client against, with the document files, in src/main/resources/graphql-client.
+micronaut {
+    testRuntime "junit5"
+    version.set(libs.versions.micronaut.platform.get())
+    coreVersion.set(libs.versions.micronaut.asProvider().get())
+}
+
+dependencies {
+    testAnnotationProcessor(projects.micronautGraphqlProcessor)
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
+
+    implementation(mnSerde.micronaut.serde.jackson)
+
+    testImplementation(projects.micronautGraphqlClient)
+    testImplementation(mn.micronaut.http.client)
+    testImplementation(mn.micronaut.websocket)
+}
+
+tasks.named("compileTestJava") {
+    inputs.dir("src/main/resources/graphql")
+    inputs.dir("src/main/resources/graphql-client")
+    options.compilerArgs += '-parameters'
+}

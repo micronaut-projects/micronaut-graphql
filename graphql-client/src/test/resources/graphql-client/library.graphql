@@ -1,0 +1,22 @@
+query BookById($id: ID!) {
+    book(id: $id) {
+        ...BookFields
+    }
+}
+
+query BookTitles {
+    books {
+        id
+        title
+    }
+}
+
+fragment BookFields on Book {
+    id
+    title
+    pages
+    genre
+    author {
+        name
+    }
+}

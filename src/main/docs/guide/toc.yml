@@ -15,8 +15,10 @@ microprofile: MicroProfile GraphQL
 multipart: GraphQL Multipart Requests
 data-loaders: Using DataLoaders
 graphql-ws: Configuring GraphQL over websockets
+client: Declarative GraphQL Client
 graphiql: Configuring GraphiQL
 jackson: Notes on using Jackson serialization
 testing: Testing
+build-plugins: Build Plugins
 graphqlGuides: Guides
 repository: Repository

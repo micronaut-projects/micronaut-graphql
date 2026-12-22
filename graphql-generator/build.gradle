@@ -1,0 +1,25 @@
+plugins {
+    id("io.micronaut.build.internal.graphql-module")
+}
+
+description = "Build-time GraphQL tooling shared by the Micronaut GraphQL Gradle and Maven plugins: schema and operation validation, schema diffs and client code generation"
+
+dependencies {
+    api(libs.managed.graphql.java)
+    implementation(mnSourcegen.micronaut.sourcegen.model)
+    implementation(mnSourcegen.micronaut.sourcegen.generator)
+    implementation(mnSourcegen.micronaut.sourcegen.generator.java)
+
+    testImplementation(mnTest.junit.jupiter.api)
+    testImplementation(mnTest.junit.jupiter.params)
+    testRuntimeOnly(mnTest.junit.jupiter.engine)
+    testRuntimeOnly(mnTest.junit.platform.launcher)
+    // compiles the generated client sources that use @Serdeable
+    testImplementation(mnSerde.micronaut.serde.api)
+}
+
+micronautBuild {
+    resolutionStrategy {
+        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java.get()}"
+    }
+}

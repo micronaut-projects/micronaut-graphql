@@ -1,0 +1,24 @@
+type Query {
+    book(id: ID!): Book
+    fail: String
+}
+
+type Mutation {
+    addBook(input: BookInput!): Book!
+}
+
+type Subscription {
+    ticks(count: Int!): Int!
+}
+
+type Book {
+    id: ID!
+    title: String!
+    tags: [String!]!
+}
+
+input BookInput {
+    title: String!
+    tags: [String!]!
+    subtitle: String
+}

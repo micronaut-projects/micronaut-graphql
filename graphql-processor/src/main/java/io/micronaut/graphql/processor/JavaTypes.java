@@ -161,6 +161,7 @@ final class JavaTypes {
      * a class that extends {@code Mono}
      */
     static boolean isSingle(ClassElement type) {
+        // an array of them is not one, though its name is that of its elements
         return singleType(type) != null;
     }
 
@@ -170,10 +171,12 @@ final class JavaTypes {
      * implements the Reactive Streams or the JDK {@code Publisher}, and is not single-valued
      */
     static boolean isMulti(ClassElement type) {
-        return MULTI.contains(type.getName())
-                || (type.isAssignable("org.reactivestreams.Publisher") || type.isAssignable(FLOW_PUBLISHER)
-                        || type.isAssignable("java.util.concurrent.Flow$Publisher"))
-                && !isSingle(type);
+        // an array of publishers is not a publisher, though its name is that of its elements
+        return !type.isArray()
+                && (MULTI.contains(type.getName())
+                        || (type.isAssignable("org.reactivestreams.Publisher") || type.isAssignable(FLOW_PUBLISHER)
+                                || type.isAssignable("java.util.concurrent.Flow$Publisher"))
+                        && !isSingle(type));
     }
 
     /**
@@ -193,6 +196,9 @@ final class JavaTypes {
     }
 
     private static @Nullable String singleType(ClassElement type) {
+        if (type.isArray()) {
+            return null;
+        }
         if (SINGLE.contains(type.getName())) {
             return type.getName();
         }

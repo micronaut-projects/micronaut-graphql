@@ -22,6 +22,7 @@ micronautBuild {
     importMicronautCatalog("micronaut-data")
     importMicronautCatalog("micronaut-micrometer")
     importMicronautCatalog("micronaut-tracing")
+    importMicronautCatalog("micronaut-sourcegen")
 }
 
 rootProject.name = 'graphql-parent'
@@ -32,6 +33,10 @@ include "graphql-processor"
 include "graphql-bom"
 include "graphql-test"
 include "graphql-microprofile"
+include "graphql-client"
+include "graphql-generator"
+include "graphql-gradle-plugin"
+include "graphql-maven-plugin"
 
 include 'docs-examples:hello-world-java'
 include 'docs-examples:hello-world-groovy'
@@ -53,6 +58,10 @@ include 'docs-examples:guide-python'
 include 'docs-examples:code-first-python'
 include 'docs-examples:security-python'
 include 'docs-examples:microprofile-python'
+include 'docs-examples:client-java'
+include 'docs-examples:client-kotlin'
+include 'docs-examples:client-groovy'
+include 'docs-examples:client-python'
 
 [
         "chat",
@@ -79,3 +88,4 @@ include 'test-suite-microprofile-tck'
 include 'test-suite-binding-ksp'
 include 'test-suite-incremental'
 include 'test-suite-http-conformance'
+include 'test-suite-client'
