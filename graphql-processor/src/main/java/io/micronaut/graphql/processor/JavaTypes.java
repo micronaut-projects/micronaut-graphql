@@ -58,6 +58,16 @@ final class JavaTypes {
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
     /**
+     * The annotations whose access rules are checked for resolver methods, and for the properties
+     * that the default property fetcher reads through bean introspection.
+     */
+    static final List<String> ACCESS_ANNOTATIONS = List.of(
+            "io.micronaut.security.annotation.Secured",
+            "jakarta.annotation.security.RolesAllowed",
+            "jakarta.annotation.security.PermitAll",
+            "jakarta.annotation.security.DenyAll");
+
+    /**
      * Types that give one value later.
      */
     private static final Set<String> SINGLE = Set.of(
@@ -104,6 +114,12 @@ final class JavaTypes {
             CONTINUATION);
 
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
+
+    /**
+     * The user of the request, such as Micronaut Security's {@code Authentication}, which is bound
+     * from the HTTP request, not from field arguments.
+     */
+    private static final String PRINCIPAL = "java.security.Principal";
 
     private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
 
@@ -280,16 +296,41 @@ final class JavaTypes {
         return false;
     }
 
+    /**
+     * @param element a type, or a property
+     * @return whether it has an access annotation, directly or as a stereotype
+     */
+    static boolean hasAccessAnnotation(Element element) {
+        for (String annotation : ACCESS_ANNOTATIONS) {
+            if (element.hasStereotype(annotation)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static boolean isCollection(ClassElement type) {
         return type.isArray() || type.isAssignable("java.lang.Iterable") && !isMap(type);
     }
 
     static boolean isEnvironment(ClassElement type) {
-        return ENVIRONMENT.contains(type.getName()) || type.isAssignable(HTTP_REQUEST);
+        return ENVIRONMENT.contains(type.getName()) || type.isAssignable(HTTP_REQUEST) || isPrincipal(type);
     }
 
     static boolean isBatchEnvironment(ClassElement type) {
-        return BATCH_ENVIRONMENT.contains(type.getName()) || type.isAssignable(HTTP_REQUEST);
+        return BATCH_ENVIRONMENT.contains(type.getName()) || type.isAssignable(HTTP_REQUEST) || isPrincipal(type);
+    }
+
+    /**
+     * @param type the type of a parameter
+     * @return whether it is the user of the request, such as an {@code Authentication}, or an
+     * {@code Optional} of one
+     */
+    private static boolean isPrincipal(ClassElement type) {
+        if (type.getName().equals(OPTIONAL)) {
+            return type.getFirstTypeArgument().filter(argument -> argument.isAssignable(PRINCIPAL)).isPresent();
+        }
+        return type.isAssignable(PRINCIPAL);
     }
 
     /**

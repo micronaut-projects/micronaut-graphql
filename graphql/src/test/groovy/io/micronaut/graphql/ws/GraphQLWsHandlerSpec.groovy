@@ -91,7 +91,7 @@ class GraphQLWsHandlerSpec extends Specification {
         ack instanceof ConnectionAckMessage
         graphQLWsClient.nextResponse() == null
         graphQLWsClient.closed
-        graphQLWsClient.closeReason.getCode() == 4403
+        graphQLWsClient.closeReason.getCode() == 4429
         graphQLWsClient.closeReason.getReason() == "Too many initialisation requests."
     }
 

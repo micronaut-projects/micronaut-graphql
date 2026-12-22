@@ -7,6 +7,9 @@ dependencies {
     compileOnly(mnSerde.micronaut.serde.api)
     compileOnly(mn.jackson.annotations)
     compileOnly(mnValidation.micronaut.validation)
+    compileOnly(mnSecurity.micronaut.security)
+    compileOnly(mnMicrometer.micronaut.micrometer.core)
+    compileOnly(mnTracing.micronaut.tracing.opentelemetry)
     compileOnly(mn.kotlin.stdlib)
     compileOnly(mn.kotlinx.coroutines.core)
     compileOnly(mn.kotlinx.coroutines.reactive)
@@ -19,11 +22,18 @@ dependencies {
     api(mn.micronaut.websocket)
 
     testImplementation(mnSerde.micronaut.serde.jackson)
+    // @Secured, for the access rules of properties
+    testImplementation(mnSecurity.micronaut.security.annotations)
     testImplementation(mn.graalvm.nativeimage)
     testImplementation(mnLogging.logback.classic)
     testImplementation(mn.micronaut.jackson.databind)
     testImplementation(mn.micronaut.http.server.netty)
     testImplementation(mn.micronaut.http.client)
+    testImplementation(platform(mnTracing.boms.opentelemetry))
+    testImplementation(mnMicrometer.micrometer.core)
+    testImplementation(libs.opentelemetry.sdk.testing)
+    // a test reads what a logger of the server logged
+    testImplementation(mnLogging.logback.classic)
     testRuntimeOnly(mn.snakeyaml)
     testRuntimeOnly(mnReactor.micronaut.reactor)
     testRuntimeOnly(mnReactor.micrometer.context.propagation)

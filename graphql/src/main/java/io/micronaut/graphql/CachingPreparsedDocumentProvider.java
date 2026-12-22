@@ -73,6 +73,13 @@ import java.util.function.Function;
 final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvider {
 
     /**
+     * Records the schema that a request executes against for an interceptor that asked for it
+     * with {@link ExecutionSchema}. It is chained after the other instrumentations of a
+     * {@link graphql.GraphQL} bean whose documents are not cached, in place of {@link #schemas()}.
+     */
+    static final Instrumentation SCHEMA_RECORDING = new ExecutionSchemaRecording();
+
+    /**
      * The schema that the execution on this thread executes against, with its input, from the
      * instrumentation until the execution asks for its document. GraphQL Java instruments the
      * schema and then asks for the document on the same thread, one right after the other, so a
@@ -374,7 +381,7 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      * executes it, which may be derived from the bean for another schema, or the one another
      * instrumentation selected. It is recorded on the thread of the execution, which takes it
      * when it asks for its document, right after, for a copy of the input that only this
-     * execution has.
+     * execution has, and for an interceptor that asked for it with {@link ExecutionSchema}.
      */
     private static final class SchemaRecording extends SimplePerformantInstrumentation {
 
@@ -401,6 +408,23 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
         public GraphQLSchema instrumentSchema(GraphQLSchema schema, InstrumentationExecutionParameters parameters,
                                               @Nullable InstrumentationState state) {
             record(parameters.getExecutionInput(), schema);
+            ExecutionSchema.record(parameters.getGraphQLContext(), schema);
+            return schema;
+        }
+    }
+
+    /**
+     * Records the schema that a request executes against only for an interceptor that asked for
+     * it with {@link ExecutionSchema}, for a {@link graphql.GraphQL} whose documents are not
+     * cached: nothing takes a schema recorded for the cache, which would keep it, and its input,
+     * reachable from the thread.
+     */
+    private static final class ExecutionSchemaRecording extends SimplePerformantInstrumentation {
+
+        @Override
+        public GraphQLSchema instrumentSchema(GraphQLSchema schema, InstrumentationExecutionParameters parameters,
+                                              @Nullable InstrumentationState state) {
+            ExecutionSchema.record(parameters.getGraphQLContext(), schema);
             return schema;
         }
     }

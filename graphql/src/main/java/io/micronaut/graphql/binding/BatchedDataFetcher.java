@@ -207,11 +207,18 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         if (type == Locale.class) {
             return (keys, environment, request) -> request == null ? null : request.getLocale();
         }
+        // the HTTP request and its user as a resolver method that is not batched sees them
         if (HttpRequest.class.isAssignableFrom(type)) {
-            return (keys, environment, request) -> request == null ? null : request.getHttpRequest();
+            return (keys, environment, request) -> environment.getContext() instanceof GraphQLContext context
+                    ? PrincipalBinding.httpRequest(context) : request == null ? null : request.getHttpRequest();
         }
-        throw new IllegalStateException("A @Batched method can take only its @Source list, a GraphQLRequest, a Locale, an HttpRequest"
-                + " or a BatchLoaderEnvironment, not the parameter " + argument.getName());
+        PrincipalBinding principal = PrincipalBinding.of(argument);
+        if (principal != null) {
+            return (keys, environment, request) -> environment.getContext() instanceof GraphQLContext context
+                    ? principal.bind(context) : principal.bind(request == null ? null : request.getHttpRequest());
+        }
+        throw new IllegalStateException("A @Batched method can take only its @Source list, a GraphQLRequest, a Locale, an HttpRequest,"
+                + " an Authentication or other Principal, or a BatchLoaderEnvironment, not the parameter " + argument.getName());
     }
 
     /**

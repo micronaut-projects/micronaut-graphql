@@ -16,11 +16,16 @@
 package io.micronaut.graphql;
 
 import graphql.ExecutionInput;
+import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.order.OrderUtil;
+import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
+import org.dataloader.instrumentation.DataLoaderInstrumentation;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -31,11 +36,15 @@ import java.util.List;
 @Internal
 final class OperationDataLoaderSupport {
 
+    private final BeanContext beanContext;
     private final @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry;
     private final List<DataLoaderRegistrar> dataLoaderRegistrars;
+    private volatile @Nullable List<DataLoaderInstrumentation> dataLoaderInstrumentations;
 
-    OperationDataLoaderSupport(@Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry,
+    OperationDataLoaderSupport(BeanContext beanContext,
+                               @Nullable BeanProvider<DataLoaderRegistry> dataLoaderRegistry,
                                List<DataLoaderRegistrar> dataLoaderRegistrars) {
+        this.beanContext = beanContext;
         this.dataLoaderRegistry = dataLoaderRegistry;
         this.dataLoaderRegistrars = List.copyOf(dataLoaderRegistrars);
     }
@@ -55,12 +64,51 @@ final class OperationDataLoaderSupport {
     private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request) {
         DataLoaderRegistry registry = dataLoaderRegistry == null ? null : dataLoaderRegistry.get();
         if (dataLoaderRegistrars.isEmpty()) {
+            // Avoid allocating a registry when no loaders or registrars exist, and preserve any
+            // user-supplied registry bean (e.g. ScheduledDataLoaderRegistry) as configured.
             return registry;
         }
-        DataLoaderRegistry registered = new DataLoaderRegistry();
+        DataLoaderInstrumentation instrumentation = dataLoaderInstrumentation();
+        DataLoaderRegistry registered = instrumentation == null
+                ? new DataLoaderRegistry()
+                // The loaders of the request, including those registered on first use, are instrumented.
+                : DataLoaderRegistry.newRegistry().instrumentation(instrumentation).build();
         for (DataLoaderRegistrar registrar : dataLoaderRegistrars) {
             registrar.registerDataLoaders(registered, request);
         }
-        return registry == null ? registered : registered.combine(registry);
+        if (instrumentation != null) {
+            // a data loader that a registrar built with the instrumentations already calls each once
+            registered.getDataLoadersMap().forEach((name, loader) -> {
+                DataLoader<?, ?> once = OperationDataLoaderInstrumentation.withoutInstrumentationOf(loader, instrumentation);
+                if (once != loader) {
+                    registered.register(name, once);
+                }
+            });
+        }
+        if (registry != null) {
+            // As DataLoaderRegistry.combine does, the loaders of the registry bean win. A registry
+            // bean built with the instrumentations, as the guide shows, does not call them twice.
+            registry.getDataLoadersMap().forEach((name, loader) -> registered.register(name, instrumentation == null
+                    ? loader
+                    : OperationDataLoaderInstrumentation.withoutInstrumentationOf(loader, instrumentation)));
+        }
+        return registered;
+    }
+
+    /**
+     * @return the data loader instrumentation beans, chained, or {@code null} if there are none
+     */
+    private @Nullable DataLoaderInstrumentation dataLoaderInstrumentation() {
+        List<DataLoaderInstrumentation> instrumentations = dataLoaderInstrumentations;
+        if (instrumentations == null) {
+            List<DataLoaderInstrumentation> beans = new ArrayList<>(beanContext.getBeansOfType(DataLoaderInstrumentation.class));
+            OrderUtil.sort(beans);
+            instrumentations = List.copyOf(beans);
+            dataLoaderInstrumentations = instrumentations;
+        }
+        if (instrumentations.isEmpty()) {
+            return null;
+        }
+        return instrumentations.size() == 1 ? instrumentations.get(0) : new OperationDataLoaderInstrumentation(instrumentations);
     }
 }
