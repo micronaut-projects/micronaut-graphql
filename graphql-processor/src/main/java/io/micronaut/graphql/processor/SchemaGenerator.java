@@ -848,7 +848,7 @@ final class SchemaGenerator {
         boolean id = isId(element, type);
         String scalarOverride = customScalarName(element, type);
         boolean required = !JavaTypes.isNullable(element, type) && (type.isPrimitive() && !type.isArray() || JavaTypes.isNonNull(element, type));
-        ClassElement unwrapped = unwrapInput(type);
+        ClassElement unwrapped = JavaTypes.unwrapInput(type);
         if (unwrapped != type) {
             type = unwrapped;
             required = false;
@@ -859,18 +859,6 @@ final class SchemaGenerator {
         }
         String named = inputType(type, id, scalarOverride, element, what);
         return named == null ? null : required ? named + "!" : named;
-    }
-
-    /**
-     * @param type the type of an argument, an input field, or an element of a list of either
-     * @return the type that an {@code Optional}, an {@code InputValue} or an {@code OptionalInt},
-     * {@code OptionalLong} or {@code OptionalDouble} wraps, whose value is nullable, or the type
-     * itself if it is none of them
-     */
-    private static ClassElement unwrapInput(ClassElement type) {
-        ClassElement unwrapped = JavaTypes.isNamed(type, JavaTypes.OPTIONAL) || JavaTypes.isNamed(type, JavaTypes.INPUT_VALUE)
-                ? JavaTypes.elementType(type) : type;
-        return JavaTypes.unwrapOptional(unwrapped);
     }
 
     private @Nullable String inputType(ClassElement type, boolean id, @Nullable String scalarOverride, Element at, String what) {
@@ -884,7 +872,7 @@ final class SchemaGenerator {
             String elementScalar = customScalarName(null, declaredElement);
             // an element can be wrapped as an argument can, such as in a List<InputValue<Integer>>:
             // it is then nullable, and its type is the wrapped one
-            ClassElement element = unwrapInput(declaredElement);
+            ClassElement element = JavaTypes.unwrapInput(declaredElement);
             if (element != declaredElement) {
                 elementId = elementId || element.getTypeAnnotationMetadata().hasAnnotation(GraphQLId.class);
                 if (elementScalar == null) {

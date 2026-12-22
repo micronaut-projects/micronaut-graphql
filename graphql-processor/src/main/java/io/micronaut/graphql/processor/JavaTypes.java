@@ -198,6 +198,18 @@ final class JavaTypes {
         };
     }
 
+    /**
+     * @param type the type of an argument, an input field, or an element of a list of either
+     * @return the type that an {@code Optional}, an {@code InputValue} or an {@code OptionalInt},
+     * {@code OptionalLong} or {@code OptionalDouble} wraps, whose value is nullable, or the type
+     * itself if it is none of them
+     */
+    static ClassElement unwrapInput(ClassElement type) {
+        ClassElement unwrapped = isNamed(type, OPTIONAL) || isNamed(type, INPUT_VALUE)
+                ? elementType(type) : type;
+        return unwrapOptional(unwrapped);
+    }
+
     static boolean isMap(ClassElement type) {
         return type.isAssignable("java.util.Map");
     }
