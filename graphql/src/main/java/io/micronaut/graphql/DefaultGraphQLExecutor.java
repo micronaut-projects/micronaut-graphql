@@ -295,7 +295,14 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         Proceeded proceeded = new Proceeded();
         CompletionStage<ExecutionResult> stage = proceed(0, request, request.getAllowedOperations(), proceeded, threads, observed);
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
-        stage.whenComplete((executionResult, e) -> complete(result, executionResult, e));
+        stage.whenComplete((executionResult, e) -> {
+            try {
+                // an interceptor may answer with errors of its own, which no execution mapped
+                complete(result, executionResult == null ? null : errorMapper.withCodeExtension(executionResult), e);
+            } catch (RuntimeException | Error failure) {
+                result.completeExceptionally(failure);
+            }
+        });
         result.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
                 cancelQuietly(stage);

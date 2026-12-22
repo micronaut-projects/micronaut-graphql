@@ -332,7 +332,14 @@ final class GraphQLErrorMapper {
                 .build();
     }
 
-    private ExecutionResult withCodeExtension(ExecutionResult result) {
+    /**
+     * Adds {@code extensions.code} to the errors of a result that have none, when
+     * {@code graphql.execution.errors.code-extension} is enabled.
+     *
+     * @param result the result
+     * @return the result, whose errors have a code
+     */
+    ExecutionResult withCodeExtension(ExecutionResult result) {
         if (!errorsConfiguration.isCodeExtension()) {
             return result;
         }
@@ -361,7 +368,8 @@ final class GraphQLErrorMapper {
     }
 
     private static GraphQLError withCodeExtension(GraphQLError error) {
-        if (error.getErrorType() == null) {
+        if (error.getErrorType() == null || error.getMessage() == null) {
+            // no classification to mirror, or no message, which the builder requires
             return error;
         }
         Map<String, Object> existing = error.getExtensions();
