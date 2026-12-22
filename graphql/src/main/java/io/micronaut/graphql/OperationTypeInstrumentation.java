@@ -21,6 +21,7 @@ import graphql.GraphqlErrorBuilder;
 import graphql.execution.AbortExecutionException;
 import graphql.execution.DataFetcherResult;
 import graphql.execution.ExecutionContext;
+import graphql.execution.ResultPath;
 import graphql.execution.instrumentation.FieldFetchingInstrumentationContext;
 import graphql.execution.instrumentation.ChainedInstrumentation;
 import graphql.execution.instrumentation.Instrumentation;
@@ -33,6 +34,7 @@ import graphql.execution.instrumentation.ExecutionStrategyInstrumentationContext
 import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperationParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationExecutionStrategyParameters;
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters;
+import graphql.execution.instrumentation.parameters.InstrumentationFieldParameters;
 import graphql.language.Argument;
 import graphql.language.BooleanValue;
 import graphql.language.Directive;
@@ -56,6 +58,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Refuses to execute an operation whose type the request does not allow, such as a mutation
@@ -145,7 +150,7 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
         GraphQLContext context = parameters.getExecutionInput().getGraphQLContext();
         FetchEnvironments environments = context.get(FetchEnvironments.KEY);
         InFlightFetches fetches = context.get(InFlightFetches.KEY);
-        return environments == null && fetches == null ? null : new FetchState(environments, fetches);
+        return environments == null && fetches == null ? null : new FetchState(environments, fetches, ConcurrentHashMap.newKeySet(0));
     }
 
     @Override
@@ -174,16 +179,47 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     }
 
     @Override
+    public @Nullable InstrumentationContext<Object> beginDeferredField(InstrumentationFieldParameters parameters,
+                                                                       @Nullable InstrumentationState state) {
+        if (state instanceof FetchState fetchState && fetchState.fetches() != null) {
+            // its data fetcher is instrumented next, on this thread
+            fetchState.deferred().add(parameters.getExecutionStepInfo().getPath());
+        }
+        return super.beginDeferredField(parameters, state);
+    }
+
+    @Override
     public DataFetcher<?> instrumentDataFetcher(DataFetcher<?> dataFetcher, InstrumentationFieldFetchParameters parameters,
                                                 @Nullable InstrumentationState state) {
         // a trivial data fetcher, such as one that reads a property, does no I/O and is left as it
         // is: a light one then still spares GraphQL Java making its environment
-        InFlightFetches fetches = state instanceof FetchState fetchState ? fetchState.fetches() : null;
-        if (fetches != null && !parameters.isTrivialDataFetcher()) {
-            boolean convertPublishers = !parameters.getExecutionContext().isSubscriptionOperation();
-            return environment -> fetches.track(dataFetcher.get(environment), convertPublishers);
+        if (!(state instanceof FetchState fetchState) || fetchState.fetches() == null) {
+            return dataFetcher;
         }
-        return dataFetcher;
+        InFlightFetches fetches = fetchState.fetches();
+        boolean convertPublishers = !parameters.getExecutionContext().isSubscriptionOperation();
+        if (!fetchState.deferred().isEmpty() && fetchState.deferred().remove(parameters.getExecutionStepInfo().getPath())) {
+            return environment -> fetchDeferred(dataFetcher, environment, fetches);
+        }
+        return parameters.isTrivialDataFetcher()
+                ? dataFetcher
+                : environment -> fetches.track(dataFetcher.get(environment), convertPublishers);
+    }
+
+    /**
+     * Gives the value of a field of a deferred fragment as a future, which keeps an {@link Error}
+     * that the data fetcher throws, or the type of the value as GraphQL Java then completes the
+     * field. GraphQL Java catches only the exceptions of a deferred field that completes at once:
+     * no one is told of an error, and the payloads never end.
+     */
+    private static CompletionStage<?> fetchDeferred(DataFetcher<?> dataFetcher, DataFetchingEnvironment environment,
+                                                    InFlightFetches fetches) throws Exception {
+        try {
+            Object value = fetches.track(dataFetcher.get(environment), true);
+            return value instanceof CompletionStage<?> stage ? stage : CompletableFuture.completedFuture(value);
+        } catch (Error e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     /**
@@ -286,9 +322,11 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
      *
      * @param environments the environments to record, if any
      * @param fetches      the pending values, if they are registered
+     * @param deferred     the fields of deferred fragments that are about to be fetched
      */
     private record FetchState(@Nullable FetchEnvironments environments,
-                              @Nullable InFlightFetches fetches) implements InstrumentationState {
+                              @Nullable InFlightFetches fetches,
+                              Set<ResultPath> deferred) implements InstrumentationState {
     }
 
     /**

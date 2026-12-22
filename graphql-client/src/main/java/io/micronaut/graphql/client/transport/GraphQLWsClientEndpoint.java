@@ -93,7 +93,11 @@ public abstract class GraphQLWsClientEndpoint implements AutoCloseable {
         if (current == null || !current.isOpen()) {
             return CompletableFuture.failedFuture(new IllegalStateException("The WebSocket connection is closed"));
         }
-        return current.sendAsync(message);
+        try {
+            return current.sendAsync(message);
+        } catch (RuntimeException | Error e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     /**
