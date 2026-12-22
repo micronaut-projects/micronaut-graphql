@@ -20,6 +20,8 @@ import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.FlowAdapters;
 import org.reactivestreams.Publisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
@@ -48,6 +50,8 @@ public final class InFlightFetches {
      * The {@link graphql.GraphQLContext} key under which the pending values of an execution are held.
      */
     static final String KEY = InFlightFetches.class.getName();
+
+    private static final Logger LOG = LoggerFactory.getLogger(InFlightFetches.class);
 
     // a ConcurrentHashMap allocates its table on the first insertion: an execution whose data
     // fetchers return no pending value pays for no more than the empty set
@@ -99,7 +103,7 @@ public final class InFlightFetches {
         if (cancelled) {
             // the execution was cancelled while the data fetcher ran
             if (pending.remove(future)) {
-                future.cancel(true);
+                cancelQuietly(future);
             }
             return;
         }
@@ -114,8 +118,20 @@ public final class InFlightFetches {
         // a value added from now on is cancelled by add
         for (CompletableFuture<?> future : List.copyOf(pending)) {
             if (pending.remove(future)) {
-                future.cancel(true);
+                cancelQuietly(future);
             }
+        }
+    }
+
+    /**
+     * Whoever cancels the execution goes on to cancel the other values, and to end the request,
+     * though the cancellation of a value, which is its data fetcher's own, fails.
+     */
+    private static void cancelQuietly(CompletableFuture<?> future) {
+        try {
+            future.cancel(true);
+        } catch (RuntimeException | Error e) {
+            LOG.warn("The pending value of a data fetcher could not be cancelled", e);
         }
     }
 
