@@ -89,7 +89,8 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     }
 
     /**
-     * Sets the manifests of the documents the application trusts. Each configured location must exist.
+     * Sets the manifests of the documents the application trusts. Each configured location must
+     * exist. By default, classpath:META-INF/graphql/persisted-documents.json is read if it exists.
      *
      * @param manifests the manifests of the documents the application trusts, each of which must exist
      */
@@ -107,10 +108,10 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     }
 
     /**
-     * Sets whether requests may execute only trusted documents from the configured manifests,
-     * which turns persisted documents on. Default {@code false}.
+     * Sets whether requests may execute only trusted documents, those of the manifests and of the
+     * other PersistedDocumentStore beans, which turns persisted documents on. Default false.
      *
-     * @param trustedOnly whether a request may only execute a document of the manifests
+     * @param trustedOnly whether a request may only execute a trusted document
      */
     public void setTrustedOnly(boolean trustedOnly) {
         this.trustedOnly = trustedOnly;
