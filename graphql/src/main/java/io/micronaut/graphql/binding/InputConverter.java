@@ -28,7 +28,6 @@ import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.convert.ConversionService;
-import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.GenericPlaceholder;
 import io.micronaut.graphql.GraphQLErrorType;
@@ -38,9 +37,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.lang.annotation.Annotation;
 import java.lang.reflect.Array;
-import java.lang.reflect.Constructor;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
@@ -70,9 +67,6 @@ final class InputConverter {
     static final int MAX_DEPTH = 64;
 
     private static final Logger LOG = LoggerFactory.getLogger(InputConverter.class);
-
-    private static final String KOTLIN_METADATA = "kotlin.Metadata";
-    private static final boolean KOTLIN = ClassUtils.isPresent(KOTLIN_METADATA, InputConverter.class.getClassLoader());
 
     private static final ClassValue<InputPlan<?>> PLANS = new ClassValue<>() {
         @Override
@@ -168,12 +162,47 @@ final class InputConverter {
     }
 
     private @Nullable Object convert(@Nullable Object value, Argument<?> target, @Nullable GraphQLInputType graphQLType, int depth) {
+        checkDepth(depth);
+        Class<?> type = target.getType();
+        if (isWrapper(type)) {
+            return convertWrapped(value, target, graphQLType, depth);
+        }
+        if (value == null || type == Object.class) {
+            return value;
+        }
+        if (value instanceof Map<?, ?> map && !Map.class.isAssignableFrom(type)) {
+            return instantiate(map, target, inputObjectType(unwrapNonNull(graphQLType)), depth + 1);
+        }
+        if (value instanceof Collection<?> collection && isCollection(type)) {
+            GraphQLType unwrapped = unwrapNonNull(graphQLType);
+            return isScalarCollection(collection, type, unwrapped)
+                    ? collection
+                    : convertCollection(collection, target, elementType(unwrapped), depth + 1);
+        }
+        return convertLeaf(value, target);
+    }
+
+    private static void checkDepth(int depth) {
         if (depth > MAX_DEPTH) {
             throw GraphqlErrorException.newErrorException()
                     .message("Input nesting exceeds the maximum depth of " + MAX_DEPTH)
                     .errorClassification(GraphQLErrorType.BAD_REQUEST)
                     .build();
         }
+    }
+
+    /**
+     * @return whether the type holds a value or its absence, see {@link #convertWrapped}
+     */
+    private static boolean isWrapper(Class<?> type) {
+        return type == InputValue.class
+                || type == Optional.class
+                || type == OptionalInt.class
+                || type == OptionalLong.class
+                || type == OptionalDouble.class;
+    }
+
+    private Object convertWrapped(@Nullable Object value, Argument<?> target, @Nullable GraphQLInputType graphQLType, int depth) {
         Class<?> type = target.getType();
         if (type == InputValue.class) {
             // an element of a list, which is never omitted: an explicit null, or a value
@@ -190,39 +219,46 @@ final class InputConverter {
             Long converted = (Long) convert(value, Argument.LONG, graphQLType, depth);
             return converted == null ? OptionalLong.empty() : OptionalLong.of(converted);
         }
-        if (type == OptionalDouble.class) {
-            Double converted = (Double) convert(value, Argument.DOUBLE, graphQLType, depth);
-            return converted == null ? OptionalDouble.empty() : OptionalDouble.of(converted);
-        }
-        if (value == null) {
-            return null;
-        }
-        if (type == Object.class) {
-            return value;
-        }
-        GraphQLType unwrapped = graphQLType == null ? null : GraphQLTypeUtil.unwrapNonNull(graphQLType);
-        if (value instanceof Map<?, ?> map && !Map.class.isAssignableFrom(type)) {
-            return instantiate(map, target, unwrapped instanceof GraphQLInputObjectType objectType ? objectType : null, depth + 1);
-        }
-        if (value instanceof Collection<?> collection && isCollection(type)) {
-            if (type.isInstance(value)
-                    && (unwrapped instanceof GraphQLScalarType || unwrapped == null && !isBuiltCollection(type))) {
-                // a scalar's coercer gave a collection, such as a Point that is a list of
-                // coordinates, or a case-insensitive set of tags: it is one value, kept as it is.
-                // Without the GraphQL type, as for a context value, only a collection class that
-                // a GraphQL list is never converted to is taken for one
-                return value;
-            }
-            GraphQLInputType element = unwrapped instanceof GraphQLList list
-                    && list.getWrappedType() instanceof GraphQLInputType elementType ? elementType : null;
-            return convertCollection(collection, target, element, depth + 1);
-        }
-        Class<?> wrapper = target.getWrapperType();
-        if (wrapper.isInstance(value)) {
+        // the last type that isWrapper accepts
+        Double converted = (Double) convert(value, Argument.DOUBLE, graphQLType, depth);
+        return converted == null ? OptionalDouble.empty() : OptionalDouble.of(converted);
+    }
+
+    private static @Nullable GraphQLType unwrapNonNull(@Nullable GraphQLInputType graphQLType) {
+        return graphQLType == null ? null : GraphQLTypeUtil.unwrapNonNull(graphQLType);
+    }
+
+    private static @Nullable GraphQLInputObjectType inputObjectType(@Nullable GraphQLType graphQLType) {
+        return graphQLType instanceof GraphQLInputObjectType objectType ? objectType : null;
+    }
+
+    private static @Nullable GraphQLInputType elementType(@Nullable GraphQLType graphQLType) {
+        return graphQLType instanceof GraphQLList list && list.getWrappedType() instanceof GraphQLInputType elementType ? elementType : null;
+    }
+
+    /**
+     * Tells a collection that a scalar's coercer gave, such as a Point that is a list of
+     * coordinates, or a case-insensitive set of tags: it is one value, kept as it is. Without the
+     * GraphQL type, as for a context value, only a collection class that a GraphQL list is never
+     * converted to is taken for one.
+     *
+     * @return whether the collection is the value of a scalar
+     */
+    private static boolean isScalarCollection(Collection<?> value, Class<?> type, @Nullable GraphQLType graphQLType) {
+        return type.isInstance(value)
+                && (graphQLType instanceof GraphQLScalarType || graphQLType == null && !isBuiltCollection(type));
+    }
+
+    /**
+     * Converts the value of a scalar or an enum.
+     */
+    private Object convertLeaf(Object value, Argument<?> target) {
+        if (target.getWrapperType().isInstance(value)) {
             return value;
         }
         if (value instanceof OffsetDateTime dateTime) {
             // the DateTime scalar of a code-first schema gives an OffsetDateTime
+            Class<?> type = target.getType();
             if (type == Instant.class) {
                 return dateTime.toInstant();
             }
@@ -257,12 +293,7 @@ final class InputConverter {
     }
 
     private Object convertCollection(Collection<?> values, Argument<?> target, @Nullable GraphQLInputType element, int depth) {
-        if (depth > MAX_DEPTH) {
-            throw GraphqlErrorException.newErrorException()
-                    .message("Input nesting exceeds the maximum depth of " + MAX_DEPTH)
-                    .errorClassification(GraphQLErrorType.BAD_REQUEST)
-                    .build();
-        }
+        checkDepth(depth);
         Class<?> type = target.getType();
         if (type.isArray()) {
             Argument<?> component = Argument.of(type.getComponentType());
@@ -312,36 +343,22 @@ final class InputConverter {
         Map<String, Argument<?>> typeVariables = target.getTypeVariables();
         int argCount = plan.constructorArguments.length;
         Object[] arguments = new Object[argCount];
-        boolean useDefaults = plan.kotlinDefaultConstructor != null;
-        int maskCount = useDefaults ? ((argCount - 1) / Integer.SIZE) + 1 : 0;
-        int[] masks = useDefaults ? new int[maskCount] : null;
+        int[] masks = plan.kotlinDefaultConstructor == null ? null : plan.kotlinDefaultConstructor.newMasks();
 
         for (int i = 0; i < argCount; i++) {
             ConstructorArgPlan argPlan = plan.constructorArguments[i];
             Argument<?> argType = resolveArgument(argPlan.argument, typeVariables);
-            boolean present = !argPlan.ignored && values.containsKey(argPlan.graphQLName);
-            if (!present) {
-                if (useDefaults && masks != null) {
-                    masks[i / Integer.SIZE] |= (1 << (i % Integer.SIZE));
-                }
-                arguments[i] = omittedConstructorValue(argType);
-            } else {
+            if (argPlan.isPresent(values)) {
                 Object converted = field(argPlan.graphQLName, values.get(argPlan.graphQLName), argType,
                         fieldType(objectType, argPlan.graphQLName), depth);
-                arguments[i] = converted == null && argType.isPrimitive() ? defaultPrimitiveValue(argType.getType()) : converted;
+                arguments[i] = converted == null ? nullConstructorValue(argType) : converted;
+            } else {
+                arguments[i] = omittedConstructorValue(argType);
+                KotlinDefaultConstructor.omit(masks, i);
             }
         }
 
-        T bean;
-        // The synthetic constructor of a Kotlin class applies the defaults of the omitted fields, and
-        // only those: an introspection that KSP generates applies the default of a parameter whose
-        // argument is null, even when the input sets the field to null explicitly
-        if (useDefaults && masks != null && plan.kotlinDefaultConstructor != null) {
-            bean = instantiateKotlinDefaults(plan.kotlinDefaultConstructor, arguments, masks);
-        } else {
-            bean = plan.introspection.instantiate(false, arguments);
-        }
-
+        T bean = plan.instantiate(arguments, masks);
         for (PropertyPlan<T> propPlan : plan.writableProperties) {
             Argument<?> propType = resolveArgument(propPlan.argument, typeVariables);
             if (values.containsKey(propPlan.graphQLName)) {
@@ -357,20 +374,6 @@ final class InputConverter {
     private static @Nullable GraphQLInputType fieldType(@Nullable GraphQLInputObjectType objectType, String name) {
         GraphQLInputObjectField field = objectType == null ? null : objectType.getField(name);
         return field == null ? null : field.getType();
-    }
-
-    private static <T> T instantiateKotlinDefaults(Constructor<T> ctor, Object[] args, int[] masks) {
-        Object[] full = new Object[args.length + masks.length + 1];
-        System.arraycopy(args, 0, full, 0, args.length);
-        for (int i = 0; i < masks.length; i++) {
-            full[args.length + i] = masks[i];
-        }
-        full[full.length - 1] = null; // DefaultConstructorMarker
-        try {
-            return ctor.newInstance(full);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("Failed to instantiate Kotlin input " + ctor.getDeclaringClass().getName() + " with default parameters", e);
-        }
     }
 
     private static Argument<?> resolveArgument(Argument<?> argument, Map<String, Argument<?>> typeVariables) {
@@ -426,6 +429,13 @@ final class InputConverter {
         return null;
     }
 
+    /**
+     * @return the value of a constructor parameter whose field is explicitly null
+     */
+    private static @Nullable Object nullConstructorValue(Argument<?> argument) {
+        return argument.isPrimitive() ? defaultPrimitiveValue(argument.getType()) : null;
+    }
+
     private static Object defaultPrimitiveValue(Class<?> primitive) {
         if (primitive == boolean.class) {
             return Boolean.FALSE;
@@ -473,12 +483,14 @@ final class InputConverter {
      */
     private static final class InvalidInputException extends RuntimeException {
 
-        private final Argument<?> target;
+        private final String expectedType;
+        private final String expectedTypeName;
         private final Deque<String> path = new ArrayDeque<>();
 
         private InvalidInputException(Argument<?> target, RuntimeException cause) {
             super(cause.getMessage(), cause, false, false);
-            this.target = target;
+            this.expectedType = target.getType().getSimpleName();
+            this.expectedTypeName = target.getTypeName();
         }
 
         private InvalidInputException at(String segment) {
@@ -493,19 +505,22 @@ final class InputConverter {
         private GraphqlErrorException toGraphQLError(String argument) {
             StringBuilder location = new StringBuilder(argument);
             path.forEach(location::append);
-            String expected = target.getType().getSimpleName();
             if (LOG.isDebugEnabled()) {
-                LOG.debug("The value of {} cannot be converted to {}: {}", location, target.getTypeName(), getMessage());
+                LOG.debug("The value of {} cannot be converted to {}: {}", location, expectedTypeName, getMessage());
             }
             return GraphqlErrorException.newErrorException()
-                    .message("Invalid value for " + location + ": expected " + expected)
+                    .message("Invalid value for " + location + ": expected " + expectedType)
                     .errorClassification(GraphQLErrorType.BAD_REQUEST)
-                    .extensions(Map.of("argument", location.toString(), "expectedType", expected))
+                    .extensions(Map.of("argument", location.toString(), "expectedType", expectedType))
                     .build();
         }
     }
 
     private record ConstructorArgPlan(Argument<?> argument, String graphQLName, boolean ignored) {
+
+        private boolean isPresent(Map<?, ?> values) {
+            return !ignored && values.containsKey(graphQLName);
+        }
     }
 
     private record PropertyPlan<T>(BeanProperty<T, Object> property, Argument<?> argument, String graphQLName) {
@@ -515,19 +530,18 @@ final class InputConverter {
         private final BeanIntrospection<T> introspection;
         private final ConstructorArgPlan[] constructorArguments;
         private final List<PropertyPlan<T>> writableProperties;
-        private final @Nullable Constructor<T> kotlinDefaultConstructor;
+        private final @Nullable KotlinDefaultConstructor<T> kotlinDefaultConstructor;
 
         private InputPlan(BeanIntrospection<T> introspection,
                           ConstructorArgPlan[] constructorArguments,
                           List<PropertyPlan<T>> writableProperties,
-                          @Nullable Constructor<T> kotlinDefaultConstructor) {
+                          @Nullable KotlinDefaultConstructor<T> kotlinDefaultConstructor) {
             this.introspection = introspection;
             this.constructorArguments = constructorArguments;
             this.writableProperties = writableProperties;
             this.kotlinDefaultConstructor = kotlinDefaultConstructor;
         }
 
-        @SuppressWarnings("unchecked")
         private static <T> InputPlan<T> of(Class<T> type) {
             BeanIntrospection<T> introspection = BeanIntrospector.SHARED.findIntrospection(type)
                     .orElseThrow(() -> new IllegalStateException("The input type " + type.getName()
@@ -550,61 +564,17 @@ final class InputConverter {
                             graphQLName(property.getAnnotationMetadata(), property.getName())));
                 }
             }
-            // only a Kotlin class has a synthetic constructor that applies default arguments; the
-            // processor registers the constructors of each input type for native images
-            Constructor<T> kotlinDefaultCtor = rawArgs.length > 0 && isKotlinClass(type)
-                    ? findKotlinDefaultConstructor(type, rawArgs)
-                    : null;
-            return new InputPlan<>(introspection, ctorPlans, List.copyOf(props), kotlinDefaultCtor);
+            return new InputPlan<>(introspection, ctorPlans, List.copyOf(props), KotlinDefaultConstructor.find(type, rawArgs));
         }
 
-        private static boolean isKotlinClass(Class<?> type) {
-            if (!KOTLIN) {
-                return false;
+        private T instantiate(Object[] arguments, int @Nullable [] masks) {
+            // The synthetic constructor of a Kotlin class applies the defaults of the omitted fields, and
+            // only those: an introspection that KSP generates applies the default of a parameter whose
+            // argument is null, even when the input sets the field to null explicitly
+            if (kotlinDefaultConstructor != null && masks != null) {
+                return kotlinDefaultConstructor.instantiate(arguments, masks);
             }
-            for (Annotation annotation : type.getDeclaredAnnotations()) {
-                if (KOTLIN_METADATA.equals(annotation.annotationType().getName())) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        @SuppressWarnings("unchecked")
-        private static <T> @Nullable Constructor<T> findKotlinDefaultConstructor(Class<T> type, Argument<?>[] rawArgs) {
-            int maskCount = ((rawArgs.length - 1) / Integer.SIZE) + 1;
-            int expectedParams = rawArgs.length + maskCount + 1;
-            for (Constructor<?> ctor : type.getDeclaredConstructors()) {
-                if (!ctor.isSynthetic()) {
-                    continue;
-                }
-                Class<?>[] params = ctor.getParameterTypes();
-                if (params.length != expectedParams) {
-                    continue;
-                }
-                if (!"kotlin.jvm.internal.DefaultConstructorMarker".equals(params[params.length - 1].getName())) {
-                    continue;
-                }
-                boolean matches = true;
-                for (int i = 0; i < rawArgs.length; i++) {
-                    if (!params[i].equals(rawArgs[i].getType())) {
-                        matches = false;
-                        break;
-                    }
-                }
-                for (int i = 0; i < maskCount && matches; i++) {
-                    if (params[rawArgs.length + i] != int.class) {
-                        matches = false;
-                    }
-                }
-                if (matches) {
-                    if (!ctor.trySetAccessible()) {
-                        return null;
-                    }
-                    return (Constructor<T>) ctor;
-                }
-            }
-            return null;
+            return introspection.instantiate(false, arguments);
         }
     }
 }

@@ -46,9 +46,9 @@ import java.util.TreeSet;
 @Internal
 record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues, @Nullable String root) {
 
-    private static final String ROOT = "root ";
-    private static final String FILE = "file ";
-    private static final String ENUM = "enum ";
+    private static final String ROOT_LINE = "root ";
+    private static final String FILE_LINE = "file ";
+    private static final String ENUM_LINE = "enum ";
 
     /**
      * @return the classpath directory of the module's resources
@@ -81,27 +81,30 @@ record GraphQLModules(String id, List<SchemaFile> files, List<String> enumValues
             String id = simpleName.substring(GraphQLModule.CLASS_PREFIX.length());
             String index = GraphQLModule.RESOURCES + id + "/index";
             URL url = classLoader.getResource(index);
-            if (url == null) {
-                continue;
+            if (url != null) {
+                modules.add(read(id, url));
             }
-            List<SchemaFile> files = new ArrayList<>();
-            List<String> enumValues = new ArrayList<>();
-            String root = null;
-            for (String line : lines(url)) {
-                int hash = line.lastIndexOf(' ');
-                if (line.startsWith(FILE) && hash > FILE.length()) {
-                    files.add(new SchemaFile(line.substring(FILE.length(), hash), line.substring(hash + 1)));
-                } else if (line.startsWith(ENUM)) {
-                    enumValues.add(line.substring(ENUM.length()));
-                } else if (line.startsWith(ROOT) && line.length() > ROOT.length()) {
-                    // "/" is the root of the classpath
-                    String value = line.substring(ROOT.length());
-                    root = "/".equals(value) ? "" : value;
-                }
-            }
-            modules.add(new GraphQLModules(id, files, enumValues, root));
         }
         return modules;
+    }
+
+    private static GraphQLModules read(String id, URL index) {
+        List<SchemaFile> files = new ArrayList<>();
+        List<String> enumValues = new ArrayList<>();
+        String root = null;
+        for (String line : lines(index)) {
+            int hash = line.lastIndexOf(' ');
+            if (line.startsWith(FILE_LINE) && hash > FILE_LINE.length()) {
+                files.add(new SchemaFile(line.substring(FILE_LINE.length(), hash), line.substring(hash + 1)));
+            } else if (line.startsWith(ENUM_LINE)) {
+                enumValues.add(line.substring(ENUM_LINE.length()));
+            } else if (line.startsWith(ROOT_LINE) && line.length() > ROOT_LINE.length()) {
+                // "/" is the root of the classpath
+                String value = line.substring(ROOT_LINE.length());
+                root = "/".equals(value) ? "" : value;
+            }
+        }
+        return new GraphQLModules(id, files, enumValues, root);
     }
 
     private static List<String> lines(URL url) {

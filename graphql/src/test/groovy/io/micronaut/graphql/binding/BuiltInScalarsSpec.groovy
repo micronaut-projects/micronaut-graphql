@@ -17,6 +17,7 @@ package io.micronaut.graphql.binding
 
 import graphql.GraphQLContext
 import graphql.execution.CoercedVariables
+import graphql.language.BooleanValue
 import graphql.language.FloatValue
 import graphql.language.IntValue
 import graphql.language.StringValue
@@ -154,5 +155,113 @@ class BuiltInScalarsSpec extends Specification {
         expect:
         BuiltInScalars.SCALARS['Long'].coercing.parseValue(99L, CONTEXT, Locale.ROOT) == 99L
         BuiltInScalars.SCALARS['Long'].coercing.parseValue((byte) 7, CONTEXT, Locale.ROOT) == 7L
+    }
+
+    void "#name serializes the #value.class.simpleName #value as #expected"() {
+        when:
+        Object serialized = BuiltInScalars.SCALARS[name].coercing.serialize(value, CONTEXT, Locale.ROOT)
+
+        then:
+        serialized == expected
+        serialized.class == expected.class
+
+        where:
+        name         | value              | expected
+        'Long'       | 7                  | 7L
+        'Long'       | (short) 7          | 7L
+        'Long'       | 7G                 | 7L
+        'Long'       | 7.00G              | 7L
+        'Long'       | 7d                 | 7L
+        'Long'       | ' 7 '              | 7L
+        'BigInteger' | 7L                 | 7G
+        'BigInteger' | (byte) 7           | 7G
+        'BigInteger' | 7.0G               | 7G
+        'BigDecimal' | 7                  | new BigDecimal('7')
+        'BigDecimal' | (short) 7          | new BigDecimal('7')
+        'BigDecimal' | 7G                 | new BigDecimal('7')
+        'BigDecimal' | 1.5f               | new BigDecimal('1.5')
+        'BigDecimal' | '1.50'             | new BigDecimal('1.50')
+    }
+
+    void "#name refuses to serialize #value"() {
+        when:
+        BuiltInScalars.SCALARS[name].coercing.serialize(value, CONTEXT, Locale.ROOT)
+
+        then:
+        def e = thrown(CoercingSerializeException)
+        e.message == message
+
+        where:
+        name         | value                   | message
+        'Long'       | 1.5G                    | 'Expected a Long but was BigDecimal 1.5'
+        'Long'       | 'many'                  | 'Expected a Long but was String many'
+        'Long'       | true                    | 'Expected a Long but was Boolean true'
+        'BigInteger' | Double.NaN              | 'Expected a BigInteger but was Double NaN'
+        'BigDecimal' | 'x' * 100               | 'Expected a BigDecimal but was String ' + 'x' * 64 + '...'
+        'Date'       | 5                       | 'Expected a Date but was Integer 5'
+        'Date'       | 'tomorrow'              | 'Expected an ISO-8601 Date but was tomorrow'
+    }
+
+    void "#name refuses the input #input"() {
+        when:
+        BuiltInScalars.SCALARS[name].coercing.parseValue(input, CONTEXT, Locale.ROOT)
+
+        then:
+        def e = thrown(CoercingParseValueException)
+        e.message == message
+
+        where:
+        name   | input      | message
+        'Long' | true       | 'Expected a Long but was Boolean true'
+        'Long' | '1.5'      | 'Expected a Long but was String 1.5'
+        'Time' | 5          | 'Expected a Time string but was Integer 5'
+        'Time' | '25:00'    | 'Expected an ISO-8601 Time but was 25:00'
+    }
+
+    void "#name accepts the literal #literal"() {
+        expect:
+        BuiltInScalars.SCALARS[name].coercing.parseLiteral(literal, CoercedVariables.emptyVariables(), CONTEXT, Locale.ROOT) == expected
+
+        where:
+        name         | literal                                       | expected
+        'Long'       | new StringValue('7')                          | 7L
+        'BigInteger' | new IntValue(7G)                              | 7G
+        'BigDecimal' | new IntValue(7G)                              | new BigDecimal('7')
+        'BigDecimal' | new FloatValue(1.5G)                          | 1.5G
+        'BigDecimal' | new StringValue('1.5')                        | 1.5G
+        'DateTime'   | new StringValue('2026-12-11T10:15:30+01:00')  | OffsetDateTime.parse('2026-12-11T10:15:30+01:00')
+    }
+
+    void "#name refuses the literal #literal"() {
+        when:
+        BuiltInScalars.SCALARS[name].coercing.parseLiteral(literal, CoercedVariables.emptyVariables(), CONTEXT, Locale.ROOT)
+
+        then:
+        def e = thrown(CoercingParseLiteralException)
+        e.message.startsWith(message)
+
+        where:
+        name         | literal                                    | message
+        'Long'       | new IntValue(new BigInteger('9' * 19))     | 'Expected a Long but was IntValue '
+        'Long'       | new StringValue('many')                    | 'Expected a Long but was StringValue '
+        'BigDecimal' | new BooleanValue(true)                     | 'Expected a BigDecimal but was BooleanValue '
+        'Date'       | new IntValue(5G)                           | 'Expected a Date string but was IntValue '
+        'Date'       | new StringValue('tomorrow')                | 'Expected an ISO-8601 Date but was tomorrow'
+    }
+
+    void "#name writes the default value #value as the literal #expected"() {
+        given:
+        def literal = BuiltInScalars.SCALARS[name].coercing.valueToLiteral(value, CONTEXT, Locale.ROOT)
+
+        expect:
+        literal.isEqualTo(expected)
+
+        where:
+        name         | value                       | expected
+        'Long'       | 7                           | new IntValue(7G)
+        'BigInteger' | '7'                         | new IntValue(7G)
+        'BigDecimal' | 7                           | new FloatValue(new BigDecimal('7'))
+        'Date'       | LocalDate.of(2026, 12, 11)  | new StringValue('2026-12-11')
+        'DateTime'   | Instant.EPOCH               | new StringValue('1970-01-01T00:00Z')
     }
 }
