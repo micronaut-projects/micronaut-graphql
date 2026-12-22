@@ -85,14 +85,18 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
      * @param property the annotation metadata of a property of a type
      * @param type     the annotation metadata of the type
      * @return the rule, if the property or its type has an access annotation; the property's own
-     * annotations take precedence over its type's
+     * annotations take precedence over those that it inherits, and both over its type's
      */
     static Optional<AccessRule> ofProperty(AnnotationMetadata property, AnnotationMetadata type) {
-        AccessRule declared = fromSource(property.getDeclaredMetadata());
-        if (declared != null) {
-            return Optional.of(declared);
-        }
-        return Optional.ofNullable(fromSource(type));
+        return of(property).or(() -> Optional.ofNullable(fromSource(type)));
+    }
+
+    /**
+     * @param metadata the annotations of an element
+     * @return whether one of them is an access annotation, directly or as a stereotype
+     */
+    static boolean isPresent(AnnotationMetadata metadata) {
+        return ANNOTATIONS.stream().anyMatch(metadata::hasStereotype);
     }
 
     private static @Nullable AccessRule fromSource(AnnotationMetadata source) {

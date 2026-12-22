@@ -94,8 +94,7 @@ class GraphQLIntrospectionSpec extends Specification {
 
         then:
         def e = thrown(ConfigurationException)
-        e.message.contains("The resolver method")
-        e.message.contains("audit")
+        e.message.contains("The resolver method String audit() of " + SecuredApi.name)
         e.message.contains("has an access annotation, but no bean finds the roles of a request's user")
     }
 

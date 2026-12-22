@@ -20,8 +20,10 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.FieldElement;
+import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -31,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * What the default property fetcher reads the fields of an object type from: the bean properties
@@ -41,6 +44,7 @@ import java.util.Set;
 final class ReadableProperties {
 
     private final ClassElement type;
+    private final VisitorContext context;
     private final Introspection introspection;
     /**
      * The second of two properties that {@code @GraphQLName} names for the same field, by the
@@ -60,10 +64,12 @@ final class ReadableProperties {
     private @Nullable Map<String, List<Property>> restricted;
 
     /**
-     * @param type the class
+     * @param type    the class
+     * @param context the visitor context
      */
-    ReadableProperties(ClassElement type) {
+    ReadableProperties(ClassElement type, VisitorContext context) {
         this.type = type;
+        this.context = context;
         this.properties = properties(type, ambiguousProperties);
         this.introspection = Introspection.of(type);
     }
@@ -145,7 +151,7 @@ final class ReadableProperties {
         return null;
     }
 
-    private @Nullable Property property(@Nullable Element element) {
+    private @Nullable Property property(@Nullable MemberElement element) {
         return element == null ? null : new Property(type, element);
     }
 
@@ -250,7 +256,7 @@ final class ReadableProperties {
         Map<String, List<Property>> found = new HashMap<>();
         for (PropertyElement element : JavaTypes.beanProperties(type)) {
             Property property = new Property(type, element);
-            if (isReadable(element) && property.hasAccessAnnotation()) {
+            if (isReadable(element) && (property.hasAccessAnnotation() || AccessAnnotations.isMissingOnAccessor(property, context))) {
                 found.computeIfAbsent(JavaTypes.graphQLName(element, element.getName()), name -> new ArrayList<>()).add(property);
             }
         }
@@ -286,7 +292,7 @@ final class ReadableProperties {
      * @param owner   the class
      * @param element the property, or the accessor of the component
      */
-    record Property(ClassElement owner, Element element) {
+    record Property(ClassElement owner, MemberElement element) {
 
         /**
          * @return its name in Java
@@ -325,10 +331,21 @@ final class ReadableProperties {
          */
         boolean hasAccessAnnotation() {
             return JavaTypes.hasAccessAnnotation(element)
-                    || isComponent() && (JavaTypes.hasAccessAnnotation(owner)
-                            || owner.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyInstance().onlyDeclared().named(name()))
-                                    .stream()
-                                    .anyMatch(JavaTypes::hasAccessAnnotation));
+                    || isComponent() && (JavaTypes.hasAccessAnnotation(owner) || members().anyMatch(JavaTypes::hasAccessAnnotation));
+        }
+
+        /**
+         * @return the elements that can have an annotation of it: the property, its getter, setter and
+         * field, or the accessor and the field of the component
+         */
+        Stream<MemberElement> members() {
+            if (element instanceof PropertyElement property) {
+                return Stream.concat(Stream.of(property),
+                        Stream.<Optional<? extends MemberElement>>of(property.getReadMethod(), property.getWriteMethod(), property.getField())
+                                .flatMap(Optional::stream));
+            }
+            return Stream.concat(Stream.of(element),
+                    owner.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyInstance().onlyDeclared().named(name())).stream());
         }
     }
 }

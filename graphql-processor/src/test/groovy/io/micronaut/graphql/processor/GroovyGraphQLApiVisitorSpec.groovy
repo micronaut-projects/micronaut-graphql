@@ -16,10 +16,12 @@
 package io.micronaut.graphql.processor
 
 import io.micronaut.ast.transform.test.AbstractBeanDefinitionSpec
+import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.core.type.Argument
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.inject.BeanDefinition
 import io.micronaut.json.JsonMapper
+import jakarta.annotation.security.RolesAllowed
 import org.codehaus.groovy.control.CompilationUnit
 import org.codehaus.groovy.control.CompilerConfiguration
 import org.codehaus.groovy.control.MultipleCompilationErrorsException
@@ -235,6 +237,103 @@ type Shelf {
 
         then:
         definition.getExecutableMethods().find { it.methodName == "summary" }.stringValue(Field, "type").get() == "Book"
+    }
+
+    void "an access annotation of a Groovy class that is only an input type fails the build"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books(filter: BookFilter): String }
+            input BookFilter { title: String }
+            ''')
+
+        when:
+        buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import jakarta.annotation.security.RolesAllowed
+
+            @Introspected
+            class BookFilter {
+                private String title
+
+                String getTitle() { title }
+
+                @RolesAllowed("ADMIN")
+                void setTitle(String title) { this.title = title }
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                String books(BookFilter filter) { filter.title }
+            }
+            ''')
+
+        then:
+        def e = thrown(MultipleCompilationErrorsException)
+        e.message.contains("The property title of test.BookFilter has an access annotation, which has no effect on the input field BookFilter.title")
+    }
+
+    void "an access annotation of a method that a Groovy resolver method overrides, and does not inherit, fails the build: #annotation"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), "type Query { audit: String }")
+
+        when:
+        buildBeanDefinition('test.GroovyApi', """
+            package test
+
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.security.annotation.Secured
+            import jakarta.annotation.security.RolesAllowed
+
+            interface Audited {
+                $annotation
+                String audit()
+            }
+
+            @GraphQLApi
+            class GroovyApi implements Audited {
+                @Query
+                String audit() { null }
+            }
+            """)
+
+        then:
+        def e = thrown(MultipleCompilationErrorsException)
+        e.message.contains("The access annotation of test.Audited.audit, which the resolver method overrides, does not apply to it, as the annotation is not inherited.")
+
+        where: "a method of a Groovy class inherits annotations only with @Override"
+        annotation << ['@RolesAllowed("ADMIN")', '@Secured("ADMIN")']
+    }
+
+    void "Groovy gives the property of a record the access annotation of its component, also when the record declares the accessor"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), "type Query { account: Account } type Account { id: String }")
+
+        when:
+        BeanIntrospection<?> introspection = buildBeanIntrospection('test.Account', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import jakarta.annotation.security.RolesAllowed
+
+            @Introspected
+            record Account(@RolesAllowed("ADMIN") String id) {
+                String id() { this.id }
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                Account account() { null }
+            }
+            ''')
+
+        then:
+        introspection.getRequiredProperty("id", String).hasStereotype(RolesAllowed)
     }
 
     void "a Kotlin input class from a library that a Groovy resolver takes is registered for reflection on its constructors"() {

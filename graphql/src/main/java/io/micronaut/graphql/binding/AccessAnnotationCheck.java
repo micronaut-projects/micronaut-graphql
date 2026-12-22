@@ -36,8 +36,9 @@ import org.jspecify.annotations.Nullable;
 /**
  * Fails the startup of an application whose access rules cannot be checked, because no bean finds
  * the roles of a request's user: a resolver method with an access annotation other than one that
- * permits everyone, or introspection restricted to roles. The {@code GraphQL} bean is built on
- * first use, so its checks alone would let such an application start.
+ * permits everyone, or introspection restricted to roles. It fails too for a resolver method that
+ * an access annotation of a supertype of its bean does not apply to. The {@code GraphQL} bean is
+ * built on first use, so its checks alone would let such an application start.
  *
  * @since 6.0.0
  */
@@ -63,20 +64,24 @@ final class AccessAnnotationCheck implements ApplicationEventListener<StartupEve
 
     @Override
     public void onApplicationEvent(StartupEvent event) {
-        if (rolesResolver != null) {
-            return;
-        }
         GraphQLExecutionConfiguration.IntrospectionConfiguration introspection = configuration.getIntrospection();
-        if (introspection.isEnabled() && !introspection.getRoles().isEmpty()) {
+        if (rolesResolver == null && introspection.isEnabled() && !introspection.getRoles().isEmpty()) {
             throw new ConfigurationException(NO_INTROSPECTION_ROLES_RESOLVER);
         }
         for (BeanDefinition<?> definition : beanContext.getBeanDefinitions(Qualifiers.byStereotype(GraphQLApi.class))) {
             for (ExecutableMethod<?, ?> method : definition.getExecutableMethods()) {
-                if (isResolver(method) && AccessRule.of(method.getAnnotationMetadata())
-                        .filter(rule -> !rule.permitAll() && !rule.denyAll()).isPresent()) {
-                    throw new ConfigurationException(noRolesResolver(method));
+                if (isResolver(method)) {
+                    InheritedAccess.check(definition, method);
+                    checkRoles(method);
                 }
             }
+        }
+    }
+
+    private void checkRoles(ExecutableMethod<?, ?> method) {
+        if (rolesResolver == null && AccessRule.of(method.getAnnotationMetadata())
+                .filter(rule -> !rule.permitAll() && !rule.denyAll()).isPresent()) {
+            throw new ConfigurationException(noRolesResolver(method));
         }
     }
 
@@ -85,8 +90,8 @@ final class AccessAnnotationCheck implements ApplicationEventListener<StartupEve
      * @return the message of the failure for the method, without a roles resolver
      */
     static String noRolesResolver(ExecutableMethod<?, ?> method) {
-        return "The resolver method " + method.getDescription(true) + " has an access annotation, but no bean finds the roles"
-                + " of a request's user. Add Micronaut Security, or a bean of type " + GraphQLRolesResolver.class.getName();
+        return "The resolver method " + method.getDescription(true) + " of " + method.getDeclaringType().getName()
+                + " has an access annotation, but no bean finds the roles of a request's user. Add Micronaut Security, or a bean of type " + GraphQLRolesResolver.class.getName();
     }
 
     private static boolean isResolver(ExecutableMethod<?, ?> method) {

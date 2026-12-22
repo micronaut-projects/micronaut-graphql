@@ -44,6 +44,7 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.KotlinParameterElement;
+import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
@@ -135,7 +136,7 @@ final class SchemaValidator {
         this.rootTypes = rootTypes(registry);
         this.outputs = new Outputs(new CheckedUses(), new HashSet<>(), new HashSet<>(), new LinkedHashMap<>(), new HashSet<>(),
                 new LinkedHashSet<>(), new EnumBindings(registry, files.externalEnumValues(), problems),
-                new ObjectTypes(context, registry));
+                new ObjectTypes(context, registry), new InputAccessCheck(context, problems));
     }
 
     void validate() {
@@ -172,8 +173,9 @@ final class SchemaValidator {
         checkRootFields();
         checkAddedFields();
         for (Warning warning : outputs.warnings()) {
-            context.warn(warning.message(), warning.element());
+            problems.warn(warning.message(), warning.element(), null);
         }
+        outputs.inputAccess().report(!outputs.untypedTypes().isEmpty());
     }
 
     /**
@@ -605,8 +607,9 @@ final class SchemaValidator {
         if (!outputs.checked().add(typeName, type)) {
             return;
         }
+        outputs.inputAccess().addOutputType(type);
         outputs.objectTypes().bind(typeName, type);
-        ReadableProperties properties = new ReadableProperties(type);
+        ReadableProperties properties = new ReadableProperties(type, context);
         checkAccess(properties.introspection());
         for (FieldDefinition field : fields(typeName).values()) {
             String coordinate = typeName + "." + field.getName();
@@ -654,7 +657,9 @@ final class SchemaValidator {
             return;
         }
         checkNoArguments(field, coordinate, read);
-        if (read.hasAccessAnnotation()) {
+        if (AccessAnnotations.isMissingOnAccessor(read, context)) {
+            problems.fail(AccessAnnotations.missingOnAccessor(read, coordinate), read.element(), field);
+        } else if (read.hasAccessAnnotation()) {
             checkAccess(read, field, properties.introspection());
         }
         if (properties.introspection().present() || read.name().equals(named.name())) {
@@ -666,6 +671,7 @@ final class SchemaValidator {
         }
         // a component, by the name that the introspection of the record gives its accessor in Java
         readFrom(type, field.getName(), read.name());
+        outputs.inputAccess().addOutputProperty(type, read.name());
     }
 
     /**
@@ -700,7 +706,7 @@ final class SchemaValidator {
             return null;
         }
         // a precompiled generic record seen from Groovy has no bean properties, only its accessors
-        Element javaNamed = byName != null ? byName : properties.recordAccessor(field.getName());
+        MemberElement javaNamed = byName != null ? byName : properties.recordAccessor(field.getName());
         if (javaNamed != null) {
             return new ReadableProperties.Property(type, javaNamed);
         }
@@ -796,6 +802,11 @@ final class SchemaValidator {
             problems.fail(accessNotChecked(type.getName(), type), type);
         } else if (!introspection.metadata()) {
             problems.fail(accessNotCarried(type.getName(), type, WITHOUT_METADATA), type);
+        } else {
+            String problem = AccessAnnotations.problem(type.getName(), type);
+            if (problem != null) {
+                problems.fail(problem, type);
+            }
         }
     }
 
@@ -812,6 +823,11 @@ final class SchemaValidator {
             problems.fail(accessNotCarried(what, read.owner(), WITHOUT_METADATA), read.element(), field);
         } else if (!introspection.includes(read.name())) {
             problems.fail(accessNotCarried(what, read.owner(), WITHOUT_PROPERTY), read.element(), field);
+        } else {
+            String problem = AccessAnnotations.problem(what, AccessAnnotations.deciding(read));
+            if (problem != null) {
+                problems.fail(problem, read.element(), field);
+            }
         }
     }
 
@@ -995,6 +1011,7 @@ final class SchemaValidator {
             problems.fail(nameless, usage.at());
             return;
         }
+        outputs.inputAccess().addInputType(typeName, type);
         Map<String, InputValueDefinition> fields = inputFields(typeName);
         Map<String, InputTarget> targets = inputTargets(typeName, type, fields.keySet());
         for (InputValueDefinition field : fields.values()) {
@@ -1005,6 +1022,7 @@ final class SchemaValidator {
                 continue;
             }
             setFrom(typeName, type, field.getName(), target.element().getName());
+            outputs.inputAccess().addInputField(typeName, type, target.element(), field);
             String coordinate = typeName + "." + field.getName();
             Usage fieldUsage = new Usage(target.element(), field, "The input field " + coordinate);
             checkDefaultValue(field, target, coordinate, fieldUsage);
@@ -1314,9 +1332,12 @@ final class SchemaValidator {
      *                        is undone gives none, and two uses of a generic class give each once
      * @param enums           the enum values that were bound, by input types too
      * @param objectTypes     the object types that classes were bound to
+     * @param inputAccess     the access annotations of the classes of input types, and the output types
+     *                        that they apply to
      */
     private record Outputs(CheckedUses checked, Set<String> checkedTypes, Set<String> untypedTypes, Map<String, String> fieldProperties,
-                           Set<String> ambiguousFields, Set<Warning> warnings, EnumBindings enums, ObjectTypes objectTypes) {
+                           Set<String> ambiguousFields, Set<Warning> warnings, EnumBindings enums, ObjectTypes objectTypes,
+                           InputAccessCheck inputAccess) {
 
         /**
          * @return a copy that shares nothing that a check modifies
@@ -1324,7 +1345,7 @@ final class SchemaValidator {
         Outputs copy() {
             return new Outputs(checked.copy(), new HashSet<>(checkedTypes), new HashSet<>(untypedTypes),
                     new LinkedHashMap<>(fieldProperties), new HashSet<>(ambiguousFields), new LinkedHashSet<>(warnings),
-                    enums.copy(), objectTypes.copy());
+                    enums.copy(), objectTypes.copy(), inputAccess.copy());
         }
     }
 
