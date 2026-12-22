@@ -365,7 +365,8 @@ final class SchemaGenerator {
     }
 
     private @Nullable String bindingField(String typeName, ResolverBinding binding) {
-        MethodElement method = binding.method();
+        // the annotations of the @GraphQLApi class are not those of the fields of its methods
+        MethodElement method = JavaTypes.withoutClassAnnotations(binding.method());
         String what = "The field " + typeName + "." + binding.fieldName();
         ResultType result = resultType(binding);
         ClassElement type = result.type();
@@ -394,7 +395,8 @@ final class SchemaGenerator {
             result = new ResultType(type, !JavaTypes.isNullableSuspendResult(method, type) && (JavaTypes.isNonNullType(type) || nullMarked));
         } else {
             ClassElement type = method.getGenericReturnType();
-            result = new ResultType(type, isNonNull(method, type));
+            // the annotations of its @GraphQLApi class say nothing of its result
+            result = new ResultType(type, isNonNull(JavaTypes.withoutClassAnnotations(method), type));
         }
         if (binding.kind() == ResolverBinding.Kind.SUBSCRIPTION) {
             result = ResultType.ofWrapped(JavaTypes.elementType(result.type()), nullMarked);
@@ -827,7 +829,7 @@ final class SchemaGenerator {
         if (binding == null) {
             return "  " + name + ": " + type;
         }
-        MethodElement method = binding.method();
+        MethodElement method = JavaTypes.withoutClassAnnotations(binding.method());
         return field(name + arguments(typeName, binding), type, descriptions.of(method), method);
     }
 
