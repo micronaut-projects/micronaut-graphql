@@ -270,7 +270,11 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
 
         when: "the connection drops, and the replacement subscribes both again"
         endpoints[0].listener.onClose(CloseReason.GOING_AWAY)
-        new PollingConditions(timeout: 5).eventually { assert endpoints.size() == 2 }
+        new PollingConditions(timeout: 5).eventually {
+            assert endpoints.size() == 2
+            // the first of them opens the replacement, which the other joins afterwards
+            assert transport.connections.values()*.operations*.size() == [2]
+        }
         endpoints[1].acknowledge()
 
         and: "the dropped connection sends the subscription late, then the subscription is cancelled"
