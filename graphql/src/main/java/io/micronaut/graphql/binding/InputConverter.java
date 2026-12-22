@@ -31,6 +31,7 @@ import io.micronaut.core.beans.BeanIntrospector;
 import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.type.Argument;
+import io.micronaut.core.type.DefaultArgument;
 import io.micronaut.core.type.GenericPlaceholder;
 import io.micronaut.core.type.WildcardArgument;
 import io.micronaut.graphql.GraphQLErrorType;
@@ -637,12 +638,17 @@ final class InputConverter {
      * @return that type, or the array of it, of as many dimensions as the argument has
      */
     private static Argument<?> bindVariable(Argument<?> argument, Argument<?> bound) {
-        Class<?> type = bound.getType();
-        for (Class<?> array = argument.getType(); array.isArray(); array = array.getComponentType()) {
-            type = type.arrayType();
-        }
-        return type == bound.getType() ? bound
-                : Argument.of(type, argument.getName(), argument.getAnnotationMetadata(), bound.getTypeParameters());
+        return argument.getType().isArray() ? arrayOfVariable(argument, argument.getType(), bound) : bound;
+    }
+
+    private static Argument<?> arrayOfVariable(Argument<?> argument, Class<?> erased, Argument<?> bound) {
+        Class<?> erasedComponent = erased.getComponentType();
+        Argument<?> component = erasedComponent.isArray() ? arrayOfVariable(argument, erasedComponent, bound) : bound;
+        // a native image has no class, but null, for an array that none of its code uses, and so none
+        // that could tell the erased array from it
+        Class<?> type = component instanceof ErasedArray ? null : component.getType().arrayType();
+        return type == null ? new ErasedArray(argument, erased, component)
+                : Argument.of(type, argument.getName(), argument.getAnnotationMetadata(), component.getTypeParameters());
     }
 
     private static @Nullable Object omittedConstructorValue(Argument<?> argument) {
@@ -888,6 +894,26 @@ final class InputConverter {
                 return kotlinDefaultConstructor.instantiate(arguments, masks);
             }
             return introspection.instantiate(false, arguments);
+        }
+    }
+
+    /**
+     * An array of a type variable that has the class the variable erases to, such as {@code Object[]},
+     * and elements of the type that the variable stands for.
+     */
+    private static final class ErasedArray extends DefaultArgument<Object> {
+
+        private final Argument<?> component;
+
+        @SuppressWarnings("unchecked")
+        ErasedArray(Argument<?> argument, Class<?> erased, Argument<?> component) {
+            super((Class<Object>) erased, argument.getName(), argument.getAnnotationMetadata());
+            this.component = component;
+        }
+
+        @Override
+        public Argument<?> componentType() {
+            return component;
         }
     }
 }

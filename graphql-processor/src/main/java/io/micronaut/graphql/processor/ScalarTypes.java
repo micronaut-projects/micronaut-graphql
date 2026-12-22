@@ -134,10 +134,12 @@ final class ScalarTypes {
         if (JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLScalar.class)) {
             return annotatedName(JavaTypes.typeAnnotationMetadata(type), type);
         }
-        if (type.hasAnnotation(GraphQLScalar.class)) {
-            return annotatedName(type, type);
+        // the wildcard ? super Point has the name and the annotations of Point, but not only its values
+        ClassElement mapped = JavaTypes.withoutWildcard(type);
+        if (mapped.hasAnnotation(GraphQLScalar.class)) {
+            return annotatedName(mapped, mapped);
         }
-        return id ? null : configuredScalars.get(type.getName());
+        return id ? null : configuredScalars.get(mapped.getName());
     }
 
     /**

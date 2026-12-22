@@ -1003,6 +1003,7 @@ enum Genre {
         "a bound that is not nullable"              | "@NullMarked @Query List<? extends Genre> genres(List<? extends Genre> of) { return null; }"    | "genres(of: [Genre!]!): [Genre!]!\n"
         "a bound that is marked non-null"           | "@Query List<? extends @NonNull Genre> genres(List<? extends @NonNull Genre> of) { return null; }" | "genres(of: [Genre!]): [Genre!]\n"
         "a bound that is an ID"                     | "@Query List<? extends @GraphQLId String> ids(List<? extends @GraphQLId String> of) { return null; }" | "ids(of: [ID]): [ID]\n"
+        "a scalar that the use of a list names"     | "@Query @GraphQLScalar(\"Any\") List<? extends Genre> all() { return null; }"                    | "all: [Any]\n"
         "a bound that is a custom scalar"           | "@Query List<? extends Point> points(List<? extends Point> of) { return null; }"                | "points(of: [Point]): [Point]\n"
     }
 
@@ -1021,6 +1022,7 @@ enum Genre {
         "@Query List<? super Genre> all() { return null; }"                          | "The field Query.all element has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
         "@Query List<? super List<Genre>> all() { return null; }"                    | "The field Query.all element has the type ? super java.util.List<test.Genre>, which stands for any value. Declare java.util.List<test.Genre> or ? extends java.util.List<test.Genre>"
         "@Query DataFetcherResult<? super Genre> genre() { return null; }"           | "The field Query.genre has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
+        "@Query List<? super Point> all() { return null; }"                          | "The field Query.all element has the type ? super test.Point, which stands for any value. Declare test.Point or ? extends test.Point"
         "@Query Optional<?> first() { return null; }"                                | "The field Query.first has the type ?, which stands for any value. Declare a concrete type"
         "@Query CompletionStage<? super Genre> later() { return null; }"             | "The field Query.later has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
         "@Query Connection<?> page() { return null; }"                               | "The field Query.page node has the type ?, which stands for any value. Declare a concrete type"
@@ -1031,6 +1033,7 @@ enum Genre {
         "@Query int count(List<?> all) { return 0; }"                                | "The argument all of Query.count element has the type ?, which stands for any value. Declare a concrete type"
         "@Query int count(List<? super Genre> all) { return 0; }"                    | "The argument all of Query.count element has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
         "@Query int count(List<? super List<Genre>> all) { return 0; }"              | "The argument all of Query.count element has the type ? super java.util.List<test.Genre>, which stands for any value. Declare java.util.List<test.Genre> or ? extends java.util.List<test.Genre>"
+        "@Query int count(List<? super Point> all) { return 0; }"                    | "The argument all of Query.count element has the type ? super test.Point, which stands for any value. Declare test.Point or ? extends test.Point"
         "@Query int count(Optional<? super Genre> all) { return 0; }"                | "The argument all of Query.count has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
         "@Query int count(Box<?> box) { return 0; }"                                 | "The input field BoxInput.value has the type java.lang.Object, which has no GraphQL input type"
     }

@@ -83,6 +83,28 @@ class InputConverterGenericsTest {
     }
 
     @Test
+    void bindsArraysOfATypeVariableWhoseArrayNoCodeUses() {
+        // a native image has no class for Unused[] or Unused[][]
+        ArrayBox<?> box = (ArrayBox<?>) new InputConverter(ConversionService.SHARED).convert(
+                Map.of("values", List.of(Map.of("id", "1")), "rows", List.of(List.of(Map.of("id", "2")), List.of()), "arrays", List.of(List.of(Map.of("id", "3")))),
+                Argument.of(ArrayBox.class, Unused.class));
+
+        assertArrayEquals(new Object[] {new Unused(1L)}, box.values());
+        assertArrayEquals(new Object[][] {{new Unused(2L)}, {}}, box.rows());
+        assertArrayEquals(new Object[] {new Unused(3L)}, box.arrays().get(0));
+    }
+
+    @Test
+    void bindsArraysThatAreOnlyRead() {
+        OnlyRead converted = (OnlyRead) new InputConverter(ConversionService.SHARED).convert(
+                Map.of("box", Map.of("values", List.of(Map.of("id", "1"))), "items", List.of(Map.of("id", "2"))), Argument.of(OnlyRead.class));
+        Variable[] values = converted.box().values();
+
+        assertEquals(1L, values[0].id());
+        assertEquals(2L, converted.items()[0].id());
+    }
+
+    @Test
     void bindsArraysOfATypeVariableWithABound() {
         assertArrayEquals(new Long[] {1L, 2L}, boxes("bounded", List.of("1", "2")).bounded().values());
     }
@@ -183,6 +205,22 @@ class InputConverterGenericsTest {
 
     @Introspected
     record ArrayBox<T>(T @Nullable [] values, T @Nullable [][] rows, List<T> @Nullable [] lists, @Nullable List<T[]> arrays) {
+    }
+
+    @Introspected
+    record Unused(Long id) {
+    }
+
+    @Introspected
+    record Variable(Long id) {
+    }
+
+    @Introspected
+    record Component(Long id) {
+    }
+
+    @Introspected
+    record OnlyRead(ArrayBox<Variable> box, Component[] items) {
     }
 
     @Introspected
