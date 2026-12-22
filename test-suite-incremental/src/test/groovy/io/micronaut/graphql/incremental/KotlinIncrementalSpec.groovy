@@ -315,6 +315,101 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, a nullable argument or input field does not bind to a Kotlin type that is not nullable, unless it has a default"() {
+        given:
+        sample(tool)
+        file("src/main/resources/graphql/schema.graphqls", """
+            type Query { books(title: String): [Book!]! count(filter: FilterInput): Int! }
+            type Book { title: String! }
+            input FilterInput { text: String label: String }
+            """)
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            open class BookApi {
+                @Query
+                open fun books(title: String): List<Book> = listOf()
+            }
+            """)
+        file("src/main/kotlin/app/CountApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @io.micronaut.core.annotation.Introspected
+            data class FilterInput(val text: String = "any", val label: String)
+
+            @GraphQLApi
+            open class CountApi {
+                @Query
+                open fun count(filter: FilterInput?): Int = 1
+            }
+            """)
+
+        when:
+        def result = fail("compileKotlin")
+        report(result)
+
+        then:
+        result.output.contains("The argument Query.books(title) is nullable in the schema, but bound to a java.lang.String that cannot be null")
+        !result.output.contains("The input field FilterInput.text is nullable")
+
+        and: "the stubs of kapt do not tell whether a parameter has a default argument"
+        result.output.contains("The input field FilterInput.label is nullable") == (tool == "ksp")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
+    void "with KSP, the parameters of a Java library compiled without their names cannot name an argument"() {
+        given: "a library compiled without -parameters: kapt, unlike KSP, reads the names from its debug information"
+        sample("ksp", true)
+        file("lib/build.gradle", """
+            plugins {
+                id 'java-library'
+            }
+            dependencies {
+                compileOnly ${files("compile")}
+            }
+            """)
+        file("lib/src/main/java/lib/Finder.java", """
+            package lib;
+
+            public class Finder {
+                @io.micronaut.graphql.annotation.Query
+                public String find(String title) { return title; }
+            }
+            """)
+        file("src/main/resources/graphql/schema.graphqls", """
+            type Query { books: [Book!]! count: Int! find(title: String): String own(p0: String): String }
+            type Book { title: String! }
+            """)
+        file("src/main/kotlin/app/FinderApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            open class FinderApi : lib.Finder() {
+                @Query
+                open fun own(p0: String?): String? = p0
+            }
+            """)
+
+        when:
+        def result = fail("compileKotlin")
+        report(result)
+
+        then:
+        result.output.contains("Parameter 1 of lib.Finder.find has no name, as its class was compiled without the names of its parameters")
+
+        and: "a parameter of the source can have the name that KSP gives one without a name"
+        !result.output.contains("FinderApi.own")
+    }
+
     void "with #tool, a code-first module generates its schema from every resolver, also when only a file that is no resolver changes"() {
         given: "no SDL files, in a module that says it is code first, as its schema directory is set"
         sample(tool)

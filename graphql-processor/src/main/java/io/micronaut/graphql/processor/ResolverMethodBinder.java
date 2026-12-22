@@ -220,7 +220,9 @@ final class ResolverMethodBinder {
     private @Nullable Parameters parameters(ResolverBinding.Kind kind) {
         ParameterElement source = null;
         List<ResolverBinding.ArgumentBinding> arguments = new ArrayList<>();
-        for (ParameterElement parameter : method.getParameters()) {
+        ParameterElement[] parameters = method.getParameters();
+        for (int i = 0; i < parameters.length; i++) {
+            ParameterElement parameter = parameters[i];
             if (parameter.hasAnnotation(Source.class)) {
                 if (!checkSource(parameter, source, kind)) {
                     return null;
@@ -229,7 +231,11 @@ final class ResolverMethodBinder {
             } else if (!checkParameter(parameter)) {
                 return null;
             } else if (isArgument(parameter)) {
-                arguments.add(new ResolverBinding.ArgumentBinding(parameter, argumentName(parameter)));
+                String name = argumentName(parameter, i);
+                if (name == null) {
+                    return null;
+                }
+                arguments.add(new ResolverBinding.ArgumentBinding(parameter, name));
             }
         }
         return new Parameters(source, arguments);
@@ -267,9 +273,22 @@ final class ResolverMethodBinder {
         return !batched && !parameter.hasAnnotation(ContextValue.class) && !JavaTypes.isEnvironment(parameter.getGenericType());
     }
 
-    private static String argumentName(ParameterElement parameter) {
-        return parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
-                .orElseGet(() -> parameter.stringValue(GraphQLName.class).orElse(parameter.getName()));
+    /**
+     * @return the name of the argument, or {@code null} if nothing names it, which was reported
+     */
+    private @Nullable String argumentName(ParameterElement parameter, int index) {
+        String name = parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
+                .orElseGet(() -> parameter.stringValue(GraphQLName.class).orElse(null));
+        if (name != null) {
+            return name;
+        }
+        String nameless = ParameterNames.problem(parameter, index, context);
+        if (nameless != null) {
+            // the method itself has no source
+            reporter.fail(nameless, method.getOwningType());
+            return null;
+        }
+        return parameter.getName();
     }
 
     private @Nullable ResolverBinding rootBinding(ResolverBinding.Kind kind, String fieldName, Parameters parameters) {

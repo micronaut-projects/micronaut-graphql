@@ -45,7 +45,7 @@ fun main(args: Array<String>) {
 data class Book(val title: String, val subtitle: String?)
 
 @Introspected
-data class ShelfFilter(val prefix: String, val suffix: String? = " (default)", val limit: Int? = 10)
+data class ShelfFilter(val prefix: String, val suffix: String? = " (default)", val limit: Int? = 10, val unit: String = "x")
 
 @GraphQLApi
 open class KotlinApi {
@@ -75,7 +75,7 @@ open class KotlinApi {
         CoroutineScope(Dispatchers.Default).async(start = CoroutineStart.LAZY) { "Lazy $name" }
 
     @Query
-    open fun filtered(filter: ShelfFilter): String = "${filter.prefix}${filter.suffix ?: " (null)"} x${filter.limit}"
+    open fun filtered(filter: ShelfFilter): String = "${filter.prefix}${filter.suffix ?: " (null)"} ${filter.unit}${filter.limit}"
 
     @Query
     open fun shelf(): List<Book> = listOf(Book("Dune", null), Book("Dune Messiah", "Book two"))

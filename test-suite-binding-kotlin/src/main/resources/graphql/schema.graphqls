@@ -25,4 +25,5 @@ input ShelfFilter {
     prefix: String!
     suffix: String
     limit: Int
+    unit: String
 }
