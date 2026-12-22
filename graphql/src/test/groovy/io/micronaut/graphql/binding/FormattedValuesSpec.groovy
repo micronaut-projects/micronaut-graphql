@@ -16,6 +16,8 @@
 package io.micronaut.graphql.binding
 
 import graphql.ExecutionResult
+import graphql.GraphqlErrorBuilder
+import graphql.execution.DataFetcherResult
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
@@ -25,9 +27,12 @@ import io.micronaut.core.convert.format.Format
 import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.graphql.annotation.Batched
+import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.GraphQLFormatLocale
 import io.micronaut.graphql.annotation.Query
+import io.micronaut.graphql.annotation.Source
 import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Specification
@@ -69,6 +74,32 @@ class FormattedValuesSpec extends Specification {
             parse   : "2023-12-24 12",
             parseAll: ["2003-02-01"],
             send    : "2020-01-31 7"]
+    }
+
+    void "the values of an array, an Optional and a result with errors are formatted"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder('''
+            { days numbers found missing partial }
+            ''').build()).toCompletableFuture().join()
+
+        then:
+        result.getData() == [
+            days   : ["16/08/2016", null],
+            numbers: ["0012", "0003"],
+            found  : "16/08/2016",
+            missing: null,
+            partial: ["16/08/2016"]]
+        result.errors*.message == ["Not every day was found"]
+    }
+
+    void "the values of a batch are formatted one by one, those of a result with errors too"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder("{ event { ends reminders } }")
+                .build()).toCompletableFuture().join()
+
+        then:
+        result.getData() == [event: [ends: "02/03/2021", reminders: ["27/02/2021", "28/02/2021"]]]
+        result.errors*.message == ["One reminder is missing"]
     }
 
     void "@GraphQLFormatLocale sets the locale of the format of a field, a property, an argument and an input field"() {
@@ -165,6 +196,11 @@ class FormattedValuesSpec extends Specification {
                     pay(amount: String): String
                     invoice: Invoice
                     localTotal: String
+                    days: [String]
+                    numbers: [String]
+                    found: String
+                    missing: String
+                    partial: [String]
                 }
                 type Invoice {
                     price: String
@@ -176,6 +212,8 @@ class FormattedValuesSpec extends Specification {
                     day: String
                     price: String
                     total: String
+                    ends: String
+                    reminders: [String]
                 }
                 input EventInput {
                     day: String
@@ -256,6 +294,58 @@ class FormattedValuesSpec extends Specification {
         @Format("0000")
         List<Integer> amounts() {
             return [12, null, 3]
+        }
+
+        @Query
+        @Format("dd/MM/yyyy")
+        LocalDate[] days() {
+            return [LocalDate.parse("2016-08-16"), null] as LocalDate[]
+        }
+
+        @Query
+        @Format("0000")
+        int[] numbers() {
+            return [12, 3] as int[]
+        }
+
+        @Query
+        @Format("dd/MM/yyyy")
+        Optional<LocalDate> found() {
+            return Optional.of(LocalDate.parse("2016-08-16"))
+        }
+
+        @Query
+        @Format("dd/MM/yyyy")
+        Optional<LocalDate> missing() {
+            return Optional.empty()
+        }
+
+        @Query
+        @Format("dd/MM/yyyy")
+        DataFetcherResult<List<LocalDate>> partial() {
+            return DataFetcherResult.<List<LocalDate>> newResult()
+                    .data([LocalDate.parse("2016-08-16")])
+                    .error(GraphqlErrorBuilder.newError().message("Not every day was found").build())
+                    .build()
+        }
+
+        @Field
+        @Batched
+        @Format("dd/MM/yyyy")
+        List<LocalDate> ends(@Source List<Event> events) {
+            return events.collect { it.day.plusDays(1) }
+        }
+
+        @Field
+        @Batched
+        @Format("dd/MM/yyyy")
+        List<DataFetcherResult<List<LocalDate>>> reminders(@Source List<Event> events) {
+            return events.collect {
+                DataFetcherResult.<List<LocalDate>> newResult()
+                        .data([it.day.minusDays(2), it.day.minusDays(1)])
+                        .error(GraphqlErrorBuilder.newError().message("One reminder is missing").build())
+                        .build()
+            }
         }
 
         @Query

@@ -100,6 +100,23 @@ public final class PropertyAccess {
      * @return whether an access annotation restricts the property
      */
     public static boolean isRestricted(Class<?> type, String propertyName) {
+        Access own = ownAccess(type, propertyName);
+        if (own != Access.NONE) {
+            return own == Access.RESTRICTED;
+        }
+        for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
+            if (access(current) == Access.RESTRICTED) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return the access that the annotations of the property's accessors and fields set, in the
+     * type, its superclasses and its interfaces
+     */
+    private static Access ownAccess(Class<?> type, String propertyName) {
         Access own = Access.NONE;
         String capitalized = propertyName.isEmpty() ? propertyName
                 : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
@@ -111,22 +128,20 @@ public final class PropertyAccess {
                 }
             }
             if (!current.isInterface()) {
-                for (Field field : current.getDeclaredFields()) {
-                    if (field.getName().equals(propertyName)) {
-                        own = own.and(access(field));
-                    }
-                }
+                own = own.and(fieldAccess(current, propertyName));
             }
         }
-        if (own != Access.NONE) {
-            return own == Access.RESTRICTED;
-        }
-        for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
-            if (access(current) == Access.RESTRICTED) {
-                return true;
+        return own;
+    }
+
+    private static Access fieldAccess(Class<?> type, String name) {
+        Access access = Access.NONE;
+        for (Field field : type.getDeclaredFields()) {
+            if (field.getName().equals(name)) {
+                access = access.and(access(field));
             }
         }
-        return false;
+        return access;
     }
 
     private static Set<Class<?>> hierarchy(Class<?> type) {

@@ -101,37 +101,41 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
             return DENY;
         }
         boolean rolesAllowed = source.hasStereotype(ROLES_ALLOWED);
-        Set<String> roles = rolesAllowed ? new LinkedHashSet<>(Arrays.asList(source.stringValues(ROLES_ALLOWED))) : Set.of();
-        AccessRule secured = null;
-        if (source.hasStereotype(SECURED)) {
-            if (hasExpression(source)) {
-                throw new ConfigurationException("The @Secured rule of a resolver method is an expression, which resolver methods do not support."
-                        + " Use roles, isAuthenticated(), isAnonymous() or denyAll()");
-            }
-            Set<String> rules = new LinkedHashSet<>(Arrays.asList(source.stringValues(SECURED)));
-            // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are
-            // role names, not rules, so a role named denyAll() does not deny everyone. A @Secured
-            // with any other values, even only some of the roles, is declared of its own
-            if (rolesAllowed && !rules.equals(roles)) {
-                // the two cannot be combined without one of them being read differently than its
-                // own framework reads it, so neither is chosen
-                throw new ConfigurationException(MIXED_ANNOTATIONS + ": @RolesAllowed" + roles + ", @Secured" + rules);
-            }
-            secured = rolesAllowed ? null : secured(rules);
-        }
-        if (secured != null && secured.denyAll()) {
-            return secured;
-        }
+        Set<String> rules = source.hasStereotype(SECURED) ? securedRules(source) : null;
         if (rolesAllowed) {
-            return roles.isEmpty() ? DENY : new AccessRule(false, false, false, Set.copyOf(roles));
+            return rolesAllowed(new LinkedHashSet<>(Arrays.asList(source.stringValues(ROLES_ALLOWED))), rules);
         }
-        if (secured != null) {
-            return secured;
+        if (rules != null) {
+            return secured(rules);
         }
         if (source.hasStereotype(PERMIT_ALL)) {
             return new AccessRule(true, false, false, Set.of());
         }
         return null;
+    }
+
+    /**
+     * @param roles the roles of {@code @RolesAllowed}
+     * @param rules the rules of {@code @Secured}, or {@code null} without the annotation
+     */
+    private static AccessRule rolesAllowed(Set<String> roles, @Nullable Set<String> rules) {
+        // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are
+        // role names, not rules, so a role named denyAll() does not deny everyone. A @Secured
+        // with any other values, even only some of the roles, is declared of its own
+        if (rules != null && !rules.equals(roles)) {
+            // the two cannot be combined without one of them being read differently than its
+            // own framework reads it, so neither is chosen
+            throw new ConfigurationException(MIXED_ANNOTATIONS + ": @RolesAllowed" + roles + ", @Secured" + rules);
+        }
+        return roles.isEmpty() ? DENY : new AccessRule(false, false, false, Set.copyOf(roles));
+    }
+
+    private static Set<String> securedRules(AnnotationMetadata source) {
+        if (hasExpression(source)) {
+            throw new ConfigurationException("The @Secured rule of a resolver method is an expression, which resolver methods do not support."
+                    + " Use roles, isAuthenticated(), isAnonymous() or denyAll()");
+        }
+        return new LinkedHashSet<>(Arrays.asList(source.stringValues(SECURED)));
     }
 
     private static boolean hasExpression(AnnotationMetadata source) {
