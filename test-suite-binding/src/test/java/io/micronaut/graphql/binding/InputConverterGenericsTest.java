@@ -25,6 +25,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -92,6 +93,54 @@ class InputConverterGenericsTest {
         assertArrayEquals(new Number[] {1, 2.5}, boxes("numbers", List.of(1, 2.5)).numbers().values());
     }
 
+    @Test
+    void bindsTheElementsOfAWildcardThatATypeVariableBounds() {
+        WildcardBox<?> box = wildcards(Map.of("upper", List.of("1"), "lower", List.of("2"), "rows", List.of(List.of("3")), "arrays", List.of(List.of("4"))),
+                Argument.of(WildcardBox.class, Long.class));
+
+        assertEquals(List.of(1L), box.upper());
+        assertEquals(List.of(2L), box.lower());
+        assertEquals(List.of(List.of(3L)), box.rows());
+        assertArrayEquals(new Long[] {4L}, (Object[]) box.arrays().get(0));
+    }
+
+    @Test
+    void bindsAnInputTypeThatATypeVariableOfAWildcardStandsFor() {
+        InputWildcards wildcards = (InputWildcards) new InputConverter(ConversionService.SHARED)
+                .convert(Map.of("boxes", Map.of("upper", List.of(Map.of("value", "1")))), Argument.of(InputWildcards.class));
+
+        assertEquals(List.of(new GenericBox<>(1L)), wildcards.boxes().upper());
+    }
+
+    @Test
+    void keepsTheElementsOfAnUnboundedWildcard() {
+        assertEquals(List.of("1", 2), wildcards(Map.of("any", List.of("1", 2)), Argument.of(WildcardBox.class, Long.class)).any());
+    }
+
+    @Test
+    void doesNotTakeAWildcardForTheTypeVariableOfTheNameOfItsTypeParameter() {
+        // the type parameter of List is named E too
+        ElementBox<?, ?> box = (ElementBox<?, ?>) new InputConverter(ConversionService.SHARED)
+                .convert(Map.of("values", List.of("1"), "any", List.of("2")), Argument.of(ElementBox.class, Boolean.class, Long.class));
+
+        assertEquals(List.of(1L), box.values());
+        assertEquals(List.of("2"), box.any());
+    }
+
+    @Test
+    void bindsTheElementsOfAWildcardThatAClassBounds() {
+        ClassWildcards wildcards = (ClassWildcards) new InputConverter(ConversionService.SHARED).convert(
+                Map.of("units", List.of("DAYS"), "boxes", List.of(Map.of("value", "1")), "lower", List.of("2")), Argument.of(ClassWildcards.class));
+
+        assertEquals(List.of(TimeUnit.DAYS), wildcards.units());
+        assertEquals(List.of(new GenericBox<>(1L)), wildcards.boxes());
+        assertEquals(List.of(2L), wildcards.lower());
+    }
+
+    private static WildcardBox<?> wildcards(Map<String, ?> values, Argument<?> type) {
+        return (WildcardBox<?>) new InputConverter(ConversionService.SHARED).convert(values, type);
+    }
+
     private static ArrayBoxes boxes(String box, List<?> values) {
         return (ArrayBoxes) new InputConverter(ConversionService.SHARED)
                 .convert(Map.of(box, Map.of("values", values)), Argument.of(ArrayBoxes.class));
@@ -109,6 +158,23 @@ class InputConverterGenericsTest {
 
     @Introspected
     record GenericBox<T>(@Nullable T value) {
+    }
+
+    @Introspected
+    record WildcardBox<T>(@Nullable List<? extends T> upper, @Nullable List<? super T> lower, @Nullable List<? extends List<? extends T>> rows,
+                          @Nullable List<? extends T[]> arrays, @Nullable List<?> any) {
+    }
+
+    @Introspected
+    record InputWildcards(WildcardBox<GenericBox<Long>> boxes) {
+    }
+
+    @Introspected
+    record ElementBox<E, T>(@Nullable E element, List<? extends T> values, List<?> any) {
+    }
+
+    @Introspected
+    record ClassWildcards(List<? extends TimeUnit> units, List<? extends GenericBox<Long>> boxes, List<? super Long> lower) {
     }
 
     @Introspected
