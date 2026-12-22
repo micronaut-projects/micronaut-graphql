@@ -27,6 +27,11 @@ import io.micronaut.inject.BeanDefinition
 
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.language.AstPrinter
+import graphql.language.InputObjectTypeDefinition
+import graphql.language.ObjectTypeDefinition
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
 
 import javax.tools.JavaFileObject
@@ -71,6 +76,11 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
 
             @Mutation
             public String getToken() { return ""; }
+
+            @Query
+            public String getaway() { return ""; }
+
+            public String getOrigin(@Source(name = "home") Book book) { return ""; }
             ''')
 
         then:
@@ -98,6 +108,12 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
         and: "a query is named as a getter is, and a mutation as a setter is"
         method(definition, "setCount").stringValue(Query).get() == "setCount"
         method(definition, "getToken").stringValue(Mutation).get() == "getToken"
+
+        and: "a name that only starts with the letters of a prefix is kept"
+        method(definition, "getaway").stringValue(Query).get() == "getaway"
+
+        and: "@Source names the field of the source's type"
+        method(definition, "getOrigin").stringValue(Field).get() == "home"
     }
 
     void "a model class is named for output and input apart, and @Name and @Ignore apply where they are placed"() {
@@ -159,6 +175,49 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
 
         and: "a mutation with a source is named as a setter is, and its field of the source's type as a getter is"
         sdl.contains("getStatus(draft: DraftInput): String")
+    }
+
+    void "a property without a field of its name is mapped by the annotations of its accessors"() {
+        when:
+        String sdl = buildAndReadResourceAsString(GENERATED, '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Hero {
+                private final java.util.Map<String, Object> values = new java.util.HashMap<>();
+                @Name("alias")
+                public String getName() { return (String) values.get("name"); }
+                @Name("called")
+                public void setName(String name) { values.put("name", name); }
+                @Ignore
+                public String getSecret() { return (String) values.get("secret"); }
+                public void setSecret(String secret) { values.put("secret", secret); }
+                public Integer getRank() { return (Integer) values.get("rank"); }
+                @DefaultValue("3")
+                public void setRank(Integer rank) { values.put("rank", rank); }
+                @DateFormat("yyyy")
+                public java.time.LocalDate getSince() { return (java.time.LocalDate) values.get("since"); }
+                public void setSince(java.time.LocalDate since) { values.put("since", since); }
+                @Ignore
+                public void setPassword(String password) { values.put("password", password); }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                public Hero hero(Hero hero) { return hero; }
+            }
+            ''')
+        TypeDefinitionRegistry registry = new SchemaParser().parse(sdl)
+
+        then:
+        registry.getType("Hero", ObjectTypeDefinition).orElseThrow().fieldDefinitions*.name as Set == ["alias", "rank", "since"] as Set
+        InputObjectTypeDefinition input = registry.getType("HeroInput", InputObjectTypeDefinition).orElseThrow()
+        input.inputValueDefinitions*.name as Set == ["called", "secret", "rank", "since"] as Set
+        AstPrinter.printAst(input.inputValueDefinitions.find { it.name == "rank" }.defaultValue) == "3"
+        AstPrinter.printAst(input.inputValueDefinitions.find { it.name == "since" }.type) == "String"
     }
 
     void "@Description of MicroProfile GraphQL takes precedence over the Javadoc, which describes what it does not"() {

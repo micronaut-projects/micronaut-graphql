@@ -17,6 +17,12 @@ package io.micronaut.graphql.microprofile
 
 import graphql.ErrorType
 import graphql.ExecutionResult
+import graphql.GraphQL
+import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters
+import graphql.schema.GraphQLSchema
+import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.SchemaGenerator
+import graphql.schema.idl.SchemaParser
 import io.micronaut.context.ApplicationContext
 import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutionConfiguration
@@ -24,10 +30,12 @@ import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLHttpConfiguration
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.GraphQLSchemaController
+import org.eclipse.microprofile.graphql.GraphQLException
 import spock.lang.Shared
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 
 /**
@@ -62,6 +70,18 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
             PublicException(String message) { super(message); }
         }
 
+        interface Classified { }
+
+        interface TopSecret extends Classified { }
+
+        class AgentException extends Exception implements TopSecret {
+            AgentException(String message) { super(message); }
+        }
+
+        class DoubleAgentException extends AgentException {
+            DoubleAgentException(String message) { super(message); }
+        }
+
         class ClassifiedException extends Exception implements graphql.GraphQLError {
             ClassifiedException(String message) { super(message); }
             @Override
@@ -83,6 +103,12 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
 
             @Query
             public String hidden() throws SecretException { throw new TransitiveSecretException("Secret plan"); }
+
+            @Query
+            public String agent() throws AgentException { throw new DoubleAgentException("Bond"); }
+
+            @Query
+            public String silent() throws Exception { throw new Exception(); }
 
             @Query
             public String wrappedChecked() throws Exception { return failed(new UnknownHeroException("No such hero")).get(); }
@@ -242,6 +268,33 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         "the names of the specification, rather than of its ConfigKey"   | ["mp.graphql.defaultErrorMessage": "Oops", "mp.graphql.hideErrorMessage": 'test.SecretException']
     }
 
+    void "the message of an exception is hidden by its class, a superclass or an interface: #hidden"() {
+        given:
+        ApplicationContext context = start(["mp.graphql.exceptionsBlackList": hidden], api)
+
+        expect:
+        message(context, "agent") == "Server Error"
+        message(context, "checked") == "No such hero"
+
+        cleanup:
+        context.close()
+
+        where:
+        hidden << ["test.DoubleAgentException", "test.AgentException", "test.TopSecret", "test.Classified",
+                   "test.SecretException, , test.TopSecret,", ["test.SecretException", " test.TopSecret "]]
+    }
+
+    void "a checked exception without a message shows the default message"() {
+        given:
+        ApplicationContext context = start([:], api)
+
+        expect:
+        message(context, "silent") == "Server Error"
+
+        cleanup:
+        context.close()
+    }
+
     void "the configuration of Micronaut GraphQL takes precedence over that of MicroProfile GraphQL"() {
         given:
         ApplicationContext context = start([
@@ -335,6 +388,38 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
 
         cleanup:
         context.close()
+    }
+
+    void "the partial results of a GraphQLException that a data fetcher of the application throws are the value of its field"() {
+        given:
+        GraphQLSchema schema = new SchemaGenerator().makeExecutableSchema(
+            new SchemaParser().parse("type Query { partial: [String] none: [String] }"),
+            RuntimeWiring.newRuntimeWiring().type("Query", { type ->
+                type.dataFetcher("partial", { throw new GraphQLException("Failed to find one or more heroes", ["Iron Man", null]) })
+                    .dataFetcher("none", { throw new GraphQLException("Failed to find any hero") })
+            }).build())
+        GraphQL graphQL = GraphQL.newGraphQL(schema).instrumentation(new PartialResultsInstrumentation()).build()
+
+        when:
+        ExecutionResult result = graphQL.execute("{ partial none }")
+
+        then:
+        result.data == [partial: ["Iron Man", null], none: null]
+        result.errors*.path == [["partial"], ["none"]]
+    }
+
+    void "cancelling the value of a field cancels what its data fetcher returned"() {
+        given:
+        CompletableFuture<Object> pending = new CompletableFuture<>()
+        InstrumentationFieldFetchParameters parameters = new InstrumentationFieldFetchParameters(null, { null }, null, false)
+
+        when:
+        CompletableFuture<?> value = (CompletableFuture<?>) new PartialResultsInstrumentation()
+            .instrumentDataFetcher({ pending }, parameters, null).get(null)
+        value.cancel(true)
+
+        then:
+        pending.cancelled
     }
 
     void "the partial results of a batch method are those of each object, with its error once: #field"() {
@@ -479,6 +564,10 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
 
         then: "keeps its message"
         result.errors*.message == ["Invalid value for count: 'many' does not match the number format '0 heroes'"]
+
+        and: "as does an exception of a resolver"
+        message(context, "checked") == "No such hero"
+        message(context, "classified") == "The hero retired"
 
         cleanup:
         context.close()

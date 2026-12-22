@@ -233,6 +233,213 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         query('{ code(code: "012") }', api) == [code: 12]
     }
 
+    void "a JSON object default gives each input field a value of its type, under the name of the field in the input type"() {
+        when:
+        Path api = compile("test.Api", """
+            package test;
+
+            import java.util.List;
+            import org.eclipse.microprofile.graphql.*;
+
+            enum Kind { FLIGHT, STRENGTH }
+
+            @io.micronaut.core.annotation.Introspected
+            record Power(@Name("title") String name, @io.micronaut.graphql.annotation.GraphQLName(input = "strength") int level,
+                         boolean active, Kind kind, List<String> tags) {
+            }
+
+            @io.micronaut.core.annotation.Introspected
+            class Suit {
+                private final String colour;
+                private Power power;
+                private List<Power> spares;
+                public Suit(String colour) { this.colour = colour; }
+                @Name("shade")
+                public String getColour() { return colour; }
+                public Power getPower() { return power; }
+                @Name("main")
+                public void setPower(Power power) { this.power = power; }
+                public List<Power> getSpares() { return spares; }
+                public void setSpares(List<Power> spares) { this.spares = spares; }
+                @Override
+                public String toString() { return colour + " " + power + " " + spares; }
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String power(@DefaultValue("{\\"title\\": \\"Fly\\", \\"strength\\": 3, \\"active\\": true, \\"kind\\": \\"FLIGHT\\", \\"tags\\": []}") Power power) {
+                    return power.toString();
+                }
+
+                @Query
+                public String suit(@DefaultValue(" { \\"colour\\" : \\"red\\" , \\"main\\" : { \\"title\\" : null , \\"strength\\" : -1.5e1, \\"active\\" : false } , \\"spares\\" : [ { \\"strength\\" : 1, \\"active\\" : true } ] } ") Suit suit) {
+                    return suit.toString();
+                }
+            }
+            """)
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then:
+        AstPrinter.printAst(argument(registry, "power", "power").defaultValue) ==
+                '{title : "Fly", strength : 3, active : true, kind : FLIGHT, tags : []}'
+        AstPrinter.printAst(argument(registry, "suit", "suit").defaultValue) ==
+                '{colour : "red", main : {title : null, strength : -15, active : false}, spares : [{strength : 1, active : true}]}'
+
+        expect:
+        query('{ power }', api) == [power: "Power[name=Fly, level=3, active=true, kind=FLIGHT, tags=[]]"]
+    }
+
+    void "a string default may have any character, and so may a string in a JSON default, by its escape"() {
+        when:
+        Path api = compile("test.Api", """
+            package test;
+
+            import java.util.List;
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String text(@DefaultValue("\\"a\\" \\\\ \\t\\r\\n\\u0001/é") String text) { return text; }
+
+                @Query
+                public Character letter(@DefaultValue("\\"") char letter) { return letter; }
+
+                @Query
+                public List<String> texts(@DefaultValue("[\\"\\\\\\"a\\\\\\" \\\\\\\\ \\\\/ \\\\b\\\\f\\\\n\\\\r\\\\t \\\\u00e9\\\\u00E9\\"]") List<String> texts) { return texts; }
+            }
+            """)
+
+        then:
+        query('{ text letter texts }', api) == [text: '"a" \\ \t\r\n\u0001/é', letter: '"', texts: ['"a" \\ / \b\f\n\r\t éé']]
+    }
+
+    void "the default of an enum may be quoted, and that of a list of formatted numbers may be numbers"() {
+        when:
+        Path api = compile("test.Api", """
+            package test;
+
+            import java.util.List;
+            import org.eclipse.microprofile.graphql.*;
+
+            enum Kind { FLIGHT, STRENGTH }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public Kind kind(@DefaultValue("\\"STRENGTH\\"") Kind kind) { return kind; }
+
+                @Query
+                public Kind plain(@DefaultValue(" FLIGHT ") Kind kind) { return kind; }
+
+                @Query
+                public List<Integer> codes(@DefaultValue("[7, 12]") List<@NumberFormat("0") Integer> codes) { return codes; }
+            }
+            """)
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then:
+        AstPrinter.printAst(argument(registry, "kind", "kind").defaultValue) == 'STRENGTH'
+        AstPrinter.printAst(argument(registry, "codes", "codes").defaultValue) == '["7", "12"]'
+
+        expect:
+        query('{ kind plain codes }', api) == [kind: "STRENGTH", plain: "FLIGHT", codes: [7, 12]]
+    }
+
+    void "the JSON default #json of a #type fails the build"() {
+        when:
+        compile("test.Api", """
+            package test;
+
+            import java.util.List;
+            import org.eclipse.microprofile.graphql.*;
+
+            enum Kind { FLIGHT, STRENGTH }
+
+            @io.micronaut.core.annotation.Introspected
+            class Book {
+                private String title;
+                private Kind kind;
+                private List<Integer> pages;
+                public String getTitle() { return title; }
+                public void setTitle(String title) { this.title = title; }
+                public Kind getKind() { return kind; }
+                public void setKind(Kind kind) { this.kind = kind; }
+                public List<Integer> getPages() { return pages; }
+                public void setPages(List<Integer> pages) { this.pages = pages; }
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String find(@DefaultValue("${json.replace('\\', '\\\\').replace('"', '\\"')}") $type value) { return ""; }
+            }
+            """)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@DefaultValue of MicroProfile GraphQL has invalid JSON for parameter value: " + message)
+
+        where:
+        type            | json                     | message
+        "Book"          | '{"title": ["a"]}'       | "expected java.lang.String but found JSON array"
+        "Book"          | '{"title": {"a": 1}}'    | "expected java.lang.String but found JSON object"
+        "Book"          | '{"kind": {}}'           | "expected test.Kind but found JSON object"
+        "Book"          | '{"pages": {}}'          | "expected java.util.List but found JSON object"
+        "Book"          | '{"kind": "not a kind"}' | "invalid enum value not a kind for Kind"
+        "Book"          | '{"kind": 1}'            | "invalid enum value"
+        "Book"          | '{"the title": "a"}'     | "invalid GraphQL input field name: the title"
+        "Book"          | '{"title": "a"} x'       | "unexpected trailing content at position 15"
+        "Book"          | '{"title": "a", 1}'      | "expected string key at position 15"
+        "Book"          | '{"title" "a"}'          | "expected ':' at position 9"
+        "Book"          | '{"title": "a" "b"}'     | "expected ',' at position 14"
+        "Book"          | '{"title": '             | "unexpected end of JSON"
+        "Book"          | '{"title": "a"'          | "expected ',' at position 13"
+        "Book"          | '{"title": "a'           | "unterminated string"
+        "Book"          | '{"title": "a\\'         | "unterminated escape sequence"
+        "Book"          | '{"title": "\\x"}'       | "invalid escape \\x"
+        "Book"          | '{"title": "\\u00'       | "invalid unicode escape"
+        "Book"          | '{"title": "\\u00é9"}'   | "invalid unicode escape"
+        "List<Boolean>" | '[tru]'                  | "invalid literal at position 1"
+        "List<Integer>" | '[1 2]'                  | "expected ',' at position 3"
+    }
+
+    void "the default #value of a #type fails the build"() {
+        when:
+        compile("test.Api", """
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            enum Kind { FLIGHT, STRENGTH }
+
+            @io.micronaut.core.annotation.Introspected
+            record Page(int number) {
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String find(@DefaultValue("${value.replace('"', '\\"')}") $type value) { return ""; }
+            }
+            """)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        type      | value         | message
+        "boolean" | 'yes'         | "@DefaultValue of MicroProfile GraphQL is not valid for parameter value: yes"
+        "int"     | 'null'        | "@DefaultValue of MicroProfile GraphQL is not valid for parameter value: null"
+        "Integer" | 'one'         | "@DefaultValue of MicroProfile GraphQL is not valid for parameter value: one"
+        "Page"    | '[1]'         | "@DefaultValue of MicroProfile GraphQL is not valid for parameter value: [1]"
+        "Kind"    | '1st'         | "@DefaultValue for enum parameter value is not a valid GraphQL enum value: 1st"
+        "Kind"    | '"1st"'       | "@DefaultValue for enum parameter value is not a valid GraphQL enum value: \"1st\""
+        "Kind"    | '"a" or "b"'  | "@DefaultValue for enum parameter value is not a valid GraphQL enum value: \"a\" or \"b\""
+    }
+
     private static InputValueDefinition argument(TypeDefinitionRegistry registry, String fieldName, String name) {
         ObjectTypeDefinition query = (ObjectTypeDefinition) registry.getType("Query").orElseThrow()
         query.fieldDefinitions.find { it.name == fieldName }.inputValueDefinitions.find { it.name == name }

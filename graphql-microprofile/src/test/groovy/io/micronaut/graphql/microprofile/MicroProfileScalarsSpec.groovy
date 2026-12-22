@@ -15,16 +15,27 @@
  */
 package io.micronaut.graphql.microprofile
 
+import graphql.ExecutionInput
 import graphql.ExecutionResult
+import graphql.GraphQL
+import graphql.GraphQLContext
 import graphql.language.AstPrinter
 import graphql.language.FieldDefinition
 import graphql.language.InputObjectTypeDefinition
 import graphql.language.ObjectTypeDefinition
+import graphql.language.StringValue
+import graphql.schema.CoercingSerializeException
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
+import io.micronaut.context.ApplicationContext
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZonedDateTime
 
 class MicroProfileScalarsSpec extends CompilingSpec {
 
@@ -155,6 +166,73 @@ class MicroProfileScalarsSpec extends CompilingSpec {
 
         where:
         option << [null, "-Amicronaut.graphql.microprofile.scalars=micronaut"]
+    }
+
+    void "the DateTime scalar of the option gives #value of type #value.class.simpleName as #expected"() {
+        expect:
+        MicroProfileScalarsConfigurer.DATE_TIME.coercing.serialize(value, GraphQLContext.getDefault(), Locale.ROOT) == expected
+        ((StringValue) MicroProfileScalarsConfigurer.DATE_TIME.coercing.valueToLiteral(value, GraphQLContext.getDefault(), Locale.ROOT)).value == expected
+
+        where:
+        value                                                             | expected
+        LocalDateTime.parse("2020-01-12T10:00:30")                        | "2020-01-12T10:00:30"
+        OffsetDateTime.parse("2020-01-12T10:00:30+01:00")                 | "2020-01-12T10:00:30+01:00"
+        ZonedDateTime.parse("2020-01-12T10:00:30+01:00[Europe/Paris]")    | "2020-01-12T10:00:30+01:00"
+        Instant.parse("2020-01-12T10:00:30Z")                             | "2020-01-12T10:00:30Z"
+        "2020-01-12T10:00:30"                                             | "2020-01-12T10:00:30"
+        "2020-01-12T10:00:30Z"                                            | "2020-01-12T10:00:30Z"
+    }
+
+    void "the DateTime scalar of the option does not give #value of type #value.class.simpleName"() {
+        when:
+        MicroProfileScalarsConfigurer.DATE_TIME.coercing.serialize(value, GraphQLContext.getDefault(), Locale.ROOT)
+
+        then:
+        def e = thrown(CoercingSerializeException)
+        e.message == message
+
+        where:
+        value                         | message
+        LocalDate.parse("2020-01-12") | "Expected a DateTime but was LocalDate 2020-01-12"
+        "Today"                       | "Expected an ISO-8601 DateTime but was Today"
+        "x" * 70                      | "Expected an ISO-8601 DateTime but was " + "x" * 64 + "..."
+    }
+
+    void "a variable of the DateTime scalar of the option is a date and time, or its text"() {
+        given:
+        Path api = compileWithOptions("test.Api", API, [OPTION])
+        ApplicationContext context = start([:], api)
+
+        when:
+        ExecutionResult result = at(context, value)
+
+        then:
+        result.errors*.message == errors
+        result.data == data
+
+        cleanup:
+        context.close()
+
+        where:
+        value                                 | data                       | errors
+        "2020-01-12T10:00:30"                 | [at: "2020-01-12T10:00:30"] | []
+        LocalDateTime.parse("2020-01-12T10:00") | [at: "2020-01-12T10:00"]    | []
+        5                                     | null                       | ["Variable 'at' has an invalid value: Expected a DateTime string but was Integer 5"]
+        "Today"                               | null                       | ["Variable 'at' has an invalid value: Expected an ISO-8601 DateTime but was Today"]
+    }
+
+    void "a literal of the DateTime scalar of the option is a string"() {
+        given:
+        Path api = compileWithOptions("test.Api", API, [OPTION])
+
+        expect:
+        execute('{ at(at: 5) }', api).errors*.message.any { it.contains("Expected a DateTime string but was IntValue") }
+        execute('{ at(at: "Today") }', api).errors*.message.any { it.contains("Expected an ISO-8601 DateTime but was Today") }
+        query('{ at(at: "2020-01-12T10:00:30") }', api) == [at: "2020-01-12T10:00:30"]
+    }
+
+    private static ExecutionResult at(ApplicationContext context, Object value) {
+        context.getBean(GraphQL).execute(ExecutionInput.newExecutionInput('query($at: DateTime) { at(at: $at) }').variables(at: value).build())
     }
 
     void "the scalars that micronaut.graphql.schema.scalars maps take precedence over the option"() {

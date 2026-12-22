@@ -215,6 +215,43 @@ class MicroProfileInputDefaultValueSpec extends CompilingSpec {
         bindableDefault(introspection, "words") == null
     }
 
+    void "a default of null, of a formatted value or of an Optional is carried by @GraphQLInputDefault, and binds"() {
+        when:
+        String source = '''
+            package test;
+
+            import java.time.LocalDate;
+            import java.util.Optional;
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            record Filter(@DefaultValue("null") Integer limit, @DateFormat("dd/MM/yyyy") @DefaultValue("01/02/2020") LocalDate since,
+                          @DefaultValue("5") Optional<Integer> size) {
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                public String find(Filter filter) { return filter.toString(); }
+            }
+            '''
+        BeanIntrospection<?> introspection = buildBeanIntrospection("test.Filter", source)
+        Path api = compile("test.Api", source)
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then:
+        [limit: "null", since: '"01/02/2020"', size: "5"].every { name, value ->
+            def metadata = introspection.constructorArguments.find { it.name == name }.annotationMetadata
+            metadata.stringValue(GraphQLInputDefault).get() == value && !metadata.stringValue(Bindable, "defaultValue").isPresent()
+        }
+        inputField(registry, "FilterInput", "limit") == 'limit: Int = null'
+        inputField(registry, "FilterInput", "since") == 'since: String = "01/02/2020"'
+        inputField(registry, "FilterInput", "size") == 'size: Int = 5'
+
+        expect:
+        query('{ find(filter: {}) }', api) == [find: "Filter[limit=null, since=2020-02-01, size=Optional[5]]"]
+    }
+
     void "a simple default of a record component is carried by @Bindable on the constructor parameter"() {
         when:
         BeanIntrospection<?> introspection = buildBeanIntrospection("test.Page", '''
@@ -312,9 +349,9 @@ class MicroProfileInputDefaultValueSpec extends CompilingSpec {
         '!'      | 'The input field FilterInput.limit has no default value in the schema, but the @DefaultValue of limit gives it 5'
     }
 
-    void "@DefaultValue on a getter of a model class fails the build"() {
+    void "@DefaultValue on a method of a model class that is not a setter fails the build: #name"() {
         when:
-        compile("test.Api", '''
+        compile("test.Api", """
             package test;
 
             import org.eclipse.microprofile.graphql.*;
@@ -322,9 +359,13 @@ class MicroProfileInputDefaultValueSpec extends CompilingSpec {
             @io.micronaut.core.annotation.Introspected
             class Filter {
                 private String text;
-                @DefaultValue("x")
+                ${name == "getText" ? '@DefaultValue("x")' : ""}
                 public String getText() { return text; }
                 public void setText(String text) { this.text = text; }
+                ${name == "settle" ? '@DefaultValue("x")' : ""}
+                public void settle(String text) { this.text = text; }
+                ${name == "set" ? '@DefaultValue("x")' : ""}
+                public void set(String text) { this.text = text; }
             }
 
             @GraphQLApi
@@ -332,12 +373,15 @@ class MicroProfileInputDefaultValueSpec extends CompilingSpec {
                 @Query
                 public String find(Filter filter) { return ""; }
             }
-            ''')
+            """)
 
         then:
         def e = thrown(RuntimeException)
         e.message.contains("@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method, and on the field, the"
-                + " setter or the parameter of the setter of an input type, not on the method getText")
+                + " setter or the parameter of the setter of an input type, not on the method " + name)
+
+        where:
+        name << ["getText", "settle", "set"]
     }
 
     void "an input field default that is not valid fails the build"() {
@@ -366,6 +410,29 @@ class MicroProfileInputDefaultValueSpec extends CompilingSpec {
         then:
         def e = thrown(RuntimeException)
         e.message.contains("@DefaultValue of MicroProfile GraphQL is not a JSON array for the list field ids: 1")
+    }
+
+    void "a default of a record component that is not valid fails the build"() {
+        when:
+        compile("test.Api", '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            record Page(@DefaultValue("ten") int size) {
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String page(Page page) { return ""; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@DefaultValue of MicroProfile GraphQL is not valid for field size: ten")
     }
 
     private static String bindableDefault(BeanIntrospection<?> introspection, String property) {
