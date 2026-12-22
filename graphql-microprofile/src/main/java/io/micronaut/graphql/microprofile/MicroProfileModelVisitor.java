@@ -33,6 +33,7 @@ import io.micronaut.inject.visitor.VisitorContext;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Completes the mapping of the model classes of MicroProfile GraphQL, before their bean
@@ -41,7 +42,8 @@ import java.util.Set;
  * <ul>
  *     <li>names the object type and the input type of a model class apart: by {@code @Type} and
  *     {@code @Input}, else by {@code @Name}, else by the class name, with {@code Input}
- *     appended for the input type;</li>
+ *     appended for the input type; {@code @Interface} and {@code @Enum} name an interface and an
+ *     enum as {@code @Type} names an object type;</li>
  *     <li>names a property with {@code @Name} in the object type if the annotation is on its
  *     getter, in the input type if it is on its setter, and in both if it is on its field; a
  *     {@code @Query} with a name on its getter names it in the object type too, unless
@@ -75,6 +77,8 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
     private static final String GRAPHQL_API = PACKAGE + "GraphQLApi";
     private static final String NAME = PACKAGE + "Name";
     private static final String TYPE = PACKAGE + "Type";
+    private static final String INTERFACE = PACKAGE + "Interface";
+    private static final String ENUM = PACKAGE + "Enum";
     private static final String INPUT = PACKAGE + "Input";
     private static final String IGNORE = PACKAGE + "Ignore";
     private static final String QUERY = PACKAGE + "Query";
@@ -132,11 +136,12 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
      */
     static void map(ClassElement element, boolean graphQL, VisitorContext context) {
         if (element.hasAnnotation(TYPE) || element.hasAnnotation(INPUT) || element.hasAnnotation(NAME)) {
-            // @Type takes precedence over @Name for the output type; @Input takes precedence over @Name for the input type.
-            String output = element.stringValue(TYPE).filter(s -> !s.isEmpty())
-                .or(() -> element.stringValue(NAME).filter(s -> !s.isEmpty()))
-                .orElse(null);
+            // the annotation of the kind of type takes precedence over @Name
             String named = element.stringValue(NAME).filter(s -> !s.isEmpty()).orElse(null);
+            String output = Stream.of(TYPE, INTERFACE, ENUM)
+                .flatMap(annotation -> element.stringValue(annotation).filter(s -> !s.isEmpty()).stream())
+                .findFirst()
+                .orElse(named);
             String simple = simpleName(element);
             String defaultInput = simple.endsWith("Input") ? simple : simple + "Input";
             String input = element.stringValue(INPUT).filter(s -> !s.isEmpty())
