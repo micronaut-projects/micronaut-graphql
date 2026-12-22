@@ -24,6 +24,7 @@ import io.micronaut.inject.ast.PropertyElement;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -50,8 +51,14 @@ record Introspection(ClassElement type, boolean present, boolean metadata, Set<S
     static Introspection of(ClassElement type) {
         return new Introspection(type, type.hasStereotype(JavaTypes.INTROSPECTED),
                 type.booleanValue(JavaTypes.INTROSPECTED, "annotationMetadata").orElse(true),
-                Set.of(type.stringValues(JavaTypes.INTROSPECTED, "includes")),
-                Set.of(type.stringValues(JavaTypes.INTROSPECTED, "excludes")));
+                names(type, "includes"), names(type, "excludes"));
+    }
+
+    /**
+     * @return the names in Java that a member of {@code @Introspected} lists, which may list one twice
+     */
+    private static Set<String> names(ClassElement type, String member) {
+        return Set.copyOf(List.of(type.stringValues(JavaTypes.INTROSPECTED, member)));
     }
 
     /**

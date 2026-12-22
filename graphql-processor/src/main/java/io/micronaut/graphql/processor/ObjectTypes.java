@@ -33,7 +33,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.TreeSet;
 
 /**
  * Finds the object types of the schema that the values of its interfaces and unions can have, and
@@ -55,15 +54,27 @@ final class ObjectTypes {
     /**
      * The object types that each class is bound to, by binary class name.
      */
-    private final Map<String, ObjectBinding> objectBindings = new TreeMap<>();
+    private final Map<String, ObjectBinding> objectBindings;
 
     /**
      * @param context  the visitor context
      * @param registry the types of the schema
      */
     ObjectTypes(VisitorContext context, TypeDefinitionRegistry registry) {
+        this(context, registry, new TreeMap<>());
+    }
+
+    private ObjectTypes(VisitorContext context, TypeDefinitionRegistry registry, Map<String, ObjectBinding> objectBindings) {
         this.context = context;
         this.registry = registry;
+        this.objectBindings = objectBindings;
+    }
+
+    /**
+     * @return a copy with what has been recorded so far, for checks that may be undone
+     */
+    ObjectTypes copy() {
+        return new ObjectTypes(context, registry, new TreeMap<>(objectBindings));
     }
 
     /**
@@ -75,8 +86,9 @@ final class ObjectTypes {
      */
     void bind(String typeName, ClassElement type) {
         if (!isPlatformType(type)) {
-            objectBindings.computeIfAbsent(type.getName(), name -> new ObjectBinding(objectType(type),
-                    !type.getDeclaredGenericPlaceholders().isEmpty(), new TreeSet<>())).types().add(typeName);
+            ObjectBinding binding = objectBindings.get(type.getName());
+            objectBindings.put(type.getName(), binding != null ? binding.with(typeName) : new ObjectBinding(objectType(type),
+                    !type.getDeclaredGenericPlaceholders().isEmpty(), Set.of(typeName)));
         }
     }
 
@@ -226,8 +238,14 @@ final class ObjectTypes {
      * @param resolved the object type that the runtime resolves a value of the class to from its
      *                 names, if any
      * @param generic  whether the class declares type parameters
-     * @param types    the object types it is bound to
+     * @param types    the object types it is bound to, which are not modified, as copies share them
      */
     private record ObjectBinding(@Nullable String resolved, boolean generic, Set<String> types) {
+
+        ObjectBinding with(String typeName) {
+            Set<String> added = new HashSet<>(types);
+            added.add(typeName);
+            return new ObjectBinding(resolved, generic, Set.copyOf(added));
+        }
     }
 }
