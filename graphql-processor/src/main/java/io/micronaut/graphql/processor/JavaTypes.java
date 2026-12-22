@@ -18,6 +18,7 @@ package io.micronaut.graphql.processor;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
@@ -374,6 +375,17 @@ final class JavaTypes {
             return placeholder.getResolved().map(JavaTypes::isUntyped).orElse(true);
         }
         return type.getName().equals("java.lang.Object") || type.isTypeVariable();
+    }
+
+    /**
+     * @param method a method
+     * @return the method with its own annotations, and those of the methods it overrides, only: the
+     * annotations of a {@link MethodElement} otherwise include those of its class
+     */
+    static MethodElement withoutClassAnnotations(MethodElement method) {
+        // only a hierarchy replaces the annotations of the class too
+        return method.withAnnotationMetadata(
+                new AnnotationMetadataHierarchy(AnnotationMetadata.EMPTY_METADATA, method.getMethodAnnotationMetadata()));
     }
 
     /**

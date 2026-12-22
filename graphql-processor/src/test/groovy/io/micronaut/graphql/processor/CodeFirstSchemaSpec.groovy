@@ -1763,6 +1763,48 @@ directive @key(fields: String!) repeatable on OBJECT | INTERFACE
         buildSchema(sdl) != null
     }
 
+    void "the record accessors of a sealed interface do not have the annotations of the interface"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLName("Media")
+            @GraphQLDescription("A medium")
+            @GraphQLDirective("@tag(name: \\"type\\")")
+            @Deprecated
+            sealed interface Medium permits Disc {
+                String title();
+
+                @GraphQLName("by")
+                @GraphQLDescription("The author")
+                @GraphQLDirective("@tag(name: \\"field\\")")
+                @Deprecated
+                String author();
+            }
+
+            @Introspected
+            record Disc(String title, @GraphQLName("by") String author) implements Medium {}
+
+            @GraphQLDirectiveDefinition("directive @tag(name: String!) on INTERFACE | FIELD_DEFINITION")
+            @GraphQLApi
+            class Api {
+                @Query
+                Medium medium() { return null; }
+            }
+            ''')
+
+        then: "each accessor has its own"
+        sdl.contains('''"""A medium"""
+interface Media @tag(name: "type") {
+  title: String
+  """The author"""
+  by: String @deprecated @tag(name: "field")
+}''')
+    }
+
     static final String DOCUMENTED = '''
         package test;
 
