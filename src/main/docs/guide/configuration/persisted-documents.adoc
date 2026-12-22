@@ -24,6 +24,8 @@ A document sent for registration may have at most `graphql.persisted-documents.a
 
 Without `graphql.persisted-documents.enabled`, a request with only a hash gets the error `PersistedQueryNotSupported`, and the client sends the document.
 
+A `GET` request that names a document the server does not have, by its hash or its identifier, is answered with `Cache-Control: no-store`, so that a cache in front of the application does not keep giving that answer once the document is registered. Any other response has no `Cache-Control` header, unless the application adds one.
+
 ==== Trusted documents
 
 A manifest lists the documents the application trusts, which a request names in the `documentId` parameter of a `GET` request, or the `documentId` field of a `POST` body:

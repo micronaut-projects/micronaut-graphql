@@ -648,6 +648,7 @@ public class GraphQLController {
             if (status == HttpStatus.METHOD_NOT_ALLOWED.getCode()) {
                 httpResponse.header(HttpHeaders.ALLOW, HttpMethod.POST.name());
             }
+            statusMapper.noStoreForMissingDocument(httpResponse, result, request);
             return statusMapper.respond(httpResponse, status, responseType, result.toSpecification());
         }).toCompletableFuture();
         propagateCancellation(response, stage);
