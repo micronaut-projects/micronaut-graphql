@@ -121,6 +121,7 @@ class MicroProfileLegacyValidationErrorsSpec extends CompilingSpec {
         'mutation { createHero(hero: {name: "Thor", shirtSize: XL}) { name } }' | null | "Validation error of type WrongType: argument 'hero.shirtSize' with value 'EnumValue{name='XL'}' is not a valid 'ShirtSize' - Expected enum literal value not in allowable values -  'EnumValue{name='XL'}'. @ 'createHero'"
         '{ count(count: "many") }'                             | [count: null]     | "Validation error of type WrongType: argument 'count' with value 'StringValue{value='many'}' is not a valid 'Int' @ 'count'"
         'mutation { createHero(hero: 5) { name } }'            | null              | "Validation error of type WrongType: argument 'hero' with value 'IntValue{value=5}' must be an object type @ 'createHero'"
+        'query($times: Int) { hero { name } }'                 | null              | "Validation error of type UnusedVariable: Unused variable 'times'"
         '{ checkIn(date: "Today") }'                           | [checkIn: null]   | "Validation error of type WrongType: argument 'date' with value 'StringValue{value='Today'}' is not a valid 'Date' @ 'checkIn'"
     }
 

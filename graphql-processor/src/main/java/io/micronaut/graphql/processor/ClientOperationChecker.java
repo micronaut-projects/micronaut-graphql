@@ -537,7 +537,7 @@ final class ClientOperationChecker {
     }
 
     void checkScalar(GraphQLScalarType scalar, ClassElement type, String what, String javaWhat) {
-        if (!SchemaValidator.isScalarCompatible(scalar.getName(), type)) {
+        if (!ScalarChecks.accepts(scalar.getName(), type)) {
             fail(scalarMismatch(what, scalar, javaWhat) + " is " + type.getName() + ", which it does not map to");
         }
     }

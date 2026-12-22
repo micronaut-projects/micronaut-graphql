@@ -136,12 +136,12 @@ class KotlinApiTest {
     @Test
     fun anOmittedInputFieldTakesItsKotlinDefault() {
         val response = client.toBlocking().retrieve(
-            HttpRequest.POST("/graphql", mapOf("query" to "{ a: filtered(filter: {prefix: \"Dune\"}) b: filtered(filter: {prefix: \"Dune\", limit: 2}) }")),
+            HttpRequest.POST("/graphql", mapOf("query" to "{ a: filtered(filter: {prefix: \"Dune\"}) b: filtered(filter: {prefix: \"Dune\", limit: 2, unit: \"#\"}) }")),
             Argument.mapOf(String::class.java, Any::class.java)
         )
 
         assertEquals(null, response["errors"])
-        assertEquals(mapOf("a" to "Dune (default) x10", "b" to "Dune (default) x2"), response["data"])
+        assertEquals(mapOf("a" to "Dune (default) x10", "b" to "Dune (default) #2"), response["data"])
     }
 
     @Test

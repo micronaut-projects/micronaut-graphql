@@ -38,6 +38,8 @@ final class ScalarTypes {
     static final String STRING = "String";
     static final String BOOLEAN = "Boolean";
     static final String ID = "ID";
+    static final String INT = "Int";
+    static final String FLOAT = "Float";
     /**
      * The scalar of a file of a multipart request, {@code GraphQLUploadScalar}.
      */
@@ -48,8 +50,6 @@ final class ScalarTypes {
      */
     static final String FILE_UPLOAD = "io.micronaut.http.multipart.CompletedFileUpload";
 
-    private static final String INT = "Int";
-    private static final String FLOAT = "Float";
     private static final String LONG = "Long";
     private static final String DATE_TIME = "DateTime";
 

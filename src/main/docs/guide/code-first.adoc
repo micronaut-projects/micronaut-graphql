@@ -10,7 +10,20 @@ Here is the input type for `addBook`:
 
 snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/code-first", tags="clazz"]
 
-The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the module's id. With the `micronaut.graphql.module` annotation processor option, the id is the name it gives the module if that has only ASCII letters and digits, and otherwise the name with `_` for each other character, followed by `_` and the first 8 hexadecimal digits of the name's SHA-256 digest, so `books-api` becomes `books_api_` and 8 hexadecimal digits. Without the option, the id is the first 16 hexadecimal digits of a SHA-256 digest of the names of the module's `@GraphQLApi` classes. The class that the processor generates for the module lists the file as its SDL and builds its definitions, which the runtime merges like those of any other SDL file, without parsing it:
+A value is nullable unless its type is primitive, it is annotated non-null, as with `@NonNull` above, or it is in a class or package annotated with JSpecify `@NullMarked`. To annotate only what can be `null`, mark the package:
+
+.src/main/java/example/package-info.java
+[source,java]
+----
+@NullMarked
+package example;
+
+import org.jspecify.annotations.NullMarked;
+----
+
+There, `List<Book> books(@Nullable Genre genre)` gives the same field as the `books` method above. See <<code-first-nullability, Nullability>> for the details.
+
+The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the module's id. With the `micronaut.graphql.module` annotation processor option, the id is the name it gives the module if that has only ASCII letters and digits, and otherwise the name with an underscore for each other character, followed by an underscore and the first 8 hexadecimal digits of the name's SHA-256 digest, so `books-api` becomes `books_api_` and 8 hexadecimal digits. Without the option, the id is the first 16 hexadecimal digits of a SHA-256 digest of the names of the module's `@GraphQLApi` classes. The class that the processor generates for the module lists the file as its SDL and builds its definitions, which the runtime merges like those of any other SDL file, without parsing it:
 
 .META-INF/micronaut/graphql/generated/<module>/schema.graphqls
 [source,graphql]
@@ -50,6 +63,9 @@ The file is a build output that you can diff in review, publish to a schema regi
 [cols="1,2"]
 |===
 |Java type |GraphQL type
+
+|Primitive, type annotated non-null, or in `@NullMarked` code a type not annotated `@Nullable`
+|The GraphQL type of the rows below, non-null, such as `Int!`. Any other type is <<code-first-nullability, nullable>>.
 
 |Class or record (returned)
 |Object type built from readable properties plus `@Field` methods targeting that `@Source` type (or `@Field(type = "...")`). Requires `@Introspected` or `@Serdeable`.
@@ -130,6 +146,8 @@ graphql:
         DateTime: OffsetDateTime
 ----
 
+include::{includedir}configurationProperties/io.micronaut.graphql.binding.GraphQLSchemaConfiguration$ScalarsConfiguration.adoc[]
+
 Libraries that ship `GraphQLScalarProvider` beans can also declare their compile-time scalar mappings in two ways so code-first schema generation discovers them automatically:
 
 * On the **compile classpath** (seen across Java, Kotlin KSP/kapt, and Groovy): annotate a class in package `io.micronaut.graphql.scalars` with api:graphql.annotation.GraphQLScalars[] listing `fully.qualified.JavaType=ScalarName` entries.
@@ -139,18 +157,19 @@ Resolution precedence is `@GraphQLScalar` > `-Amicronaut.graphql.schema.scalars`
 
 For security, `BigInteger` and `BigDecimal` enforce at most 1000 digits and exponents within `[-1000, 1000]`. Temporal scalars accept and emit only values matching their own ISO-8601 format.
 
-To send a date, time or number in a format of your own, map it to a `String` with `@GraphQLScalar("String")` and annotate it with Micronaut's `@Format`, as in `@GraphQLScalar("String") @Format("dd/MM/yyyy") LocalDate birthday`. A field whose resolver method or property has `@Format` is formatted with the pattern, and an argument or input field is parsed from it: a date or time by the conversion service, a number by a `java.text.DecimalFormat` of the pattern. The format of a list applies to each element. The default locale is used unless `@GraphQLFormatLocale` on the same element gives a BCP 47 language tag, as in `@Format("#,##0.00") @GraphQLFormatLocale("de-DE") BigDecimal price`, which gives `1.234,50`. A value that does not match the format is the client's error: the field fails with a `BAD_REQUEST` error that names the argument, or the input field or list element within it, as an error of a value that cannot be converted does, with the message of the parse error, such as `Invalid value for days[1]: Text 'tomorrow' could not be parsed at index 0`. Its `argument` extension holds the name.
+To send a date, time or number in a format of your own, map it to a `String` with `@GraphQLScalar("String")` and annotate it with Micronaut's `@Format`, as in `@GraphQLScalar("String") @Format("dd/MM/yyyy") LocalDate birthday`. A field whose resolver method or property has `@Format` is formatted with the pattern, and an argument or input field is parsed from it: a date or time by the conversion service, a number by a `java.text.DecimalFormat` of the pattern. The format of a list applies to each element. The default locale is used unless `@GraphQLFormatLocale` on the same element gives a BCP 47 language tag, as in `+@Format("#,##0.00") @GraphQLFormatLocale("de-DE") BigDecimal price+`, which gives `1.234,50`. A value that does not match the format is the client's error: the field fails with a `BAD_REQUEST` error that names the argument, or the input field or list element within it, as an error of a value that cannot be converted does, with the message of the parse error, such as `Invalid value for days[1]: Text 'tomorrow' could not be parsed at index 0`. Its `argument` extension holds the name.
 
+[[code-first-nullability]]
 Values are nullable unless primitive or annotated non-null (`@NonNull`, `@NotNull`, or `@Nonnull` from any package, including Kotlin compiler nullability annotations). Place type-use non-null annotations inside type arguments to mark list elements non-null, e.g. `List<@NonNull Book>`. Under KSP, a Kotlin type argument is non-null as Kotlin declares it: `List<Book>` gives `[Book!]!` and `List<Book?>` gives `[Book]!`.
 
-In a class or package annotated with JSpecify `@NullMarked`, the default is reversed: unannotated reference types and list elements are non-null, and `@Nullable` makes one nullable. There an unannotated `String title()` gives `title: String!`, `List<Book>` gives `[Book!]!`, `@Nullable String` gives `String`, and `List<@Nullable Book>` gives `[Book]!`. `@NullUnmarked` on a class or method restores the default for it.
+In a class or package annotated with JSpecify `@NullMarked`, and in the classes nested in it, the default is reversed: unannotated reference types and list elements are non-null, and `@Nullable` makes one nullable. There an unannotated `String title()` gives `title: String!`, `List<Book>` gives `[Book!]!`, `@Nullable String` gives `String`, and `List<@Nullable Book>` gives `[Book]!`. `@NullUnmarked` on a method or a nested class restores the default for it.
 
 Language notes:
 
 * *Kotlin*: use KSP or `kapt`. `kapt` stubs drop type-argument nullability on collections, so under kapt `List<Book>` generates `[Book]!` with nullable elements. Under kapt, a `suspend` function's result nullability is also lost: its Java stub returns `Object`, so `suspend fun book(): Book` and `suspend fun book(): Book?` both give `Book`, or `Book!` under `@NullMarked`. There, annotate a `suspend` function whose result can be `null` with JSpecify `@NullUnmarked` to keep the field nullable.
 * *Python*: mark non-null types with `Annotated[..., NonNull]`. Python `int` maps to `Int`.
 
-Compilation fails if the processor encounters unmappable types (`Map`, `Object`, type variables), non-sealed abstract types or interfaces, unintrospected or field-less object/input types, duplicate GraphQL type names from distinct Java classes, or a module with no `@Query` method.
+Compilation fails if the processor encounters unmappable types (`Map`, `Object`, type variables), non-sealed abstract types or interfaces, unintrospected or field-less object/input types, duplicate GraphQL type names from distinct Java classes, a resolver method or the constructor of an input class whose parameters have no names, or a module with no `@Query` method. The parameters of a class compiled without the `-parameters` option of `javac` have no names, so the names of its arguments or input fields are not known: compile it with the option, or name each parameter with `@GraphQLName`.
 
 == Names, descriptions, defaults, and directives
 
@@ -271,7 +290,7 @@ type Product @key(fields: "id") {
 }
 ----
 
-A `@GraphQLApi` class is not a type of the schema, so `@GraphQLDirective`, `@GraphQLDescription` and `@GraphQLName` on it have no effect, which the processor warns of: describe and apply directives to its methods, and name their fields in `@Query`, `@Mutation`, `@Subscription` or `@Field`.
+A `@GraphQLApi` class is not a type of the schema, so `@GraphQLDirective`, `@GraphQLDescription`, `@GraphQLScalar` and `@GraphQLName` on it have no effect, which the processor warns of: put the first three on its methods, and name their fields in `@Query`, `@Mutation`, `@Subscription` or `@Field`.
 
 A schema needs the definition of every directive it applies, so a directive that neither the module nor a module it compiles against defines fails the build. A module that compiles against a library whose schema defines a directive applies it without defining it again, and the build fails if it defines it again. A schema-first module defines its directives in its SDL files, and fails the build if a `@GraphQLApi` class has a `@GraphQLDirectiveDefinition`.
 

@@ -63,6 +63,7 @@ class DescriptionsSpec extends Specification {
         "Out of range &#99999999; and &#x110000;."     | "Out of range &#99999999; and &#x110000;."
         "Beyond an int &#99999999999999;."             | "Beyond an int &#99999999999999;."
         "A surrogate &#xD800; and &#x1F600;."          | "A surrogate &#xD800; and \uD83D\uDE00."
+        "In hexadecimal &#x41;&#X41;&#X6a;."           | "In hexadecimal AAj."
         "Indexes a[0] and [Book]."                     | "Indexes a[0] and [Book]."
         "  Lines\n   joined\n\tinto one.  "            | "Lines joined into one."
     }

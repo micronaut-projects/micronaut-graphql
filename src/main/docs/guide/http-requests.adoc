@@ -3,7 +3,7 @@ The GraphQL HTTP endpoint implements the https://graphql.github.io/graphql-over-
 [[http-media-types]]
 == Response media types
 
-Responses use `application/graphql-response+json` by default, or `application/json` when the request's `Accept` header strictly prefers it. Requests with no `Accept` header or equal preference (`Accept: */*`) receive `application/graphql-response+json`, unless <<http-legacy-status-codes, legacy status codes>> are configured; requests accepting neither receive `406 Not Acceptable`. Every response sets `charset=utf-8` and appends `Vary: Accept`.
+Responses use `application/graphql-response+json` by default, or `application/json` when the request's `Accept` header strictly prefers it. Requests with no `Accept` header or equal preference (`+Accept: */*+`) receive `application/graphql-response+json`, unless <<http-legacy-status-codes, legacy status codes>> are configured; requests accepting neither receive `406 Not Acceptable`. Every JSON response sets `charset=utf-8`, and every response appends `Vary: Accept`.
 
 Error responses with non-`200` status codes always use `application/graphql-response+json`, as required by the specification.
 
@@ -20,6 +20,9 @@ Responses containing execution `data` return `200 OK` (unless `graphql.http.part
 |Body is not valid JSON, or not a JSON object/array
 |`400 Bad Request`
 
+|`variables` or `extensions` query parameter, or `map` part of a multipart request, is not valid JSON
+|`400 Bad Request`
+
 |Document fails syntax parsing, is longer than `graphql.execution.limits.max-document-length`, or exceeds `graphql.execution.limits.max-tokens`
 |`400 Bad Request`
 
@@ -30,6 +33,12 @@ Responses containing execution `data` return `200 OK` (unless `graphql.http.part
 |`422 Unprocessable Entity`
 
 |Document exceeds `graphql.execution.limits.max-depth` or `max-complexity`
+|`422 Unprocessable Entity`
+
+|Request has both a `query` and a `documentId`, or its `persistedQuery` extension is malformed, does not match the document, or registers a document that is too long
+|`400 Bad Request`
+
+|<<persisted-documents, Persisted document>> is not found or not supported, or the document is not one of the trusted documents that `trusted-only` requires
 |`422 Unprocessable Entity`
 
 |`GET` request attempts a mutation or subscription
@@ -81,7 +90,7 @@ include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpCon
 
 With `graphql.http.legacy-status-codes: true`, the endpoint answers as versions before 6.0 did:
 
-* A request without an `Accept` header, or whose `Accept` header does not name `application/graphql-response+json` and accepts `application/json` at least as much (such as `Accept: \*/*` or `Accept: application/*`), gets `application/json`, as in 5.x. Most clients written for 5.x send such a header, or none. A request that names `application/graphql-response+json`, such as `Accept: application/graphql-response+json, \*/*`, still gets it, with the status codes above.
+* A request without an `Accept` header, or whose `Accept` header does not name `application/graphql-response+json` and accepts `application/json` at least as much (such as `+Accept: */*+` or `+Accept: application/*+`), gets `application/json`, as in 5.x. Most clients written for 5.x send such a header, or none. A request that names `application/graphql-response+json`, such as `+Accept: application/graphql-response+json, */*+`, still gets it, with the status codes above.
 * A request answered with `application/json` gets `200`, with its errors in the body, when it fails once executed: its document does not parse, has too many tokens, fails validation or is too deep or complex, the operation cannot be determined, its variables cannot be coerced, a `POST` request is for a subscription, or the operation times out.
 * A `POST` request without a `query`, or with a `null` one, gets `200` and the error `The query parameter is required`, where 5.x executed it as an empty document. This applies to the `operations` of a multipart request too.
 

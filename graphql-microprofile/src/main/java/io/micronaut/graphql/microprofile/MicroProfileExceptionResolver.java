@@ -22,6 +22,7 @@ import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.graphql.GraphQLExceptionResolver;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
+import io.micronaut.graphql.StreamErrors;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
@@ -56,7 +57,7 @@ final class MicroProfileExceptionResolver implements GraphQLExceptionResolver {
 
     @Override
     public @Nullable GraphQLError resolve(Throwable exception, GraphQLError error) {
-        Throwable cause = WrappedExceptions.unwrap(exception);
+        Throwable cause = StreamErrors.unwrap(exception);
         if (cause instanceof GraphQLError graphQLError) {
             // Micronaut GraphQL reports it with its classification and extensions, unless a future wraps it
             return cause == exception ? null : GraphqlErrorBuilder.newError()

@@ -201,19 +201,24 @@ final class ResolverMethodBinder {
     private @Nullable Parameters parameters() {
         ParameterElement source = null;
         List<ResolverBinding.ArgumentBinding> arguments = new ArrayList<>();
-        for (ParameterElement parameter : method.getParameters()) {
-            if (parameter.hasAnnotation(Source.class) && sourceArgument) {
-                // named as any argument is, as the runtime reads it
-                arguments.add(new ResolverBinding.ArgumentBinding(parameter, argumentName(parameter)));
-            } else if (parameter.hasAnnotation(Source.class)) {
+        ParameterElement[] parameters = method.getParameters();
+        for (int i = 0; i < parameters.length; i++) {
+            ParameterElement parameter = parameters[i];
+            boolean isSource = parameter.hasAnnotation(Source.class);
+            if (isSource && !sourceArgument) {
                 if (!checkSource(parameter, source)) {
                     return null;
                 }
                 source = parameter;
             } else if (!checkParameter(parameter)) {
                 return null;
-            } else if (isArgument(parameter)) {
-                arguments.add(new ResolverBinding.ArgumentBinding(parameter, argumentName(parameter)));
+            } else if (isSource || isArgument(parameter)) {
+                // the source that is an argument of a root field is named as any argument is, as the runtime reads it
+                String name = argumentName(parameter, i);
+                if (name == null) {
+                    return null;
+                }
+                arguments.add(new ResolverBinding.ArgumentBinding(parameter, name));
             }
         }
         return new Parameters(source, arguments);
@@ -253,11 +258,23 @@ final class ResolverMethodBinder {
 
     /**
      * @param parameter a parameter that is an argument of a field
-     * @return the name of the argument: that of {@code @Argument}, else of {@code @GraphQLName}, else the parameter's
+     * @param index     its index
+     * @return the name of the argument: that of {@code @Argument}, else of {@code @GraphQLName}, else the parameter's,
+     * or {@code null} if nothing names it, which was reported
      */
-    private static String argumentName(ParameterElement parameter) {
-        return parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
-                .orElseGet(() -> JavaTypes.graphQLName(parameter, parameter.getName()));
+    private @Nullable String argumentName(ParameterElement parameter, int index) {
+        String name = parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
+                .orElseGet(() -> JavaTypes.graphQLName(parameter, ""));
+        if (!name.isEmpty()) {
+            return name;
+        }
+        String nameless = ParameterNames.problem(parameter, index, context);
+        if (nameless != null) {
+            // the method itself has no source
+            reporter.fail(nameless, method.getOwningType());
+            return null;
+        }
+        return parameter.getName();
     }
 
     private @Nullable ResolverBinding rootBinding(String fieldName, Parameters parameters) {

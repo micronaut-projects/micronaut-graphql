@@ -23,6 +23,7 @@ import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 /**
@@ -107,7 +108,8 @@ final class Problems {
      * @param context the visitor context
      */
     void report(VisitorContext context) {
-        for (Problem problem : found) {
+        // each once: two uses of a generic class have the same problem
+        for (Problem problem : new LinkedHashSet<>(found)) {
             context.fail(problem.message(), problem.element());
         }
     }

@@ -19,13 +19,14 @@ import io.micronaut.graphql.annotation.GraphQLDescription;
 import io.micronaut.graphql.annotation.GraphQLDirective;
 import io.micronaut.graphql.annotation.GraphQLDirectives;
 import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.graphql.annotation.GraphQLScalar;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.visitor.VisitorContext;
 
 /**
  * Warns of the annotations of a {@link io.micronaut.graphql.annotation.GraphQLApi} class that
- * describe, name or apply a directive to an element of the schema, which the class is not: its
- * methods are the fields of the schema, and have annotations of their own.
+ * are for an element of the schema, such as its name, its description or its scalar, which the class
+ * is not: its methods are the fields of the schema, and have annotations of their own.
  *
  * @since 6.0.0
  */
@@ -51,6 +52,9 @@ final class ApiClassAnnotations {
         }
         if (api.hasDeclaredAnnotation(GraphQLDirective.class) || api.hasDeclaredAnnotation(GraphQLDirectives.class)) {
             warn("@GraphQLDirective", "Put it on the methods whose fields it applies to", api, context);
+        }
+        if (api.hasDeclaredAnnotation(GraphQLScalar.class)) {
+            warn("@GraphQLScalar", "Put it on the methods whose values it maps to the scalar", api, context);
         }
         if (api.hasDeclaredAnnotation(MICROPROFILE_NAME)) {
             warn("@Name", "Put it on the methods whose fields it names", api, context);

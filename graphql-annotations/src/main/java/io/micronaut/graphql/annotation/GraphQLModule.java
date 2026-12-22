@@ -53,6 +53,12 @@ public @interface GraphQLModule {
     String name();
 
     /**
+     * @return the names of the {@link GraphQLApi} classes of the module, which tell it from another
+     * module that is given the same name
+     */
+    String[] apis() default {};
+
+    /**
      * @return the classpath paths of the module's SDL files
      */
     String[] files() default {};
