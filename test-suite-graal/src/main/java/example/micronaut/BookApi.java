@@ -18,9 +18,15 @@ package example.micronaut;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.graphql.annotation.GraphQLApi;
 import io.micronaut.graphql.annotation.GraphQLId;
+import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
+import io.micronaut.graphql.annotation.Subscription;
 import io.micronaut.graphql.pagination.Connection;
 import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
+
+import java.util.List;
 
 @GraphQLApi
 @Requires(property = "graal.api.mode", value = "codefirst")
@@ -38,6 +44,25 @@ public class BookApi {
             .filter(book -> book.id().equals(id))
             .findFirst()
             .orElse(null);
+    }
+
+    @Query
+    public List<Book> books(BookFilter filter) {
+        return repository.findAllBooks().stream()
+            .filter(book -> filter.ids().contains(book.id()))
+            .filter(book -> filter.minPages() == null || book.pageCount() >= filter.minPages())
+            .toList();
+    }
+
+    @Mutation
+    public Book addBook(NewBook book) {
+        return new Book("book-new", book.name(), book.pageCount(),
+            new Author("author-new", book.author().firstName(), book.author().lastName()), null);
+    }
+
+    @Subscription
+    public Publisher<Book> arrivals(int count) {
+        return Flux.fromIterable(repository.findAllBooks()).take(count);
     }
 
     @Query
