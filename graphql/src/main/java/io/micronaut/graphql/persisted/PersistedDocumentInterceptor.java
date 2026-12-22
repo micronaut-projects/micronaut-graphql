@@ -39,15 +39,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -85,7 +82,6 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
     private final int maxDocumentLength;
     private final ParserOptions parserOptions;
     private final @Nullable Map<String, String> registered;
-    private final @Nullable Duration timeout;
 
     PersistedDocumentInterceptor(List<PersistedDocumentStore> stores,
                                  BeanProvider<GraphQL> graphQL,
@@ -99,7 +95,6 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         this.stores = List.copyOf(sorted);
         this.graphQL = graphQL;
         this.trustedOnly = configuration.isTrustedOnly();
-        this.timeout = executionConfiguration.getTimeout();
         PersistedDocumentsConfiguration.AutomaticConfiguration automatic = configuration.getAutomatic();
         this.maxDocumentLength = automatic.getMaxDocumentLength();
         int maxSize = automatic.getMaxSize();
@@ -269,8 +264,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
     /**
      * Continues with the document a lookup finds. Cancelling the stage this returns cancels the
      * lookup, or the stage that follows it, such as the execution, as cancelling the stage of an
-     * execution does. A lookup that has not completed within {@code graphql.execution.timeout} is
-     * cancelled, and answered as an execution that runs longer is.
+     * execution does, and as the executor does once {@code graphql.execution.timeout} has passed.
      */
     private CompletionStage<ExecutionResult> then(CompletionStage<@Nullable String> lookup,
                                                   Function<@Nullable String, CompletionStage<ExecutionResult>> next) {
@@ -306,7 +300,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                 }
             });
             if (result.isDone()) {
-                // cancelled, or the lookup timed out, meanwhile
+                // cancelled meanwhile
                 stage.toCompletableFuture().cancel(false);
             }
         }));
@@ -319,25 +313,6 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                 }
             }
         });
-        if (timeout != null) {
-            // the execution has a deadline of its own, which starts once the lookup has completed
-            ExecutionResult timedOut = ExecutionResult.newExecutionResult()
-                    .addError(GraphqlErrorBuilder.newError()
-                            .message("The operation did not complete within " + timeout)
-                            .errorType(GraphQLErrorType.TIMEOUT)
-                            .build())
-                    .build();
-            found.copy().orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS).whenComplete((document, e) -> {
-                if (e instanceof TimeoutException && result.complete(timedOut)) {
-                    // cancels the lookup of the store that is being asked
-                    found.cancel(false);
-                    CompletionStage<ExecutionResult> stage = following.get();
-                    if (stage != null) {
-                        stage.toCompletableFuture().cancel(false);
-                    }
-                }
-            });
-        }
         return result;
     }
 
