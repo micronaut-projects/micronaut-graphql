@@ -62,7 +62,7 @@ The outcome of a request is one of:
 |The result has errors, such as those of a document that does not parse or validate, or of fields that failed, but none that hides the message of an exception.
 
 |`INTERNAL_ERROR`
-|The execution failed with an exception, or an error hides the message of one.
+|The execution failed with an exception, other than one that refuses the request with a 4xx status, or an error hides the message of one.
 
 |`TIMEOUT`
 |The operation did not complete within `graphql.execution.timeout`.
@@ -71,7 +71,7 @@ The outcome of a request is one of:
 |The result was cancelled, for example because the client went away.
 
 |`REJECTED`
-|The request was refused without being executed, for example by a depth or complexity limit, a persisted document policy, an operation type it may not execute, or an interceptor.
+|The request was refused without being executed, for example by a depth or complexity limit, a persisted document policy, an operation type it may not execute, or an interceptor, such as one that throws an `HttpStatusException` with a 4xx status.
 |===
 
 `SUCCESS`, `REQUEST_ERROR` and `INTERNAL_ERROR` are those of Spring for GraphQL. `TIMEOUT`, `CANCELLED` and `REJECTED` tell apart the requests that Spring for GraphQL would count as errors, or not at all.

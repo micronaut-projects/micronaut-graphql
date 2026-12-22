@@ -114,6 +114,17 @@ class ObservabilityTest {
     }
 
     @Test
+    void aRequestThatAnInterceptorRefusesWithAnHttpStatusExceptionIsRejected() {
+        CompletableFuture<ExecutionResult> result = executor.execute(GraphQLRequest.builder("{ books { title } }")
+                .extensions(Map.of(RefusingInterceptor.REFUSE_WITH_STATUS, true)).build()).toCompletableFuture();
+
+        assertTrue(result.isCompletedExceptionally());
+        assertEquals(1, timer("graphql.request", "graphql.operation.type", "operation", "graphql.outcome", "REJECTED").count());
+        assertEquals(1, SPANS.getFinishedSpanItems().stream()
+                .filter(span -> "REJECTED".equals(span.getAttributes().get(AttributeKey.stringKey("graphql.outcome")))).count());
+    }
+
+    @Test
     void anAbortedOperationStillRecordsItsMetricAndFinishesItsSpan() {
         // a valid document, deeper than the default limit of 15
         String query = "{ __schema { types { fields { type " + "{ ofType ".repeat(14) + "{ name }" + " }".repeat(14) + " } } } }";

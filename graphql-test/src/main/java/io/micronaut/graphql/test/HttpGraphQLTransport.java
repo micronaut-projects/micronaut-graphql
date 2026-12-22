@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Sends requests over HTTP, as the GraphQL over HTTP specification defines: a query or a mutation
@@ -62,6 +63,9 @@ import java.util.concurrent.CompletionStage;
  * error status, such as a {@code 404} of a path that is not the GraphQL endpoint, fails the
  * request, as does a successful response whose body is not a GraphQL response, such as that of a
  * health endpoint.</p>
+ *
+ * <p>A stream of events that ends before its {@code complete} event, for example because the
+ * connection was lost, fails the subscription, unless the subscriber cancelled it first.</p>
  *
  * @since 6.0.0
  */
@@ -113,10 +117,14 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
                     && (response.code() >= 400 ? isGraphQLResponse(body) : isResult(body));
                 return graphQL ? Mono.just(body) : Mono.error(notGraphQL(response, null));
             })
-            .onErrorResume(HttpClientResponseException.class, e -> e.getResponse().getBody(RESPONSE)
-                .filter(HttpGraphQLTransport::isGraphQLResponse)
-                .map(Mono::just)
-                .orElseGet(() -> Mono.error(notGraphQL(e.getResponse(), e))))
+            .onErrorResume(HttpClientResponseException.class, e -> {
+                HttpResponse<?> response = e.getResponse();
+                Map<String, Object> body = isMultipart(response) ? null : response.getBody(RESPONSE).orElse(null);
+                if (isMultipart(response) || body != null && isIncremental(body)) {
+                    return Mono.error(incremental());
+                }
+                return body != null && isGraphQLResponse(body) ? Mono.just(body) : Mono.error(notGraphQL(response, e));
+            })
             .toFuture();
     }
 
@@ -157,9 +165,16 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
         boolean stream = response.getContentType().map(MediaType.TEXT_EVENT_STREAM_TYPE::matches).orElse(false);
         if (stream && response.code() < 300) {
             ServerSentEventParser parser = new ServerSentEventParser();
+            AtomicBoolean completed = new AtomicBoolean();
             return Flux.from(body.toByteArrayPublisher())
                 .concatMapIterable(parser::feed)
-                .takeWhile(event -> !"complete".equals(event.name()))
+                .takeWhile(event -> {
+                    if (ServerSentEventParser.COMPLETE.equals(event.name())) {
+                        completed.set(true);
+                        return false;
+                    }
+                    return true;
+                })
                 .filter(event -> "next".equals(event.name()))
                 .<Map<String, Object>>handle((event, sink) -> {
                     // each event is a GraphQL result, as the body of a successful response is
@@ -172,6 +187,9 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
                         sink.error(notGraphQL(response, null));
                     }
                 })
+                // not reached by a subscriber that cancels once it has the results it wants
+                .concatWith(Mono.defer(() -> completed.get() ? Mono.empty() : Mono.error(new IllegalStateException(
+                    "The stream of events ended before its complete event: results may be missing"))))
                 .doFinally(signal -> bodyResponse.close());
         }
         if (isMultipart(response)) {
@@ -282,7 +300,15 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
 
     private static Map<String, Object> body(GraphQLRequest request) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("query", request.getDocument());
+        boolean persisted = request.getDocumentId() != null || request.getExtensions().get("persistedQuery") != null;
+        // a request that names a persisted document is sent without a query, as the server refuses
+        // one that has both a query, even an empty one, and an identifier
+        if (!persisted || !request.getDocument().isEmpty()) {
+            body.put("query", request.getDocument());
+        }
+        if (request.getDocumentId() != null) {
+            body.put("documentId", request.getDocumentId());
+        }
         if (request.getOperationName() != null) {
             body.put("operationName", request.getOperationName());
         }

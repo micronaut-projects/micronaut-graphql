@@ -25,9 +25,15 @@ import java.util.List;
  * <a href="https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation">specification</a>
  * interprets them, without the fields that GraphQL does not use: a line ends with a carriage
  * return, a line feed or both, wherever the chunks split, and an event is dispatched at the blank
- * line that ends it, so that an event the stream ends in the middle of is discarded.
+ * line that ends it, so that an event the stream ends in the middle of is discarded. A
+ * {@code complete} event is dispatched even without data, which some servers do not send with it.
  */
 final class ServerSentEventParser {
+
+    /**
+     * The name of the event that ends the results of an operation.
+     */
+    static final String COMPLETE = "complete";
 
     private final ByteArrayOutputStream line = new ByteArrayOutputStream();
     private boolean afterCarriageReturn;
@@ -93,6 +99,8 @@ final class ServerSentEventParser {
         if (!data.isEmpty()) {
             // the line feed after the last line of data is not part of the data
             events.add(new ServerSentEvent(name.isEmpty() ? "message" : name, data.substring(0, data.length() - 1)));
+        } else if (name.equals(COMPLETE)) {
+            events.add(new ServerSentEvent(COMPLETE, ""));
         }
         name = "";
         data = new StringBuilder();

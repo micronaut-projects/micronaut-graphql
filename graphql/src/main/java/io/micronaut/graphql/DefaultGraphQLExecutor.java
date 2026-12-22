@@ -175,13 +175,22 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
 
     /**
      * Executes a request observed by the observers, which are told how it ended whenever its
-     * result completes: with a result, an error, a timeout, or because it was cancelled.
+     * result completes: with a result, an error, a timeout, or because it was cancelled. An
+     * observer that fails does not fail the request, which it then does not observe.
      */
     private CompletionStage<ExecutionResult> observe(GraphQLRequest request, List<GraphQLRequestObserver> requestObservers) {
         List<GraphQLRequestObserver.Observation> observations = new ArrayList<>(requestObservers.size());
         Map<Object, Object> context = new HashMap<>(4);
         for (GraphQLRequestObserver observer : requestObservers) {
-            GraphQLRequestObserver.Observation observation = observer.observe(request);
+            GraphQLRequestObserver.Observation observation;
+            try {
+                observation = observer.observe(request);
+            } catch (RuntimeException e) {
+                // as when it fails to complete: the request executes, and the observations that
+                // the other observers started are completed
+                LOG.warn("Observer of a GraphQL request failed", e);
+                continue;
+            }
             observations.add(observation);
             context.put(observation.getClass(), observation);
         }
