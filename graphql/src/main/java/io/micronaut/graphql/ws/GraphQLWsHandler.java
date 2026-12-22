@@ -36,6 +36,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
+import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.util.context.ContextView;
@@ -208,16 +209,20 @@ public class GraphQLWsHandler {
             })
             .concatWith(Mono.fromSupplier(() -> failed.get() ? null : new CompleteMessage(id)));
 
-        operation.update(messages
+        Flux<Message> sends = messages
             .concatMap(session::send)
             // the error message is part of the operation, so that its id is released only once
             // the client has been told, and a new operation with the id cannot receive it
             .onErrorResume(e -> sendFailed(id, session, e))
             .doFinally(signal -> state.operations.remove(id, operation))
-            .contextWrite(context)
-            .subscribe(
-                m -> { },
-                e -> LOG.debug("graphql-ws operation {} for session id {} failed: {}", id, session.getId(), e.getMessage())));
+            .contextWrite(context);
+        // the subscriber can be cancelled before it is subscribed: subscribing can execute the
+        // operation and send its results before it returns, while the client completes the
+        // operation or the connection closes
+        OperationSubscriber subscriber = new OperationSubscriber(id, session.getId());
+        if (operation.update(subscriber)) {
+            sends.subscribe(subscriber);
+        }
         return Mono.empty();
     }
 
@@ -275,7 +280,7 @@ public class GraphQLWsHandler {
     }
 
     private Publisher<Message> tooManyInitialisationRequests(WebSocketSession session) {
-        session.close(new CloseReason(4403, "Too many initialisation requests."));
+        session.close(new CloseReason(4429, "Too many initialisation requests."));
         return Mono.empty();
     }
 
@@ -311,6 +316,26 @@ public class GraphQLWsHandler {
         }
         if (t instanceof CodecException || t instanceof InstantiationError) {
             session.close(new CloseReason(4400, "Invalid message."));
+        }
+    }
+
+    /**
+     * Runs an operation, which disposing the subscriber cancels, whether it has started or not.
+     */
+    private static final class OperationSubscriber extends BaseSubscriber<Message> {
+
+        private final String operationId;
+
+        private final String sessionId;
+
+        OperationSubscriber(String operationId, String sessionId) {
+            this.operationId = operationId;
+            this.sessionId = sessionId;
+        }
+
+        @Override
+        protected void hookOnError(Throwable e) {
+            LOG.debug("graphql-ws operation {} for session id {} failed: {}", operationId, sessionId, e.getMessage());
         }
     }
 

@@ -96,6 +96,12 @@ class GraphQLOverHttpSpec extends Specification {
         "*/*"                                                                 | GRAPHQL_RESPONSE
         "text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8" | GRAPHQL_RESPONSE
         "application/json, */*;q=0.1"                                         | "application/json"
+        // a range with parameters matches only a response that has them, and every response is UTF-8
+        "${GRAPHQL_RESPONSE};charset=iso-8859-1, application/json;q=0.5"      | "application/json"
+        "${GRAPHQL_RESPONSE};charset=UTF-8, application/json;q=0.5"           | GRAPHQL_RESPONSE
+        "${GRAPHQL_RESPONSE};charset=\"utf-8\", application/json;q=0.5"       | GRAPHQL_RESPONSE
+        "${GRAPHQL_RESPONSE};version=2, application/json;q=0.5"               | "application/json"
+        "${GRAPHQL_RESPONSE};charset=utf-8;q=0.1, ${GRAPHQL_RESPONSE}, application/json;q=0.5" | "application/json"
     }
 
     void "a client that accepts neither media type gets 406"() {

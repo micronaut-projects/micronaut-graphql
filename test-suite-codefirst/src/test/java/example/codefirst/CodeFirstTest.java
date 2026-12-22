@@ -102,6 +102,17 @@ class CodeFirstTest {
     }
 
     @Test
+    void anElementOfAListOfInputValuesIsAValueOrAnExplicitNull() throws IOException {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
+            assertNotNull(in);
+            String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(sdl.contains("ratings(values: [Int]!): String!"), sdl);
+        }
+
+        assertEquals(Map.of("ratings", "4,none,5"), data("{ ratings(values: [4, null, 5]) }"));
+    }
+
+    @Test
     void aCollectionMappedToAScalarIsTheValueItsCoercerGives() throws IOException {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
             assertNotNull(in);
