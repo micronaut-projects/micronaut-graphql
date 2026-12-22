@@ -41,9 +41,20 @@ import static io.micronaut.http.MediaType.APPLICATION_JSON_TYPE;
 final class GraphQLMediaTypeNegotiator {
 
     /**
+     * The specificity of {@code *}{@code /*}. The levels are apart by more than the parameters of
+     * a range can add, so that parameters rank the ranges of one level only.
+     */
+    private static final int ANY = 0;
+
+    /**
+     * The specificity of a range that names the type, such as {@code application/*}.
+     */
+    private static final int TYPE = 1000;
+
+    /**
      * The specificity of a range that names the media type.
      */
-    private static final int NAMED = 2;
+    private static final int NAMED = 2000;
 
     private GraphQLMediaTypeNegotiator() {
     }
@@ -122,14 +133,14 @@ final class GraphQLMediaTypeNegotiator {
     }
 
     /**
-     * How specifically a media range matches a media type: by its name and its parameters, its
-     * name, its type alone, or as {@code *}{@code /*}. A range whose parameters are not those of
+     * How specifically a media range matches a media type: by its name, its type alone, or as
+     * {@code *}{@code /*}, and among the ranges of each of these, by how many parameters it has. A range whose parameters are not those of
      * the response, such as another charset than the UTF-8 that every response has, does not match.
      *
      * @return the specificity, or a negative number if the range does not match
      */
     static int specificity(MediaType range, MediaType type) {
-        boolean parameters = false;
+        int parameters = 0;
         for (Map.Entry<CharSequence, String> parameter : range.getParametersMap().entrySet()) {
             String name = parameter.getKey().toString();
             if (name.equalsIgnoreCase(MediaType.Q_PARAMETER)) {
@@ -138,16 +149,16 @@ final class GraphQLMediaTypeNegotiator {
             if (!matches(name, unquote(parameter.getValue()), type)) {
                 return -1;
             }
-            parameters = true;
+            parameters = Math.min(parameters + 1, TYPE - 1);
         }
         if (range.getName().equalsIgnoreCase(type.getName())) {
-            return parameters ? NAMED + 1 : NAMED;
+            return NAMED + parameters;
         }
         if (range.getType().equalsIgnoreCase(type.getType()) && "*".equals(range.getSubtype())) {
-            return 1;
+            return TYPE + parameters;
         }
         if ("*".equals(range.getType()) && "*".equals(range.getSubtype())) {
-            return 0;
+            return ANY + parameters;
         }
         return -1;
     }

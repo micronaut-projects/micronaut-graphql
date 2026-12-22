@@ -169,6 +169,15 @@ final class JavaTypes {
         return null;
     }
 
+    /**
+     * @param type a type
+     * @param name the name of a class
+     * @return whether the type is that class, rather than an array of it, whose name is the same
+     */
+    static boolean isNamed(ClassElement type, String name) {
+        return !type.isArray() && type.getName().equals(name);
+    }
+
     static boolean isMap(ClassElement type) {
         return type.isAssignable("java.util.Map");
     }

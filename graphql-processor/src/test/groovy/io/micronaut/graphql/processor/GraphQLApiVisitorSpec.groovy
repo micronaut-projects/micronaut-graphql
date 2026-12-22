@@ -261,6 +261,30 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         module(files).bindings() as Set == ["@query.books", "@query.book", "@mutation.addBook", "Book.author", "@query.shelf"] as Set
     }
 
+    void "arrays of optional values are checked as lists"() {
+        given:
+        schema('''
+            type Query {
+                rows(values: [[Int]]): String
+                counts: [Int]
+            }
+            ''')
+        String counts = '@Query java.util.OptionalInt[] counts() { return new java.util.OptionalInt[0]; }'
+
+        when:
+        build('@Query @Nullable String rows(java.util.List<java.util.OptionalInt[]> values) { return ""; }\n' + counts)
+
+        then:
+        noExceptionThrown()
+
+        when:
+        build('@Query @Nullable String rows(java.util.List<java.util.OptionalInt> values) { return ""; }\n' + counts)
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("is a list in the schema, but int is not a collection")
+    }
+
     void "a schema directory set as a system property, as by another compilation in the same JVM, is not read"() {
         given: "a schema that the resolvers do not match, in a directory that only a system property names"
         Path other = Files.createDirectory(libraryDir.resolve("other"))

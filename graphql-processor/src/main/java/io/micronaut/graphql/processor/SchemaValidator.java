@@ -483,16 +483,16 @@ final class SchemaValidator {
             // the value of each parent, as in Map<Book, @Nullable Author> or List<@Nullable Author>
             nullable = nullable || JavaTypes.isNullableType(type);
         }
-        if (type.getName().equals(JavaTypes.OPTIONAL)) {
+        if (JavaTypes.isNamed(type, JavaTypes.OPTIONAL)) {
             type = JavaTypes.elementType(type);
             nullable = true;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
+        } else if (JavaTypes.isNamed(type, JavaTypes.OPTIONAL_INT)) {
             type = PrimitiveElement.INT;
             nullable = true;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
+        } else if (JavaTypes.isNamed(type, JavaTypes.OPTIONAL_LONG)) {
             type = PrimitiveElement.LONG;
             nullable = true;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
+        } else if (JavaTypes.isNamed(type, JavaTypes.OPTIONAL_DOUBLE)) {
             type = PrimitiveElement.DOUBLE;
             nullable = true;
         }
@@ -587,16 +587,16 @@ final class SchemaValidator {
             }
             ClassElement propertyType = property.getGenericType();
             boolean nullable = JavaTypes.isNullable(property, propertyType);
-            if (propertyType.getName().equals(JavaTypes.OPTIONAL)) {
+            if (JavaTypes.isNamed(propertyType, JavaTypes.OPTIONAL)) {
                 propertyType = JavaTypes.elementType(propertyType);
                 nullable = true;
-            } else if (propertyType.getName().equals(JavaTypes.OPTIONAL_INT)) {
+            } else if (JavaTypes.isNamed(propertyType, JavaTypes.OPTIONAL_INT)) {
                 propertyType = PrimitiveElement.INT;
                 nullable = true;
-            } else if (propertyType.getName().equals(JavaTypes.OPTIONAL_LONG)) {
+            } else if (JavaTypes.isNamed(propertyType, JavaTypes.OPTIONAL_LONG)) {
                 propertyType = PrimitiveElement.LONG;
                 nullable = true;
-            } else if (propertyType.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
+            } else if (JavaTypes.isNamed(propertyType, JavaTypes.OPTIONAL_DOUBLE)) {
                 propertyType = PrimitiveElement.DOUBLE;
                 nullable = true;
             }
@@ -741,13 +741,13 @@ final class SchemaValidator {
      */
     private void checkInput(Type<?> schemaType, ClassElement type, Element at, Node<?> definition, String what) {
         ClassElement javaType = type;
-        if (javaType.getName().equals(JavaTypes.OPTIONAL) || javaType.getName().equals(JavaTypes.INPUT_VALUE)) {
+        if (JavaTypes.isNamed(javaType, JavaTypes.OPTIONAL) || JavaTypes.isNamed(javaType, JavaTypes.INPUT_VALUE)) {
             javaType = JavaTypes.elementType(javaType);
-        } else if (javaType.getName().equals(JavaTypes.OPTIONAL_INT)) {
+        } else if (JavaTypes.isNamed(javaType, JavaTypes.OPTIONAL_INT)) {
             javaType = PrimitiveElement.INT;
-        } else if (javaType.getName().equals(JavaTypes.OPTIONAL_LONG)) {
+        } else if (JavaTypes.isNamed(javaType, JavaTypes.OPTIONAL_LONG)) {
             javaType = PrimitiveElement.LONG;
-        } else if (javaType.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
+        } else if (JavaTypes.isNamed(javaType, JavaTypes.OPTIONAL_DOUBLE)) {
             javaType = PrimitiveElement.DOUBLE;
         }
         if (schemaType instanceof NonNullType nonNull) {
@@ -755,9 +755,9 @@ final class SchemaValidator {
             return;
         }
         if (javaType.isPrimitive() && !javaType.isArray()
-                && !type.getName().equals(JavaTypes.OPTIONAL_INT)
-                && !type.getName().equals(JavaTypes.OPTIONAL_LONG)
-                && !type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
+                && !JavaTypes.isNamed(type, JavaTypes.OPTIONAL_INT)
+                && !JavaTypes.isNamed(type, JavaTypes.OPTIONAL_LONG)
+                && !JavaTypes.isNamed(type, JavaTypes.OPTIONAL_DOUBLE)) {
             fail(what + " is nullable in the schema, but bound to the primitive type " + javaType.getName()
                     + ". Use " + boxed(javaType.getName()) + ", or make the argument non-null", at, definition);
             return;
@@ -816,7 +816,7 @@ final class SchemaValidator {
                 if (JavaTypes.isIgnored(type, parameter.getName())) {
                     // not an input field: the runtime passes null, or InputValue.omitted()
                     // InputValue.omitted() is not null
-                    boolean inputValue = parameter.getType().getName().equals(JavaTypes.INPUT_VALUE);
+                    boolean inputValue = JavaTypes.isNamed(parameter.getType(), JavaTypes.INPUT_VALUE);
                     if (parameter.getType().isPrimitive() || !inputValue && JavaTypes.isNonNull(parameter, parameter.getGenericType())) {
                         fail("The constructor parameter " + parameter.getName() + " of " + type.getName() + " is ignored"
                                 + " with @GraphQLIgnore, but the input type cannot be built without it. Make it nullable, or do"

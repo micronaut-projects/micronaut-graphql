@@ -790,6 +790,58 @@ enum Genre {
         sdl.contains('input FilterInput {\n  words: [String]!\n}')
     }
 
+    void "an array of optional values keeps its list dimension, as an input and as an output"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.binding.InputValue;
+            import java.util.List;
+            import java.util.Optional;
+            import java.util.OptionalDouble;
+            import java.util.OptionalInt;
+            import java.util.OptionalLong;
+
+            @Introspected
+            record Filter(List<OptionalInt[]> rows) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String nested(List<OptionalInt[]> values) { return ""; }
+
+                @Query
+                String array(OptionalLong[] values) { return ""; }
+
+                @Query
+                String deep(OptionalDouble[][] values) { return ""; }
+
+                @Query
+                String wrapped(InputValue<OptionalInt[]> values) { return ""; }
+
+                @Query
+                String optionals(Optional<String>[] values) { return ""; }
+
+                @Query
+                String filter(Filter filter) { return ""; }
+
+                @Query
+                OptionalInt[] counts() { return new OptionalInt[0]; }
+            }
+            ''')
+
+        then:
+        sdl.contains('nested(values: [[Int]]): String')
+        sdl.contains('array(values: [Long]): String')
+        sdl.contains('deep(values: [[Float]]): String')
+        sdl.contains('wrapped(values: [Int]): String')
+        sdl.contains('optionals(values: [String]): String')
+        sdl.contains('input FilterInput {\n  rows: [[Int]]\n}')
+        sdl.contains('counts: [Int]')
+    }
+
     void "an ignored InputValue component need not be nullable"() {
         when:
         String sdl = generate('''

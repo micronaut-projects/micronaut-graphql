@@ -102,16 +102,30 @@ class GraphQLOverHttpSpec extends Specification {
         "${GRAPHQL_RESPONSE};charset=\"utf-8\", application/json;q=0.5"       | GRAPHQL_RESPONSE
         "${GRAPHQL_RESPONSE};version=2, application/json;q=0.5"               | "application/json"
         "${GRAPHQL_RESPONSE};charset=utf-8;q=0.1, ${GRAPHQL_RESPONSE}, application/json;q=0.5" | "application/json"
+        // the parameters of a wildcard rank it above the same wildcard without them, but not above a name
+        "application/*;charset=utf-8;q=0.1, application/*, application/json;q=0.5" | "application/json"
+        "*/*;charset=utf-8;q=0.1, */*, application/json;q=0.5"                | "application/json"
+        "application/*;charset=utf-8, application/json;q=0.5, ${GRAPHQL_RESPONSE};q=0.1" | "application/json"
+        "*/*;charset=utf-8;q=0, application/*"                                | GRAPHQL_RESPONSE
     }
 
-    void "a client that accepts neither media type gets 406"() {
+    void "a client that accepts neither media type gets 406: #accept"() {
         when:
-        Answer answer = get([query: "{ hello }"], "text/html")
+        Answer answer = get([query: "{ hello }"], accept)
 
         then:
         answer.status == 406
         answer.body.errors[0].message.contains(GRAPHQL_RESPONSE)
         EXECUTIONS.get() == 0
+
+        where:
+        accept << [
+                "text/html",
+                // every response is UTF-8, which the more specific range excludes, in either order
+                "application/*;charset=utf-8;q=0, application/*;q=1",
+                "application/*;q=1, application/*;charset=utf-8;q=0",
+                "*/*;charset=utf-8;q=0, */*;q=1",
+        ]
     }
 
     void "a document that does not parse gets 400 and is not executed"() {
