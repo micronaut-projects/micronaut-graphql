@@ -126,6 +126,125 @@ class SchemaDifferTest {
         assertEquals("graphql/baseline.graphqls", report.baseline());
     }
 
+    @Test
+    void removingWhatOnlyAnInterfaceLeadsToIsBreaking() {
+        String base = """
+            type Query { node(id: ID!): Node }
+            interface Node { id: ID! }
+            type Book implements Node { id: ID!, title: String!, sold: Sellable }
+            type Author implements Node { id: ID!, name: String! }
+            interface Sellable { price: Int }
+            type Ticket implements Sellable { price: Int, seat: String }
+            type Unused { id: ID! }
+            """;
+
+        SchemaDiffReport field = diff(base, base.replace(" title: String!,", ""));
+        assertEquals(List.of("Book.title"), coordinates(field, ChangeSeverity.BREAKING), field.toText());
+
+        SchemaDiffReport type = diff(base, base.replace("type Author implements Node { id: ID!, name: String! }\n", ""));
+        assertEquals(List.of("Author"), coordinates(type, ChangeSeverity.BREAKING), type.toText());
+
+        SchemaDiffReport implementsNode = diff(base, base.replace("Author implements Node", "Author"));
+        assertEquals(List.of("Author"), coordinates(implementsNode, ChangeSeverity.BREAKING), implementsNode.toText());
+
+        SchemaDiffReport nested = diff(base, base.replace(", seat: String", ""));
+        assertEquals(List.of("Ticket.seat"), coordinates(nested, ChangeSeverity.BREAKING), nested.toText());
+
+        SchemaDiffReport unreachable = diff(base, base.replace("type Unused { id: ID! }\n", ""));
+        assertTrue(unreachable.changes().isEmpty(), unreachable.toText());
+        assertTrue(diff(base, base).changes().isEmpty());
+    }
+
+    @Test
+    void anImplementationThatNoOperationReturnsIsNotCompared() {
+        String base = """
+            type Query { book: Book }
+            interface Node { id: ID! }
+            type Book implements Node { id: ID! }
+            type Author implements Node { id: ID!, name: String! }
+            """;
+
+        SchemaDiffReport report = diff(base, base.replace(", name: String!", ""));
+
+        assertTrue(report.changes().isEmpty(), report.toText());
+    }
+
+    @Test
+    void removingTheDefaultOfARequiredInputIsBreaking() {
+        String base = """
+            type Query { books(first: Int! = 10, after: Int = 1, filter: Filter): Int }
+            input Filter { pages: Int! = 10, year: Int = 2000 }
+            """;
+
+        SchemaDiffReport argument = diff(base, base.replace("first: Int! = 10", "first: Int!"));
+        assertEquals(List.of("Query.books"), coordinates(argument, ChangeSeverity.BREAKING), argument.toText());
+        assertTrue(argument.toText().contains("'first'"), argument.toText());
+        assertEquals(1, argument.changes().size(), argument.toText());
+
+        SchemaDiffReport field = diff(base, base.replace("pages: Int! = 10", "pages: Int!"));
+        assertEquals(List.of("Filter.pages"), coordinates(field, ChangeSeverity.BREAKING), field.toText());
+        assertEquals(1, field.changes().size(), field.toText());
+
+        SchemaDiffReport optional = diff(base, base.replace("after: Int = 1", "after: Int").replace("year: Int = 2000", "year: Int = 1900"));
+        assertEquals(List.of("Filter.year", "Query.books"), coordinates(optional, ChangeSeverity.DANGEROUS), optional.toText());
+        assertFalse(optional.hasBreakingChanges(), optional.toText());
+    }
+
+    @Test
+    void addingARequiredInputWithADefaultIsSafe() {
+        String base = """
+            type Query { books(after: Int, filter: Filter): Int }
+            input Filter { year: Int }
+            """;
+
+        SchemaDiffReport report = diff(base, base.replace("after: Int", "after: Int, first: Int! = 10")
+            .replace("year: Int", "year: Int, pages: Int! = 10"));
+
+        assertEquals(List.of("Filter.pages", "Query.books"), coordinates(report, ChangeSeverity.SAFE), report.toText());
+        assertEquals(2, report.changes().size(), report.toText());
+        SchemaDiffReport stricter = diff(base, base.replace("after: Int", "after: Int! = 10").replace("year: Int", "year: Int! = 10"));
+        assertTrue(coordinates(stricter, ChangeSeverity.BREAKING).containsAll(List.of("Filter.year", "Query.books")),
+            "an explicit null was accepted before: " + stricter.toText());
+    }
+
+    @Test
+    void makingAnInputObjectOneOfIsBreaking() {
+        String base = """
+            type Query { book(by: BookBy!): Int }
+            input BookBy { id: ID, isbn: String }
+            """;
+        String oneOf = base.replace("input BookBy", "input BookBy @oneOf");
+
+        SchemaDiffReport report = diff(base, oneOf);
+
+        assertEquals(List.of("BookBy"), coordinates(report, ChangeSeverity.BREAKING), report.toText());
+        assertFalse(diff(oneOf, base).hasBreakingChanges());
+        Path schema = Fixtures.write(dir, "one-of.graphqls", oneOf);
+        Path baseline = dir.resolve("one-of-baseline.graphqls");
+        SchemaBaseline.write(SchemaLoader.loadOrFail(List.of(schema), dir), baseline);
+        SchemaDiffReport unchanged = SchemaDiffer.diff(baseline, List.of(schema), dir);
+        assertTrue(unchanged.changes().isEmpty(), unchanged.toText());
+    }
+
+    @Test
+    void anImplementationWhoseFieldIsOfATypeNamedImplementationsIsCompared() {
+        String base = """
+            type Query { node(id: ID!): Node }
+            interface Node { id: ID! }
+            type Book implements Node { id: ID!, of: Implementations }
+            enum Implementations { ONE, TWO }
+            """;
+
+        SchemaDiffReport report = diff(base, base.replace(", TWO", ""));
+
+        assertEquals(List.of("Implementations"), report.changes(ChangeSeverity.BREAKING).stream().map(SchemaChange::typeName).toList(), report.toText());
+        assertEquals(1, report.changes().size(), report.toText());
+    }
+
+    private static List<String> coordinates(SchemaDiffReport report, ChangeSeverity severity) {
+        return report.changes(severity).stream().map(SchemaChange::coordinate).toList();
+    }
+
     private SchemaDiffReport diff(String baseline, String current) {
         Path baselineFile = Fixtures.write(dir, "baseline.graphqls", baseline);
         Path currentFile = Fixtures.write(dir, "current/schema.graphqls", current);

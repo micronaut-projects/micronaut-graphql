@@ -158,6 +158,8 @@ From then on `./gradlew check` fails when the schema changes in a way that break
     - [ADDITION] Genre: The new API has added a new enum value 'POETRY'
 ----
 
+The comparison covers what clients can reach from the operations of the baseline, the types that implement an interface or belong to a union included. Default values count: adding a required argument or input field with a default value is safe, and removing the default value of a required one is breaking, as is making an input type `@oneOf`.
+
 When the change is intended, run `graphqlUpdateBaseline` and commit the new baseline with the change, or set `allowBreakingChanges = true` to only report breaking changes.
 
 The baseline is the SDL of the whole schema with its types sorted by name, so it does not depend on how the schema is split into files and its diffs are easy to review.
