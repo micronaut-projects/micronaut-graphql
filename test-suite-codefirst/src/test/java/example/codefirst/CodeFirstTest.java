@@ -33,6 +33,7 @@ import reactor.core.publisher.Flux;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -212,6 +213,13 @@ class CodeFirstTest {
         Map<String, Object> data = data("mutation { addBook(input: {title: \"Emma\", genre: FICTION, published: \"1815-12-23\"}) { title genre published sold } }");
 
         assertEquals(Map.of("title", "Emma", "genre", "FICTION", "published", "1815-12-23", "sold", 0), data.get("addBook"));
+    }
+
+    @Test
+    void anEmptyElementOfAListOfOptionalsIsNull() {
+        List<?> tags = (List<?>) data("{ firstTags }").get("firstTags");
+
+        assertEquals(Arrays.asList("classic", "rome", null, "pilgrimage"), tags.subList(0, 4));
     }
 
     @Test
