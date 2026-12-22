@@ -337,4 +337,4 @@ Set `graphql.schema.printer.enabled` to `true` to expose the executable schema a
 
 include::{includedir}configurationProperties/io.micronaut.graphql.binding.GraphQLSchemaConfiguration$PrinterConfiguration.adoc[]
 
-NOTE: `/graphql/schema` (and `/graphql/schema.graphql`) enforces the same `graphql.execution.introspection.enabled` and `graphql.execution.introspection.roles` settings as runtime introspection (`__schema` and `__type`), returning `403 Forbidden` (or `401 Unauthorized` when unauthenticated) when disallowed.
+NOTE: `/graphql/schema` (and `/graphql/schema.graphql`) enforces the same `graphql.execution.introspection.enabled` and `graphql.execution.introspection.roles` settings as runtime introspection (`+__schema+` and `+__type+`), returning `403 Forbidden` (or `401 Unauthorized` when unauthenticated) when disallowed.
