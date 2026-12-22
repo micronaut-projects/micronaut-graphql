@@ -18,7 +18,7 @@ dependency:micronaut-serde-jackson[groupId="io.micronaut.serde"]
 
 dependency:micronaut-serde-processor[groupId="io.micronaut.serde", scope="annotationProcessor"]
 
-Subscriptions over `graphql-transport-ws` also require `io.micronaut:micronaut-websocket` on the classpath.
+Subscriptions over `graphql-transport-ws` need the Netty HTTP client, `micronaut-http-client`, which brings `micronaut-websocket`.
 
 The client does not need the GraphQL server module, `micronaut-graphql`: it reads `application/graphql-response+json` and `application/json` responses itself, so an application that only calls a GraphQL service needs no more than the dependencies above.
 
@@ -134,7 +134,7 @@ Return types may be synchronous values, `CompletionStage` / `CompletableFuture`,
 
 snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="async"]
 
-Queries containing `@defer` or `@stream` directives can return `Flux<T>` or `Flux<GraphQLResponse<T>>`. The client negotiates `multipart/mixed` or `text/event-stream`, merges incoming incremental patches by response path, and emits progressively enriched snapshots. Make fields selected solely inside `@defer` fragments nullable on your DTOs. An event stream that ends before its `complete` event, or a payload with a `hasNext` of `false`, fails the operation, as patches are missing.
+Queries containing `@defer`, or `@stream` for a service whose schema declares it, can return `Flux<T>` or `Flux<GraphQLResponse<T>>`. The client negotiates `multipart/mixed` or `text/event-stream`, merges incoming incremental patches by response path, and emits progressively enriched snapshots. Make fields selected solely inside `@defer` fragments nullable on your DTOs. An event stream that ends before its `complete` event, or a payload with a `hasNext` of `false`, fails the operation, as patches are missing.
 
 A method that returns a single value, such as `T`, `CompletionStage<T>`, `Mono<T>` or a Kotlin `suspend` function, gives it once the last patch is merged, with every deferred field.
 
