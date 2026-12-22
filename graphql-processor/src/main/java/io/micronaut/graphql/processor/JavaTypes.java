@@ -20,20 +20,25 @@ import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLInputDefault;
 import io.micronaut.graphql.annotation.GraphQLName;
+import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.GenericElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.ast.WildcardElement;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -63,16 +68,52 @@ final class JavaTypes {
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
     /**
+     * The access annotation of Micronaut Security, whose rules are checked for each field.
+     */
+    static final String SECURED = "io.micronaut.security.annotation.Secured";
+
+    /**
+     * The Jakarta access annotation that grants roles.
+     */
+    static final String ROLES_ALLOWED = "jakarta.annotation.security.RolesAllowed";
+
+    /**
+     * The Jakarta access annotation that permits everyone.
+     */
+    static final String PERMIT_ALL = "jakarta.annotation.security.PermitAll";
+
+    private static final String DENY_ALL = "jakarta.annotation.security.DenyAll";
+
+    /**
      * The annotations whose access rules are checked for resolver methods, and for the properties
      * that the default property fetcher reads through bean introspection.
      */
     static final List<String> ACCESS_ANNOTATIONS = List.of(
-            "io.micronaut.security.annotation.Secured",
-            "jakarta.annotation.security.RolesAllowed",
-            "jakarta.annotation.security.PermitAll",
-            "jakarta.annotation.security.DenyAll");
+            SECURED,
+            ROLES_ALLOWED,
+            PERMIT_ALL,
+            DENY_ALL);
+
+    private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
+
+    /**
+     * The user of the request, such as Micronaut Security's {@code Authentication}, which is bound
+     * from the HTTP request, not from field arguments.
+     */
+    private static final String PRINCIPAL = "java.security.Principal";
+
+    private static final String REACTIVE_PUBLISHER = "org.reactivestreams.Publisher";
+    private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
+    /**
+     * {@link #FLOW_PUBLISHER} by its binary name.
+     */
+    private static final String FLOW_PUBLISHER_BINARY = "java.util.concurrent.Flow$Publisher";
 
     private static final String GRAPHQL_ANNOTATIONS = "io.micronaut.graphql.annotation.";
+    /**
+     * The member of {@link GraphQLName} and {@link GraphQLIgnore} for the input type of a class.
+     */
+    private static final String INPUT = "input";
     /**
      * The {@code @Name} of MicroProfile GraphQL, by name: the processor does not depend on its API.
      */
@@ -103,9 +144,9 @@ final class JavaTypes {
      * Types that give any number of values.
      */
     private static final Set<String> MULTI = Set.of(
-            "org.reactivestreams.Publisher",
-            "java.util.concurrent.Flow.Publisher",
-            "java.util.concurrent.Flow$Publisher",
+            REACTIVE_PUBLISHER,
+            FLOW_PUBLISHER,
+            FLOW_PUBLISHER_BINARY,
             "reactor.core.publisher.Flux",
             "io.reactivex.rxjava3.core.Flowable",
             "io.reactivex.rxjava3.core.Observable",
@@ -130,28 +171,21 @@ final class JavaTypes {
     private static final Set<String> BATCH_ENVIRONMENT = Set.of(
             "io.micronaut.graphql.GraphQLRequest",
             "java.util.Locale",
-            "org.dataloader.BatchLoaderEnvironment",
+            BATCH_LOADER_ENVIRONMENT,
             CONTINUATION);
-
-    private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
-
-    /**
-     * The user of the request, such as Micronaut Security's {@code Authentication}, which is bound
-     * from the HTTP request, not from field arguments.
-     */
-    private static final String PRINCIPAL = "java.security.Principal";
-
-    private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
 
     /**
      * The types that declare the elements of the collections and multi-value types that implement them.
      */
     private static final List<String> ELEMENT_SUPERTYPES = List.of(
-            "org.reactivestreams.Publisher",
+            REACTIVE_PUBLISHER,
             FLOW_PUBLISHER,
-            "java.util.concurrent.Flow$Publisher",
+            FLOW_PUBLISHER_BINARY,
             "kotlinx.coroutines.flow.Flow",
             "java.lang.Iterable");
+
+    private static final String SUPER = "? super ";
+    private static final String EXTENDS = "? extends ";
 
     private JavaTypes() {
     }
@@ -172,12 +206,14 @@ final class JavaTypes {
      * implements the Reactive Streams or the JDK {@code Publisher}, and is not single-valued
      */
     static boolean isMulti(ClassElement type) {
-        // an array of publishers is not a publisher, though its name is that of its elements
-        return !type.isArray()
-                && (MULTI.contains(type.getName())
-                        || (type.isAssignable("org.reactivestreams.Publisher") || type.isAssignable(FLOW_PUBLISHER)
-                                || type.isAssignable("java.util.concurrent.Flow$Publisher"))
-                        && !isSingle(type));
+        if (type.isArray()) {
+            // the name of an array is that of its elements
+            return false;
+        }
+        return MULTI.contains(type.getName())
+                || (type.isAssignable(REACTIVE_PUBLISHER) || type.isAssignable(FLOW_PUBLISHER)
+                        || type.isAssignable(FLOW_PUBLISHER_BINARY))
+                && !isSingle(type);
     }
 
     /**
@@ -217,7 +253,7 @@ final class JavaTypes {
      * @return whether the type is that class, rather than an array of it, whose name is the same
      */
     static boolean isNamed(ClassElement type, String name) {
-        return !type.isArray() && type.getName().equals(name);
+        return !isArray(type) && type.getName().equals(name);
     }
 
     /**
@@ -227,7 +263,7 @@ final class JavaTypes {
      * them, such as an array of them, whose elements are unwrapped one by one
      */
     static ClassElement unwrapOptional(ClassElement type) {
-        if (type.isArray()) {
+        if (isArray(type)) {
             return type;
         }
         return switch (type.getName()) {
@@ -237,6 +273,26 @@ final class JavaTypes {
             case OPTIONAL_DOUBLE -> PrimitiveElement.DOUBLE;
             default -> type;
         };
+    }
+
+    /**
+     * @param type the type of an argument, an input field, or an element of a list of either
+     * @return the type that an {@code Optional}, an {@code InputValue} or an {@code OptionalInt},
+     * {@code OptionalLong} or {@code OptionalDouble} wraps, whose value is nullable, or the type
+     * itself if it is none of them
+     */
+    static ClassElement unwrapInput(ClassElement type) {
+        ClassElement unwrapped = isNamed(type, OPTIONAL) || isNamed(type, INPUT_VALUE)
+                ? elementType(type) : type;
+        return unwrapOptional(unwrapped);
+    }
+
+    /**
+     * @return whether the type is an array, or a wildcard that an array bounds, which has the name of
+     * its elements but does not call itself an array
+     */
+    private static boolean isArray(ClassElement type) {
+        return type.isArray() || resolved(type).isArray();
     }
 
     static boolean isMap(ClassElement type) {
@@ -279,27 +335,6 @@ final class JavaTypes {
     }
 
     /**
-     * @param type a sealed type
-     * @return its concrete permitted subtypes, found through any sealed interfaces and abstract
-     * classes between them
-     */
-    static List<ClassElement> concreteSubtypes(ClassElement type) {
-        Map<String, ClassElement> subtypes = new LinkedHashMap<>();
-        concreteSubtypes(type, subtypes);
-        return new ArrayList<>(subtypes.values());
-    }
-
-    private static void concreteSubtypes(ClassElement type, Map<String, ClassElement> subtypes) {
-        for (ClassElement subtype : type.getPermittedSubclasses()) {
-            if (subtype.isInterface() || subtype.isAbstract()) {
-                concreteSubtypes(subtype, subtypes);
-            } else {
-                subtypes.putIfAbsent(subtype.getName(), subtype);
-            }
-        }
-    }
-
-    /**
      * @param type a class
      * @return its name with its type arguments and array dimensions, such as {@code test.Box<test.Book[]>}, which tells
      * the GraphQL types of two uses of a generic class apart
@@ -320,6 +355,11 @@ final class JavaTypes {
             return variable;
         }
         try {
+            ClassElement lower = lowerBound(type);
+            if (lower != null) {
+                // the wildcard has the name of the bound, but not only its values
+                return SUPER + describe(lower, variables);
+            }
             // the name of an array class omits its dimensions, which give it a different GraphQL type
             String dimensions = "[]".repeat(type.getArrayDimensions());
             Map<String, ClassElement> arguments = type.getTypeArguments();
@@ -365,22 +405,28 @@ final class JavaTypes {
         }
         for (PropertyElement property : properties) {
             ParameterElement parameter = parameters.get(property.getName());
-            if (parameter == null) {
-                continue;
-            }
-            for (String annotation : parameter.getAnnotationNames()) {
-                if (annotation.startsWith(GRAPHQL_ANNOTATIONS) && !property.hasAnnotation(annotation)) {
-                    parameter.findAnnotation(annotation).ifPresent(value -> {
-                        try {
-                            property.annotate(value);
-                        } catch (IllegalStateException | UnsupportedOperationException ignored) {
-                            // Some compiler backends (such as Python/Pyronaut) do not support mutating property annotations.
-                        }
-                    });
-                }
+            if (parameter != null) {
+                annotate(property, parameter);
             }
         }
         return properties;
+    }
+
+    /**
+     * Gives a property the GraphQL annotations of a constructor parameter that it does not have.
+     */
+    private static void annotate(PropertyElement property, ParameterElement parameter) {
+        for (String annotation : parameter.getAnnotationNames()) {
+            if (annotation.startsWith(GRAPHQL_ANNOTATIONS) && !property.hasAnnotation(annotation)) {
+                parameter.findAnnotation(annotation).ifPresent(value -> {
+                    try {
+                        property.annotate(value);
+                    } catch (IllegalStateException | UnsupportedOperationException ignored) {
+                        // Some compiler backends (such as Python/Pyronaut) do not support mutating property annotations.
+                    }
+                });
+            }
+        }
     }
 
     /**
@@ -403,7 +449,7 @@ final class JavaTypes {
      * @return whether {@code @GraphQLIgnore} leaves it out of the input type of its class
      */
     static boolean isIgnoredInput(Element property) {
-        return property.hasAnnotation(GraphQLIgnore.class) && property.booleanValue(GraphQLIgnore.class, "input").orElse(true);
+        return property.hasAnnotation(GraphQLIgnore.class) && property.booleanValue(GraphQLIgnore.class, INPUT).orElse(true);
     }
 
     /**
@@ -432,23 +478,57 @@ final class JavaTypes {
      * name with {@code Input} appended, unless the name already ends with {@code Input}
      */
     static String inputName(ClassElement type) {
-        return type.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).orElseGet(() -> {
+        return type.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty()).orElseGet(() -> {
             String name = graphQLName(type);
             return name.endsWith("Input") ? name : name + "Input";
         });
     }
 
     /**
-     * @param element a type, or a property
+     * @param element a type, a method or a property, or its annotations
      * @return whether it has an access annotation, directly or as a stereotype
      */
-    static boolean hasAccessAnnotation(Element element) {
+    static boolean hasAccessAnnotation(AnnotationMetadata element) {
         for (String annotation : ACCESS_ANNOTATIONS) {
             if (element.hasStereotype(annotation)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * @param element an element with an access annotation, or its annotations
+     * @return whether its rule keeps any user out, unlike {@code @PermitAll} and
+     * {@code @Secured("isAnonymous()")}
+     */
+    static boolean restrictsAccess(AnnotationMetadata element) {
+        if (element.hasStereotype(DENY_ALL) || element.hasStereotype(ROLES_ALLOWED)) {
+            return true;
+        }
+        List<String> rules = List.of(element.stringValues(SECURED));
+        return element.hasStereotype(SECURED) && (rules.contains("denyAll()") || !rules.contains("isAnonymous()"));
+    }
+
+    /**
+     * @param type a type
+     * @return the type, its superclasses and its interfaces, and theirs
+     */
+    static Set<ClassElement> hierarchy(ClassElement type) {
+        Set<ClassElement> types = new LinkedHashSet<>();
+        Set<String> seen = new HashSet<>();
+        Deque<ClassElement> pending = new ArrayDeque<>();
+        pending.add(type);
+        while (!pending.isEmpty()) {
+            ClassElement current = pending.poll();
+            if (current.getName().equals("java.lang.Object") || !seen.add(current.getName())) {
+                continue;
+            }
+            types.add(current);
+            current.getSuperType().ifPresent(pending::add);
+            pending.addAll(current.getInterfaces());
+        }
+        return types;
     }
 
     static boolean isCollection(ClassElement type) {
@@ -499,9 +579,9 @@ final class JavaTypes {
                 if (element instanceof GenericPlaceholderElement placeholder) {
                     element = placeholder.getResolved().orElse(null);
                 }
-                // the type it is given, Object included, as for a Publisher<Object>; a type variable
-                // that nothing resolves leaves the type's own type argument
-                if (element != null && !element.isTypeVariable() && !element.isGenericPlaceholder()) {
+                // the type it is given, Object or a wildcard included, as for a Publisher<Object>; a
+                // type variable that nothing resolves leaves the type's own type argument
+                if (element != null && (wildcard(element) != null || !element.isTypeVariable() && !element.isGenericPlaceholder())) {
                     return element;
                 }
             }
@@ -529,6 +609,41 @@ final class JavaTypes {
     }
 
     /**
+     * @param type a wildcard, or a type variable or an optional value that is given one
+     * @return the type that its values have, such as the {@code Book} of {@code ? extends Book}, or
+     * {@code null} if nothing tells it: for {@code ?}, and for {@code ? super Book}, whose values
+     * can be of any supertype. The type can call itself a type variable, as the wildcard does
+     */
+    static @Nullable ClassElement upperBound(ClassElement type) {
+        ClassElement bound = bound(type);
+        ClassElement value = bound == null ? null : unwrapInput(bound);
+        return value == null || value == bound ? bound : upperBound(value);
+    }
+
+    /**
+     * @return the {@link #upperBound} of a type, which can be an optional value
+     */
+    private static @Nullable ClassElement bound(ClassElement type) {
+        // the elements of an array of a type variable, such as T[], have a bound, not the array
+        if (type instanceof WildcardElement || type instanceof GenericPlaceholderElement && !type.isArray()) {
+            ClassElement bound = lowerBound(type) != null ? null : ((GenericElement) type).getResolved().orElse(null);
+            return bound == null || bound == type ? null : bound(bound);
+        }
+        return type.getName().equals("java.lang.Object") ? null : type;
+    }
+
+    /**
+     * @param method a method
+     * @return the method with its own annotations, and those of the methods it overrides, only: the
+     * annotations of a {@link MethodElement} otherwise include those of its class
+     */
+    static MethodElement withoutClassAnnotations(MethodElement method) {
+        // only a hierarchy replaces the annotations of the class too
+        return method.withAnnotationMetadata(
+                new AnnotationMetadataHierarchy(AnnotationMetadata.EMPTY_METADATA, method.getMethodAnnotationMetadata()));
+    }
+
+    /**
      * @param type a type
      * @return the type annotation metadata, or {@link AnnotationMetadata#EMPTY_METADATA} when the backend (e.g. Python) does not support type-use annotations
      */
@@ -541,6 +656,76 @@ final class JavaTypes {
     }
 
     /**
+     * @param type a type
+     * @return whether nothing tells the type of its values: for {@code Object}, for a wildcard
+     * without an upper bound, such as {@code ?} or {@code ? super Book}, and for a type variable that
+     * is given neither a type nor such a bound
+     */
+    static boolean isUnbounded(ClassElement type) {
+        return bound(type) == null;
+    }
+
+    /**
+     * @param type a type
+     * @return the type that the schema has for it: the bound of a wildcard such as
+     * {@code ? extends Book}, or of a type variable that is given one, {@code Object} for a wildcard
+     * that is {@link #isUnbounded}, or else the type itself
+     */
+    static ClassElement withoutWildcard(ClassElement type) {
+        if (wildcard(type) == null) {
+            return type;
+        }
+        ClassElement bound = bound(type);
+        return bound != null ? bound : ClassElement.of(Object.class);
+    }
+
+    /**
+     * @param type a type
+     * @return the wildcard that it is, or that it is given if it is a type variable, or {@code null}
+     */
+    static @Nullable WildcardElement wildcard(ClassElement type) {
+        if (type instanceof GenericPlaceholderElement placeholder && !type.isArray()) {
+            return placeholder.getResolved().map(JavaTypes::wildcard).orElse(null);
+        }
+        return type instanceof WildcardElement wildcard ? wildcard : null;
+    }
+
+    private static @Nullable ClassElement lowerBound(ClassElement type) {
+        WildcardElement wildcard = wildcard(type);
+        return wildcard == null || wildcard.getLowerBounds().isEmpty() ? null : wildcard.getLowerBounds().get(0);
+    }
+
+    /**
+     * @param wildcard a wildcard
+     * @return the wildcard as Java writes it, such as {@code ? super test.Book}
+     */
+    static String describeWildcard(WildcardElement wildcard) {
+        ClassElement lower = lowerBound(wildcard);
+        if (lower != null) {
+            return SUPER + describeBound(lower);
+        }
+        return wildcard.hasExplicitUpperBound() ? EXTENDS + describeBound(wildcard.getUpperBounds().get(0)) : "?";
+    }
+
+    private static String describeBound(ClassElement bound) {
+        // a type variable that nothing resolves has the name of its own bound
+        return bound instanceof GenericPlaceholderElement variable && variable.getResolved().isEmpty()
+                ? variable.getVariableName() : describe(bound);
+    }
+
+    /**
+     * @param wildcard a wildcard that can stand for any value
+     * @return what to declare instead: the bound that it has, if that is a type of the schema
+     */
+    static String insteadOf(WildcardElement wildcard) {
+        ClassElement lower = lowerBound(wildcard);
+        if (lower == null || upperBound(lower) == null) {
+            return "a concrete type";
+        }
+        return describe(lower) + " or " + EXTENDS + describe(lower);
+    }
+
+    /**
      * @param element an element
      * @param type    its type
      * @return whether a nullable annotation marks the element or its type
@@ -550,8 +735,9 @@ final class JavaTypes {
     }
 
     /**
-     * Whether a nullable annotation marks the result of a Kotlin {@code suspend} function. Its Java
-     * signature returns {@code Object}, which Kotlin annotates {@code @Nullable} whatever the
+     * Whether a nullable annotation marks the result of a Kotlin {@code suspend} function. KSP gives
+     * the function as it is declared, so its annotations are those of its result. Kapt gives its
+     * Java signature instead, whose {@code Object} Kotlin annotates {@code @Nullable} whatever the
      * result, so the annotations of the function say nothing of its result, and kapt keeps no
      * nullability in the type argument of its {@code Continuation}: a result is then nullable
      * unless it falls under {@code @NullMarked}, whether the function declares {@code String} or
@@ -562,7 +748,8 @@ final class JavaTypes {
      * @return whether a nullable annotation marks its result
      */
     static boolean isNullableSuspendResult(MethodElement method, ClassElement result) {
-        return isNullableType(result);
+        // the annotations of its class say nothing of its result
+        return KspSources.isKsp(method) ? isNullable(withoutClassAnnotations(method), result) : isNullableType(result);
     }
 
     /**
@@ -594,7 +781,11 @@ final class JavaTypes {
      * @return whether a non-null annotation marks the type
      */
     static boolean isNonNullType(ClassElement type) {
-        return hasNonNullAnnotation(typeAnnotationMetadata(type)) || "NOT_NULL".equals(kotlinNullability(type));
+        return hasNonNullAnnotation(typeAnnotationMetadata(type)) || isKotlinNonNull(type);
+    }
+
+    private static boolean isKotlinNonNull(ClassElement type) {
+        return "NOT_NULL".equals(kotlinNullability(type));
     }
 
     /**
@@ -630,39 +821,69 @@ final class JavaTypes {
         return false;
     }
 
+    /**
+     * @param element an element
+     * @return whether the element is in the scope of a {@code @NullMarked}: of the element itself
+     * and what encloses it, up to its package, the nearest that has a {@code @NullMarked} or a
+     * {@code @NullUnmarked} decides
+     */
     static boolean isNullMarked(Element element) {
-        if (hasNullUnmarked(element.getAnnotationMetadata())) {
-            return false;
-        }
-        if (hasNullMarked(element.getAnnotationMetadata())) {
-            return true;
-        }
-        ClassElement owner = null;
-        if (element instanceof ClassElement ce) {
-            owner = ce;
-        } else if (element instanceof MemberElement me) {
-            owner = me.getOwningType();
-        } else if (element instanceof ParameterElement pe) {
-            MethodElement method = pe.getMethodElement();
-            if (hasNullUnmarked(method.getAnnotationMetadata())) {
+        for (Element scope = element; scope != null; scope = enclosing(scope)) {
+            // the annotations of a method include those of the class it is read from
+            AnnotationMetadata annotationMetadata = scope instanceof MethodElement method
+                    ? method.getMethodAnnotationMetadata() : scope.getAnnotationMetadata();
+            if (hasNullUnmarked(annotationMetadata)) {
                 return false;
             }
-            if (hasNullMarked(method.getAnnotationMetadata())) {
+            if (hasNullMarked(annotationMetadata)) {
                 return true;
             }
-            owner = method.getOwningType();
-        }
-        if (owner != null) {
-            if (hasNullUnmarked(owner.getAnnotationMetadata())) {
-                return false;
-            }
-            if (hasNullMarked(owner.getAnnotationMetadata())) {
-                return true;
-            }
-            AnnotationMetadata pkgMeta = owner.getPackage().getAnnotationMetadata();
-            return !hasNullUnmarked(pkgMeta) && hasNullMarked(pkgMeta);
         }
         return false;
+    }
+
+    /**
+     * @return what declares the element in its source: an inherited member is declared by the class
+     * it is inherited from, whatever the class it is read from
+     */
+    private static @Nullable Element enclosing(Element element) {
+        if (element instanceof ParameterElement parameter) {
+            return parameter.getMethodElement();
+        }
+        if (element instanceof ClassElement type) {
+            ClassElement outer = type.getEnclosingType().orElse(null);
+            return outer != null ? outer : type.getPackage();
+        }
+        return element instanceof MemberElement member ? member.getDeclaringType() : null;
+    }
+
+    /**
+     * @param at     the element that declares the type
+     * @param type   its type, or that of the elements of the list that it is
+     * @param nested whether the type is that of the elements of the list
+     * @return whether the type is declared non-null, by an annotation or as it is in the scope of a
+     * {@code @NullMarked}. A validation constraint does not declare it: it rejects a null that the
+     * type allows
+     */
+    static boolean excludesNull(Element at, ClassElement type, boolean nested) {
+        if (isNullableType(type) || !nested && isNullable(at.getAnnotationMetadata())) {
+            return false;
+        }
+        return hasNonNullAnnotation(typeAnnotationMetadata(type), false)
+                || !nested && hasNonNullAnnotation(at.getAnnotationMetadata(), false)
+                // whether the value of a type variable is nullable depends on its type argument
+                || !(type instanceof GenericPlaceholderElement) && (isNullMarked(at) || isKotlinNonNull(type));
+    }
+
+    /**
+     * @param type a type
+     * @return the type itself, or the type that a type variable or a type argument stands for: KSP
+     * gives every type argument, such as the enum of a list, as an element that only wraps its type
+     */
+    static ClassElement resolved(ClassElement type) {
+        ClassElement resolved = type instanceof GenericElement generic ? generic.getResolved().orElse(type) : type;
+        // a type variable is given such a type argument
+        return resolved == type ? type : resolved(resolved);
     }
 
     private static boolean hasNullMarked(AnnotationMetadata annotationMetadata) {
@@ -674,11 +895,19 @@ final class JavaTypes {
     }
 
     private static boolean hasNonNullAnnotation(AnnotationMetadata annotationMetadata) {
+        return hasNonNullAnnotation(annotationMetadata, true);
+    }
+
+    /**
+     * @param constraints whether the {@code @NotNull} of Bean Validation is one
+     */
+    private static boolean hasNonNullAnnotation(AnnotationMetadata annotationMetadata, boolean constraints) {
         if (annotationMetadata.hasStereotype(AnnotationUtil.NON_NULL)) {
             return true;
         }
         for (String name : annotationMetadata.getAnnotationNames()) {
-            if (name.endsWith(".NonNull") || name.endsWith(".NotNull") || name.endsWith(".Nonnull")) {
+            boolean nonNull = name.endsWith(".NonNull") || name.endsWith(".NotNull") || name.endsWith(".Nonnull");
+            if (nonNull && (constraints || !name.contains(".validation.constraints."))) {
                 return true;
             }
         }
@@ -787,7 +1016,7 @@ final class JavaTypes {
             if (mpInput.isPresent()) {
                 return mpInput.get();
             }
-            Optional<String> explicitInput = property.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty());
+            Optional<String> explicitInput = property.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty());
             if (explicitInput.isPresent()) {
                 return explicitInput.get();
             }
@@ -795,7 +1024,7 @@ final class JavaTypes {
                 return name;
             }
         }
-        return element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty())
+        return element.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty())
                 .orElseGet(() -> graphQLName(element, name));
     }
 
@@ -820,6 +1049,6 @@ final class JavaTypes {
 
     private static boolean hasName(Element element) {
         return element.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).isPresent()
-                || element.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).isPresent();
+                || element.stringValue(GraphQLName.class, INPUT).filter(s -> !s.isEmpty()).isPresent();
     }
 }

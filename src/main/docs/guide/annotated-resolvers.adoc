@@ -66,19 +66,23 @@ snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/guide",
 
 When an application defines `@GraphQLApi` beans and no custom `graphql.GraphQL` bean, Micronaut GraphQL builds the `GraphQL` bean automatically. Any `GraphQL` bean you declare takes precedence (see <<graphql-bean, Configuring the GraphQL Bean>>).
 
+[[build-time-validation]]
 == Build-time validation
 
 During compilation, the annotation processor parses your SDL files and validates every `@GraphQLApi` method and referenced Java type against the schema, reporting compilation errors on mismatched elements:
 
 * a resolver method or parameter whose field or argument does not exist in the schema;
+* a field argument that no parameter of the resolver method takes, unless the method takes a `DataFetchingEnvironment`, and an argument of a field that a property or a `@Batched` method resolves, neither of which can take one;
+* a resolver method, or the constructor of an input class, whose parameters have no names, as its class was compiled without the `-parameters` option of `javac`: compile it with the option, or name each parameter with `@GraphQLName`;
 * an unresolved root field, or an object field lacking both a `@Field` method and a matching property;
+* a field that the module adds with `extend type` to an object type of a dependency, unless a method of the module resolves it, or returns a class for the type that has the property: the compilation does not see the classes that the dependency returns, so add a `@Field` method if only one of them has the property;
 * a nullable return type (`@Nullable` or `Optional`) bound to a non-null field;
 * a list field bound to a non-collection type, or vice versa;
-* an incompatible scalar mapping (for example `Int` bound to `String`);
-* a nullable schema argument bound to a primitive Java parameter;
+* a scalar bound to a Java type it cannot be, such as an `Int` to a `String`, or a `String` or an `ID` to a class of the application. A `String` or an `ID` can be a number, an enum, a date or time, or a type of the JDK with a text form, such as `UUID`, `URI` or `Duration`: map any other class to the scalar with `@GraphQLScalar` or the `micronaut.graphql.schema.scalars` option, see <<code-first, Code-first Schemas>>;
+* a nullable argument, input field or list element bound to a primitive, or to a type that is declared non-null, by an annotation, by `@NullMarked` or in Kotlin. A default value in the schema allows both, and the default argument of the Kotlin constructor that takes an input field allows the non-null type. The `@NotNull` of Bean Validation does not declare a type non-null, as it rejects the `null` when the method is called;
 * enums whose Java constants and GraphQL enum values disagree, or two enums bound to the same GraphQL enum that disagree across modules;
 * non-introspected input types or schema input fields with no matching constructor parameter or writable property;
-* a sealed type whose permitted subtypes do not cover the GraphQL union or interface it maps to;
+* a sealed type whose permitted subtypes are not all possible types of the union or interface it is returned as, or, when the type is named after the union or interface, that has no permitted subtype for one of its possible types;
 * invalid SDL syntax or invalid schema definitions.
 
 A message that concerns an SDL definition starts with where the definition is: the path of the SDL file on the classpath, such as `graphql/schema.graphqls`, its line and its column. An error that a Java element causes is still reported on that element, so that the compiler shows both. An error that only the SDL causes, such as a root field that no method resolves, a file that does not parse, or a schema that GraphQL Java rejects, is reported with its SDL location alone. With javac:
@@ -201,7 +205,7 @@ Building the definitions from the generated class takes a fraction of the time t
 
 A library can contribute SDL files and resolvers. The processor describes each module it compiles in a class that it generates in the package `io.micronaut.graphql.generated`, with the module's SDL and the fields its methods resolve, and the compilation of a module that depends on the library reads that class from its classpath: an application validates its own resolvers against the whole schema, and counts the library's resolvers when it checks that every root field is resolved. The processor also writes the class that the runtime builds the module's schema from, see <<annotated-resolvers, How the schema is loaded>>. As the classes of every module are named after it, two modules can both have a `graphql/schema.graphqls`, and an application packaged as a single jar keeps the schema of every module.
 
-Define each type, and each field, in one module, and add to a type of another module with `extend type`: the build fails when two modules define the same type, field or `schema` definition. A module is named by a hash of the names of its `@GraphQLApi` classes. To give it a name of your own, pass the `micronaut.graphql.module` annotation processor option.
+Define each type, and each field, in one module, and add to a type of another module with `extend type`: the build fails when two modules define the same type, field or `schema` definition. A module is named by a hash of the names of its `@GraphQLApi` classes. To give it a name of your own, pass the `micronaut.graphql.module` annotation processor option. Give each module, and each source set with `@GraphQLApi` classes, such as the tests of a module, a name of its own: the build fails when a module that it depends on has the same name.
 
 == Resolver methods
 
@@ -227,7 +231,7 @@ Alongside GraphQL field arguments, resolver methods can inject context and reque
 |The HTTP request (or WebSocket upgrade request)
 
 |`Authentication`, or another `Principal`
-|The user of the HTTP request (or WebSocket upgrade request), see <<security-user, The user of a request>>
+|The user of the HTTP request, or of the <<graphql-ws-init, graphql-ws connection>>, see <<security-user, The user of a request>>
 
 |`GraphQLRequest`
 |The request wrapper seen by <<interceptors, interceptors>>
@@ -251,7 +255,7 @@ snippet::io.micronaut.graphql.docs.LibraryApi[project-base="docs-examples/guide"
 
 An `InputValue<List<T>>` tells an omitted list from `null` and from a list. In a `List<InputValue<T>>`, each element is a value or an explicit `null`, as the elements of a list cannot be omitted.
 
-An argument value that cannot be converted to the type of its parameter, such as `"nope"` for a `UUID`, is the client's error. The method is not called, and the field has an error classified `BAD_REQUEST` that names the argument, or the input field or list element within it, and the type expected. The `argument` and `expectedType` extensions hold them. The error is logged at `DEBUG` only:
+An argument value that cannot be converted to the type of its parameter, such as `"nope"` for a `UUID`, is the client's error. So is a number that the type cannot hold, such as `300` for a `byte`, `1.5` for a `BigInteger` or `1e300` for a `float`. A `BigInteger` takes at most 1000 digits. The method is not called, and the field has an error classified `BAD_REQUEST` that names the argument, or the input field or list element within it, and the type expected. The `argument` and `expectedType` extensions hold them. The error is logged at `DEBUG` only:
 
 [source,json]
 ----
@@ -262,7 +266,7 @@ An argument value that cannot be converted to the type of its parameter, such as
 }
 ----
 
-Resolver methods can return values directly, a `CompletionStage`, `DataFetcherResult<T>` (for attaching per-field errors or local context, also inside lists as `List<DataFetcherResult<T>>`), or reactive types (`Mono`, `Flux`, etc.). Single-value reactive publishers provide the field result (or a list element), while multi-value publishers (`Flux`) are collected for list fields and streamed directly for `@Subscription` methods (which also accept `java.util.concurrent.Flow.Publisher` and Kotlin `Flow`, provided `kotlinx-coroutines-reactive` is on the classpath). Kotlin `suspend` resolvers are supported natively. Returning a non-`CompletionStage` `java.util.concurrent.Future` is rejected at compile time because it cannot be awaited without blocking.
+Resolver methods can return values directly, a `CompletionStage`, `DataFetcherResult<T>` (for attaching per-field errors or local context, also inside lists as `List<DataFetcherResult<T>>`), or reactive types (`Mono`, `Flux`, etc.). Single-value reactive publishers provide the field result (or a list element), while multi-value publishers (`Flux`) are collected for list fields and streamed directly for `@Subscription` methods (which also accept `java.util.concurrent.Flow.Publisher` and Kotlin `Flow`, provided `kotlinx-coroutines-reactive` is on the classpath). Kotlin `suspend` resolvers are supported natively: a method resumes on the threads of `Dispatchers.Default`, or on the executor that its `@ExecuteOn` annotation names, in the same context that it started in. Returning a non-`CompletionStage` `java.util.concurrent.Future` is rejected at compile time because it cannot be awaited without blocking.
 
 With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Micronaut Validation] on the classpath, `@Valid` and Jakarta Validation constraints on resolver parameters and `InputValue<@NotBlank ...>` / `@Valid InputValue<...>` wrappers are checked when present (omitted `InputValue` fields skip validation) before the method runs. Constraint violations produce a `BAD_REQUEST` error with a structured `violations` extension, which holds the `path` of each violation from the argument, such as `input.title` or `input.chapters[0].title` for an element of a list, and its `message`:
 
@@ -278,7 +282,7 @@ With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Mic
 }
 ----
 
-Synchronous resolver methods run on the `blocking` executor by default so event-loop threads are never blocked. Methods returning `CompletionStage` or reactive publishers, or annotated with `@NonBlocking`, run on the calling thread; methods annotated with `@ExecuteOn` run on the named executor. Whichever thread a method runs on, such as the one that completed the value of the parent field, it runs within the Micronaut propagated context the operation started in, so that `ServerRequestContext.currentRequest()` and the security context give the request that sent the operation. When the value of a field is cancelled, a method running on an executor is interrupted, or does not run if it has not started, the coroutine of a `suspend` function is cancelled, and the subscription to a reactive result is cancelled.
+Synchronous resolver methods run on the `blocking` executor by default so event-loop threads are never blocked. Methods returning `CompletionStage` or reactive publishers, or annotated with `@NonBlocking`, run on the calling thread; methods annotated with `@ExecuteOn` run on the named executor. Whichever thread a method runs on, such as the one that completed the value of the parent field, it runs within the Micronaut propagated context the operation started in, so that `ServerRequestContext.currentRequest()` and the security context give the request that sent the operation. The publisher that a `@Subscription` method returns is subscribed to, asked for events and cancelled in that context too. When the value of a field is cancelled, a method running on an executor is interrupted, or does not run if it has not started, the coroutine of a `suspend` function is cancelled, and the subscription to a reactive result is cancelled.
 
 == Configuration
 
@@ -298,7 +302,7 @@ include::{includedir}configurationProperties/io.micronaut.graphql.binding.GraphQ
 [[batched-fields]]
 == Batched fields and DataLoaders
 
-Annotating a `@Field` method with api:graphql.annotation.Batched[] resolves the field once per selection level for all parent objects instead of once per object. The `@Source` parameter must be a `List` or `Set`, and the method returns either a `Map` keyed by source object or an aligned `List` (directly or wrapped in a `CompletionStage`, `Mono`, or `Flux`). `BatchLoaderEnvironment` is only available on `@Batched` methods. Set `@Batched(maxBatchSize = 50)` to chunk large batches into smaller calls (`0` means no limit). In a subscription, which executes each event with the same data loader, an object is cached only until its value is loaded, so that the cache does not grow while the subscription lasts and each event loads the values of its own objects.
+Annotating a `@Field` method with api:graphql.annotation.Batched[] resolves the field once per selection level for all parent objects instead of once per object. The `@Source` parameter must be a `List` or `Set`, and the method returns a `Map` keyed by source object, directly or in a `CompletionStage` or `Mono`. A method that takes a `List` can instead return an aligned `List`, or a stream, such as a `Flux`, of the value of each object in order. A method that takes a `Set` must return a `Map`, as a `Set` does not say which value belongs to which object. `BatchLoaderEnvironment` is only available on `@Batched` methods. Set `@Batched(maxBatchSize = 50)` to chunk large batches into smaller calls (`0` means no limit). In a subscription, which executes each event with the same data loader, an object is cached only until its value is loaded, so that the cache does not grow while the subscription lasts and each event loads the values of its own objects.
 
 To register named `DataLoader` instances explicitly per request instead of using `@Batched`, implement a api:graphql.DataLoaderRegistrar[] bean:
 
@@ -327,7 +331,7 @@ For example, register a custom scalar from `graphql-java-extended-scalars`:
 
 snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples/guide", tags="clazz"]
 
-Built-in scalars (`Date`, `Time`, `LocalDateTime`, `DateTime`, `Long`, `BigInteger`, `BigDecimal`) are wired automatically unless overridden by a `RuntimeWiringConfigurer`.
+Built-in scalars (`Date`, `Time`, `LocalDateTime`, `DateTime`, `Long`, `BigInteger`, `BigDecimal`, `Upload`) are wired automatically unless overridden by a `RuntimeWiringConfigurer`.
 
 == Printing the schema
 
@@ -335,4 +339,4 @@ Set `graphql.schema.printer.enabled` to `true` to expose the executable schema a
 
 include::{includedir}configurationProperties/io.micronaut.graphql.binding.GraphQLSchemaConfiguration$PrinterConfiguration.adoc[]
 
-NOTE: `/graphql/schema` (and `/graphql/schema.graphql`) enforces the same `graphql.execution.introspection.enabled` and `graphql.execution.introspection.roles` settings as runtime introspection (`__schema` and `__type`), returning `403 Forbidden` (or `401 Unauthorized` when unauthenticated) when disallowed.
+NOTE: `/graphql/schema` (and `/graphql/schema.graphql`) enforces the same `graphql.execution.introspection.enabled` and `graphql.execution.introspection.roles` settings as runtime introspection (`+__schema+` and `+__type+`), returning `403 Forbidden` (or `401 Unauthorized` when unauthenticated) when disallowed.

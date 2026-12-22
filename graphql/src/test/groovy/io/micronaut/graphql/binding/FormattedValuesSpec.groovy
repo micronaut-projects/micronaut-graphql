@@ -16,22 +16,30 @@
 package io.micronaut.graphql.binding
 
 import graphql.ExecutionResult
+import graphql.GraphqlErrorBuilder
+import graphql.execution.DataFetcherResult
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
+import io.micronaut.core.annotation.AnnotationMetadata
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.convert.format.Format
 import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.graphql.annotation.Batched
+import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.GraphQLFormatLocale
 import io.micronaut.graphql.annotation.Query
+import io.micronaut.graphql.annotation.Source
 import jakarta.inject.Singleton
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
+import java.time.Duration
 import java.time.LocalDate
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
@@ -69,6 +77,32 @@ class FormattedValuesSpec extends Specification {
             parse   : "2023-12-24 12",
             parseAll: ["2003-02-01"],
             send    : "2020-01-31 7"]
+    }
+
+    void "the values of an array, an Optional and a result with errors are formatted"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder('''
+            { days numbers found missing partial }
+            ''').build()).toCompletableFuture().join()
+
+        then:
+        result.getData() == [
+            days   : ["16/08/2016", null],
+            numbers: ["0012", "0003"],
+            found  : "16/08/2016",
+            missing: null,
+            partial: ["16/08/2016"]]
+        result.errors*.message == ["Not every day was found"]
+    }
+
+    void "the values of a batch are formatted one by one, those of a result with errors too"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder("{ event { ends reminders } }")
+                .build()).toCompletableFuture().join()
+
+        then:
+        result.getData() == [event: [ends: "02/03/2021", reminders: ["27/02/2021", "28/02/2021"]]]
+        result.errors*.message == ["One reminder is missing"]
     }
 
     void "@GraphQLFormatLocale sets the locale of the format of a field, a property, an argument and an input field"() {
@@ -144,6 +178,92 @@ class FormattedValuesSpec extends Specification {
         '{ parse(day: "24/12/2023", amount: "1x") }'                  | "parse"    | "Invalid value for amount: '1x' does not match the number format '#0'"
         '{ parseAll(days: ["01/02/2003", "tomorrow"]) }'              | "parseAll" | "Invalid value for days[1]: Text 'tomorrow' could not be parsed at index 0"
         '{ send(event: {day: "31/01/2020", price: "seven EUR"}) }'    | "send"     | "Invalid value for event.price: 'seven EUR' does not match the number format '0 EUR'"
+        '{ small(v: "300") }'                                         | "small"    | "Invalid value for v: 300 is not a value of the type byte"
+        '{ large(v: "99999999999999999999") }'                        | "large"    | "Invalid value for v: 99999999999999999999 is not a value of the type long"
+        '{ whole(v: "1.5") }'                                         | "whole"    | "Invalid value for v: 1.5 is not a value of the type Integer"
+        '{ integers(v: ["1.0", "1.5"]) }'                             | "integers" | "Invalid value for v[1]: 1.5 is not a value of the type BigInteger"
+        '{ decimal(v: "1E400") }'                                     | "decimal"  | "Invalid value for v: 1E+400 is not a value of the type double"
+    }
+
+    void "a formatted number of more digits than the limit is refused at once: #description"() {
+        when:
+        long start = System.nanoTime()
+        ExecutionResult result = context.getBean(GraphQLExecutor)
+            .execute(GraphQLRequest.builder(query).variables([v: text]).build()).toCompletableFuture().join()
+
+        then:
+        result.errors*.message == [message]
+        result.errors[0].errorType == GraphQLErrorType.BAD_REQUEST
+        // a slow machine takes far less, and reading or writing all the digits far more
+        Duration.ofNanos(System.nanoTime() - start) < Duration.ofSeconds(5)
+
+        where:
+        description          | query                                       | text            | message
+        "many digits"        | 'query($v: String) { large(v: $v) }'        | "9" * 1_000_000 | "Invalid value for v: A number has 1016 characters at most"
+        "a large integer"    | 'query($v: String) { integers(v: [$v]) }'   | "1E100000000"   | "Invalid value for v[0]: 1E+100000000 is not a value of the type BigInteger"
+        "a large decimal"    | 'query($v: String) { pay(amount: $v) }'     | "1E5000"        | "Invalid value for amount: '1E5000' has more than 1000 digits"
+        "a small decimal"    | 'query($v: String) { pay(amount: $v) }'     | "1E-5000"       | "Invalid value for amount: '1E-5000' has more than 1000 digits"
+    }
+
+    void "a number of more digits than the limit is not formatted: #description"() {
+        when:
+        FormattedValues.format(value, new FormattedValues.Formatting(AnnotationMetadata.EMPTY_METADATA, "0.00", Locale.ENGLISH), ConversionService.SHARED)
+
+        then:
+        def e = thrown(IllegalStateException)
+        e.message == "Cannot format a number of more than 1000 digits"
+
+        where:
+        description                | value
+        "a large decimal"          | new BigDecimal("1E5000")
+        "a large negative decimal" | new BigDecimal("-1.5E5000")
+        "a small decimal"          | new BigDecimal("1E-5000")
+        "a decimal of many digits" | 10.0G.pow(1000) + 0.5G
+        "a large integer"          | 10G ** 1000
+        "an element of a list"     | [1G, new BigDecimal("1E5000")]
+        "an element of an array"   | [new BigDecimal("1E5000")] as BigDecimal[]
+        "an optional number"       | Optional.of(new BigDecimal("1E5000"))
+    }
+
+    void "a number of as many digits as the limit is formatted: #description"() {
+        expect:
+        FormattedValues.format(value, new FormattedValues.Formatting(AnnotationMetadata.EMPTY_METADATA, "0.0", Locale.ENGLISH), ConversionService.SHARED) == expected
+
+        where:
+        description         | value                     | expected
+        "a decimal"         | new BigDecimal("1E1000")  | "1" + "0" * 1000 + ".0"
+        "a small decimal"   | new BigDecimal("1E-1000") | "0.0"
+        "an integer"        | 10G ** 999                | "1" + "0" * 999 + ".0"
+        "a double"          | Double.MAX_VALUE          | "17976931348623157" + "0" * 292 + ".0"
+        "an infinite value" | Double.POSITIVE_INFINITY  | "\u221E"
+        "a long"            | Long.MIN_VALUE            | "-9223372036854775808.0"
+    }
+
+    void "a number of more digits than the limit is an error of its field"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor)
+            .execute(GraphQLRequest.builder('{ today exact(v: "1E5000") }').build()).toCompletableFuture().join()
+
+        then:
+        result.getData() == [today: "16/08/2016", exact: null]
+        result.errors*.path == [["exact"]]
+    }
+
+    void "a formatted number that its Java type can hold is parsed"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder('''
+            {
+                small(v: "-128")
+                large(v: "9223372036854775807")
+                whole(v: "3.0")
+                integers(v: ["99999999999999999999.0"])
+                decimal(v: "25E-1")
+            }
+            ''').build()).toCompletableFuture().join()
+
+        then:
+        result.errors.empty
+        result.getData() == [small: "-128", large: "9223372036854775807", whole: "3", integers: "[99999999999999999999]", decimal: "2.5"]
     }
 
     @Singleton
@@ -165,6 +285,17 @@ class FormattedValuesSpec extends Specification {
                     pay(amount: String): String
                     invoice: Invoice
                     localTotal: String
+                    small(v: String): String
+                    large(v: String): String
+                    whole(v: String): String
+                    integers(v: [String]): String
+                    decimal(v: String): String
+                    exact(v: String): String
+                    days: [String]
+                    numbers: [String]
+                    found: String
+                    missing: String
+                    partial: [String]
                 }
                 type Invoice {
                     price: String
@@ -176,6 +307,8 @@ class FormattedValuesSpec extends Specification {
                     day: String
                     price: String
                     total: String
+                    ends: String
+                    reminders: [String]
                 }
                 input EventInput {
                     day: String
@@ -259,6 +392,58 @@ class FormattedValuesSpec extends Specification {
         }
 
         @Query
+        @Format("dd/MM/yyyy")
+        LocalDate[] days() {
+            return [LocalDate.parse("2016-08-16"), null] as LocalDate[]
+        }
+
+        @Query
+        @Format("0000")
+        int[] numbers() {
+            return [12, 3] as int[]
+        }
+
+        @Query
+        @Format("dd/MM/yyyy")
+        Optional<LocalDate> found() {
+            return Optional.of(LocalDate.parse("2016-08-16"))
+        }
+
+        @Query
+        @Format("dd/MM/yyyy")
+        Optional<LocalDate> missing() {
+            return Optional.empty()
+        }
+
+        @Query
+        @Format("dd/MM/yyyy")
+        DataFetcherResult<List<LocalDate>> partial() {
+            return DataFetcherResult.<List<LocalDate>> newResult()
+                    .data([LocalDate.parse("2016-08-16")])
+                    .error(GraphqlErrorBuilder.newError().message("Not every day was found").build())
+                    .build()
+        }
+
+        @Field
+        @Batched
+        @Format("dd/MM/yyyy")
+        List<LocalDate> ends(@Source List<Event> events) {
+            return events.collect { it.day.plusDays(1) }
+        }
+
+        @Field
+        @Batched
+        @Format("dd/MM/yyyy")
+        List<DataFetcherResult<List<LocalDate>>> reminders(@Source List<Event> events) {
+            return events.collect {
+                DataFetcherResult.<List<LocalDate>> newResult()
+                        .data([it.day.minusDays(2), it.day.minusDays(1)])
+                        .error(GraphqlErrorBuilder.newError().message("One reminder is missing").build())
+                        .build()
+            }
+        }
+
+        @Query
         Event event() {
             return new Event(day: LocalDate.parse("2021-03-01"), price: new BigDecimal("2"), total: new BigDecimal("1000.25"))
         }
@@ -294,6 +479,37 @@ class FormattedValuesSpec extends Specification {
         @Query
         Invoice invoice() {
             return new Invoice(new BigDecimal("1234.5"), new BigDecimal("1234.5"), new BigDecimal("1234.5"))
+        }
+
+        @Query
+        String small(@Format("0") byte v) {
+            return v as String
+        }
+
+        @Query
+        String large(@Format("0") long v) {
+            return v as String
+        }
+
+        @Query
+        String whole(@Format("0.0") @GraphQLFormatLocale("en") Integer v) {
+            return v as String
+        }
+
+        @Query
+        String integers(@Format("0.0") @GraphQLFormatLocale("en") List<BigInteger> v) {
+            return v as String
+        }
+
+        @Query
+        @Format("0.00")
+        BigDecimal exact(BigDecimal v) {
+            return v
+        }
+
+        @Query
+        String decimal(@Format("0E0") @GraphQLFormatLocale("en") double v) {
+            return v as String
         }
 
         @Query

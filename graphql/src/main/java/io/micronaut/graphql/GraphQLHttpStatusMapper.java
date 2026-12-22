@@ -20,6 +20,7 @@ import graphql.ErrorType;
 import graphql.ExecutionResult;
 import graphql.GraphQLError;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpMethod;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
@@ -32,7 +33,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.RejectedExecutionException;
 
 import static io.micronaut.graphql.GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON;
@@ -69,8 +69,7 @@ final class GraphQLHttpStatusMapper {
     }
 
     int status(ExecutionResult result, GraphQLRequest request, MediaType responseType) {
-        boolean get = HttpMethod.GET.equals(request.getHttpRequest() == null ? null : request.getHttpRequest().getMethod());
-        if (!result.isDataPresent() && get && hasError(result, GraphQLErrorType.OPERATION_NOT_ALLOWED)) {
+        if (!result.isDataPresent() && isGet(request) && hasError(result, GraphQLErrorType.OPERATION_NOT_ALLOWED)) {
             // the method is wrong for the operation, which legacy status codes do not hide
             return HttpStatus.METHOD_NOT_ALLOWED.getCode();
         }
@@ -101,6 +100,21 @@ final class GraphQLHttpStatusMapper {
         }
         // validation, an operation that cannot be determined, variables that cannot be coerced, a limit
         return UNPROCESSABLE_ENTITY.getCode();
+    }
+
+    /**
+     * Keeps a cache from storing the answer to a {@code GET} request for a persisted document that
+     * the server does not have: a client registers the document, and then sends the same request.
+     */
+    void noStoreForMissingDocument(MutableHttpResponse<?> httpResponse, ExecutionResult result, GraphQLRequest request) {
+        if (isGet(request) && (hasError(result, GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND)
+                || hasError(result, GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED))) {
+            httpResponse.getHeaders().set(HttpHeaders.CACHE_CONTROL, "no-store");
+        }
+    }
+
+    private static boolean isGet(GraphQLRequest request) {
+        return request.getHttpRequest() != null && HttpMethod.GET.equals(request.getHttpRequest().getMethod());
     }
 
     /**
@@ -175,7 +189,7 @@ final class GraphQLHttpStatusMapper {
     }
 
     MutableHttpResponse<byte[]> failed(MutableHttpResponse<byte[]> httpResponse, Throwable e) {
-        Throwable cause = unwrap(e);
+        Throwable cause = StreamErrors.unwrap(e);
         if (cause instanceof GraphQLRequestException requestException) {
             return requestError(httpResponse, requestException.getStatus(), requestException.getMessage());
         }
@@ -206,7 +220,7 @@ final class GraphQLHttpStatusMapper {
      * @return the result
      */
     Map<String, Object> failedItem(Throwable e) {
-        Throwable cause = unwrap(e);
+        Throwable cause = StreamErrors.unwrap(e);
         String defaultMessage = executionConfiguration.getErrors().getDefaultMessage();
         if (cause instanceof HttpStatusException statusException) {
             return errors(message(statusException));
@@ -221,14 +235,6 @@ final class GraphQLHttpStatusMapper {
 
     private static String message(HttpStatusException statusException) {
         return HttpStatusMessages.message(statusException);
-    }
-
-    private static Throwable unwrap(Throwable e) {
-        Throwable cause = e;
-        while (cause instanceof CompletionException && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        return cause;
     }
 
     static Map<String, Object> errors(String message) {

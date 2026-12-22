@@ -89,7 +89,8 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     }
 
     /**
-     * Sets the manifests of the documents the application trusts. Each configured location must exist.
+     * Sets the manifests of the documents the application trusts. Each configured location must
+     * exist. By default, classpath:META-INF/graphql/persisted-documents.json is read if it exists.
      *
      * @param manifests the manifests of the documents the application trusts, each of which must exist
      */
@@ -98,19 +99,19 @@ public class PersistedDocumentsConfiguration implements Toggleable {
     }
 
     /**
-     * @return whether a request may only execute a document of the manifests: one it names by its
-     * identifier, or one it sends whose SHA-256 hash is the identifier of a manifest document.
-     * Default false
+     * @return whether a request may only execute a trusted document, one of the manifests or of
+     * another PersistedDocumentStore bean: one it names by its identifier, or one it sends whose
+     * SHA-256 hash is the identifier of a trusted document. Default false
      */
     public boolean isTrustedOnly() {
         return trustedOnly;
     }
 
     /**
-     * Sets whether requests may execute only trusted documents from the configured manifests,
-     * which turns persisted documents on. Default {@code false}.
+     * Sets whether requests may execute only trusted documents, those of the manifests and of the
+     * other PersistedDocumentStore beans, which turns persisted documents on. Default false.
      *
-     * @param trustedOnly whether a request may only execute a document of the manifests
+     * @param trustedOnly whether a request may only execute a trusted document
      */
     public void setTrustedOnly(boolean trustedOnly) {
         this.trustedOnly = trustedOnly;
@@ -181,8 +182,15 @@ public class PersistedDocumentsConfiguration implements Toggleable {
         public static final int DEFAULT_MAX_DOCUMENT_LENGTH =
                 GraphQLExecutionConfiguration.DocumentCacheConfiguration.DEFAULT_MAXIMUM_DOCUMENT_LENGTH;
 
+        /**
+         * The default maximum total length, in characters, of the documents that are kept.
+         */
+        public static final long DEFAULT_MAX_WEIGHT =
+                GraphQLExecutionConfiguration.DocumentCacheConfiguration.DEFAULT_MAXIMUM_WEIGHT;
+
         private boolean enabled = true;
         private int maxSize = DEFAULT_MAX_SIZE;
+        private long maxWeight = DEFAULT_MAX_WEIGHT;
         private int maxDocumentLength = DEFAULT_MAX_DOCUMENT_LENGTH;
 
         /**
@@ -222,6 +230,29 @@ public class PersistedDocumentsConfiguration implements Toggleable {
          */
         public void setMaxSize(int maxSize) {
             this.maxSize = maxSize;
+        }
+
+        /**
+         * @return the maximum total length, in characters, of the registered documents that are
+         * kept: the least recently used is dropped first. Default {@value #DEFAULT_MAX_WEIGHT}
+         */
+        public long getMaxWeight() {
+            return maxWeight;
+        }
+
+        /**
+         * Sets the maximum total length, in characters, of the dynamically registered APQ documents
+         * to keep in memory. No more than {@code max-size} documents are kept either. A document
+         * that is longer than the total is rejected as one longer than {@code max-document-length}
+         * is. Default {@value #DEFAULT_MAX_WEIGHT}.
+         *
+         * @param maxWeight the maximum total length of the registered documents
+         */
+        public void setMaxWeight(long maxWeight) {
+            if (maxWeight <= 0) {
+                throw new IllegalArgumentException("graphql.persisted-documents.automatic.max-weight must be positive");
+            }
+            this.maxWeight = maxWeight;
         }
 
         /**

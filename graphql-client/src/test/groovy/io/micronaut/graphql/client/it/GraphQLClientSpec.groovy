@@ -624,6 +624,148 @@ class GraphQLClientSpec extends Specification {
         "with a data of null, as a failed non-null field leaves" | "apq-null" | null
     }
 
+    @Unroll
+    void "a byte[] is sent as Base64, #description"() {
+        given:
+        EmbeddedServer binaryServer = ApplicationContext.run(EmbeddedServer, properties)
+        CannedClient canned = binaryServer.applicationContext.getBean(CannedClient)
+        byte[] bytes = [1, -2, 3]
+        def input = new CannedClient.BinaryInput(bytes, [bytes, new byte[0]], [bytes[0]])
+        def sent = [content: "Af4D", parts: ["Af4D", ""], numbers: [1]]
+
+        expect:
+        canned.binary("variables", bytes, input) == [kind: "variables", content: "Af4D", input: sent]
+        canned.binaryViaGet("variables", bytes, input) == [kind: "variables", content: "Af4D", input: sent]
+
+        and: "read as one, or as the numbers of its bytes"
+        canned.content("base64") == bytes
+        canned.content("byte-numbers") == bytes
+
+        cleanup:
+        binaryServer?.close()
+
+        where:
+        description                                       | properties
+        "whatever the default of the application's JSON"  | [:]
+        "as the application's JSON is configured to"      | ["micronaut.serde.write-binary-as-array": false]
+    }
+
+    @Unroll
+    void "a service without persisted queries is sent documents alone: #transport, #description"() {
+        given:
+        EmbeddedServer apqServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.automatic-persisted-queries": true
+        ])
+        CannedApi api = apqServer.applicationContext.getBean(CannedApi)
+        CannedClient canned = apqServer.applicationContext.getBean(CannedClient)
+        api.answerPersistedQueries('{"errors":[' + error + ']}')
+
+        expect: "the document that the service did not run is sent without its hash"
+        send(canned) == result
+        api.apqLog == [log]
+
+        and: "no other operation tries its hash"
+        send(canned) == result
+        canned.value("method") == "POST"
+        api.apqLog == [log]
+
+        cleanup:
+        apqServer?.close()
+
+        where:
+        [request, refusal] << [
+            [
+                ["a query", "POST hash only", { CannedClient c -> c.value("method") }, "POST"],
+                ["a query over GET", "GET hash only", { CannedClient c -> c.valueViaGet("method") }, "GET"],
+                ["a mutation", "POST hash only", { CannedClient c -> c.mutate("method").data() }, "POST"],
+                ["a deferred query", "POST hash only", { CannedClient c -> c.deferredBlocking("defer-sse").detail() }, "Deferred"]
+            ],
+            [
+                ["by the message", '{"message":"PersistedQueryNotSupported"}'],
+                ["by the code of this module's server", '{"message":"No","extensions":{"code":"PERSISTED_QUERY_NOT_SUPPORTED"}}'],
+                ["by the classification as a code", '{"message":"No","extensions":{"code":"PERSISTED_DOCUMENT_NOT_SUPPORTED"}}']
+            ]
+        ].combinations()
+        transport = request[0]
+        log = request[1]
+        send = request[2]
+        result = request[3]
+        description = refusal[0]
+        error = refusal[1]
+    }
+
+    @Unroll
+    void "an operation that ran, with an error named PersistedQueryNotSupported, is sent once: #description"() {
+        given:
+        EmbeddedServer apqServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.automatic-persisted-queries": true
+        ])
+        CannedApi api = apqServer.applicationContext.getBean(CannedApi)
+        CannedClient canned = apqServer.applicationContext.getBean(CannedClient)
+        api.answerPersistedQueries(answer)
+
+        when:
+        GraphQLResponse<String> response = canned.mutate("method")
+
+        then:
+        response.data() == data
+        response.errors()*.message() == ["PersistedQueryNotSupported"]
+        api.apqLog == ["POST hash only"]
+
+        when: "the service has not refused persisted queries"
+        canned.mutate("method")
+
+        then:
+        api.apqLog == ["POST hash only", "POST hash only"]
+
+        cleanup:
+        apqServer?.close()
+
+        where:
+        description           | data | answer
+        "with its data"       | "v"  | '{"data":{"value":"v"},"errors":[{"message":"PersistedQueryNotSupported"}]}'
+        "with a data of null" | null | '{"data":null,"errors":[{"message":"PersistedQueryNotSupported","path":["value"]}]}'
+        "with a field error"  | null | '{"errors":[{"message":"PersistedQueryNotSupported","path":["value"]}]}'
+    }
+
+    void "a service that refuses the hash of a document sent for registration too is sent the document alone"() {
+        given:
+        EmbeddedServer apqServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.automatic-persisted-queries": true
+        ])
+        CannedApi api = apqServer.applicationContext.getBean(CannedApi)
+        api.answerPersistedQueries('{"errors":[{"message":"PersistedQueryNotFound"}]}',
+            '{"errors":[{"message":"PersistedQueryNotSupported"}]}')
+
+        expect:
+        apqServer.applicationContext.getBean(CannedClient).value("method") == "POST"
+        api.apqLog == ["POST hash only", "POST with document"]
+
+        cleanup:
+        apqServer?.close()
+    }
+
+    @Unroll
+    void "a client with automatic persisted queries runs its operations on this module's server without persisted documents, GET #useGet"() {
+        given: "a server whose persisted documents are off, as they are by default"
+        EmbeddedServer apqServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.automatic-persisted-queries": true,
+            "graphql.client.use-get-for-queries": useGet
+        ])
+        LibraryClient library = apqServer.applicationContext.getBean(LibraryClient)
+
+        expect:
+        library.books()*.title() == ["Excession", "SPQR"]
+        library.addBook(new BookInput("Matter", 593, Genre.FICTION)).title() == "Matter"
+        library.books()*.title() == ["Excession", "SPQR", "Matter"]
+
+        cleanup:
+        apqServer?.close()
+
+        where:
+        useGet << [false, true]
+    }
+
     void "client @defer consumes both SSE and multipart/mixed incremental responses progressively"() {
         given:
         CannedClient canned = server.applicationContext.getBean(CannedClient)
@@ -723,6 +865,35 @@ class GraphQLClientSpec extends Specification {
         signals[1].throwable instanceof IllegalStateException
         signals[1].throwable.message.startsWith("The incremental GraphQL multipart response is malformed: ")
         signals[1].throwable.cause instanceof io.micronaut.http.form.MalformedMultipartException
+    }
+
+    void "a deferred fragment that takes longer than the read timeout of the client fails with that timeout, after the first result: #kind"() {
+        given:
+        EmbeddedServer impatient = ApplicationContext.run(EmbeddedServer, ["micronaut.http.client.read-timeout": "1s"])
+        CannedClient canned = impatient.applicationContext.getBean(CannedClient)
+
+        when:
+        List<reactor.core.publisher.Signal<CannedClient.DeferredBook>> signals = canned.deferred(kind)
+            .materialize()
+            .collectList()
+            .block(Duration.ofSeconds(30))
+
+        then:
+        signals.size() == 2
+        signals[0].get() == new CannedClient.DeferredBook("1", "Initial", null)
+        signals[1].throwable instanceof ReadTimeoutException
+
+        when: "the method returns one value, which needs every fragment"
+        canned.deferredBlocking(kind)
+
+        then:
+        thrown(ReadTimeoutException)
+
+        cleanup:
+        impatient?.close()
+
+        where:
+        kind << ["defer-multipart-quiet", "defer-sse-quiet"]
     }
 
     void "client @defer reads multipart/mixed parts whose boundaries, line breaks and characters are split between chunks"() {
@@ -846,6 +1017,35 @@ class GraphQLClientSpec extends Specification {
         cleanup:
         s?.dispose()
         wsServer?.close()
+    }
+
+    @Unroll
+    void "answering the pings of the service keeps a quiet subscription open: keep-alive #keepAlive of the service"() {
+        given: "a server that closes a connection from which it reads nothing for a second"
+        EmbeddedServer wsServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.graphql-ws.keep-alive": keepAlive,
+            "micronaut.server.read-idle-timeout": "1s"
+        ])
+        SchemalessClient wsClient = wsServer.applicationContext.getBean(SchemalessClient)
+        def events = new java.util.concurrent.CopyOnWriteArrayList<Integer>()
+        def ended = new java.util.concurrent.CountDownLatch(1)
+
+        when: "the only event of the subscription arrives, and nothing after it"
+        def subscription = wsClient.burst(1).subscribe({ events << it }, { ended.countDown() })
+        boolean closed = ended.await(3, java.util.concurrent.TimeUnit.SECONDS)
+
+        then:
+        events == [1]
+        closed == !open
+
+        cleanup:
+        subscription?.dispose()
+        wsServer?.close()
+
+        where:
+        keepAlive | open
+        "200ms"   | true
+        "0s"      | false
     }
 
     @Unroll

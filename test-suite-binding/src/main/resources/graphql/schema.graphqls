@@ -16,6 +16,16 @@ type Mutation {
     addChapters(chapters: [ChapterInput!]!, shelf: ShelfInput): Int!
     addSections(sections: [SectionInput!]!): Int!
     addSection(section: SectionInput): Int!
+    attach(file: Upload!): String!
+    attachAll(files: [Upload!]!): [String!]!
+    attachAlbum(album: AlbumInput!): String!
+}
+
+scalar Upload
+
+input AlbumInput {
+    title: String!
+    photos: [Upload!]!
 }
 
 type Subscription {

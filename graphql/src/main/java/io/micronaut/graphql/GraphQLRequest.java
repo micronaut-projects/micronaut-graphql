@@ -150,6 +150,7 @@ public final class GraphQLRequest {
     /**
      * @return the HTTP request the operation arrived with, or for a WebSocket the upgrade request
      */
+    @SuppressWarnings("java:S1452") // the type of the body is not known
     public @Nullable HttpRequest<?> getHttpRequest() {
         return httpRequest;
     }
@@ -160,6 +161,7 @@ public final class GraphQLRequest {
      *
      * @return the HTTP response
      */
+    @SuppressWarnings("java:S1452") // the type of the body is not known
     public @Nullable MutableHttpResponse<?> getHttpResponse() {
         return httpResponse;
     }

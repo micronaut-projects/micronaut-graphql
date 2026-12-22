@@ -35,6 +35,7 @@ import graphql.schema.GraphQLScalarType;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLType;
 import graphql.schema.GraphQLTypeUtil;
+import graphql.schema.idl.TypeInfo;
 import graphql.schema.idl.ScalarInfo;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
@@ -213,7 +214,9 @@ final class ClientOperationChecker {
         // a null argument of a variable with a default value is left out, so that the default applies
         boolean defaulted = definition.getDefaultValue() != null;
         if (schema == null) {
-            if (definition.getType() instanceof NonNullType && nullable && !defaulted) {
+            if (ScalarTypes.UPLOAD.equals(TypeInfo.typeInfo(definition.getType()).getName())) {
+                failUpload(what);
+            } else if (definition.getType() instanceof NonNullType && nullable && !defaulted) {
                 fail(what + " is non-null, but the parameter " + parameter.getName() + " of " + describe() + " is declared nullable");
             }
             return;
@@ -238,6 +241,10 @@ final class ClientOperationChecker {
     }
 
     private void checkInput(GraphQLInputType schemaType, ClassElement type, boolean nullable, String what, String javaWhat) {
+        if (GraphQLTypeUtil.unwrapAll(schemaType) instanceof GraphQLScalarType scalar && ScalarTypes.UPLOAD.equals(scalar.getName())) {
+            failUpload(what);
+            return;
+        }
         Written written = written(type, nullable, javaWhat);
         if (!(schemaType instanceof GraphQLNonNull nonNull)) {
             checkInputValue(schemaType, written.type(), what, written.what());
@@ -246,6 +253,11 @@ final class ClientOperationChecker {
         } else {
             checkInput((GraphQLInputType) nonNull.getWrappedType(), written.type(), false, what, written.what());
         }
+    }
+
+    private void failUpload(String what) {
+        fail(what + " takes an Upload, but a @GraphQLClient does not support uploads: it sends its requests as JSON. Send the file in a"
+            + " multipart request with an HTTP client");
     }
 
     /**
@@ -283,12 +295,16 @@ final class ClientOperationChecker {
             return;
         }
         boolean collection = JavaTypes.isCollection(type);
-        if (collection && !(schemaType instanceof GraphQLList)) {
+        boolean bytes = isBytes(type);
+        // the JSON of a scalar that the service defines may be an array
+        if (collection && !(schemaType instanceof GraphQLList) && !isCustomScalar(schemaType)) {
             fail(what + " is not a list in the schema, but " + javaWhat + " of " + describe() + " is a collection, "
-                + type.getName());
+                + (type.isArray() ? JavaTypes.describe(type) : type.getName()));
             return;
         }
         switch (schemaType) {
+            case GraphQLList ignored when bytes -> fail(what + " is a list in the schema, but " + javaWhat + " of " + describe()
+                + " is a byte[], which the client writes as one Base64 text. Use a List of its elements");
             case GraphQLList list when collection -> {
                 ClassElement element = JavaTypes.elementType(type);
                 checkInput((GraphQLInputType) list.getWrappedType(), element, JavaTypes.isNullableType(element), what + " element",
@@ -537,9 +553,23 @@ final class ClientOperationChecker {
     }
 
     void checkScalar(GraphQLScalarType scalar, ClassElement type, String what, String javaWhat) {
-        if (!SchemaValidator.isScalarCompatible(scalar.getName(), type)) {
+        if (!mapsTo(scalar.getName(), type)) {
             fail(scalarMismatch(what, scalar, javaWhat) + " is " + type.getName() + ", which it does not map to");
         }
+    }
+
+    /**
+     * The JSON mapper of the client reads and writes its values, where a service takes the
+     * {@code toString()} of an object for a {@code String}. Which classes the mapper reads and
+     * writes as a text is not known here, nor is the JSON of a scalar that a service defines,
+     * whatever its name: a {@code DateTime} may be a number.
+     */
+    private static boolean mapsTo(String scalar, ClassElement type) {
+        return switch (scalar) {
+            case ScalarTypes.INT, ScalarTypes.FLOAT, ScalarTypes.BOOLEAN -> ScalarChecks.accepts(scalar, type);
+            case ScalarTypes.STRING, ScalarTypes.ID -> !JavaTypes.isMap(type) && !ScalarChecks.accepts(ScalarTypes.BOOLEAN, type);
+            default -> true;
+        };
     }
 
     /**
@@ -716,6 +746,14 @@ final class ClientOperationChecker {
             }
         }
         return null;
+    }
+
+    private static boolean isBytes(ClassElement type) {
+        return type.isArray() && type.getArrayDimensions() == 1 && type.getName().equals("byte");
+    }
+
+    static boolean isCustomScalar(GraphQLType type) {
+        return type instanceof GraphQLScalarType scalar && !ScalarInfo.isGraphqlSpecifiedScalar(scalar);
     }
 
     static boolean isUntyped(ClassElement type) {

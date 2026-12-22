@@ -8,6 +8,8 @@ dependencies {
     api(projects.micronautGraphqlAnnotations)
     // the mappers and visitors run on the annotation processor path, next to the processor, which brings it
     compileOnly(mn.micronaut.core.processor)
+    // only to read the options of the annotation processor when it runs in javac
+    compileOnly(mn.micronaut.inject.java)
     // the runtime support runs in the application, which has them
     compileOnly(projects.micronautGraphql)
     compileOnly(libs.managed.microprofile.graphql.api)
@@ -25,6 +27,8 @@ dependencies {
     // runs the schemas and resolvers that the tests compile, including a resolver compiled against a model compiled apart
     testImplementation(projects.micronautGraphql)
     testImplementation(mnSerde.micronaut.serde.jackson)
+    // the Continuation of the stubs that kapt writes for suspend functions
+    testImplementation("org.jetbrains.kotlin:kotlin-stdlib")
 }
 
 tasks.withType(Test).configureEach {

@@ -790,6 +790,232 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         ]
     }
 
+    void "a client takes the classes that its JSON mapper reads and writes as a scalar, whatever a coercer makes of them"() {
+        given: "a service whose scalars are its own, such as a DateTime in milliseconds"
+        Files.writeString(clientDir.resolve("hosts.graphqls"), """
+            scalar DateTime
+            type Query { host(address: String, zone: ID, at: DateTime): Host }
+            type Host { id: ID! address: String! zone: String! seenAt: DateTime! startedAt: String! }
+            """)
+
+        when:
+        def definition = buildBeanDefinition('test.HostClient$Intercepted', '''
+            package test;
+
+            import com.fasterxml.jackson.annotation.JsonCreator;
+            import com.fasterxml.jackson.annotation.JsonValue;
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+            import org.jspecify.annotations.Nullable;
+            import java.net.InetAddress;
+            import java.util.Date;
+            import java.util.TimeZone;
+
+            @Serdeable
+            record HostId(@JsonValue String value) {
+                @JsonCreator
+                static HostId of(String value) {
+                    return new HostId(value);
+                }
+            }
+
+            @Serdeable
+            record Host(HostId id, InetAddress address, TimeZone zone, long seenAt, Date startedAt) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "hosts.graphqls")
+            interface HostClient {
+                @GraphQLOperation("query ($address: String, $zone: ID, $at: DateTime) { host(address: $address, zone: $zone, at: $at) { id address zone seenAt startedAt } }")
+                @Nullable Host host(InetAddress address, TimeZone zone, long at);
+            }
+            ''')
+
+        then:
+        prepared(definition, "host").stringValues(PreparedOperation, "variables") == ["address", "zone", "at"] as String[]
+    }
+
+    @Unroll
+    void "an upload fails the build, as the client does not support it: #description"() {
+        given:
+        Files.writeString(clientDir.resolve("uploads.graphqls"), UPLOADS)
+
+        when:
+        buildBeanDefinition('test.UploadClient$Intercepted', uploadClient(method, schema))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(what + " takes an Upload, but a @GraphQLClient does not support uploads: it sends its requests as JSON."
+            + " Send the file in a multipart request with an HTTP client")
+
+        where:
+        description                  | schema             | what                                        | method
+        "bytes"                      | "uploads.graphqls" | 'The variable $file'                        | 'mutation ($file: Upload!) { send(file: $file) }") String send(byte[] file);'
+        "a file"                     | "uploads.graphqls" | 'The variable $file'                        | 'mutation ($file: Upload!) { send(file: $file) }") String send(java.io.File file);'
+        "an object"                  | "uploads.graphqls" | 'The variable $file'                        | 'mutation ($file: Upload!) { send(file: $file) }") String send(Object file);'
+        "a list"                     | "uploads.graphqls" | 'The variable $files'                       | 'mutation ($files: [Upload!]) { sendAll(files: $files) }") String send(java.util.List<Object> files);'
+        "a list as an object"        | "uploads.graphqls" | 'The variable $files'                       | 'mutation ($files: [Upload!]) { sendAll(files: $files) }") String send(Object files);'
+        "a field of an input object" | "uploads.graphqls" | 'The input field AttachmentInput.file'      | 'mutation ($input: AttachmentInput) { attach(input: $input) }") String send(Attachment input);'
+        "one in a nested object"     | "uploads.graphqls" | 'The input field AttachmentInput.file'      | 'mutation ($input: MessageInput) { post(input: $input) }") String send(Message input);'
+        "one without a schema"       | ""                 | 'The variable $file'                        | 'mutation ($file: Upload!) { send(file: $file) }") String send(byte[] file);'
+        "a list without a schema"    | ""                 | 'The variable $files'                       | 'mutation ($files: [Upload!]!) { sendAll(files: $files) }") String send(Object files);'
+    }
+
+    void "an optional upload that a client does not give compiles"() {
+        given:
+        Files.writeString(clientDir.resolve("uploads.graphqls"), UPLOADS)
+
+        when:
+        def definition = buildBeanDefinition('test.UploadClient$Intercepted',
+            uploadClient('mutation ($input: AttachmentInput, $file: Upload) { attach(input: $input) sendAll(files: [$file]) }")'
+                + ' @GraphQLPath("attach") String send(Named input);', "uploads.graphqls"))
+
+        then:
+        prepared(definition, "send").stringValues(PreparedOperation, "variables") == ["input"] as String[]
+    }
+
+    static final String UPLOADS = """
+        scalar Upload
+        type Query { a: String }
+        type Mutation {
+            send(file: Upload!): String!
+            sendAll(files: [Upload]): String!
+            attach(input: AttachmentInput): String!
+            post(input: MessageInput): String!
+        }
+        input AttachmentInput { name: String! file: Upload }
+        input MessageInput { attachments: [AttachmentInput!]! }
+        """
+
+    static String uploadClient(String method, String schema) {
+        """
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+
+            @Serdeable
+            record Attachment(String name, Object file) {}
+
+            @Serdeable
+            record Named(String name) {}
+
+            @Serdeable
+            record Message(java.util.List<Attachment> attachments) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "$schema")
+            interface UploadClient {
+                @GraphQLOperation("$method
+            }
+            """
+    }
+
+    void "a byte[] is a custom scalar, which the client writes as Base64"() {
+        given:
+        Files.writeString(clientDir.resolve("files.graphqls"), FILES)
+
+        when:
+        def definition = buildBeanDefinition('test.FileClient$Intercepted', fileClient(
+            'mutation ($content: Base64!, $parts: [Base64!], $input: FileInput) { write(content: $content, parts: $parts, input: $input) { content parts } }',
+            'FileData write(byte[] content, java.util.List<byte[]> parts, FileData input);'))
+
+        then:
+        prepared(definition, "write").stringValues(PreparedOperation, "variables") == ["content", "parts", "input"] as String[]
+    }
+
+    @Unroll
+    void "a byte[] for #description fails the build"() {
+        given:
+        Files.writeString(clientDir.resolve("files.graphqls"), FILES)
+
+        when:
+        buildBeanDefinition('test.FileClient$Intercepted', fileClient(document, method))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description           | document                                                                        | method                          | message
+        "a String"            | 'mutation ($name: String) { rename(name: $name) }'                              | 'String write(byte[] name);'    | 'The variable $name is not a list in the schema, but the parameter name of FileClient.write is a collection, byte[]'
+        "a list of integers"  | 'mutation ($bytes: [Int!]) { writeBytes(bytes: $bytes) }'                       | 'String write(byte[] bytes);'   | 'The variable $bytes is a list in the schema, but the parameter bytes of FileClient.write is a byte[], which the client writes as one Base64 text. Use a List of its elements'
+        "a list of the scalar" | 'mutation ($parts: [Base64!]) { writeAll(parts: $parts) }'                     | 'String write(byte[] parts);'   | 'The variable $parts is a list in the schema, but the parameter parts of FileClient.write is a byte[], which the client writes as one Base64 text. Use a List of its elements'
+    }
+
+    static final String FILES = """
+        scalar Base64
+        type Query { a: String }
+        type Mutation {
+            write(content: Base64!, parts: [Base64!], input: FileInput): File!
+            rename(name: String): String!
+            writeBytes(bytes: [Int!]): String!
+            writeAll(parts: [Base64!]): String!
+        }
+        type File { content: Base64! parts: [Base64!]! }
+        input FileInput { content: Base64! parts: [Base64!]! }
+        """
+
+    static String fileClient(String document, String method) {
+        """
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+
+            @Serdeable
+            record FileData(byte[] content, java.util.List<byte[]> parts) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "files.graphqls")
+            interface FileClient {
+                @GraphQLOperation("$document")
+                $method
+            }
+            """
+    }
+
+    void "a collection is a custom scalar whose JSON may be an array, and an Iterable class one of any JSON"() {
+        given:
+        Files.writeString(clientDir.resolve("places.graphqls"), """
+            scalar Position
+            scalar Shape
+            type Query { place(at: Position!, within: Shape, near: PlaceInput): Place }
+            type Place { at: Position! corners: [Position!]! shape: Shape! }
+            input PlaceInput { at: Position! }
+            """)
+
+        when:
+        def definition = buildBeanDefinition('test.PlaceClient$Intercepted', '''
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+            import org.jspecify.annotations.Nullable;
+            import java.util.Iterator;
+            import java.util.List;
+
+            @Serdeable
+            record Shape(double width, double height) implements Iterable<Double> {
+                @Override
+                public Iterator<Double> iterator() {
+                    return List.of(width, height).iterator();
+                }
+            }
+
+            @Serdeable
+            record Place(List<Double> at, List<double[]> corners, Shape shape) {}
+
+            @Serdeable
+            record PlaceInput(double[] at) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "places.graphqls")
+            interface PlaceClient {
+                @GraphQLOperation("query ($at: Position!, $within: Shape, $near: PlaceInput) { place(at: $at, within: $within, near: $near) { at corners shape } }")
+                @Nullable Place place(List<Double> at, Shape within, PlaceInput near);
+            }
+            ''')
+
+        then:
+        prepared(definition, "place").stringValues(PreparedOperation, "variables") == ["at", "within", "near"] as String[]
+    }
+
     void "a missing schema fails the build"() {
         when:
         build(METHODS, 'schema = "other.graphqls"')

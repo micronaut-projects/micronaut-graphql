@@ -19,7 +19,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.graphql.annotation.Subscription;
 
 /**
- * Maps {@code @Subscription} of SmallRye GraphQL, which MicroProfile GraphQL does not have.
+ * Maps {@code @Subscription}, which MicroProfile GraphQL has since version 2.1.
  *
  * @since 6.0.0
  */
@@ -30,6 +30,6 @@ public final class SubscriptionMapper extends MicroProfileAnnotationMapper {
      * The mapper.
      */
     public SubscriptionMapper() {
-        super("io.smallrye.graphql.api.Subscription", Subscription.class, true);
+        super("Subscription", Subscription.class, true);
     }
 }

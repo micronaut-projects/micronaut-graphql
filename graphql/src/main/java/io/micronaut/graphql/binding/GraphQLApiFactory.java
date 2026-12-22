@@ -30,6 +30,7 @@ import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLScalarType;
 import graphql.schema.SingletonPropertyDataFetcher;
 import graphql.schema.idl.RuntimeWiring;
+import graphql.schema.idl.ScalarInfo;
 import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
@@ -103,22 +104,10 @@ final class GraphQLApiFactory {
 
     private static final String DEFAULT_SCHEMA = "graphql/schema.graphqls";
     private static final String CLASSPATH = "classpath:";
-
-    /**
-     * @param beanContext       the bean context
-     * @param resourceResolver  resolves the SDL files
-     * @param configuration     the schema configuration
-     * @param configurers       the runtime wiring configurers
-     * @param conversionService converts arguments
-     * @return the GraphQL instance
-     */
-    GraphQL graphQL(BeanContext beanContext,
-                    ResourceResolver resourceResolver,
-                    GraphQLSchemaConfiguration configuration,
-                    List<RuntimeWiringConfigurer> configurers,
-                    ConversionService conversionService) {
-        return graphQL(beanContext, resourceResolver, configuration, List.of(), List.of(), List.of(), configurers, null, conversionService, null);
-    }
+    private static final String ALIASES = GraphQLSchemaConfiguration.PREFIX + ".scalars.aliases";
+    private static final String QUERY = "query";
+    private static final String MUTATION = "mutation";
+    private static final String SUBSCRIPTION = "subscription";
 
     /**
      * @param beanContext         the bean context
@@ -149,23 +138,16 @@ final class GraphQLApiFactory {
         ClassLoader classLoader = beanContext.getClassLoader();
         List<GraphQLModules> modules = GraphQLModules.load(classLoader);
         TypeDefinitionRegistry registry = typeDefinitions(classLoader, modules, resourceResolver, configuration, !registryConfigurers.isEmpty());
-        if (!registryConfigurers.isEmpty()) {
-            List<TypeDefinitionRegistryConfigurer> sortedRegistries = new ArrayList<>(registryConfigurers);
-            OrderUtil.sort(sortedRegistries);
-            for (TypeDefinitionRegistryConfigurer configurer : sortedRegistries) {
-                configurer.configure(registry);
-            }
+        for (TypeDefinitionRegistryConfigurer configurer : ordered(registryConfigurers)) {
+            configurer.configure(registry);
         }
-        if (registry.types().isEmpty() && registry.scalars().isEmpty() && registry.schemaDefinition().isEmpty()) {
-            throw new ConfigurationException("No GraphQL schema was found for the @GraphQLApi beans. Add SDL files under"
-                    + " src/main/resources/graphql, or set " + GraphQLSchemaConfiguration.PREFIX + ".locations");
+        if (isEmpty(registry)) {
+            throw noSchema();
         }
         // reads the fields that the processor bound to properties from them, unless a configurer
         // gives the wiring a default data fetcher of its own
         DataFetcherFactory<Object> defaultDataFetcher = MicronautBeanPropertyDataFetcher.factory(
                 modules.stream().flatMap(module -> module.fieldProperties().stream()).toList(), rolesResolver);
-        List<GraphQLFieldDecorator> sortedDecorators = new ArrayList<>(fieldDecorators);
-        OrderUtil.sort(sortedDecorators);
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring()
                 .codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(defaultDataFetcher));
         // sets the constructor parameters and properties that the processor bound input fields to
@@ -174,41 +156,17 @@ final class GraphQLApiFactory {
         // the object types of the classes that the modules recorded, for this schema
         ClassNameTypeResolver typeResolver = ClassNameTypeResolver.of(modules);
         ResolverBinder resolverBinder = new ResolverBinder(beanContext, configuration, converter,
-                rootTypes(registry), rolesResolver, wiring, sortedDecorators, typeResolver);
+                rootTypes(registry), rolesResolver, wiring, ordered(fieldDecorators), typeResolver);
         resolverBinder.bind(modules);
         wireRenamedEnumValues(modules, registry, wiring);
-        for (TypeDefinition<?> type : registry.types().values()) {
-            if (type instanceof InterfaceTypeDefinition || type instanceof UnionTypeDefinition) {
-                wiring.type(TypeRuntimeWiring.newTypeWiring(type.getName()).typeResolver(typeResolver));
-            }
-        }
-        List<RuntimeWiringConfigurer> sorted = new ArrayList<>(configurers);
-        OrderUtil.sort(sorted);
-        for (RuntimeWiringConfigurer configurer : sorted) {
+        wireAbstractTypes(registry, typeResolver, wiring);
+        // a configurer can replace what is wired above, which the builder refuses in its strict mode
+        wiring.strictMode(false);
+        for (RuntimeWiringConfigurer configurer : ordered(configurers)) {
             configurer.configure(wiring);
         }
-        RuntimeWiring runtimeWiring = wiring.build();
-        Map<String, GraphQLScalarType> scalars = effectiveScalars(configuration.getScalars(), scalarProviders);
-        Map<String, GraphQLScalarType> configuredScalars = runtimeWiring.getScalars();
-        boolean addedScalar = false;
-        for (String name : registry.scalars().keySet()) {
-            if (!configuredScalars.containsKey(name)) {
-                GraphQLScalarType resolved = scalars.get(name);
-                if (resolved != null) {
-                    wiring.scalar(resolved);
-                    addedScalar = true;
-                }
-            }
-        }
-        if (addedScalar) {
-            runtimeWiring = wiring.build();
-        }
-        GraphQLCodeRegistry codeRegistry = runtimeWiring.getCodeRegistry();
-        if (GraphQLCodeRegistry.newCodeRegistry(codeRegistry).getDefaultDataFetcherFactory() == SingletonPropertyDataFetcher.singletonFactory()) {
-            // a configurer replaced the code registry without choosing a default data fetcher:
-            // GraphQL Java's own, which a new code registry has, is not a choice
-            runtimeWiring = wiring.codeRegistry(GraphQLCodeRegistry.newCodeRegistry(codeRegistry).defaultDataFetcher(defaultDataFetcher)).build();
-        }
+        wireScalars(registry, effectiveScalars(configuration.getScalars(), scalarProviders), wiring);
+        RuntimeWiring runtimeWiring = buildWiring(wiring, defaultDataFetcher);
         if (configuration.isCheckUnwiredDirectives() && schemaFactory == null) {
             SchemaDirectiveCheck.check(registry, runtimeWiring, configuration.getInertDirectives());
         }
@@ -221,6 +179,60 @@ final class GraphQLApiFactory {
         return GraphQL.newGraphQL(schema).build();
     }
 
+    private static <T> List<T> ordered(List<T> beans) {
+        List<T> ordered = new ArrayList<>(beans);
+        OrderUtil.sort(ordered);
+        return ordered;
+    }
+
+    /**
+     * @return whether no type is defined, nor a scalar other than those of the GraphQL
+     * specification, which every registry has
+     */
+    private static boolean isEmpty(TypeDefinitionRegistry registry) {
+        return registry.types().isEmpty()
+                && registry.objectTypeExtensions().isEmpty()
+                && registry.schemaDefinition().isEmpty()
+                && registry.scalars().keySet().stream().allMatch(ScalarInfo::isGraphqlSpecifiedScalar);
+    }
+
+    private static ConfigurationException noSchema() {
+        return new ConfigurationException("No GraphQL schema was found for the @GraphQLApi beans. Add SDL files under"
+                + " src/main/resources/graphql, or set " + GraphQLSchemaConfiguration.PREFIX + ".locations");
+    }
+
+    private static void wireAbstractTypes(TypeDefinitionRegistry registry, ClassNameTypeResolver typeResolver, RuntimeWiring.Builder wiring) {
+        for (TypeDefinition<?> type : registry.types().values()) {
+            if (type instanceof InterfaceTypeDefinition || type instanceof UnionTypeDefinition) {
+                wiring.type(TypeRuntimeWiring.newTypeWiring(type.getName()).typeResolver(typeResolver));
+            }
+        }
+    }
+
+    /**
+     * Wires the scalars of the schema that no configurer wired.
+     */
+    private static void wireScalars(TypeDefinitionRegistry registry, Map<String, GraphQLScalarType> scalars, RuntimeWiring.Builder wiring) {
+        Map<String, GraphQLScalarType> configured = wiring.build().getScalars();
+        for (String name : registry.scalars().keySet()) {
+            GraphQLScalarType scalar = scalars.get(name);
+            if (scalar != null && !configured.containsKey(name)) {
+                wiring.scalar(scalar);
+            }
+        }
+    }
+
+    private static RuntimeWiring buildWiring(RuntimeWiring.Builder wiring, DataFetcherFactory<Object> defaultDataFetcher) {
+        RuntimeWiring runtimeWiring = wiring.build();
+        GraphQLCodeRegistry codeRegistry = runtimeWiring.getCodeRegistry();
+        if (GraphQLCodeRegistry.newCodeRegistry(codeRegistry).getDefaultDataFetcherFactory() != SingletonPropertyDataFetcher.singletonFactory()) {
+            return runtimeWiring;
+        }
+        // a configurer replaced the code registry without choosing a default data fetcher:
+        // GraphQL Java's own, which a new code registry has, is not a choice
+        return wiring.codeRegistry(GraphQLCodeRegistry.newCodeRegistry(codeRegistry).defaultDataFetcher(defaultDataFetcher)).build();
+    }
+
     /**
      * Resolves the effective scalar types from built-in scalars (honouring disabled names and
      * aliases) and ordered {@link GraphQLScalarProvider} beans. Providers override built-in
@@ -229,53 +241,47 @@ final class GraphQLApiFactory {
      */
     static Map<String, GraphQLScalarType> effectiveScalars(GraphQLSchemaConfiguration.ScalarsConfiguration configuration,
                                                            List<GraphQLScalarProvider> scalarProviders) {
-        Set<String> disabled = configuration.getDisabled();
-        Map<String, String> aliases = configuration.getAliases();
-        for (Map.Entry<String, String> entry : aliases.entrySet()) {
-            String builtInName = entry.getKey();
-            String alias = entry.getValue();
-            if (!BuiltInScalars.SCALARS.containsKey(builtInName)) {
-                throw new ConfigurationException("Unknown built-in GraphQL scalar '" + builtInName + "' in "
-                        + GraphQLSchemaConfiguration.PREFIX + ".scalars.aliases. Known built-in scalars are: "
-                        + String.join(", ", new TreeSet<>(BuiltInScalars.SCALARS.keySet())));
-            }
-            if (alias == null || alias.isBlank()) {
-                throw new ConfigurationException("Alias for built-in GraphQL scalar '" + builtInName + "' in "
-                        + GraphQLSchemaConfiguration.PREFIX + ".scalars.aliases must not be blank");
+        checkAliases(configuration.getAliases());
+        Map<String, GraphQLScalarType> scalars = builtInScalars(configuration);
+        // in reverse order so the highest-precedence provider (lowest order) wins
+        for (GraphQLScalarProvider provider : ordered(scalarProviders).reversed()) {
+            Collection<GraphQLScalarType> provided = provider.getScalars();
+            if (provided != null) {
+                provided.stream().filter(Objects::nonNull).forEach(scalar -> scalars.put(scalar.getName(), scalar));
             }
         }
+        return scalars;
+    }
+
+    private static void checkAliases(Map<String, String> aliases) {
+        aliases.forEach((builtInName, alias) -> {
+            if (!BuiltInScalars.SCALARS.containsKey(builtInName)) {
+                throw new ConfigurationException("Unknown built-in GraphQL scalar '%s' in %s. Known built-in scalars are: %s".formatted(
+                        builtInName, ALIASES, String.join(", ", new TreeSet<>(BuiltInScalars.SCALARS.keySet()))));
+            }
+            if (alias == null || alias.isBlank()) {
+                throw new ConfigurationException("Alias for built-in GraphQL scalar '%s' in %s must not be blank".formatted(builtInName, ALIASES));
+            }
+        });
+    }
+
+    /**
+     * @return the built-in scalars that are not disabled, by their names or aliases
+     */
+    private static Map<String, GraphQLScalarType> builtInScalars(GraphQLSchemaConfiguration.ScalarsConfiguration configuration) {
         Map<String, GraphQLScalarType> scalars = new LinkedHashMap<>();
         for (Map.Entry<String, GraphQLScalarType> entry : BuiltInScalars.SCALARS.entrySet()) {
             String name = entry.getKey();
-            if (disabled.contains(name)) {
+            if (configuration.getDisabled().contains(name)) {
                 continue;
             }
-            String alias = aliases.get(name);
+            String alias = configuration.getAliases().get(name);
             GraphQLScalarType scalar = entry.getValue();
-            String effectiveName = name;
             if (alias != null && !alias.equals(name)) {
-                effectiveName = alias.strip();
-                scalar = GraphQLScalarType.newScalar(scalar).name(effectiveName).build();
+                scalar = GraphQLScalarType.newScalar(scalar).name(alias.strip()).build();
             }
-            GraphQLScalarType previous = scalars.putIfAbsent(effectiveName, scalar);
-            if (previous != null) {
-                throw new ConfigurationException("Multiple built-in GraphQL scalars are mapped to '" + effectiveName + "' in "
-                        + GraphQLSchemaConfiguration.PREFIX + ".scalars.aliases");
-            }
-        }
-        if (!scalarProviders.isEmpty()) {
-            List<GraphQLScalarProvider> sorted = new ArrayList<>(scalarProviders);
-            OrderUtil.sort(sorted);
-            // iterate in reverse order so the highest-precedence provider (lowest order) wins
-            for (int i = sorted.size() - 1; i >= 0; i--) {
-                Collection<GraphQLScalarType> provided = sorted.get(i).getScalars();
-                if (provided != null) {
-                    for (GraphQLScalarType scalar : provided) {
-                        if (scalar != null) {
-                            scalars.put(scalar.getName(), scalar);
-                        }
-                    }
-                }
+            if (scalars.putIfAbsent(scalar.getName(), scalar) != null) {
+                throw new ConfigurationException("Multiple built-in GraphQL scalars are mapped to '%s' in %s".formatted(scalar.getName(), ALIASES));
             }
         }
         return scalars;
@@ -354,7 +360,7 @@ final class GraphQLApiFactory {
                 roots.put(operation.getName(), operation.getTypeName().getName());
             }
         } else {
-            Map.of("query", "Query", "mutation", "Mutation", "subscription", "Subscription").forEach((operation, name) -> {
+            Map.of(QUERY, "Query", MUTATION, "Mutation", SUBSCRIPTION, "Subscription").forEach((operation, name) -> {
                 if (registry.getTypeOrNull(name) != null) {
                     roots.put(operation, name);
                 }
@@ -399,8 +405,7 @@ final class GraphQLApiFactory {
             locations = List.of(CLASSPATH + DEFAULT_SCHEMA);
         }
         if (locations.isEmpty() && !hasConfigurers) {
-            throw new ConfigurationException("No GraphQL schema was found for the @GraphQLApi beans. Add SDL files under"
-                    + " src/main/resources/graphql, or set " + GraphQLSchemaConfiguration.PREFIX + ".locations");
+            throw noSchema();
         }
         TypeDefinitionRegistry registry = new TypeDefinitionRegistry();
         SchemaParser parser = new SchemaParser();
@@ -506,7 +511,8 @@ final class GraphQLApiFactory {
         private final RuntimeWiring.Builder wiring;
         private final List<GraphQLFieldDecorator> fieldDecorators;
         private final ClassNameTypeResolver typeResolver;
-        private final Map<String, ExecutableMethod<?, ?>> bound = new HashMap<>();
+        private final @Nullable BatchPartialResults batchPartialResults;
+        private final Map<String, BoundMethod> bound = new HashMap<>();
         private final Map<String, Set<String>> requiredDataLoaders = new TreeMap<>();
 
         /**
@@ -559,6 +565,7 @@ final class GraphQLApiFactory {
             this.wiring = wiring;
             this.fieldDecorators = List.copyOf(fieldDecorators);
             this.typeResolver = typeResolver;
+            this.batchPartialResults = beanContext.findBean(BatchPartialResults.class).orElse(null);
         }
 
         Map<String, Set<String>> requiredDataLoaders() {
@@ -571,7 +578,23 @@ final class GraphQLApiFactory {
          */
         List<BeanDefinition<?>> bind(List<GraphQLModules> modules) {
             List<BeanDefinition<?>> scanned = new ArrayList<>();
-            // the resolver methods of each @GraphQLApi class that a module compiled
+            Map<String, List<GeneratedResolver>> generated = generatedResolvers(modules);
+            for (BeanDefinition<Object> definition : resolverDefinitions()) {
+                Supplier<Object> bean = beanSupplier(definition);
+                List<GeneratedResolver> resolvers = generated.get(beanType(definition).getName());
+                if (resolvers == null || !bindGenerated(definition, bean, resolvers)) {
+                    scan(definition, bean);
+                    scanned.add(definition);
+                }
+            }
+            return scanned;
+        }
+
+        /**
+         * @return the resolver methods of each {@code @GraphQLApi} class that a module compiled, by
+         * its name: none for a class without any
+         */
+        private static Map<String, List<GeneratedResolver>> generatedResolvers(List<GraphQLModules> modules) {
             Map<String, List<GeneratedResolver>> generated = new HashMap<>();
             for (GraphQLModules module : modules) {
                 GeneratedGraphQLModule definitions = module.generated();
@@ -582,28 +605,37 @@ final class GraphQLApiFactory {
                     generated.computeIfAbsent(resolver.beanType(), type -> new ArrayList<>()).add(resolver);
                 }
             }
+            return generated;
+        }
+
+        /**
+         * @return the definitions of the {@code @GraphQLApi} beans: of a bean with a proxy, only that of
+         * the proxy, since both have its resolver methods
+         */
+        private List<BeanDefinition<Object>> resolverDefinitions() {
             Collection<BeanDefinition<Object>> definitions = beanContext.getBeanDefinitions(Qualifiers.byStereotype(GraphQLApi.class));
             Set<Class<?>> proxiedTargets = new HashSet<>();
-            for (BeanDefinition<?> definition : definitions) {
-                if (definition instanceof ProxyBeanDefinition<?> proxy) {
+            for (BeanDefinition<Object> definition : definitions) {
+                if (definition instanceof ProxyBeanDefinition<Object> proxy) {
                     proxiedTargets.add(proxy.getTargetType());
                 }
             }
-            for (BeanDefinition<?> definition : definitions) {
-                if (!definition.isProxy() && proxiedTargets.contains(definition.getBeanType())) {
-                    continue;
-                }
-                Supplier<Object> bean = definition.isSingleton()
-                        ? SupplierUtil.memoized(() -> beanContext.getBean(definition))
-                        : () -> beanContext.getBean(definition);
-                Class<?> type = definition instanceof ProxyBeanDefinition<?> proxy ? proxy.getTargetType() : definition.getBeanType();
-                List<GeneratedResolver> resolvers = generated.get(type.getName());
-                if (resolvers == null || !bindGenerated(definition, bean, resolvers)) {
-                    scan(definition, bean);
-                    scanned.add(definition);
-                }
-            }
-            return scanned;
+            return definitions.stream()
+                    .filter(definition -> definition.isProxy() || !proxiedTargets.contains(definition.getBeanType()))
+                    .toList();
+        }
+
+        /**
+         * @return the class of a bean: that which its proxy extends, if it has one
+         */
+        private static Class<?> beanType(BeanDefinition<?> definition) {
+            return definition instanceof ProxyBeanDefinition<?> proxy ? proxy.getTargetType() : definition.getBeanType();
+        }
+
+        private Supplier<Object> beanSupplier(BeanDefinition<Object> definition) {
+            return definition.isSingleton()
+                    ? SupplierUtil.memoized(() -> beanContext.getBean(definition))
+                    : () -> beanContext.getBean(definition);
         }
 
         /**
@@ -633,7 +665,8 @@ final class GraphQLApiFactory {
                 ExecutableMethod<?, ?> method = found.get(i);
                 String operation = resolver.operation();
                 String typeName = operation != null ? rootType(method, rootTypes, operation) : resolver.typeName();
-                bind(bean, method, typeName, resolver.field(), "subscription".equals(operation), resolver.sourceArgument(), resolver.batched());
+                bind(bean, new BoundMethod(method, definition), typeName, resolver.field(), SUBSCRIPTION.equals(operation),
+                        resolver.sourceArgument(), resolver.batched());
             }
             return true;
         }
@@ -671,24 +704,26 @@ final class GraphQLApiFactory {
                     // the root field of a method that is also a @Field takes the source as an argument
                     boolean sourceArgument = annotation != Field.class && method.hasStereotype(Field.class);
                     boolean batched = method.hasAnnotation(Batched.class) && !sourceArgument;
-                    bind(bean, method, typeName, fieldName, annotation == Subscription.class, sourceArgument, batched);
+                    bind(bean, new BoundMethod(method, definition), typeName, fieldName, annotation == Subscription.class,
+                            sourceArgument, batched);
                 }
             }
         }
 
         private void bind(Supplier<Object> bean,
-                          ExecutableMethod<?, ?> executableMethod,
+                          BoundMethod boundMethod,
                           String typeName,
                           String fieldName,
                           boolean subscription,
                           boolean sourceArgument,
                           boolean batched) {
             String coordinate = typeName + "." + fieldName;
-            ExecutableMethod<?, ?> previous = bound.put(coordinate, executableMethod);
+            BoundMethod previous = bound.put(coordinate, boundMethod);
             if (previous != null) {
                 throw new ConfigurationException("The field " + coordinate + " is resolved by both "
-                        + previous.getDescription(true) + " and " + executableMethod.getDescription(true));
+                        + previous.describe() + " and " + boundMethod.describe());
             }
+            ExecutableMethod<?, ?> executableMethod = boundMethod.method();
             for (Argument<?> arg : executableMethod.getArguments()) {
                 if (arg.getType() == DataLoader.class) {
                     String loaderName = arg.getAnnotationMetadata().stringValue(io.micronaut.graphql.annotation.Argument.class)
@@ -702,7 +737,7 @@ final class GraphQLApiFactory {
             ResolverMethod method = new ResolverMethod((ExecutableMethod<Object, Object>) executableMethod, bean,
                     executor(beanContext, configuration, executableMethod, subscription));
             DataFetcher<?> resolver = batched
-                    ? new BatchedDataFetcher(coordinate, method, converter)
+                    ? new BatchedDataFetcher(coordinate, method, converter, batchPartialResults)
                     : new ResolverDataFetcher(method, converter, subscription, sourceArgument);
             if (!fieldDecorators.isEmpty()) {
                 GraphQLFieldDescriptor descriptor = new GraphQLFieldDescriptor(typeName, fieldName, executableMethod, subscription, batched);
@@ -751,13 +786,13 @@ final class GraphQLApiFactory {
 
         private String typeName(ExecutableMethod<?, ?> method, Class<? extends Annotation> annotation) {
             if (annotation == Query.class) {
-                return rootType(method, rootTypes, "query");
+                return rootType(method, rootTypes, QUERY);
             }
             if (annotation == Mutation.class) {
-                return rootType(method, rootTypes, "mutation");
+                return rootType(method, rootTypes, MUTATION);
             }
             if (annotation == Subscription.class) {
-                return rootType(method, rootTypes, "subscription");
+                return rootType(method, rootTypes, SUBSCRIPTION);
             }
             return method.stringValue(Field.class, "type").filter(s -> !s.isEmpty()).orElseGet(() -> sourceTypeName(method));
         }
@@ -765,9 +800,17 @@ final class GraphQLApiFactory {
         private static String rootType(ExecutableMethod<?, ?> method, Map<String, String> rootTypes, String operation) {
             String typeName = rootTypes.get(operation);
             if (typeName == null) {
-                throw new ConfigurationException("The schema has no " + operation + " type for " + method.getDescription(true) + " to resolve a field of");
+                throw new ConfigurationException("The schema has no " + operation + " type for " + describe(method) + " to resolve a field of");
             }
             return typeName;
+        }
+
+        private static String describe(ExecutableMethod<?, ?> method) {
+            return describe(method, method.getDeclaringType());
+        }
+
+        private static String describe(ExecutableMethod<?, ?> method, Class<?> type) {
+            return method.getDescription(true) + " of " + type.getName();
         }
 
         private String sourceTypeName(ExecutableMethod<?, ?> method) {
@@ -780,7 +823,7 @@ final class GraphQLApiFactory {
                     return typeResolver.typeName(type);
                 }
             }
-            throw new ConfigurationException("The @Field method " + method.getDescription(true) + " has no @Source parameter");
+            throw new ConfigurationException("The @Field method " + describe(method) + " has no @Source parameter");
         }
 
         private static @Nullable Executor executor(BeanContext beanContext, GraphQLSchemaConfiguration configuration,
@@ -806,6 +849,20 @@ final class GraphQLApiFactory {
         @Override
         public void registerDataLoaders(DataLoaderRegistry registry, GraphQLRequest request) {
             // The loaders are created on first use, see BatchedDataFetcher
+        }
+    }
+
+    /**
+     * A resolver method of a bean, which its class may inherit: the class that declares the method
+     * does not tell two such beans apart.
+     *
+     * @param method     the resolver method
+     * @param definition the definition of the bean
+     */
+    private record BoundMethod(ExecutableMethod<?, ?> method, BeanDefinition<?> definition) {
+
+        private String describe() {
+            return ResolverBinder.describe(method, ResolverBinder.beanType(definition));
         }
     }
 }

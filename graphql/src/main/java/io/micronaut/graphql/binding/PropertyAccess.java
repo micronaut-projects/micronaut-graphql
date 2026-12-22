@@ -88,48 +88,68 @@ public final class PropertyAccess {
     /**
      * Whether a property of a type has an access annotation that restricts it, as the class
      * declares it: on its getter, its record accessor or its field, in the type, a superclass or
-     * an interface, or else on the type or a superclass, unless the property's own annotation
-     * permits everyone. It finds what the introspection of a type may not carry, such as one
+     * an interface, or else on the type, a superclass or an interface, unless the property's own
+     * annotation permits everyone. It finds what the introspection of a type may not carry, such as one
      * generated without annotation metadata, or that excludes the property.
+     *
      * <p>It reads the declared methods and fields of the type, and their annotations, by
      * reflection, which a native image may not allow for a type that is not registered for
      * reflection: it then throws a {@link LinkageError}.</p>
      *
      * @param type         the type
      * @param propertyName the name of the property
+     * @param checked      a supertype whose access annotations, and those of its supertypes, are
+     *                     checked otherwise, so that only those that the type adds count, or
+     *                     {@code null} if there is none
      * @return whether an access annotation restricts the property
      */
-    public static boolean isRestricted(Class<?> type, String propertyName) {
+    public static boolean isRestricted(Class<?> type, String propertyName, @Nullable Class<?> checked) {
+        Set<Class<?>> checkedTypes = checked == null ? Set.of() : hierarchy(checked);
         Access own = Access.NONE;
+        Access added = Access.NONE;
         String capitalized = propertyName.isEmpty() ? propertyName
                 : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
         Set<String> accessors = Set.of("get" + capitalized, "is" + capitalized, propertyName);
-        for (Class<?> current : hierarchy(type)) {
-            for (Method method : current.getDeclaredMethods()) {
-                if (method.getParameterCount() == 0 && accessors.contains(method.getName())) {
-                    own = own.and(access(method));
-                }
-            }
-            if (!current.isInterface()) {
-                for (Field field : current.getDeclaredFields()) {
-                    if (field.getName().equals(propertyName)) {
-                        own = own.and(access(field));
-                    }
-                }
+        Set<Class<?>> hierarchy = hierarchy(type);
+        for (Class<?> current : hierarchy) {
+            Access declared = declaredAccess(current, propertyName, accessors);
+            own = own.and(declared);
+            if (!checkedTypes.contains(current)) {
+                added = added.and(declared);
             }
         }
-        if (own != Access.NONE) {
-            return own == Access.RESTRICTED;
-        }
-        for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
-            if (access(current) == Access.RESTRICTED) {
-                return true;
-            }
-        }
-        return false;
+        // the annotation of a property takes precedence over an annotation of the type
+        return own != Access.NONE ? added == Access.RESTRICTED
+                : hierarchy.stream().anyMatch(current -> !checkedTypes.contains(current) && access(current) == Access.RESTRICTED);
     }
 
-    private static Set<Class<?>> hierarchy(Class<?> type) {
+    /**
+     * @return the access of the annotations on the getters, record accessor and field of a
+     * property that a class itself declares
+     */
+    private static Access declaredAccess(Class<?> type, String propertyName, Set<String> accessors) {
+        Access declared = Access.NONE;
+        for (Method method : type.getDeclaredMethods()) {
+            if (method.getParameterCount() == 0 && accessors.contains(method.getName())) {
+                declared = declared.and(access(method));
+            }
+        }
+        if (type.isInterface()) {
+            return declared;
+        }
+        for (Field field : type.getDeclaredFields()) {
+            if (field.getName().equals(propertyName)) {
+                declared = declared.and(access(field));
+            }
+        }
+        return declared;
+    }
+
+    /**
+     * @param type a type
+     * @return the type, its superclasses and its interfaces, and theirs
+     */
+    static Set<Class<?>> hierarchy(Class<?> type) {
         Set<Class<?>> types = new LinkedHashSet<>();
         Deque<Class<?>> pending = new ArrayDeque<>();
         pending.add(type);
@@ -146,12 +166,25 @@ public final class PropertyAccess {
         return types;
     }
 
-    private static Access access(AnnotatedElement element) {
+    /**
+     * @param element a type, a method or a field
+     * @return the access that its annotations set
+     */
+    static Access access(AnnotatedElement element) {
         Access access = Access.NONE;
-        for (Annotation annotation : element.getAnnotations()) {
-            access = access.and(access(annotation.annotationType(), new HashSet<>()));
+        // not those that a class inherits, which are those of its superclass
+        for (Annotation annotation : element.getDeclaredAnnotations()) {
+            access = access.and(access(annotation.annotationType()));
         }
         return access;
+    }
+
+    /**
+     * @param annotationType an annotation type, of any kind
+     * @return the access that an annotation of the type sets
+     */
+    static Access access(Class<? extends Annotation> annotationType) {
+        return access(annotationType, new HashSet<>());
     }
 
     /**
@@ -179,7 +212,7 @@ public final class PropertyAccess {
      * What the access annotations of an element say: none, everyone, or a restriction, which
      * wins over everyone.
      */
-    private enum Access {
+    enum Access {
         NONE, PERMITTED, RESTRICTED;
 
         Access and(Access other) {

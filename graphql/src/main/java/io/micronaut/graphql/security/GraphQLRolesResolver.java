@@ -25,9 +25,14 @@ import java.util.Collection;
  * Finds the roles of the user that sends a GraphQL request, which access annotations on resolver
  * methods, such as {@code @Secured} and {@code @RolesAllowed}, and
  * {@code graphql.execution.introspection.roles} are checked against. With Micronaut Security on
- * the classpath, the roles of the request's {@code Authentication} are used; another bean of this
- * type replaces that, for example to read the roles a graphql-ws connection interceptor put into
- * the GraphQL context.
+ * the classpath, the roles of the {@code Authentication} that a graphql-ws connection interceptor
+ * put into the context of the connection are used, or else those of the request's; another bean of
+ * this type replaces that, for example to look the roles up afresh each time.
+ *
+ * <p>The roles are found on the thread that needs them, which may be an event loop thread, once
+ * for the fields of a query or mutation, and for a subscription when it starts and before each of
+ * its events: an implementation must not block. It is called in the propagated context of the
+ * request, whatever that thread is.</p>
  *
  * @since 6.0.0
  */
@@ -38,7 +43,7 @@ public interface GraphQLRolesResolver {
      * @param request the GraphQL request
      * @param context the GraphQL context of the operation, which holds, for an operation of a
      *                graphql-ws connection, the payload of its {@code connection_init} message and
-     *                what the connection interceptors added
+     *                what the connection interceptors put into the context of the connection
      * @return the roles of the authenticated user of the request, or {@code null} if the request is
      * not authenticated
      */

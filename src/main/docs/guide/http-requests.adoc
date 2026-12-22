@@ -20,6 +20,9 @@ Responses containing execution `data` return `200 OK` (unless `graphql.http.part
 |Body is not valid JSON, or not a JSON object/array
 |`400 Bad Request`
 
+|`variables` or `extensions` query parameter, or `map` part of a multipart request, is not valid JSON
+|`400 Bad Request`
+
 |Document fails syntax parsing, is longer than `graphql.execution.limits.max-document-length`, or exceeds `graphql.execution.limits.max-tokens`
 |`400 Bad Request`
 
@@ -30,6 +33,12 @@ Responses containing execution `data` return `200 OK` (unless `graphql.http.part
 |`422 Unprocessable Entity`
 
 |Document exceeds `graphql.execution.limits.max-depth` or `max-complexity`
+|`422 Unprocessable Entity`
+
+|Request has both a `query` and a `documentId`, or its `persistedQuery` extension is malformed, does not match the document, or registers a document that is too long
+|`400 Bad Request`
+
+|<<persisted-documents, Persisted document>> is not found or not supported, or the document is not one of the trusted documents that `trusted-only` requires
 |`422 Unprocessable Entity`
 
 |`GET` request attempts a mutation or subscription
@@ -84,7 +93,7 @@ include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpCon
 
 With `graphql.http.legacy-status-codes: true`, the endpoint answers as versions before 6.0 did:
 
-* A request without an `Accept` header, or whose `Accept` header does not name `application/graphql-response+json` and accepts `application/json` at least as much (such as `Accept: \*/*` or `Accept: application/*`), gets `application/json`, as in 5.x. Most clients written for 5.x send such a header, or none. A request that names `application/graphql-response+json`, such as `Accept: application/graphql-response+json, \*/*`, still gets it, with the status codes above.
+* A request without an `Accept` header, or whose `Accept` header does not name `application/graphql-response+json` and accepts `application/json` at least as much (such as `+Accept: */*+` or `+Accept: application/*+`), gets `application/json`, as in 5.x. Most clients written for 5.x send such a header, or none. A request that names `application/graphql-response+json`, such as `+Accept: application/graphql-response+json, */*+`, still gets it, with the status codes above.
 * A request answered with `application/json` gets `200`, with its errors in the body, when it fails once executed: its document does not parse, has too many tokens, fails validation or is too deep or complex, the operation cannot be determined, its variables cannot be coerced, a `POST` request is for a subscription, or the operation times out.
 * A `POST` request without a `query`, or with a `null` one, gets `200` and the error `The query parameter is required`, where 5.x executed it as an empty document. This applies to the `operations` of a multipart request too.
 
@@ -115,7 +124,7 @@ graphql:
 [[http-batching]]
 == Batched requests
 
-When `graphql.http.batching.enabled` is `true`, a `POST` request may submit a JSON array of operations (up to `max-size`, default `10`). Operations run sequentially and return a JSON array with status `200`. An element that is not a valid request gets an error result in its place, and so does an operation that fails, for example one that an interceptor refuses with an `HttpStatusException`: the operations after it still run. Over-limit arrays fail with `400 Bad Request`.
+When `graphql.http.batching.enabled` is `true`, a `POST` request may submit a JSON array of operations (up to `max-size`, default `10`). Operations run sequentially and return a JSON array with status `200`. An element that is not a valid request gets an error result in its place, and so does an operation that fails, for example one that an interceptor refuses with an `HttpStatusException`: the operations after it still run. Over-limit arrays fail with `400 Bad Request`. Each operation has a `graphql.execution.timeout` and <<limits, limits>> of its own, so a batch may take up to its number of operations times the timeout: consider both when you choose `max-size`.
 
 .src/main/resources/application.yml
 [configuration]
@@ -163,10 +172,12 @@ graphql:
   http:
     sse:
       enabled: true # <1>
-      keep-alive: 15s # <2>
+      keep-alive: 30s # <2>
 ----
 <1> Enables or disables server-sent event streams. When disabled, a request that accepts only `text/event-stream` receives `406 Not Acceptable`. Default `true`.
-<2> Optional keep-alive comment interval to prevent proxies from closing idle streams. Default none.
+<2> The time after which a comment is sent on an idle stream, as described below. Default `30s`.
+
+Every `keep-alive`, 30 seconds by default, a comment is sent on an open stream that sends no event, so that proxies, and the server itself, keep it open: the server closes a connection on which nothing was read or written for `micronaut.server.idle-timeout`, five minutes by default. Keep the interval well below that timeout. `0s` sends none.
 
 include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration$SseConfiguration.adoc[]
 

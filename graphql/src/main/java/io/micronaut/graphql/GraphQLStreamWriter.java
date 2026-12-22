@@ -19,6 +19,7 @@ import graphql.ExecutionResult;
 import graphql.incremental.DelayedIncrementalPartialResult;
 import graphql.incremental.IncrementalExecutionResult;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
@@ -107,15 +108,17 @@ final class GraphQLStreamWriter {
         }
     }
 
+    /**
+     * @param result    the result of an operation, called in the context of its request, in which
+     *                  each of its events is written, on whatever thread gives it
+     * @param keepAlive the time between two comments that keep the stream alive, if any are sent
+     * @return the events of the stream
+     */
     Flux<Event<String>> events(ExecutionResult result, @Nullable Duration keepAlive) {
-        Flux<Map<String, Object>> results = results(result);
-        Flux<Event<String>> events = results
-                .map(next -> next(graphQLJsonSerializer.serialize(next)))
-                .onErrorResume(e -> {
-                    LOG.error("Error streaming GraphQL results: {}", e.getMessage(), e);
-                    return Mono.just(next(graphQLJsonSerializer.serialize(
-                            GraphQLHttpStatusMapper.errors(executionConfiguration.getErrors().getDefaultMessage()))));
-                })
+        PropagatedContext context = PropagatedContext.getOrEmpty();
+        Flux<Event<String>> events = results(result)
+                .map(next -> StreamErrors.signalled(context, () -> next(graphQLJsonSerializer.serialize(next))))
+                .onErrorResume(e -> Mono.just(StreamErrors.signalled(context, () -> failed(e))))
                 // the empty data field of a complete event is written as "data:", without which a
                 // client would not dispatch the event
                 .concatWith(Mono.fromSupplier(() -> Event.of("").name("complete")));
@@ -134,15 +137,27 @@ final class GraphQLStreamWriter {
         });
     }
 
+    /**
+     * @param result the result of an operation, called in the context of its request, in which each
+     *               of its events is converted, on whatever thread gives it
+     * @return the results of the operation, as they are written
+     */
     static Flux<Map<String, Object>> results(ExecutionResult result) {
         if (result instanceof IncrementalExecutionResult incremental) {
             return IncrementalResults.stream(incremental, IncrementalExecutionResult::toSpecification,
                     DelayedIncrementalPartialResult::toSpecification);
         }
         if (result.getData() instanceof Publisher<?> publisher) {
-            return Flux.from(publisher).map(item -> ((ExecutionResult) item).toSpecification());
+            PropagatedContext context = PropagatedContext.getOrEmpty();
+            return Flux.from(publisher).map(item -> StreamErrors.signalled(context, () -> ((ExecutionResult) item).toSpecification()));
         }
         return Flux.just(result.toSpecification());
+    }
+
+    private Event<String> failed(Throwable e) {
+        LOG.error("Error streaming GraphQL results: {}", e.getMessage(), e);
+        return next(graphQLJsonSerializer.serialize(
+                GraphQLHttpStatusMapper.errors(executionConfiguration.getErrors().getDefaultMessage())));
     }
 
     private static Event<String> next(String json) {

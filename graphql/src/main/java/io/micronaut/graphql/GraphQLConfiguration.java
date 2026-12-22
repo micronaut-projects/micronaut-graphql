@@ -82,6 +82,14 @@ public class GraphQLConfiguration implements Toggleable {
     }
 
     /**
+     * @param path the configured path of an endpoint
+     * @return the path of its route, to which Micronaut adds a missing leading slash
+     */
+    static String withLeadingSlash(String path) {
+        return path.startsWith("/") ? path : "/" + path;
+    }
+
+    /**
      * Returns the GraphiQL configuration.
      *
      * @return the GraphiQL configuration

@@ -108,6 +108,36 @@ class MicroProfileIdSpec extends CompilingSpec {
         e.message.contains("not on java.lang.Double")
     }
 
+    void "@Id on a suspend function, as kapt writes its stub, is an ID of the value that its continuation takes"() {
+        expect:
+        schema(compile("test.Api", suspendFunction("Long"))).contains("key: ID\n")
+
+        when:
+        compile("test.Api", suspendFunction("Double"))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@Id of MicroProfile GraphQL is allowed on a String, an integer type")
+        e.message.contains("not on java.lang.Double")
+    }
+
+    private static String suspendFunction(String type) {
+        return """
+            package test;
+
+            import kotlin.coroutines.Continuation;
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                // suspend fun key(): $type
+                @Query
+                @Id
+                public Object key(Continuation<? super $type> \$completion) { return null; }
+            }
+            """
+    }
+
     void "@Id on #position of type #type fails the build"() {
         when:
         buildBeanDefinition('test.Api', """
@@ -151,5 +181,7 @@ class MicroProfileIdSpec extends CompilingSpec {
         "a setter"    | "java.util.List<java.lang.Boolean>" | "java.lang.Boolean"
         "a query"     | "java.math.BigDecimal"              | "java.math.BigDecimal"
         "an argument" | "java.util.Optional<Object>"        | "java.lang.Object"
+        "a query"     | "org.reactivestreams.Publisher<Double>" | "java.lang.Double"
+        "an argument" | "java.util.List"                    | "java.lang.Object"
     }
 }

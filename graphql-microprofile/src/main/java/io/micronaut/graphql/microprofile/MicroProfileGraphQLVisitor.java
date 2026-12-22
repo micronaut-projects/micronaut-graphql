@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.microprofile;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.naming.NameUtils;
@@ -35,6 +36,8 @@ import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 
 import java.lang.annotation.Annotation;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -80,7 +83,8 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
     private static final Map<String, Class<? extends Annotation>> OPERATIONS = Map.of(
         PACKAGE + "Query", Query.class,
         PACKAGE + "Mutation", Mutation.class,
-        "io.smallrye.graphql.api.Subscription", Subscription.class);
+        PACKAGE + "Subscription", Subscription.class,
+        SmallRyeSubscriptionMapper.SUBSCRIPTION, Subscription.class);
 
     private static final String DEFAULT_VALUE = PACKAGE + "DefaultValue";
     /**
@@ -145,49 +149,71 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         if (!method.getOwningType().hasAnnotation(GRAPHQL_API) || method.hasAnnotation(IGNORE)) {
             return;
         }
+        if (mapValues(method, context) && !mapOperation(method)) {
+            mapSource(method);
+        }
+    }
+
+    /**
+     * Maps the formats, the names and the default values of a method and its parameters.
+     *
+     * @return whether MicroProfile GraphQL allows their annotations, which otherwise fail the build
+     */
+    private static boolean mapValues(MethodElement method, VisitorContext context) {
         if (!FormatMapping.map(method, context) || !IdTypes.check(method, context)) {
-            return;
+            return false;
         }
         // as NamePrecedenceVisitor did in the isolating processor, if that saw the class
         NamePrecedenceVisitor.preferName(method);
         if (method.hasAnnotation(DEFAULT_VALUE)) {
             context.fail("@DefaultValue of MicroProfile GraphQL is supported on the arguments of a method only", method);
-            return;
+            return false;
         }
         for (ParameterElement parameter : method.getParameters()) {
             if (!FormatMapping.map(parameter, context) || !IdTypes.check(parameter, context) || !defaultValue(parameter, context)) {
-                return;
+                return false;
             }
         }
-        for (Map.Entry<String, Class<? extends Annotation>> entry : OPERATIONS.entrySet()) {
-            if (method.hasAnnotation(entry.getKey())) {
+        return true;
+    }
+
+    /**
+     * Names the query, the mutation or the subscription that a method is, if it is one.
+     *
+     * @return whether it is a subscription, which is not a field of its source too
+     */
+    private static boolean mapOperation(MethodElement method) {
+        for (Map.Entry<String, Class<? extends Annotation>> operation : OPERATIONS.entrySet()) {
+            if (method.hasAnnotation(operation.getKey())) {
                 // a query is named as a getter is, and a mutation as a setter is
-                List<String> prefixes = entry.getValue() == Mutation.class ? SETTER_PREFIXES : GETTER_PREFIXES;
-                String name = method.stringValue(entry.getKey()).filter(s -> !s.isEmpty())
-                    .orElseGet(() -> name(method, prefixes));
-                method.annotate(entry.getValue(), builder -> builder.value(name));
-                if (entry.getValue() == Subscription.class) {
-                    return;
-                }
-                break;
+                List<String> prefixes = operation.getValue() == Mutation.class ? SETTER_PREFIXES : GETTER_PREFIXES;
+                String name = method.stringValue(operation.getKey()).filter(s -> !s.isEmpty())
+                    .orElseGet(() -> fieldName(method, prefixes));
+                method.annotate(operation.getValue(), builder -> builder.value(name));
+                return operation.getValue() == Subscription.class;
             }
         }
-        for (ParameterElement parameter : method.getParameters()) {
-            if (parameter.hasAnnotation(SOURCE)) {
-                // a @Query or a @Mutation with a source is a root field too, which takes the source as an argument;
-                // the field of the source's type is named as a getter is, even for a mutation
-                if (!method.hasAnnotation(Field.class)) {
-                    String name = parameter.stringValue(SOURCE, "name").filter(s -> !s.isEmpty())
-                        .orElseGet(() -> name(method, GETTER_PREFIXES));
-                    method.annotate(Field.class, builder -> builder.value(name));
-                    if (parameter.getType().isAssignable(java.util.Collection.class)) {
-                        // the sources of all the objects of the field, at once; the root field of a
-                        // query or a mutation takes them as a list argument, and is not batched
-                        method.annotate(Batched.class);
-                    }
-                }
-                return;
-            }
+        return false;
+    }
+
+    /**
+     * Makes a method with a {@code @Source} parameter a field of the type of the source.
+     */
+    private static void mapSource(MethodElement method) {
+        // a @Query or a @Mutation with a source is a root field too, which takes the source as an argument;
+        // the field of the source's type is named as a getter is, even for a mutation
+        Optional<ParameterElement> source = Arrays.stream(method.getParameters())
+            .filter(parameter -> parameter.hasAnnotation(SOURCE)).findFirst();
+        if (source.isEmpty() || method.hasAnnotation(Field.class)) {
+            return;
+        }
+        String name = source.get().stringValue(SOURCE, "name").filter(s -> !s.isEmpty())
+            .orElseGet(() -> fieldName(method, GETTER_PREFIXES));
+        method.annotate(Field.class, builder -> builder.value(name));
+        if (source.get().getType().isAssignable(Collection.class)) {
+            // the sources of all the objects of the field, at once; the root field of a
+            // query or a mutation takes them as a list argument, and is not batched
+            method.annotate(Batched.class);
         }
     }
 
@@ -269,10 +295,16 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
         }
     }
 
-    private static String name(MethodElement method, List<String> prefixes) {
+    /**
+     * @param prefixes the prefixes to leave out of the name of the method
+     * @return the name of the field that a method without a name in its annotation has
+     */
+    private static String fieldName(MethodElement method, List<String> prefixes) {
         // as @Name, or else @JsonbProperty of JSON-B, maps it
-        Optional<String> named = method.stringValue(NAME).filter(s -> !s.isEmpty())
-            .or(() -> method.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()));
+        // the annotations of the method itself, as the @Name of its class is not one of its operations
+        AnnotationMetadata annotations = method.getMethodAnnotationMetadata();
+        Optional<String> named = annotations.stringValue(NAME).filter(s -> !s.isEmpty())
+            .or(() -> annotations.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()));
         if (named.isPresent()) {
             return named.get();
         }

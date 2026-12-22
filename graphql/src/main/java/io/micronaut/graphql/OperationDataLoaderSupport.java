@@ -16,11 +16,13 @@
 package io.micronaut.graphql;
 
 import graphql.ExecutionInput;
+import io.micronaut.aop.InterceptedProxy;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.BeanRegistration;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.OrderUtil;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.inject.BeanDefinition;
 import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
@@ -91,11 +93,15 @@ final class OperationDataLoaderSupport {
         if (!registration.hasOwnLifecycle()) {
             return new OperationRegistry(registration.bean(), NOTHING);
         }
+        // the thread that ends the operation, such as one that times it out, may run outside the request
+        PropagatedContext context = PropagatedContext.getOrEmpty();
         AtomicBoolean released = new AtomicBoolean();
         return new OperationRegistry(registration.bean(), () -> {
             if (released.compareAndSet(false, true)) {
                 try {
-                    beanContext.destroyBean(registration);
+                    context.propagate(() -> {
+                        beanContext.destroyBean(registration);
+                    });
                 } catch (RuntimeException e) {
                     LOG.warn("The data loader registry of an operation could not be destroyed", e);
                 }
@@ -108,7 +114,7 @@ final class OperationDataLoaderSupport {
     }
 
     void configure(ExecutionInput.Builder builder, GraphQLRequest request, @Nullable DataLoaderRegistry beanRegistry) {
-        DataLoaderRegistry registry = dataLoaderRegistry(request, beanRegistry);
+        DataLoaderRegistry registry = dataLoaderRegistry(request, beanRegistry == null ? null : target(beanRegistry));
         if (registry != null) {
             builder.dataLoaderRegistry(registry);
         }
@@ -167,6 +173,17 @@ final class OperationDataLoaderSupport {
             return null;
         }
         return instrumentations.size() == 1 ? instrumentations.get(0) : new OperationDataLoaderInstrumentation(instrumentations);
+    }
+
+    /**
+     * The registry of the current request, rather than the proxy of a request-scoped bean, which
+     * looks for the current request each time it is called: GraphQL Java dispatches the registry on
+     * the thread that completed the last value it waited for, which may run outside the request.
+     */
+    private static DataLoaderRegistry target(DataLoaderRegistry registry) {
+        return registry instanceof InterceptedProxy<?> proxy && proxy.interceptedTarget() instanceof DataLoaderRegistry target
+                ? target
+                : registry;
     }
 
     /**

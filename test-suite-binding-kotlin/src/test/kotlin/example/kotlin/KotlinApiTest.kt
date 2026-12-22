@@ -134,14 +134,54 @@ class KotlinApiTest {
     }
 
     @Test
-    fun anOmittedInputFieldTakesItsKotlinDefault() {
+    fun anEnumUsedOnlyAsATypeArgumentIsReadAndWritten() {
         val response = client.toBlocking().retrieve(
-            HttpRequest.POST("/graphql", mapOf("query" to "{ a: filtered(filter: {prefix: \"Dune\"}) b: filtered(filter: {prefix: \"Dune\", limit: 2}) }")),
+            HttpRequest.POST("/graphql", mapOf("query" to "{ read: opposite(marked: {mark: READ}) { mark } unread: opposite(marked: {mark: UNREAD, others: [READ, UNREAD]}) { mark others } reversed(shades: [LIGHT, DARK]) }")),
             Argument.mapOf(String::class.java, Any::class.java)
         )
 
         assertEquals(null, response["errors"])
-        assertEquals(mapOf("a" to "Dune (default) x10", "b" to "Dune (default) x2"), response["data"])
+        assertEquals(
+            mapOf(
+                "read" to mapOf("mark" to "UNREAD"),
+                "unread" to mapOf("mark" to "READ", "others" to listOf("UNREAD", "READ")),
+                "reversed" to listOf("DARK", "LIGHT")
+            ),
+            response["data"]
+        )
+    }
+
+    @Test
+    fun anEnumUsedOnlyInAnOpenClassOfAListIsReadAndWritten() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ toggled(drafts: [{state: OPEN}, {state: CLOSED}]) { state } }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(mapOf("toggled" to listOf(mapOf("state" to "CLOSED"), mapOf("state" to "OPEN"))), response["data"])
+    }
+
+    @Test
+    fun anOmittedOptionalEnumTakesTheConstantOfItsDefaultValue() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ omitted: ordered(by: {}) sent: ordered(by: {first: OLDEST}) }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(mapOf("omitted" to "NEWEST", "sent" to "OLDEST"), response["data"])
+    }
+
+    @Test
+    fun anOmittedInputFieldTakesItsKotlinDefault() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ a: filtered(filter: {prefix: \"Dune\"}) b: filtered(filter: {prefix: \"Dune\", limit: 2, unit: \"#\"}) }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(mapOf("a" to "Dune (default) x10", "b" to "Dune (default) #2"), response["data"])
     }
 
     @Test

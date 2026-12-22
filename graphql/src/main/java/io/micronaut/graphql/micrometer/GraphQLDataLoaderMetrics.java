@@ -16,6 +16,7 @@
 package io.micronaut.graphql.micrometer;
 
 import io.micrometer.core.instrument.DistributionSummary;
+import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import io.micronaut.core.annotation.Internal;
@@ -39,30 +40,32 @@ import java.util.concurrent.TimeUnit;
 final class GraphQLDataLoaderMetrics implements DataLoaderInstrumentation {
 
     private final MeterRegistry registry;
+    private final Meter.MeterProvider<Timer> batches;
+    private final Meter.MeterProvider<DistributionSummary> batchSizes;
 
     GraphQLDataLoaderMetrics(MeterRegistry registry) {
         this.registry = registry;
+        this.batches = Timer.builder(GraphQLMetrics.DATA_LOADER)
+                .description("The time the batch loads of data loaders take")
+                .withRegistry(registry);
+        this.batchSizes = DistributionSummary.builder(GraphQLMetrics.DATA_LOADER_BATCH_SIZE)
+                .description("The number of keys of each batch a data loader loads")
+                .withRegistry(registry);
     }
 
     @Override
     public DataLoaderInstrumentationContext<List<?>> beginBatchLoader(DataLoader<?, ?> dataLoader, List<?> keys,
                                                                       BatchLoaderEnvironment environment) {
         String name = dataLoader.getName() == null || dataLoader.getName().isEmpty() ? GraphQLMetrics.UNKNOWN_LOADER : dataLoader.getName();
-        DistributionSummary.builder(GraphQLMetrics.DATA_LOADER_BATCH_SIZE)
-                .description("The number of keys of each batch a data loader loads")
-                .tag(GraphQLMetrics.LOADER_TAG, name)
-                .register(registry)
-                .record(keys.size());
+        batchSizes.withTag(GraphQLMetrics.LOADER_TAG, name).record(keys.size());
         long start = registry.config().clock().monotonicTime();
         return new DataLoaderInstrumentationContext<>() {
             @Override
             public void onCompleted(List<?> result, Throwable error) {
-                Timer.builder(GraphQLMetrics.DATA_LOADER)
-                        .description("The time the batch loads of data loaders take")
-                        .tag(GraphQLMetrics.LOADER_TAG, name)
-                        .tag(GraphQLMetrics.OUTCOME_TAG, error == null ? GraphQLMetrics.SUCCESS : GraphQLMetrics.ERROR)
-                        .tag(GraphQLMetrics.ERROR_TYPE_TAG, error == null ? GraphQLMetrics.NONE : GraphQLMetricsInstrumentation.errorType(error))
-                        .register(registry)
+                batches.withTags(
+                                GraphQLMetrics.LOADER_TAG, name,
+                                GraphQLMetrics.OUTCOME_TAG, error == null ? GraphQLMetrics.SUCCESS : GraphQLMetrics.ERROR,
+                                GraphQLMetrics.ERROR_TYPE_TAG, error == null ? GraphQLMetrics.NONE : GraphQLMetricsInstrumentation.errorType(error))
                         .record(registry.config().clock().monotonicTime() - start, TimeUnit.NANOSECONDS);
             }
         };

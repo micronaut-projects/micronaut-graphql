@@ -18,6 +18,8 @@ package io.micronaut.graphql.binding
 import graphql.ExecutionInput
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.GraphqlErrorBuilder
+import graphql.execution.DataFetcherResult
 import graphql.schema.DataFetcher
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
@@ -30,8 +32,10 @@ import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 import spock.lang.Specification
 
+import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -110,6 +114,32 @@ class SecuredDataFetcherSpec extends Specification {
         calls.get() == 2
     }
 
+    void "a subscription ends when the roles of an event cannot be found for a #error.class.simpleName"() {
+        given:
+        AtomicInteger calls = new AtomicInteger()
+        GraphQLRolesResolver resolver = { request, context ->
+            if (calls.incrementAndGet() > 1) {
+                throw error
+            }
+            ["ADMIN"]
+        } as GraphQLRolesResolver
+        GraphQL graphQL = graphQL(resolver, [
+                Subscription: [ticks: { env -> Flux.just([n: 1]).delayElements(Duration.ofMillis(10)) } as DataFetcher]
+        ], null, true)
+
+        when:
+        ExecutionResult result = graphQL.execute(input("subscription { ticks { n } }"))
+        def events = Flux.from((Publisher<ExecutionResult>) result.data).collectList().toFuture()
+        events.get(1, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        e.cause.is(error) || e.cause.cause.is(error)
+
+        where:
+        error << [new AssertionError("unexpected"), new NoClassDefFoundError("example/Missing")]
+    }
+
     void "the rule of the subscribed field is checked again for each event, and a failed check ends the subscription"() {
         given:
         List<List<String>> answers = [["ADMIN"], ["ADMIN"], ["USER"], ["ADMIN"]]
@@ -140,6 +170,28 @@ class SecuredDataFetcherSpec extends Specification {
         calls.get() == 3
     }
 
+    void "a failed check ends the subscription though cancelling its source throws a #error.class.simpleName"() {
+        given:
+        AtomicInteger calls = new AtomicInteger()
+        GraphQLRolesResolver resolver = { request, context -> calls.getAndIncrement() == 0 ? ["ADMIN"] : ["USER"] } as GraphQLRolesResolver
+        GraphQL graphQL = graphQL(resolver, [
+                Subscription: [ticks: { env ->
+                    Flux.create { sink -> sink.onCancel { throw error }.next([n: 1]) }
+                } as DataFetcher]
+        ], null, true)
+
+        when:
+        ExecutionResult result = graphQL.execute(input("subscription { ticks { n } }"))
+        def events = Flux.from((Publisher<ExecutionResult>) result.data).collectList().toFuture().get(1, TimeUnit.SECONDS)
+
+        then:
+        events*.data == [[ticks: null]]
+        events[0].errors*.errorType == [GraphQLErrorType.FORBIDDEN]
+
+        where:
+        error << [new IllegalStateException("cannot be cancelled"), new NoClassDefFoundError("example/Missing")]
+    }
+
     void "a subscribed field whose stream is given later is checked for each event too"() {
         given:
         List<List<String>> answers = [["ADMIN"], null]
@@ -159,6 +211,61 @@ class SecuredDataFetcherSpec extends Specification {
         events.size() == 1
         events[0].data == [ticks: null]
         events[0].errors*.errorType == [GraphQLErrorType.UNAUTHORIZED]
+    }
+
+    void "a subscribed field whose stream is the data of a result is checked for each event too, and the result keeps its errors"() {
+        given:
+        List<List<String>> answers = [["ADMIN"], ["ADMIN"], ["USER"]]
+        AtomicInteger calls = new AtomicInteger()
+        GraphQLRolesResolver resolver = { request, context ->
+            answers[Math.min(calls.getAndIncrement(), answers.size() - 1)]
+        } as GraphQLRolesResolver
+        GraphQL graphQL = graphQL(resolver, [
+                Subscription: [ticks: { env ->
+                    DataFetcherResult.newResult()
+                            .data(Flux.just([n: 1], [n: 2], [n: 3]))
+                            .error(GraphqlErrorBuilder.newError(env).message("The first ticks are missing").build())
+                            .build()
+                } as DataFetcher]
+        ], null, true)
+
+        when:
+        ExecutionResult result = graphQL.execute(input("subscription { ticks { n } }"))
+        List<ExecutionResult> events = Flux.from((Publisher<ExecutionResult>) result.data).collectList().block()
+
+        then:
+        result.errors*.message == ["The first ticks are missing"]
+        events*.data == [[ticks: [n: 1]], [ticks: null]]
+        events[1].errors*.message == ["Forbidden"]
+    }
+
+    void "a subscribed field that gives no stream is not checked again: #given"() {
+        given:
+        AtomicInteger calls = new AtomicInteger()
+        GraphQLRolesResolver resolver = { request, context ->
+            calls.incrementAndGet()
+            ["ADMIN"]
+        } as GraphQLRolesResolver
+        AtomicReference<Object> fetched = new AtomicReference<>()
+        GraphQL graphQL = graphQL(resolver, [Subscription: [ticks: { env -> result } as DataFetcher]], { DataFetcher<?> secured ->
+            { env ->
+                fetched.set(secured.get(env))
+                fetched.get()
+            } as DataFetcher
+        }, true)
+
+        when:
+        ExecutionResult executed = graphQL.execute(input("subscription { ticks { n } }"))
+
+        then:
+        executed.data == null
+        fetched.get().is(result)
+        calls.get() == 1
+
+        where:
+        given         | result
+        "null"        | null
+        "only errors" | DataFetcherResult.newResult().error(GraphqlErrorBuilder.newError().message("No ticks").build()).build()
     }
 
     void "cancelling the stage of a subscribed field whose stream is given later cancels the stage its fetcher returned"() {

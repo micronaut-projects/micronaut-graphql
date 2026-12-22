@@ -23,8 +23,10 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
+import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Query
+import io.micronaut.graphql.annotation.Source
 import jakarta.inject.Singleton
 import org.jspecify.annotations.Nullable
 import spock.lang.AutoCleanup
@@ -64,6 +66,29 @@ class ArgumentConversionErrorSpec extends Specification {
         """{ ids(ids: ["$VALID", "nope"]) }"""                                    | "ids"    | "ids[1]"                | "UUID"
     }
 
+    void "a number that its Java type cannot hold is a client error naming the argument: #query"() {
+        when:
+        ExecutionResult result = execute(query, [n: 300, x: 1e300d])
+
+        then:
+        result.errors*.message == ["Invalid value for " + location + ": expected " + expected]
+        result.errors[0].toSpecification().extensions == [classification: "BAD_REQUEST", argument: location, expectedType: expected]
+        result.errors[0].path == path
+
+        where:
+        query                                                      | path                  | location    | expected
+        '{ b(v: 300) }'                                            | ["b"]                 | "v"         | "byte"
+        'query($n: Int!) { b(v: $n) }'                             | ["b"]                 | "v"         | "byte"
+        '{ s(v: 40000) }'                                          | ["s"]                 | "v"         | "Short"
+        '{ f(v: 1e300) }'                                          | ["f"]                 | "v"         | "float"
+        'query($x: Float!) { f(v: $x) }'                           | ["f"]                 | "v"         | "float"
+        '{ whole(v: 1.5) }'                                        | ["whole"]             | "v"         | "BigInteger"
+        '{ list(v: [1, 300]) }'                                    | ["list"]              | "v[1]"      | "Byte"
+        '{ size(input: {width: 1, height: 40000}) }'               | ["size"]              | "input.height" | "short"
+        'query($n: Int!) { size(input: {width: $n, height: 1}) }'  | ["size"]              | "input.width" | "Byte"
+        '{ things { label(size: 300) } }'                          | ["things", 0, "label"] | "size"     | "byte"
+    }
+
     void "values that convert still bind"() {
         when:
         ExecutionResult result = execute("""{
@@ -72,15 +97,23 @@ class ArgumentConversionErrorSpec extends Specification {
             count(n: "3")
             nested(input: {id: "$VALID", children: [{id: "$VALID"}]})
             ids(ids: ["$VALID", "$VALID"])
+            b(v: -128)
+            s(v: 32767)
+            f(v: 0.1)
+            whole(v: 2.0)
+            list(v: [1, 127])
+            size(input: {width: 1, height: 2})
+            things { label(size: 3) }
         }""")
 
         then:
         result.errors.isEmpty()
-        result.getData() == [byId: VALID, shade: "DARK", count: 3, nested: VALID + ":1", ids: 2]
+        result.getData() == [byId: VALID, shade: "DARK", count: 3, nested: VALID + ":1", ids: 2, b: "-128", s: "32767", f: "0.1",
+                             whole: "2", list: "[1, 127]", size: "1x2", things: [[label: "a3"]]]
     }
 
-    private ExecutionResult execute(String query) {
-        context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(query).build()).toCompletableFuture().join()
+    private ExecutionResult execute(String query, Map<String, Object> variables = [:]) {
+        context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(query).variables(variables).build()).toCompletableFuture().join()
     }
 
     static enum Shade {
@@ -89,6 +122,14 @@ class ArgumentConversionErrorSpec extends Specification {
 
     @Introspected
     static record ThingInput(UUID id, @Nullable List<ThingInput> children) {
+    }
+
+    @Introspected
+    static record SizeInput(Byte width, short height) {
+    }
+
+    @Introspected
+    static record Thing(String name) {
     }
 
     @Singleton
@@ -103,7 +144,16 @@ class ArgumentConversionErrorSpec extends Specification {
                     count(n: String!): Int
                     nested(input: ThingInput!): String
                     ids(ids: [ID!]!): Int
+                    b(v: Int!): String
+                    s(v: Int): String
+                    f(v: Float!): String
+                    whole(v: Float!): String
+                    list(v: [Int!]!): String
+                    size(input: SizeInput!): String
+                    things: [Thing!]!
                 }
+                type Thing { name: String!, label(size: Int!): String }
+                input SizeInput { width: Int!, height: Int! }
                 input ThingInput { id: ID!, children: [ThingInput!] }
             """))
         }
@@ -135,6 +185,46 @@ class ArgumentConversionErrorSpec extends Specification {
         @Query
         Integer ids(List<UUID> ids) {
             return ids.size()
+        }
+
+        @Query
+        String b(byte v) {
+            return v as String
+        }
+
+        @Query
+        String s(@Nullable Short v) {
+            return v as String
+        }
+
+        @Query
+        String f(float v) {
+            return v as String
+        }
+
+        @Query
+        String whole(BigInteger v) {
+            return v as String
+        }
+
+        @Query
+        String list(List<Byte> v) {
+            return v as String
+        }
+
+        @Query
+        String size(SizeInput input) {
+            return input.width() + "x" + input.height()
+        }
+
+        @Query
+        List<Thing> things() {
+            return [new Thing("a")]
+        }
+
+        @Field
+        String label(@Source Thing thing, byte size) {
+            return thing.name() + size
         }
     }
 }

@@ -35,8 +35,10 @@ import java.io.UncheckedIOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -51,6 +53,7 @@ public class CannedApi {
     private final AtomicInteger apqRequests = new AtomicInteger();
     private final List<String> apqLog = new CopyOnWriteArrayList<>();
     private final AtomicInteger cancelledStreams = new AtomicInteger();
+    private final Queue<String> persistedQueryAnswers = new ConcurrentLinkedQueue<>();
 
     CannedApi(JsonMapper jsonMapper) {
         this.jsonMapper = jsonMapper;
@@ -95,6 +98,13 @@ public class CannedApi {
     }
 
     /**
+     * Answers the requests with a persisted query with the given responses, in turn, and with the last one from then on.
+     */
+    void answerPersistedQueries(String... answers) {
+        persistedQueryAnswers.addAll(List.of(answers));
+    }
+
+    /**
      * @return the event streams whose client closed the connection
      */
     int getCancelledStreams() {
@@ -108,6 +118,9 @@ public class CannedApi {
             String hash = String.valueOf(pq.get("sha256Hash"));
             Object query = body.get("query");
             apqLog.add(httpMethod + (query != null ? " with document" : " hash only"));
+            if (!persistedQueryAnswers.isEmpty()) {
+                return json(persistedQueryAnswers.size() > 1 ? persistedQueryAnswers.remove() : persistedQueryAnswers.element());
+            }
             if (query != null) {
                 registeredHashes.add(hash);
             } else if (!registeredHashes.contains(hash) && isKind(body, "apq-code-only")) {
@@ -135,6 +148,8 @@ public class CannedApi {
             case "error-without-message" -> json("{\"errors\":[{\"path\":[\"value\"]}]}");
             case "data-not-an-object" -> json("{\"data\":1}");
             case "partial" -> json("{\"data\":{\"value\":\"v\"},\"errors\":[{\"message\":\"m\",\"path\":[\"value\"]}]}");
+            case "base64" -> json("{\"data\":{\"value\":\"Af4D\"}}");
+            case "byte-numbers" -> json("{\"data\":{\"value\":[1,-2,3]}}");
             case "null-value" -> json("{\"data\":{\"value\":null}}");
             // the variables as they were sent, as JSON, so that their types are kept
             case "variables" -> json("{\"data\":{\"value\":" + write(body.get("variables")) + "}}");
@@ -206,6 +221,17 @@ public class CannedApi {
                         + "{\"data\":{\"id\":\"" + "x".repeat(200_000) + "\"},\"hasNext\":false}\r\n"
                         + "--graphql--\r\n")
                 .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
+            // the first part, with the delimiter that ends it, and then nothing
+            case "defer-multipart-quiet" -> HttpResponse.ok(Flux.concat(
+                    Flux.just(("--graphql\r\nContent-Type: application/json\r\n\r\n"
+                        + "{\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\r\n"
+                        + "--graphql\r\n").getBytes(StandardCharsets.UTF_8)),
+                    Flux.never()))
+                .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
+            case "defer-sse-quiet" -> HttpResponse.ok(Flux.concat(
+                    Flux.just(Event.of(Map.of("data", Map.of("id", "1", "title", "Initial"), "hasNext", true)).name("next")),
+                    Flux.never()))
+                .contentType(MediaType.TEXT_EVENT_STREAM_TYPE);
             case "secret" -> json("{\"data\":{\"value\":{\"secret\":\"s3cr3t-payload\"}}}");
             case "empty-event" -> events("event: next\ndata: {}\n\n");
             case "empty-errors-event" -> events("event: next\ndata: {\"errors\":[]}\n\n");

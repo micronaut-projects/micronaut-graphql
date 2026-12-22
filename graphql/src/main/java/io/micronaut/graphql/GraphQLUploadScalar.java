@@ -31,7 +31,10 @@ import java.util.Locale;
  * The {@code Upload} scalar of the
  * <a href="https://github.com/jaydenseric/graphql-multipart-request-spec">GraphQL multipart request specification</a>:
  * a file of a multipart request, which a data fetcher receives as a {@link CompletedFileUpload}.
- * Declare it in the schema with {@code scalar Upload}, and add {@link #UPLOAD} to the runtime wiring:
+ * The schema of {@link io.micronaut.graphql.annotation.GraphQLApi} beans has it wherever it declares
+ * {@code scalar Upload}, and a code-first schema declares it for a {@code CompletedFileUpload}. An
+ * application that builds its own {@code GraphQL} bean declares the scalar in its schema, and adds
+ * {@link #UPLOAD} to the runtime wiring:
  *
  * <pre>{@code
  * RuntimeWiring.newRuntimeWiring()

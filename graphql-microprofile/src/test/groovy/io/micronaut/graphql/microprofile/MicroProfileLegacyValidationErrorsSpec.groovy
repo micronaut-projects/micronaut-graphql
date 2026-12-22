@@ -120,7 +120,21 @@ class MicroProfileLegacyValidationErrorsSpec extends CompilingSpec {
         'mutation { createHero(hero: {}) { name } }'           | null              | "Validation error of type WrongType: argument 'hero' with value 'ObjectValue{objectFields=[]}' is missing required fields '[name]' @ 'createHero'"
         'mutation { createHero(hero: {name: "Thor", shirtSize: XL}) { name } }' | null | "Validation error of type WrongType: argument 'hero.shirtSize' with value 'EnumValue{name='XL'}' is not a valid 'ShirtSize' - Expected enum literal value not in allowable values -  'EnumValue{name='XL'}'. @ 'createHero'"
         '{ count(count: "many") }'                             | [count: null]     | "Validation error of type WrongType: argument 'count' with value 'StringValue{value='many'}' is not a valid 'Int' @ 'count'"
+        'mutation { createHero(hero: 5) { name } }'            | null              | "Validation error of type WrongType: argument 'hero' with value 'IntValue{value=5}' must be an object type @ 'createHero'"
+        'query($times: Int) { hero { name } }'                 | null              | "Validation error of type UnusedVariable: Unused variable 'times'"
         '{ checkIn(date: "Today") }'                           | [checkIn: null]   | "Validation error of type WrongType: argument 'date' with value 'StringValue{value='Today'}' is not a valid 'Date' @ 'checkIn'"
+    }
+
+    void "with the option, each root field with a value that is not valid is null in the data entry"() {
+        when:
+        ExecutionResult result = execute(legacy, '{ count(count: "many") checkIn(date: "Today") hero { weakness } }')
+
+        then:
+        result.toSpecification().data == [count: null, checkIn: null]
+        result.errors*.message as Set == [
+            "Validation error of type WrongType: argument 'count' with value 'StringValue{value='many'}' is not a valid 'Int' @ 'count'",
+            "Validation error of type WrongType: argument 'date' with value 'StringValue{value='Today'}' is not a valid 'Date' @ 'checkIn'",
+            "Validation error of type FieldUndefined: Field 'weakness' in type 'Hero' is undefined @ 'hero/weakness'"] as Set
     }
 
     void "with the option and error codes, a request that fails validation has a data entry and the codes"() {
@@ -146,12 +160,12 @@ class MicroProfileLegacyValidationErrorsSpec extends CompilingSpec {
         '{ count(count: "many") }'     | [count: null] | "Validation error of type WrongType: argument 'count' with value 'StringValue{value='many'}' is not a valid 'Int' @ 'count'"
     }
 
-    void "with the option, a request that validates is answered as it is without it"() {
+    void "with the option, a request that validates, or that does not parse, is answered as it is without it"() {
         expect:
         execute(legacy, document).toSpecification() == execute(current, document).toSpecification()
 
         where:
-        document << ['{ hero { name } count(count: 3) }', '{ checkIn(date: "2020-01-12") }']
+        document << ['{ hero { name } count(count: 3) }', '{ checkIn(date: "2020-01-12") }', '{ hero {']
     }
 
     private static ExecutionResult execute(ApplicationContext context, String document) {

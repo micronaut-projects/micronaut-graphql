@@ -104,15 +104,11 @@ final class IdTypes {
     private static ClassElement valueType(Element element) {
         if (element instanceof MethodElement method) {
             ParameterElement[] parameters = method.getParameters();
-            if (method.isSuspend() && parameters.length > 0
-                && parameters[parameters.length - 1].getType().getName().equals("kotlin.coroutines.Continuation")) {
-                // the result of a suspend function, inside its continuation
-                return parameters[parameters.length - 1].getGenericType().getFirstTypeArgument().orElse(null);
+            if (parameters.length == 1 && "void".equals(method.getReturnType().getName())) {
+                return parameters[0].getGenericType();
             }
-            if (method.getParameters().length == 1 && "void".equals(method.getReturnType().getName())) {
-                return method.getParameters()[0].getGenericType();
-            }
-            return async(method.getGenericReturnType());
+            // the return type of a suspend function is already that of the value its continuation takes
+            return laterValue(method.getGenericReturnType());
         }
         if (element instanceof io.micronaut.inject.ast.TypedElement typed) {
             return typed.getGenericType();
@@ -124,7 +120,7 @@ final class IdTypes {
      * @return the type of the value of a method that gives it later, such as a {@code CompletionStage},
      * or of the values of a {@code Publisher}, or the type itself
      */
-    private static ClassElement async(ClassElement type) {
+    private static ClassElement laterValue(ClassElement type) {
         if (ASYNC.contains(type.getName()) || type.isAssignable("java.util.concurrent.CompletionStage")
             || type.isAssignable("org.reactivestreams.Publisher")) {
             return type.getFirstTypeArgument().orElse(type);

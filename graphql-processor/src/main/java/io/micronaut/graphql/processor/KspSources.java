@@ -16,6 +16,7 @@
 package io.micronaut.graphql.processor;
 
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
@@ -46,6 +47,8 @@ final class KspSources {
 
     private static final String KOTLIN_VISITOR_CONTEXT = "io.micronaut.kotlin.processing.visitor.KotlinVisitorContext";
 
+    private static final String KOTLIN_METHOD_ELEMENT = "io.micronaut.kotlin.processing.visitor.KotlinMethodElement";
+
     private KspSources() {
     }
 
@@ -55,6 +58,14 @@ final class KspSources {
      */
     static boolean isKsp(VisitorContext context) {
         return context.getClass().getName().equals(KOTLIN_VISITOR_CONTEXT);
+    }
+
+    /**
+     * @param method a method
+     * @return whether KSP gives it, as Kotlin declares it, rather than as its Java signature
+     */
+    static boolean isKsp(MethodElement method) {
+        return method.getClass().getName().equals(KOTLIN_METHOD_ELEMENT);
     }
 
     /**
@@ -70,8 +81,7 @@ final class KspSources {
             return null;
         }
         try {
-            Object nativeType = type.getNativeType();
-            Object declaration = nativeType.getClass().getMethod("getElement").invoke(nativeType);
+            Object declaration = declaration(type);
             Object file = method(declaration, "getContainingFile", 0).invoke(declaration);
             if (file != null) {
                 // the path, which KSP reads when it associates the file with an output
@@ -101,6 +111,25 @@ final class KspSources {
         } catch (ReflectiveOperationException | RuntimeException e) {
             throw failure(e);
         }
+    }
+
+    /**
+     * @param type a class of a KSP compilation
+     * @return whether KSP reads the class from a source file, which is not so if that cannot be told
+     */
+    static boolean isFromSource(ClassElement type) {
+        try {
+            Object declaration = declaration(type);
+            // the containing file does not tell, as a class file is one too
+            return !String.valueOf(method(declaration, "getOrigin", 0).invoke(declaration)).endsWith("_LIB");
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static Object declaration(ClassElement type) throws ReflectiveOperationException {
+        Object nativeType = type.getNativeType();
+        return nativeType.getClass().getMethod("getElement").invoke(nativeType);
     }
 
     private static IllegalStateException failure(Exception e) {

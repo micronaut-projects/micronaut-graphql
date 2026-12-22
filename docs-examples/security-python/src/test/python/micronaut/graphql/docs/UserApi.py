@@ -1,14 +1,10 @@
 # tag::imports[]
-from typing import Annotated
-
 from java.security import Principal
-from micronaut.graphql.annotation import ContextValue, GraphQLApi, Query
-from micronaut.graphql.ws import GraphQLWsConnectionInterceptor
+from micronaut.graphql.annotation import GraphQLApi, Query
 from micronaut.security.authentication import Authentication
 
 from .Account import Account
 from .AccountRepository import AccountRepository
-from .Tokens import Tokens
 # end::imports[]
 
 
@@ -16,9 +12,8 @@ from .Tokens import Tokens
 class UserApi:
     """The fields of the examples of the user of a request."""
 
-    def __init__(self, account_repository: AccountRepository, tokens: Tokens) -> None:
+    def __init__(self, account_repository: AccountRepository) -> None:
         self._account_repository = account_repository
-        self._tokens = tokens
 
     # tag::user[]
     @Query
@@ -32,13 +27,8 @@ class UserApi:
 
     # tag::me[]
     @Query
-    def me(self, payload: Annotated[dict[str, object] | None, ContextValue(GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY)],
-           authentication: Authentication | None) -> str | None:
-        if payload is None:  # a request over HTTP
-            return None if authentication is None else authentication.getName()
-        # the token of the connection's connection_init message, which the client may send as any value
-        token = payload.get("token")
-        return self._tokens.user(token) if isinstance(token, str) else None
+    def me(self, authentication: Authentication) -> str:  # over graphql-ws, the user of the token that TokenInterceptor validated
+        return authentication.getName()
     # end::me[]
 
     @Query

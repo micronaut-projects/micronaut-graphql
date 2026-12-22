@@ -125,37 +125,18 @@ final class ModuleWriter {
      * @param name        the description of the module, for messages
      * @param files       the module's own SDL files, by classpath path
      * @param dependencies the classes that describe the modules it compiled against
+     * @param apis        the names of its {@code @GraphQLApi} classes
      * @param bindings    the fields its resolver methods resolve
      * @param enumValues  the enum values its Java enums bind
      * @param originating the module's {@code @GraphQLApi} classes
      */
     static void write(VisitorContext context, String id, String name, Map<String, String> files,
-                      Collection<String> dependencies, Collection<String> bindings, Collection<String> enumValues,
+                      Collection<String> dependencies, Collection<String> apis, Collection<String> bindings, Collection<String> enumValues,
                       Element... originating) {
         String className = className(id);
-        List<Object> chunks = new ArrayList<>();
-        List<Object> counts = new ArrayList<>();
-        for (String content : files.values()) {
-            List<String> parts = chunks(content);
-            chunks.addAll(parts);
-            counts.add(parts.size());
-        }
-        AnnotationDef.AnnotationDefBuilder annotation = AnnotationDef.builder(ClassTypeDef.of(GraphQLModule.class))
-                .addMember("name", name);
-        if (!files.isEmpty()) {
-            annotation.addMember("files", new ArrayList<>(files.keySet()))
-                    .addMember("chunks", counts)
-                    .addMember("schema", chunks);
-        }
-        if (!bindings.isEmpty()) {
-            annotation.addMember("bindings", new ArrayList<>(bindings));
-        }
-        if (!enumValues.isEmpty()) {
-            annotation.addMember("enumValues", new ArrayList<>(enumValues));
-        }
         ClassDef.ClassDefBuilder builder = ClassDef.builder(className)
                 .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
-                .addAnnotation(annotation.build());
+                .addAnnotation(annotation(name, files, apis, bindings, enumValues));
         // A field of the type of each module that the module compiled against: Gradle then knows that
         // the class depends on them, and compiles the module again when one changes, which no
         // source of the module refers to
@@ -171,6 +152,36 @@ final class ModuleWriter {
         } catch (IOException e) {
             context.fail("Unable to write the class " + className + ": " + e.getMessage(), originating.length > 0 ? originating[0] : null);
         }
+    }
+
+    /**
+     * @return the annotation that describes the module to the compilations of the modules that
+     * depend on it
+     */
+    private static AnnotationDef annotation(String name, Map<String, String> files, Collection<String> apis,
+                                            Collection<String> bindings, Collection<String> enumValues) {
+        List<Object> chunks = new ArrayList<>();
+        List<Object> counts = new ArrayList<>();
+        for (String content : files.values()) {
+            List<String> parts = chunks(content);
+            chunks.addAll(parts);
+            counts.add(parts.size());
+        }
+        AnnotationDef.AnnotationDefBuilder annotation = AnnotationDef.builder(ClassTypeDef.of(GraphQLModule.class))
+                .addMember("name", name)
+                .addMember("apis", new ArrayList<>(apis));
+        if (!files.isEmpty()) {
+            annotation.addMember("files", new ArrayList<>(files.keySet()))
+                    .addMember("chunks", counts)
+                    .addMember("schema", chunks);
+        }
+        if (!bindings.isEmpty()) {
+            annotation.addMember("bindings", new ArrayList<>(bindings));
+        }
+        if (!enumValues.isEmpty()) {
+            annotation.addMember("enumValues", new ArrayList<>(enumValues));
+        }
+        return annotation.build();
     }
 
     /**

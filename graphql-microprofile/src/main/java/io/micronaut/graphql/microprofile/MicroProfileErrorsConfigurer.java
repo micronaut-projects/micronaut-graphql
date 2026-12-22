@@ -25,7 +25,7 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import jakarta.inject.Singleton;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -61,6 +61,11 @@ final class MicroProfileErrorsConfigurer implements BeanCreatedEventListener<Gra
      * The message of an error whose exception message is hidden.
      */
     static final String DEFAULT_ERROR_MESSAGE = "mp.graphql.defaultErrorMessage";
+
+    /**
+     * The value of {@value #DEFAULT_ERROR_MESSAGE} when it is not set, as MicroProfile GraphQL defines it.
+     */
+    static final String SERVER_ERROR = "Server Error";
 
     /**
      * The exceptions whose messages are shown, as the {@code ConfigKey} of MicroProfile GraphQL names them.
@@ -99,7 +104,7 @@ final class MicroProfileErrorsConfigurer implements BeanCreatedEventListener<Gra
         // the configuration of the errors is bound to that of the execution, as a bean only when it has properties
         GraphQLExecutionConfiguration.ErrorsConfiguration errors = event.getBean().getErrors();
         if (!environment.containsProperty(ERRORS + "default-message")) {
-            property(DEFAULT_ERROR_MESSAGE).ifPresent(errors::setDefaultMessage);
+            errors.setDefaultMessage(property(DEFAULT_ERROR_MESSAGE, Argument.STRING).orElse(SERVER_ERROR));
         }
         List<String> show = classNames(SHOW_ERROR_MESSAGE, EXCEPTIONS_WHITE_LIST);
         if (!show.isEmpty()) {
@@ -112,37 +117,24 @@ final class MicroProfileErrorsConfigurer implements BeanCreatedEventListener<Gra
         return event.getBean();
     }
 
-    private Optional<String> property(String key) {
-        for (String name : names(key)) {
-            Optional<String> value = environment.getProperty(name, String.class);
-            if (value.isPresent()) {
-                return value;
-            }
-        }
-        return Optional.empty();
+    /**
+     * @return the value of a property of MicroProfile Config, by the first of its names that is set
+     */
+    private <T> Optional<T> property(String key, Argument<T> type) {
+        return names(key).stream().flatMap(name -> environment.getProperty(name, type).stream()).findFirst();
     }
 
     /**
      * @return the class names that the properties list, as a comma-separated list or a list
      */
     private List<String> classNames(String... keys) {
-        List<String> classNames = new ArrayList<>();
-        for (String key : keys) {
-            for (String name : names(key)) {
-                Optional<List<String>> values = environment.getProperty(name, Argument.listOf(String.class));
-                if (values.isPresent()) {
-                    for (String value : values.get()) {
-                        for (String className : value.split(",")) {
-                            if (!className.isBlank()) {
-                                classNames.add(className.strip());
-                            }
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-        return classNames;
+        return Arrays.stream(keys)
+            .flatMap(key -> property(key, Argument.listOf(String.class)).stream())
+            .flatMap(List::stream)
+            .flatMap(value -> Arrays.stream(value.split(",")))
+            .filter(className -> !className.isBlank())
+            .map(String::strip)
+            .toList();
     }
 
     private static Set<String> names(String key) {

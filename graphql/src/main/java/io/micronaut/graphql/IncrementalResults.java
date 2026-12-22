@@ -21,8 +21,6 @@ import graphql.incremental.IncrementalPayload;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
-import org.reactivestreams.Subscription;
-import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -88,12 +86,7 @@ public final class IncrementalResults {
             return Flux.concat(Mono.fromSupplier(() -> initial.apply(result)), payloads)
                     .doFinally(signal -> {
                         if (subscribed.compareAndSet(false, true)) {
-                            publisher.subscribe(new BaseSubscriber<>() {
-                                @Override
-                                protected void hookOnSubscribe(Subscription subscription) {
-                                    subscription.cancel();
-                                }
-                            });
+                            ExecutionResults.cancelUnsubscribed(publisher);
                         }
                     });
         });

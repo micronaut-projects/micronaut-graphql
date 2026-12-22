@@ -43,7 +43,8 @@ class GraphQLWsFactory {
                 .type(TypeRuntimeWiring.newTypeWiring("QueryRoot").dataFetcher("connection", { DataFetchingEnvironment env ->
                     Map payload = env.graphQlContext.get(GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY)
                     WebSocketSession session = env.graphQlContext.get(GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY)
-                    return payload?.get("token") + "/" + session?.get("user", String).orElse(null)
+                    assert session.open
+                    return payload?.get("token") + "/" + env.graphQlContext.get("user")
                 } as DataFetcher))
                 .scalar(GraphQLScalarType.newScalar()
                         .name("Unencodable")

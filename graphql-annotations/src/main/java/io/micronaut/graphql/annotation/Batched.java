@@ -24,11 +24,15 @@ import java.lang.annotation.Target;
 /**
  * Resolves a {@link Field} for every object of a request in one call.
  *
- * <p>The {@link Source} parameter is a {@code List} of objects. The method returns a {@code Map}
- * from each object to its value, or a {@code List} of values in the order of the objects,
- * directly or in a {@code CompletionStage} or {@code Publisher}. A {@code DataLoader} is
- * registered for the field, so the call is made once per request, however many objects
- * the response contains.</p>
+ * <p>The {@link Source} parameter is a {@code List} or a {@code Set} of objects. The method
+ * returns a {@code Map} from each object to its value, directly or in a {@code CompletionStage} or
+ * a {@code Publisher} of one value. If it takes a {@code List}, it can instead return a
+ * {@code List}, or a {@code Publisher}, of the values in the order of the objects. If it takes a
+ * {@code Set}, it must return a {@code Map}, as a {@code Set} does not say which value belongs to
+ * which object.</p>
+ *
+ * <p>A {@code DataLoader} is created for the field, so the method is called once for each level of
+ * the response, however many objects that level contains.</p>
  *
  * @since 6.0.0
  */

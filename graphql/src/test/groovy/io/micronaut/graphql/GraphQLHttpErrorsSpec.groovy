@@ -180,6 +180,27 @@ class GraphQLHttpErrorsSpec extends Specification {
         answer.headers.get(HttpHeaders.VARY) == HttpHeaders.ACCEPT
     }
 
+    void "an error of the endpoint at #requestPath is GraphQL-shaped when graphql.path is #path"() {
+        given:
+        start(["graphql.path": path] + (contextPath ? ["micronaut.server.context-path": contextPath] : [:]))
+
+        when:
+        Answer answer = send(HttpRequest.PUT(requestPath, '{"query":"{ hello }"}').contentType(MediaType.APPLICATION_JSON_TYPE))
+
+        then:
+        answer.status == 405
+        answer.contentType == GRAPHQL_RESPONSE + ";charset=utf-8"
+        answer.body.keySet() == ["errors"] as Set
+
+        where:
+        path           | contextPath | requestPath
+        "/api/graphql" | null        | "/api/graphql"
+        "api/graphql"  | null        | "/api/graphql"
+        "/graphql"     | "/app"      | "/app/graphql"
+        "graphql"      | "/app"      | "/app/graphql"
+        "graphql"      | "app"       | "/app/graphql"
+    }
+
     void "a filter that refuses a request to the endpoint gets a GraphQL-shaped error: #accept"() {
         when:
         MutableHttpRequest<?> request = HttpRequest.POST("/graphql", '{"query":"{ hello }"}')

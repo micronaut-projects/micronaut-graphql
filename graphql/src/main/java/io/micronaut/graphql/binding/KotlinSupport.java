@@ -23,7 +23,10 @@ import kotlin.coroutines.Continuation;
 import kotlin.coroutines.CoroutineContext;
 import kotlin.coroutines.EmptyCoroutineContext;
 import kotlinx.coroutines.CompletableJob;
+import kotlinx.coroutines.CoroutineDispatcher;
 import kotlinx.coroutines.Deferred;
+import kotlinx.coroutines.Dispatchers;
+import kotlinx.coroutines.ExecutorsKt;
 import kotlinx.coroutines.JobKt;
 import kotlinx.coroutines.flow.Flow;
 import kotlinx.coroutines.reactive.ReactiveFlowKt;
@@ -32,6 +35,7 @@ import org.reactivestreams.Publisher;
 
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.function.Function;
 
 /**
@@ -65,57 +69,11 @@ final class KotlinSupport {
     }
 
     /**
-     * Invokes a suspend method, propagating Micronaut's {@link PropagatedContext} and linking
-     * coroutine cancellation to the returned future.
-     *
-     * @param invocation invokes the method with the continuation as its last argument
-     * @return the method's result
-     */
-    static CompletableFuture<Object> invokeSuspend(Function<Continuation<Object>, @Nullable Object> invocation) {
-        CompletableFuture<Object> future = new CompletableFuture<>();
-        PropagatedContext propagatedContext = PropagatedContext.getOrEmpty();
-        CompletableJob job = JobKt.Job(null);
-        CoroutineContext coroutineContext = KotlinCoroutinePropagation.Companion.addPropagatedContext(job, propagatedContext);
-        future.whenComplete((r, e) -> {
-            if (e instanceof CancellationException) {
-                job.cancel(null);
-            }
-        });
-        Continuation<Object> continuation = new Continuation<>() {
-            @Override
-            public CoroutineContext getContext() {
-                return coroutineContext;
-            }
-
-            @Override
-            public void resumeWith(Object result) {
-                job.complete();
-                if (result instanceof Result.Failure failure) {
-                    future.completeExceptionally(failure.exception);
-                } else {
-                    future.complete(result);
-                }
-            }
-        };
-        try {
-            Object result = invocation.apply(continuation);
-            if (!KotlinUtils.isKotlinCoroutineSuspended(result)) {
-                job.complete();
-                future.complete(result);
-            }
-        } catch (Throwable e) {
-            job.completeExceptionally(e);
-            future.completeExceptionally(e);
-        }
-        return future;
-    }
-
-    /**
      * @param flow a Kotlin {@code Flow}, see {@link #isFlow(Class)}
      * @return the flow as a publisher
      */
     @SuppressWarnings("unchecked")
-    static Publisher<?> publisher(Object flow) {
+    static Publisher<Object> publisher(Object flow) {
         if (!REACTIVE_FLOW) {
             throw new IllegalStateException("A resolver method that returns a Kotlin Flow needs kotlinx-coroutines-reactive on the classpath");
         }
@@ -191,5 +149,86 @@ final class KotlinSupport {
             }
         }
         return false;
+    }
+
+    /**
+     * Invokes a suspend method, and resumes it within the {@link PropagatedContext} it was invoked
+     * in, whatever thread completes the value it waits for.
+     */
+    static final class SuspendInvoker {
+
+        private final CoroutineDispatcher dispatcher;
+
+        /**
+         * @param executor the executor the method runs on, which it resumes on too, or {@code null}
+         *                 to resume on the threads of {@link Dispatchers#getDefault()}
+         */
+        SuspendInvoker(@Nullable Executor executor) {
+            this.dispatcher = executor == null ? DefaultThreads.INSTANCE : ExecutorsKt.from(executor);
+        }
+
+        /**
+         * Invokes the method, linking coroutine cancellation to the returned future.
+         *
+         * @param invocation invokes the method with the continuation as its last argument
+         * @return the method's result
+         */
+        CompletableFuture<Object> invoke(Function<Continuation<Object>, @Nullable Object> invocation) {
+            CompletableFuture<Object> future = new CompletableFuture<>();
+            CompletableJob job = JobKt.Job(null);
+            // the propagated context is bound to a thread by the dispatcher: a coroutine without one
+            // goes on, without the context, on the thread that completes what it waits for
+            CoroutineContext coroutineContext = KotlinCoroutinePropagation.Companion
+                    .addPropagatedContext(dispatcher, PropagatedContext.getOrEmpty())
+                    .plus(job);
+            future.whenComplete((r, e) -> {
+                if (e instanceof CancellationException) {
+                    job.cancel(null);
+                }
+            });
+            Continuation<Object> continuation = new Continuation<>() {
+                @Override
+                public CoroutineContext getContext() {
+                    return coroutineContext;
+                }
+
+                @Override
+                public void resumeWith(Object result) {
+                    job.complete();
+                    if (result instanceof Result.Failure failure) {
+                        future.completeExceptionally(failure.exception);
+                    } else {
+                        future.complete(result);
+                    }
+                }
+            };
+            try {
+                Object result = invocation.apply(continuation);
+                if (!KotlinUtils.isKotlinCoroutineSuspended(result)) {
+                    job.complete();
+                    future.complete(result);
+                }
+            } catch (Throwable e) {
+                job.completeExceptionally(e);
+                future.completeExceptionally(e);
+            }
+            return future;
+        }
+    }
+
+    /**
+     * Runs coroutines on the threads of {@link Dispatchers#getDefault()}, where the suspend methods
+     * of a controller resume too. It is a dispatcher of its own because a suspend method starts on
+     * the thread that calls it, such as an event loop: {@code withContext(Dispatchers.Default)} would
+     * not leave that thread if the coroutine had that dispatcher already.
+     */
+    private static final class DefaultThreads extends CoroutineDispatcher {
+
+        private static final CoroutineDispatcher INSTANCE = new DefaultThreads();
+
+        @Override
+        public void dispatch(CoroutineContext context, Runnable block) {
+            Dispatchers.getDefault().dispatch(context, block);
+        }
     }
 }

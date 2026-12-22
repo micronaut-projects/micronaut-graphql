@@ -67,18 +67,20 @@ final class ResolverMethod {
     private final ExecutableMethod<Object, Object> method;
     private final Supplier<Object> bean;
     private final @Nullable Executor executor;
+    private final KotlinSupport.@Nullable SuspendInvoker suspendInvoker;
     private final boolean singleValued;
 
     /**
      * @param method   the method
      * @param bean     the bean the method is invoked on
      * @param executor the executor a blocking method runs on, or {@code null} to run it on the
-     *                 calling thread
+     *                 calling thread; a suspend method resumes on it too
      */
     ResolverMethod(ExecutableMethod<Object, Object> method, Supplier<Object> bean, @Nullable Executor executor) {
         this.method = method;
         this.bean = bean;
         this.executor = executor;
+        this.suspendInvoker = method.isSuspend() ? new KotlinSupport.SuspendInvoker(executor) : null;
         this.singleValued = computeSingleValued(method);
     }
 
@@ -101,6 +103,7 @@ final class ResolverMethod {
                 || KOTLIN_DEFERRED.get(type);
     }
 
+    @SuppressWarnings("java:S1452") // the type that the method declares is known only at runtime
     static Argument<?> declaredResultArgument(ExecutableMethod<?, ?> method) {
         if (method.isSuspend()) {
             Argument<?>[] arguments = method.getArguments();
@@ -145,23 +148,14 @@ final class ResolverMethod {
         }
         PropagatedContext context = propagatedContext == null ? PropagatedContext.getOrEmpty() : propagatedContext;
         CompletableFuture<Object> future = new CompletableFuture<>();
-        FutureTask<@Nullable Void> task = new FutureTask<>(context.wrap(() -> {
+        FutureTask<@Nullable Void> task = new FutureTask<>(() -> {
             try {
-                Object result = adaptInvocation(call(arguments), adapter);
-                if (result instanceof CompletionStage<?> stage) {
-                    future.whenComplete((r, cancelErr) -> {
-                        if (cancelErr instanceof CancellationException) {
-                            stage.toCompletableFuture().cancel(false);
-                        }
-                    });
-                    stage.whenComplete((value, error) -> complete(future, value, error));
-                } else {
-                    future.complete(result);
-                }
+                context.propagate(() -> completeWith(future, adaptInvocation(call(arguments), adapter)));
             } catch (Throwable e) {
+                // of the method, or of restoring the context
                 future.completeExceptionally(e);
             }
-        }), null);
+        }, null);
         // cancelling the result, when the operation is cancelled or times out, interrupts the
         // method if it runs, and stops it from running if it has not started
         future.whenComplete((r, e) -> {
@@ -194,13 +188,29 @@ final class ResolverMethod {
     }
 
     private @Nullable Object call(Object[] arguments) {
-        if (method.isSuspend()) {
-            return KotlinSupport.invokeSuspend(continuation -> {
+        if (suspendInvoker != null) {
+            return suspendInvoker.invoke(continuation -> {
                 arguments[arguments.length - 1] = continuation;
                 return method.invoke(bean.get(), arguments);
             });
         }
         return method.invoke(bean.get(), arguments);
+    }
+
+    /**
+     * Completes a future with a result, or as the stage does that the result is.
+     */
+    private static void completeWith(CompletableFuture<Object> future, @Nullable Object result) {
+        if (result instanceof CompletionStage<?> stage) {
+            future.whenComplete((r, cancelErr) -> {
+                if (cancelErr instanceof CancellationException) {
+                    stage.toCompletableFuture().cancel(false);
+                }
+            });
+            stage.whenComplete((value, error) -> complete(future, value, error));
+        } else {
+            future.complete(result);
+        }
     }
 
     private static void complete(CompletableFuture<Object> future, @Nullable Object value, @Nullable Throwable error) {
@@ -219,7 +229,7 @@ final class ResolverMethod {
 
         ResultAdapter FIELD_SINGLE = result -> adaptField(result, false);
         ResultAdapter FIELD_COLLECT = result -> adaptField(result, true);
-        ResultAdapter SUBSCRIPTION = result -> {
+        ResultAdapter SUBSCRIPTION_PUBLISHER = result -> {
             Publisher<?> publisher = publisher(result);
             if (publisher == null && result != null) {
                 throw new IllegalStateException("A subscription method must return a Publisher, not " + result.getClass().getName());
@@ -250,7 +260,7 @@ final class ResolverMethod {
          * @return the adapter of a subscription field, which must give a publisher
          */
         static ResultAdapter subscription() {
-            return SUBSCRIPTION;
+            return SUBSCRIPTION_PUBLISHER;
         }
 
         /**

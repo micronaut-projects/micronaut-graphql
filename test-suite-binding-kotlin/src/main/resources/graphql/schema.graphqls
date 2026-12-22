@@ -8,6 +8,25 @@ type Query {
     slowGreeting: String!
     search(filter: SearchFilter!): TaggedItem!
     price: Price!
+    opposite(marked: MarkedInput!): Marked!
+    reversed(shades: [Shade!]!): [Shade!]!
+    toggled(drafts: [DraftInput!]!): [Draft!]!
+    ordered(by: Sorting!): Order!
+    resumedValue: String!
+    resumedFlow: [String!]!
+    resumedFlux: [String!]!
+    executorThreads: [String!]!
+    switchedThreads: [String!]!
+}
+
+input Sorting {
+    first: Order = NEWEST
+    then: Order
+}
+
+enum Order {
+    NEWEST
+    OLDEST
 }
 
 type Price {
@@ -27,6 +46,8 @@ type TaggedItem {
 type Subscription {
     ticks(count: Int!): Int!
     suspendTicks(count: Int!): Int!
+    resumedFlowEvents: String!
+    resumedFluxEvents: String!
 }
 
 type Book {
@@ -35,10 +56,47 @@ type Book {
     blurb: String!
     note: String!
     tagline: String!
+    resumedNote: String!
+    resumedFlowNote: String!
+    resumedFluxNote: String!
+}
+
+type Marked {
+    mark: Mark
+    others: [Mark!]
+}
+
+input MarkedInput {
+    mark: Mark
+    others: [Mark!]
+}
+
+enum Mark {
+    READ
+    UNREAD
+}
+
+type Draft {
+    state: DraftState
+}
+
+input DraftInput {
+    state: DraftState
+}
+
+enum DraftState {
+    OPEN
+    CLOSED
+}
+
+enum Shade {
+    LIGHT
+    DARK
 }
 
 input ShelfFilter {
     prefix: String!
     suffix: String
     limit: Int
+    unit: String
 }

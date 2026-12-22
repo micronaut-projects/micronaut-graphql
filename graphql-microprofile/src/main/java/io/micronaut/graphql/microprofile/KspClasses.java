@@ -35,7 +35,6 @@ import java.util.TreeSet;
  */
 final class KspClasses {
 
-    private static final String KOTLIN_VISITOR_CONTEXT = "io.micronaut.kotlin.processing.visitor.KotlinVisitorContext";
     private static final String KS_CLASS_DECLARATION = "com.google.devtools.ksp.symbol.KSClassDeclaration";
 
     private KspClasses() {
@@ -48,7 +47,7 @@ final class KspClasses {
      */
     static Set<String> classes(VisitorContext context) {
         Set<String> names = new TreeSet<>();
-        if (!context.getClass().getName().equals(KOTLIN_VISITOR_CONTEXT)) {
+        if (context.getLanguage() != VisitorContext.Language.KOTLIN) {
             return names;
         }
         try {
@@ -90,6 +89,7 @@ final class KspClasses {
         }
     }
 
+    @SuppressWarnings("java:S1872") // the interfaces of KSP are not on the classpath of every compilation
     private static boolean implementsInterface(@Nullable Class<?> type, String name) {
         for (Class<?> current = type; current != null; current = current.getSuperclass()) {
             for (Class<?> iface : current.getInterfaces()) {

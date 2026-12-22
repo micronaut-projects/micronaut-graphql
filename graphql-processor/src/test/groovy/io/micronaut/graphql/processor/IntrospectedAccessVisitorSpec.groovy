@@ -29,6 +29,7 @@ class IntrospectedAccessVisitorSpec extends AbstractTypeElementSpec {
             import io.micronaut.core.annotation.Introspected;
             import jakarta.annotation.security.PermitAll;
             import jakarta.annotation.security.RolesAllowed;
+            import io.micronaut.security.annotation.Secured;
 
             $source
             """)
@@ -44,6 +45,12 @@ class IntrospectedAccessVisitorSpec extends AbstractTypeElementSpec {
         "a record with one on its component"              | true    | '@Introspected record Account(@RolesAllowed("ADMIN") String owner) {}'
         "one on the getter that an interface declares"    | false   | 'interface Owned { @RolesAllowed("ADMIN") String getOwner(); } @Introspected class Account implements Owned { public String getOwner() { return null; } }'
         "one on the getter of a superclass it overrides"  | false   | 'class Base { @RolesAllowed("ADMIN") public String getOwner() { return null; } } @Introspected class Account extends Base { @Override public String getOwner() { return null; } }'
+        "one on a superclass"                             | false   | '@RolesAllowed("ADMIN") class Base { } @Introspected class Account extends Base { public String getOwner() { return null; } }'
+        "one on an interface"                             | false   | '@RolesAllowed("ADMIN") interface Owned { } @Introspected class Account implements Owned { public String getOwner() { return null; } }'
+        "one on an interface of its interface"            | false   | '@RolesAllowed("ADMIN") interface Owned { } interface Named extends Owned { } @Introspected class Account implements Named { public String getOwner() { return null; } }'
+        "one that it inherits from a superclass"          | true    | '@Secured("ADMIN") class Base { } @Introspected class Account extends Base { public String getOwner() { return null; } }'
+        "one that it inherits from an interface"          | true    | '@Secured("ADMIN") interface Owned { } @Introspected class Account implements Owned { public String getOwner() { return null; } }'
+        "one that its getter inherits"                    | true    | 'interface Owned { @Secured("ADMIN") String getOwner(); } @Introspected class Account implements Owned { public String getOwner() { return null; } }'
         "an introspection without annotation metadata"    | false   | '@Introspected(annotationMetadata = false) class Account { public String getOwner() { return null; } }'
     }
 }

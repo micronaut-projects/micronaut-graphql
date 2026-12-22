@@ -1,10 +1,13 @@
 package example.micronaut;
 
 import graphql.GraphQL;
+import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.annotation.Client;
+import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.runtime.server.EmbeddedServer;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
@@ -15,6 +18,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @MicronautTest
 public class BookTest {
@@ -62,6 +66,32 @@ public class BookTest {
         Map<String, Object> rest = BookPageQueries.page(client, "bookPage(after: \"1\")");
         assertEquals(List.of(Map.of("node", Map.of("name", "Interview with the vampire"), "cursor", "2")), rest.get("edges"));
         assertEquals(Map.of("hasNextPage", false, "endCursor", "2"), rest.get("pageInfo"));
+    }
+
+    @Test
+    void testOneOfInput() {
+        Map<?, ?> result = findBook(Map.of("name", "Moby Dick"));
+
+        assertEquals(Map.of("findBook", Map.of("id", "book-2")), result.get("data"));
+    }
+
+    @Test
+    void testOneOfInputWithTwoKeys() {
+        HttpClientResponseException e = assertThrows(HttpClientResponseException.class,
+            () -> findBook(Map.of("id", "book-1", "name", "Moby Dick")));
+
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, e.getStatus());
+        Map<?, ?> result = e.getResponse().getBody(Map.class).orElseThrow();
+        Map<?, ?> error = (Map<?, ?>) ((List<?>) result.get("errors")).get(0);
+        // GraphQL Java reads the resource bundle of this message only for this error
+        assertEquals("Exactly one key must be specified for OneOf type 'BookBy'.", error.get("message"));
+    }
+
+    private Map<?, ?> findBook(Map<String, Object> by) {
+        HttpRequest<?> request = HttpRequest.POST("graphql", Map.of(
+            "query", "query($by: BookBy!) { findBook(by: $by) { id } }",
+            "variables", Map.of("by", by)));
+        return client.toBlocking().retrieve(request, Argument.of(Map.class), Argument.of(Map.class));
     }
 
     private void verifyGraphQLResult(Map result) {

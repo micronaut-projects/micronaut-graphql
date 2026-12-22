@@ -153,17 +153,13 @@ final class ClientSelectionChecker {
             parent.fail("The subscription of " + parent.describe() + " returns a Publisher of the values of its events, not of " + type.getName());
             return null;
         }
-        boolean response = isNamed(type, GraphQLClientVisitor.GRAPHQL_RESPONSE);
+        boolean response = JavaTypes.isNamed(type, GraphQLClientVisitor.GRAPHQL_RESPONSE);
         if (response) {
             type = type.getFirstTypeArgument().orElse(ClassElement.of(Object.class));
         }
-        boolean optional = isNamed(type, JavaTypes.OPTIONAL);
+        boolean optional = JavaTypes.isNamed(type, JavaTypes.OPTIONAL);
         return new Returned(optional ? JavaTypes.elementType(type) : type, nonNull && !response && !optional, isVoid,
             multi && !subscription && !response && !isVoid);
-    }
-
-    private static boolean isNamed(ClassElement type, String name) {
-        return !type.isArray() && type.getName().equals(name);
     }
 
     private @Nullable Selected select() {
@@ -286,7 +282,7 @@ final class ClientSelectionChecker {
                              String what, String javaWhat) {
         ClassElement javaType = declaredType;
         boolean javaNonNull = nonNull;
-        if (isNamed(javaType, JavaTypes.OPTIONAL)) {
+        if (JavaTypes.isNamed(javaType, JavaTypes.OPTIONAL)) {
             javaType = JavaTypes.elementType(javaType);
             javaNonNull = false;
         }
@@ -309,8 +305,9 @@ final class ClientSelectionChecker {
             return;
         }
         boolean collection = JavaTypes.isCollection(javaType);
-        if (collection && !(schemaType instanceof GraphQLList)) {
-            parent.fail(what + " is not a list in the schema, but " + javaWhat + " is a collection, " + javaType.getName());
+        if (collection && !(schemaType instanceof GraphQLList) && !ClientOperationChecker.isCustomScalar(schemaType)) {
+            parent.fail(what + " is not a list in the schema, but " + javaWhat + " is a collection, "
+                + (javaType.isArray() ? JavaTypes.describe(javaType) : javaType.getName()));
             return;
         }
         switch (schemaType) {

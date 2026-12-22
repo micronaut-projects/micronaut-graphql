@@ -40,6 +40,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
@@ -103,6 +105,17 @@ public class CatalogApi {
         return search.title() + "|" + search.limit() + "|" + search.genre() + "|" + search.after();
     }
 
+    /**
+     * Declares the lists as kapt writes those of Kotlin, whose elements are wildcards.
+     */
+    @Query
+    public @NonNull CompletionStage<? extends @NonNull List<? extends @NonNull Book>> filtered(
+            @NonNull List<? extends @NonNull BookFilter> filters, @NonNull Optional<? extends Genre> except) {
+        return CompletableFuture.completedFuture(books.stream()
+                .filter(book -> filters.stream().anyMatch(filter -> filter.accepts(book)))
+                .filter(book -> except.isEmpty() || book.genre() != except.get()).toList());
+    }
+
     @Mutation
     public @NonNull Book addBook(@NonNull BookInput input) {
         if (input.importedBy() != null || !input.source().isOmitted()) {
@@ -131,6 +144,11 @@ public class CatalogApi {
     @Query
     public @NonNull Span longest(@NonNull List<@NonNull Span> spans) {
         return spans.stream().max(Comparator.comparingDouble(Span::length)).orElseThrow();
+    }
+
+    @Query
+    public Shelf.Mark nextMark(Shelf.Mark mark) {
+        return new Shelf.Mark(mark.aisle(), mark.number() + 1);
     }
 
     @Query

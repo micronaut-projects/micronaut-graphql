@@ -27,6 +27,7 @@ import io.micronaut.annotation.processing.test.JavaParser
 import io.micronaut.graphql.binding.GeneratedGraphQLModule
 import spock.lang.TempDir
 
+import javax.tools.Diagnostic
 import javax.tools.JavaFileObject
 import javax.tools.ToolProvider
 import java.nio.file.Files
@@ -51,6 +52,11 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
 
     @TempDir
     Path libraryDir
+
+    /**
+     * The parser of the last compilation, whose diagnostics hold its warnings.
+     */
+    JavaParser lastParser
 
     void setup() {
         // no SDL files, so the schema is generated
@@ -335,6 +341,7 @@ enum Genre {
         "a default value with more SDL"  | '@Query String find(@Argument(defaultValue = "1) @deprecated(reason: \\"x\\"") int n) { return ""; }' | "The default value of the argument n of Query.find is not a GraphQL value"
         "a default value and another"    | '@Query String find(@Argument(defaultValue = "1 2") int n) { return ""; }' | "The default value of the argument n of Query.find is not a GraphQL value"
         "a variable as a default value"  | '@Query String find(@Argument(defaultValue = "$n") int n) { return ""; }' | 'The default value of the argument n of Query.find is not a GraphQL value: $n'
+        "an array of single values later" | '@Query reactor.core.publisher.Mono<String>[] titles() { return null; }' | "The field Query.titles element has the type reactor.core.publisher.Mono, which is not sealed"
     }
 
     void "a default value is printed as the GraphQL value it parses to"() {
@@ -466,6 +473,8 @@ enum Genre {
         "not a boolean"       | "boolean"      | "yes"        | "Boolean!: not true or false"
         "not a constant"      | "Genre"        | "SCIFI"      | "Genre: not a constant of test.Genre, whose constants are FICTION, HISTORY"
         "not a date"          | "LocalDate"    | "2020-13-01" | "Date: not a Date"
+        "a time without its offset" | "java.time.OffsetTime" | "10:15" | "Time: not a Time"
+        "a time with an offset" | "java.time.LocalTime" | "10:15Z" | "Time: not a Time"
         "not one character"   | "char"         | "ab"         | "String!: not one character for a char"
         "a list"              | "List<String>" | "a"          | "[String]: a list has no default value from @Bindable"
         "an input object"     | "Tag"          | "a"          | "TagInput: the type TagInput has no default value from @Bindable"
@@ -660,6 +669,126 @@ enum Genre {
         new SchemaParser().parse(sdl).getType("Query").get().fieldDefinitions*.name == ["day", "week", "year"]
     }
 
+    void "an output class whose fields are all invalid is not also reported as one without fields: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            ''' + type + '''
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+
+                ''' + method + '''
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('The field Book.page has no GraphQL type: java.lang.Object stands for any value')
+        !e.message.contains('has no readable properties and no @Field methods')
+
+        where:
+        description     | type                                                       | method
+        "a component"   | 'record Book(Object page) {}'                              | ''
+        "a property"    | 'class Book { public Object getPage() { return null; } }'  | ''
+        "a @Field"      | 'record Book() {}'                                         | '@Field Object page(@Source Book book) { return null; }'
+    }
+
+    void "an output class without fields fails the build: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            ''' + type + '''
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('test.Book has no readable properties and no @Field methods, so the GraphQL type Book would have no fields')
+
+        where:
+        description             | type
+        "no component"          | 'record Book() {}'
+        "a write-only property" | 'class Book { public void setPage(int page) {} }'
+        "an ignored property"   | 'class Book { @GraphQLIgnore public Object getPage() { return null; } }'
+    }
+
+    void "an input class whose fields are all invalid is not also reported as one without fields: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.bind.annotation.Bindable;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            ''' + type + '''
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(Search search) { return ""; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+        !e.message.contains('has no constructor parameters or writable properties')
+
+        where:
+        description                                | type                                                                      | message
+        "the default value of a component"         | 'record Search(@Bindable(defaultValue = "five") int page) {}'             | 'The default value "five" of @Bindable on page is not valid for the input field SearchInput.page'
+        "the default value of a property"          | 'class Search { @Bindable(defaultValue = "five") private int page; public int getPage() { return page; } public void setPage(int page) { this.page = page; } }' | 'The default value "five" of @Bindable on page is not valid for the input field SearchInput.page'
+        "the type of a component"                  | 'record Search(Object page) {}'                                           | 'The input field SearchInput.page has the type java.lang.Object, which has no GraphQL input type'
+    }
+
+    void "an input class without fields fails the build: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            ''' + type + '''
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(Search search) { return ""; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('test.Search has no constructor parameters or writable properties, so the input type SearchInput would have no fields')
+
+        where:
+        description            | type
+        "no component"         | 'record Search() {}'
+        "a read-only property" | 'class Search { public int getPage() { return 1; } }'
+    }
+
     void "a default value of a field that a dependency declares fails the build"() {
         when:
         withDependency('''
@@ -686,6 +815,43 @@ enum Genre {
         then:
         def e = thrown(RuntimeException)
         e.message.contains("The field Query.book is declared in the schema of a dependency, which gives the defaults of its arguments")
+    }
+
+    void "an enum given to a generic class as its type argument is an enum of the schema: #description"() {
+        when:
+        String sdl = generate("""
+            package test;
+
+            import java.util.List;
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            enum Genre { @GraphQLName("FICTION") NOVEL, HISTORY }
+
+            @Introspected
+            record Box<T>(T value, List<T> all) {}
+
+            class Genres<T> {
+                @Query
+                T first() { return null; }
+
+                @Query
+                int count(T genre) { return 0; }
+            }
+
+            @GraphQLApi
+            class Api ${api}
+            """)
+
+        then:
+        sdl.contains("enum Genre {\n  FICTION\n  HISTORY\n}")
+        fields.every { sdl.contains(it) }
+
+        where:
+        description                                      | api                                                     | fields
+        "a property"                                     | "{ @Query Box<Genre> box() { return null; } }"          | ["value: Genre", "all: [Genre]"]
+        "an input field"                                 | "{ @Query int count(Box<Genre> box) { return 0; } }"    | ["value: Genre", "all: [Genre]"]
+        "the result and an argument of inherited methods" | "extends Genres<Genre> {}"                             | ["first: Genre", "count(genre: Genre): Int!"]
     }
 
     void "a query that is also a field takes its source as an argument"() {
@@ -785,6 +951,88 @@ enum Genre {
         sdl.contains('type Sketch {\n  title: String\n  owner: String\n}')
         sdl.contains('input SketchDraft {\n  title: String\n  note: String\n}')
         sdl.contains('other(other: NamedInput): Named')
+    }
+
+    void "a wildcard with an upper bound is generated as its bound: #description"() {
+        when: "the bounds are written with a wildcard, and without one"
+        String sdl = generate(wildcards(members))
+        String plain = generate(wildcards(members.replace("? extends ", "")))
+
+        then:
+        sdl.contains(expected)
+        sdl == plain
+        buildSchema(sdl)
+
+        where:
+        description                                 | members                                                                                         | expected
+        "an enum in an argument"                    | "@Query int count(List<? extends Genre> genres) { return 0; }"                                  | "count(genres: [Genre]): Int!"
+        "an open class in an argument"              | "@Query int count(List<? extends Shelf> shelves) { return 0; }"                                 | "count(shelves: [ShelfInput]): Int!"
+        "scalars in an argument"                    | "@Query int count(Set<? extends CharSequence> a, List<? extends Integer> b) { return 0; }"      | "count(a: [String], b: [Int]): Int!"
+        "an enum in a result"                       | "@Query List<? extends Genre> genres() { return null; }"                                        | "genres: [Genre]\n"
+        "an open class in a result"                 | "@Query List<? extends Shelf> shelves() { return null; }"                                       | "shelves: [Shelf]\n"
+        "a sealed type in a result"                 | "@Query List<? extends Media> media() { return null; }"                                         | "media: [Media]\n"
+        "lists of lists"                            | "@Query List<? extends List<? extends Genre>> grid(List<? extends List<? extends Genre>> of) { return null; }" | "grid(of: [[Genre]]): [[Genre]]\n"
+        "lists of arrays"                           | "@Query List<? extends Genre[]> grid(List<? extends Genre[]> of) { return null; }"              | "grid(of: [[Genre]]): [[Genre]]\n"
+        "lists of arrays of optional values"        | "@Query List<? extends Optional<Genre>[]> grid(List<? extends Optional<Genre>[]> of) { return null; }" | "grid(of: [[Genre]]): [[Genre]]\n"
+        "optional values"                           | "@Query Optional<? extends Genre> first(Optional<? extends Shelf> of) { return null; }"         | "first(of: ShelfInput): Genre\n"
+        "an optional list"                          | "@Query Optional<? extends List<? extends Genre>> all(Optional<? extends List<? extends Genre>> of) { return null; }" | "all(of: [Genre]): [Genre]\n"
+        "input values"                              | "@Query int count(InputValue<? extends Genre> a, List<? extends InputValue<? extends Genre>> b) { return 0; }" | "count(a: Genre, b: [Genre]): Int!"
+        "the elements of a subscription"            | "@Query int count() { return 0; } @Subscription Publisher<? extends Genre> genres() { return null; }" | "type Subscription {\n  genres: Genre\n}"
+        "lists of a subscription"                   | "@Query int count() { return 0; } @Subscription Flux<? extends List<? extends Shelf>> shelves() { return null; }" | "type Subscription {\n  shelves: [Shelf]\n}"
+        "a subtype of a publisher"                  | "@Query int count() { return 0; } @Subscription Events<String, ? extends Genre> genres() { return null; }" | "type Subscription {\n  genres: Genre\n}"
+        "a publisher that is a list"                | "@Query Flux<? extends Genre> genres() { return null; }"                                        | "genres: [Genre]\n"
+        "the value of a future"                     | "@Query CompletionStage<? extends Shelf> shelf() { return null; }"                              | "shelf: Shelf\n"
+        "a list in the value of a future"           | "@Query CompletableFuture<? extends List<? extends Genre>> genres() { return null; }"           | "genres: [Genre]\n"
+        "an optional value of a single publisher"   | "@Query Mono<? extends Optional<? extends Genre>> genre() { return null; }"                     | "genre: Genre\n"
+        "a subtype of a future"                     | "@Query Later<String, ? extends Genre> genre() { return null; }"                                | "genre: Genre\n"
+        "the data of a result"                      | "@Query DataFetcherResult<? extends Genre> genre() { return null; }"                            | "genre: Genre\n"
+        "a list in the data of a result"            | "@Query DataFetcherResult<? extends List<? extends Shelf>> shelves() { return null; }"          | "shelves: [Shelf]\n"
+        "lists of the data of a result"             | "@Query List<? extends DataFetcherResult<? extends Genre>> genres() { return null; }"           | "genres: [Genre]\n"
+        "the data of a result in a future"          | "@Query CompletionStage<? extends DataFetcherResult<? extends Optional<? extends Genre>>> genre() { return null; }" | "genre: Genre\n"
+        "a property"                                | "@Query Library library() { return null; }"                                                     | "type Library {\n  genres: [Genre]\n  shelves: [[Shelf]]\n}"
+        "an input field"                            | "@Query int count(Library library) { return 0; }"                                               | "input LibraryInput {\n  genres: [Genre]\n  shelves: [[ShelfInput]]\n}"
+        "the type argument of a generic class"      | "@Query Box<? extends Genre> box(Box<? extends Genre> of) { return null; }"                     | "type Box {\n  value: Genre\n}"
+        "the type argument that bounds a wildcard"  | "@Query Boxes<Genre> boxes(Boxes<Genre> of) { return null; }"                                   | "type Boxes {\n  values: [Genre]\n}"
+        "a type argument that is an array"          | "@Query Box<? extends Genre[]> box(Box<? extends Genre[]> of) { return null; }"                 | "type Box {\n  value: [Genre]\n}"
+        "a wildcard that bounds a wildcard"         | "@Query Boxes<? extends Genre> boxes(Boxes<? extends Genre> of) { return null; }"               | "input BoxesInput {\n  values: [Genre]\n}"
+        "a generic class used with and without one" | "@Query Box<? extends Genre> first() { return null; } @Query Box<Genre> second() { return null; }" | "first: Box\n  second: Box\n"
+        "the node of a connection"                  | "@Query Connection<? extends Shelf> shelves() { return null; }"                                 | "shelves: ShelfConnection\n"
+        "the objects and values of a batched field" | "@Query Shelf shelf() { return null; } @Field @Batched Map<? extends Shelf, ? extends List<? extends Genre>> genres(@Source List<? extends Shelf> shelves) { return null; }" | "  genres: [Genre]\n"
+        "the values of a batched list"              | "@Query int count() { return 0; } @Field @Batched List<? extends Genre> genre(@Source List<? extends Shelf> shelves) { return null; }" | "  genre: Genre\n"
+        "a bound that is nullable"                  | "@NullMarked @Query List<? extends @Nullable Genre> genres(List<? extends @Nullable Genre> of) { return null; }" | "genres(of: [Genre]!): [Genre]!\n"
+        "a bound that is not nullable"              | "@NullMarked @Query List<? extends Genre> genres(List<? extends Genre> of) { return null; }"    | "genres(of: [Genre!]!): [Genre!]!\n"
+        "a bound that is marked non-null"           | "@Query List<? extends @NonNull Genre> genres(List<? extends @NonNull Genre> of) { return null; }" | "genres(of: [Genre!]): [Genre!]\n"
+        "a bound that is an ID"                     | "@Query List<? extends @GraphQLId String> ids(List<? extends @GraphQLId String> of) { return null; }" | "ids(of: [ID]): [ID]\n"
+        "a bound that is a custom scalar"           | "@Query List<? extends Point> points(List<? extends Point> of) { return null; }"                | "points(of: [Point]): [Point]\n"
+    }
+
+    void "a wildcard that no upper bound tells the type of fails the build: #members"() {
+        when:
+        generate(wildcards(members))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        members                                                                      | message
+        "@Query List<?> all() { return null; }"                                      | "The field Query.all element has the type ?, which stands for any value. Declare a concrete type"
+        "@Query List<? extends Object> all() { return null; }"                       | "The field Query.all element has the type ? extends java.lang.Object, which stands for any value. Declare a concrete type"
+        "@Query List<? super Genre> all() { return null; }"                          | "The field Query.all element has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
+        "@Query List<? super List<Genre>> all() { return null; }"                    | "The field Query.all element has the type ? super java.util.List<test.Genre>, which stands for any value. Declare java.util.List<test.Genre> or ? extends java.util.List<test.Genre>"
+        "@Query DataFetcherResult<? super Genre> genre() { return null; }"           | "The field Query.genre has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
+        "@Query Optional<?> first() { return null; }"                                | "The field Query.first has the type ?, which stands for any value. Declare a concrete type"
+        "@Query CompletionStage<? super Genre> later() { return null; }"             | "The field Query.later has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
+        "@Query Connection<?> page() { return null; }"                               | "The field Query.page node has the type ?, which stands for any value. Declare a concrete type"
+        "@Query Box<?> box() { return null; }"                                       | "The field Box.value has no GraphQL type: java.lang.Object stands for any value. Declare a concrete type"
+        "@Query Box<? super Genre> a() { return null; } @Query Box<Genre> b() { return null; }" | "The field Box.value has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
+        "@Query Box<Genre> a() { return null; } @Query Box<? super Genre> b() { return null; }" | "The field Query.b maps the class test.Box<? super test.Genre> to the GraphQL type Box, which the class test.Box<test.Genre> already maps to"
+        "@Query <T> List<? super T> all() { return null; }"                          | "The field Query.all element has the type ? super T, which stands for any value. Declare a concrete type"
+        "@Query int count(List<?> all) { return 0; }"                                | "The argument all of Query.count element has the type ?, which stands for any value. Declare a concrete type"
+        "@Query int count(List<? super Genre> all) { return 0; }"                    | "The argument all of Query.count element has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
+        "@Query int count(List<? super List<Genre>> all) { return 0; }"              | "The argument all of Query.count element has the type ? super java.util.List<test.Genre>, which stands for any value. Declare java.util.List<test.Genre> or ? extends java.util.List<test.Genre>"
+        "@Query int count(Optional<? super Genre> all) { return 0; }"                | "The argument all of Query.count has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
+        "@Query int count(Box<?> box) { return 0; }"                                 | "The input field BoxInput.value has the type java.lang.Object, which has no GraphQL input type"
     }
 
     void "a dependency's fields are bound, its types extended and its explicit schema extended"() {
@@ -1007,6 +1255,134 @@ enum Genre {
 
         then:
         sdl.contains('input FilterInput {\n  text: String\n}')
+    }
+
+    void "NullMarked covers the classes nested in the one that has it, up to one with NullUnmarked"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.NullUnmarked;
+
+            @NullMarked
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book(BookInput input) { return null; }
+
+                @Introspected
+                record Book(String title, Author author) {}
+
+                @Introspected
+                static class Author {
+                    public String getName() { return ""; }
+                }
+
+                @Introspected
+                record BookInput(String title) {}
+
+                @Query
+                Legacy.Shelf shelf() { return null; }
+
+                @NullUnmarked
+                static class Legacy {
+                    @Introspected
+                    record Shelf(String label) {}
+                }
+            }
+            ''')
+
+        then:
+        sdl.contains("  book(input: BookInput!): Book!\n")
+        sdl.contains("type Book {\n  title: String!\n  author: Author!\n}")
+        sdl.contains("type Author {\n  name: String!\n}")
+        sdl.contains("input BookInput {\n  title: String!\n}")
+        sdl.contains("type Shelf {\n  label: String\n}")
+    }
+
+    void "an inherited member is under the NullMarked of the class that declares it, not of the class that inherits it"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import org.jspecify.annotations.NullMarked;
+
+            class Plain {
+                @Query
+                public String maybe(String text) { return null; }
+            }
+
+            @NullMarked
+            class Marked extends Plain {
+                @Query
+                public String always(String text) { return ""; }
+            }
+
+            @GraphQLApi
+            public class Api extends Marked {
+            }
+            ''')
+
+        then:
+        sdl.contains("  always(text: String!): String!\n")
+        sdl.contains("  maybe(text: String): String\n")
+    }
+
+    void "a Connection of an enum has the enum as its node"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+
+            enum Color { RED, GREEN }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Connection<Color> colors() { return Connection.empty(); }
+            }
+            ''')
+
+        then:
+        sdl.contains("type ColorEdge {\n  node: Color!\n")
+        sdl.contains("enum Color {\n  RED\n  GREEN\n}")
+    }
+
+    void "the parameters of a class compiled without their names cannot name the arguments and input fields of the schema"() {
+        given:
+        Path library = Files.createTempDirectory(libraryDir, "unnamed-library")
+        Path source = library.resolve("Filter.java")
+        Files.writeString(source, "package lib; @io.micronaut.core.annotation.Introspected public class Filter { private final String title;"
+                + " public Filter(String title) { this.title = title; } public String getTitle() { return title; } }")
+        assert ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-d", library.toString(),
+                "-classpath", System.getProperty("java.class.path"), source.toString()) == 0
+        Files.delete(source)
+        classpath << library
+
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(lib.Filter filter) { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("Parameter 1 of the constructor of lib.Filter has no name, as its class was compiled without the names of"
+                + " its parameters. Compile the class with the -parameters option of javac, or name the parameter with @GraphQLName")
     }
 
     void "an ignored record component that cannot be null fails the build"() {
@@ -1845,6 +2221,58 @@ enum Genre {
 
     }
 
+    void "a nested class mapped to a scalar without a name gives it its simple name, as Class.getSimpleName() does"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import java.util.Iterator;
+            import java.util.List;
+            import test.Types.*;
+
+            class Types {
+                @GraphQLScalar
+                record Money(String amount) {}
+
+                @GraphQLScalar
+                record Route(List<String> stops) implements Iterable<String> {
+                    public Iterator<String> iterator() { return stops.iterator(); }
+                }
+
+                record Isbn(String text) {}
+
+                record Weight(double grams) {}
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Money price(Money above) { return null; }
+
+                @Query
+                Route route(Route along) { return null; }
+
+                @Query
+                @GraphQLScalar
+                Isbn isbn() { return null; }
+
+                @Query
+                List<@GraphQLScalar Weight> weights() { return null; }
+            }
+            ''')
+
+        then: "of the class, of a collection class, of the method and of the use of a type"
+        sdl.contains('  price(above: Money): Money\n')
+        sdl.contains('  route(along: Route): Route\n')
+        sdl.contains('  isbn: Isbn\n')
+        sdl.contains('  weights: [Weight]\n')
+        sdl.contains('scalar Isbn\n')
+        sdl.contains('scalar Money\n')
+        sdl.contains('scalar Route\n')
+        sdl.contains('scalar Weight\n')
+    }
+
     void "a resolver for a generated connection field replaces it rather than declaring it again"() {
         when:
         String sdl = generate('''
@@ -1917,11 +2345,18 @@ enum Genre {
                 @Introspected
                 record Money(String amount) {}
 
+                class Units {
+                    @GraphQLScalar
+                    @Introspected
+                    record Weight(String grams) {}
+                }
+
                 @GraphQLDirective("@key(fields: \\"id\\")")
                 @Introspected
                 record Product(@GraphQLId String id,
                                Money price,
                                Duration ttl,
+                               Units.Weight weight,
                                @GraphQLDeprecated("Use displayName instead") String legacyName) {}
 
                 @GraphQLApi
@@ -1939,9 +2374,171 @@ enum Genre {
         sdl.contains('type Product @key(fields: "id") {')
         sdl.contains('  price: Money\n')
         sdl.contains('  ttl: Duration\n')
+        sdl.contains('scalar Weight\n')
+        sdl.contains('  weight: Weight\n')
         sdl.contains('  legacyName: String @deprecated(reason: "Use displayName instead")\n')
         sdl.contains('  product: Product @tag(name: "catalog")\n')
 
+    }
+
+    void "a file of a multipart request maps to Upload, as an argument, an element of a list and an input field"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.annotation.NonNull;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.InputValue;
+            import io.micronaut.http.multipart.CompletedFileUpload;
+            import java.util.List;
+
+            @Introspected
+            record Album(@NonNull String title, CompletedFileUpload cover, @NonNull List<@NonNull CompletedFileUpload> photos) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+
+                @Mutation
+                String one(@NonNull CompletedFileUpload file) { return ""; }
+
+                @Mutation
+                String optional(InputValue<CompletedFileUpload> file) { return ""; }
+
+                @Mutation
+                String many(@NonNull List<@NonNull CompletedFileUpload> files) { return ""; }
+
+                @Mutation
+                String album(@NonNull Album album) { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.count("scalar Upload\n") == 1
+        sdl.contains("  one(file: Upload!): String\n")
+        sdl.contains("  optional(file: Upload): String\n")
+        sdl.contains("  many(files: [Upload!]!): String\n")
+        sdl.contains("input AlbumInput {\n  title: String!\n  cover: Upload\n  photos: [Upload!]!\n}")
+    }
+
+    void "the Upload scalar is not declared by a module that does not use it"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+            }
+            ''')
+
+        then:
+        !sdl.contains("Upload")
+    }
+
+    void "a field cannot return a file of a multipart request"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.http.multipart.CompletedFileUpload;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                CompletedFileUpload cover() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.cover has the type Upload in the schema, a file of a multipart request, which a field cannot return")
+    }
+
+    void "the mapping of the application wins over that of a file to Upload, and can name its own scalar Upload"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "io.micronaut.http.multipart.CompletedFileUpload=File"
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.http.multipart.CompletedFileUpload;
+
+            @GraphQLScalar("Upload")
+            record Asset(String url) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Asset asset(Asset like, CompletedFileUpload file) { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains("scalar File\n")
+        sdl.contains("scalar Upload\n")
+        sdl.contains("  asset(like: Upload, file: File): Upload\n")
+    }
+
+    void "an iterable class or a map mapped to a built-in scalar is one value of it, as an output and an input"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "test.Codes=ID,test.Keys=ID"
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.*;
+
+            @GraphQLScalar("String")
+            class Words implements Iterable<String> {
+                public Iterator<String> iterator() { return null; }
+            }
+
+            class Codes extends AbstractList<String> {
+                public String get(int index) { return null; }
+                public int size() { return 0; }
+            }
+
+            @GraphQLScalar("String")
+            class Labels extends AbstractMap<String, String> {
+                public Set<Map.Entry<String, String>> entrySet() { return null; }
+            }
+
+            class Keys extends AbstractMap<String, String> {
+                public Set<Map.Entry<String, String>> entrySet() { return null; }
+            }
+
+            @Introspected
+            record Book(String title, Words words, Codes codes, Labels labels, Keys keys) {}
+
+            @Introspected
+            record BookInput(Words words, Codes codes, Labels labels, Keys keys) {}
+
+            @GraphQLApi
+            class Api {
+                @Query Book book(BookInput input, Words words, Codes codes, Labels labels, Keys keys) { return null; }
+                @Query List<Words> all(List<Codes> codes) { return null; }
+                @Field @Batched Map<Book, Words> summary(@Source List<Book> books) { return null; }
+                @Field @Batched List<Keys> index(@Source List<Book> books) { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('  all(codes: [ID]): [String]\n')
+        sdl.contains('  book(input: BookInput, words: String, codes: ID, labels: String, keys: ID): Book\n')
+        sdl.contains('type Book {\n  title: String\n  words: String\n  codes: ID\n  labels: String\n  keys: ID\n  index: ID\n  summary: String\n}')
+        sdl.contains('input BookInput {\n  words: String\n  codes: ID\n  labels: String\n  keys: ID\n}')
     }
 
     void "a module with no dependency declares the directives it applies"() {
@@ -2182,6 +2779,336 @@ directive @audited(
 
         where:
         text << ["tag scalar Extra", "@tag type Extra { id: ID }"]
+    }
+
+    void "the record accessors of a sealed interface do not have the annotations of the interface"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLName("Media")
+            @GraphQLDescription("A medium")
+            @GraphQLDirective("@tag(name: \\"type\\")")
+            @Deprecated
+            sealed interface Medium permits Disc {
+                String title();
+
+                @GraphQLName("by")
+                @GraphQLDescription("The author")
+                @GraphQLDirective("@tag(name: \\"field\\")")
+                @Deprecated
+                String author();
+            }
+
+            @Introspected
+            record Disc(String title, @GraphQLName("by") String author) implements Medium {}
+
+            @GraphQLDirectiveDefinition("directive @tag(name: String!) on INTERFACE | FIELD_DEFINITION")
+            @GraphQLApi
+            class Api {
+                @Query
+                Medium medium() { return null; }
+            }
+            ''')
+
+        then: "each accessor has its own"
+        sdl.contains('''"A medium"
+interface Media @tag(name: "type") {
+  title: String
+  "The author"
+  by: String @deprecated @tag(name: "field")
+}''')
+    }
+
+    void "the annotations of a @GraphQLApi class are not those of the fields of its methods"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import io.micronaut.graphql.pagination.PageInfo;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+            import org.reactivestreams.Publisher;
+
+            @Introspected
+            record Book(String title) {}
+
+            @GraphQLDirectiveDefinition("directive @tag(name: String!) on FIELD_DEFINITION")
+            @GraphQLDescription("The API")
+            @GraphQLName("Library")
+            @GraphQLDirective("@tag(name: \\"class\\")")
+            @Deprecated
+            @NullMarked
+            @GraphQLApi
+            class Api {
+                @Query
+                String plain(String text) { return text; }
+
+                @Query
+                @GraphQLDescription("Its own")
+                @GraphQLDirective("@tag(name: \\"method\\")")
+                @Deprecated
+                @Nullable String annotated() { return null; }
+
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Mutation
+                String change() { return ""; }
+
+                @Subscription
+                Publisher<String> changes() { return null; }
+
+                @Field
+                String author(@Source Book book) { return ""; }
+
+                @Field(type = "BookConnection")
+                PageInfo pageInfo(@Source Connection<Book> books) { return null; }
+
+                @Field(type = "BookConnection")
+                int total(@Source Connection<Book> books) { return 0; }
+            }
+            ''')
+
+        then: "each field has only what its method declares, and the class still marks their types non-null"
+        sdl.contains('''type Query {
+  "Its own"
+  annotated: String @deprecated @tag(name: "method")
+  books: BookConnection!
+  plain(text: String!): String!
+}''')
+        sdl.contains('type Mutation {\n  change: String!\n}')
+        sdl.contains('type Subscription {\n  changes: String!\n}')
+        sdl.contains('  author: String!\n')
+        sdl.contains('  pageInfo: PageInfo!\n')
+        sdl.contains('  total: Int!\n')
+        !sdl.contains('The API')
+        !sdl.contains('Library')
+        !sdl.contains('name: "class"')
+
+        and: "the class still defines the directive"
+        sdl.contains('directive @tag(name: String!) on FIELD_DEFINITION\n')
+    }
+
+    void "an annotation of a @GraphQLApi class does not change the types of the fields of its methods: #annotation"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import org.jspecify.annotations.*;
+            import java.util.List;
+
+            @Introspected
+            record Book(String title) {}
+
+            ''' + annotation + '''
+            @GraphQLApi
+            class Api {
+                @Query
+                String name() { return ""; }
+
+                @Query
+                int count() { return 0; }
+
+                @Query
+                List<String> names() { return null; }
+
+                @Query
+                @GraphQLScalar("Link")
+                String link() { return ""; }
+
+                @Query
+                @GraphQLId
+                String id() { return ""; }
+
+                @Query
+                @NonNull String required() { return ""; }
+
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Field
+                String author(@Source Book book) { return ""; }
+
+                @Field(type = "BookConnection")
+                int total(@Source Connection<Book> books) { return 0; }
+            }
+            ''')
+
+        then:
+        sdl.contains('''type Query {
+  books: BookConnection
+  count: Int!
+  id: ID
+  link: Link
+  name: String
+  names: [String]
+  required: String!
+}''')
+        sdl.contains('  author: String\n')
+        sdl.contains('  total: Int!\n')
+        !sdl.contains('Url')
+
+        where:
+        annotation << ['', '@GraphQLScalar("Url")', '@GraphQLId', '@Nullable', '@NonNull']
+    }
+
+    void "an annotation of a @GraphQLApi class that has no effect is warned of: #annotation"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLDirectiveDefinition("directive @tag repeatable on FIELD_DEFINITION")
+            ''' + annotation + '''
+            @GraphQLApi
+            class Api {
+                @Query
+                String first() { return ""; }
+
+                @Query
+                String second() { return ""; }
+            }
+            ''')
+
+        then: "once, with where to put it"
+        List<String> warnings = warnings().findAll { it.contains("has no effect") }
+        warnings.size() == (advice == null ? 0 : 1)
+        advice == null || warnings[0].contains(name + " on the @GraphQLApi class test.Api has no effect, as the class is not a type of the GraphQL schema. " + advice)
+
+        where:
+        annotation                                          | name                  | advice
+        '@GraphQLDescription("The API")'                    | '@GraphQLDescription' | 'Put it on the methods whose fields it describes'
+        '@GraphQLDirective("@tag")'                         | '@GraphQLDirective'   | 'Put it on the methods whose fields it applies to'
+        '@GraphQLDirective("@tag") @GraphQLDirective("tag")' | '@GraphQLDirective'  | 'Put it on the methods whose fields it applies to'
+        '@GraphQLScalar("Url")'                             | '@GraphQLScalar'      | 'Put it on the methods whose values it maps to the scalar'
+        '@GraphQLName("Library")'                           | '@GraphQLName'        | 'Name a field in the @Query, @Mutation, @Subscription or @Field of its method'
+        '@Deprecated'                                       | null                  | null
+        ''                                                  | null                  | null
+    }
+
+    void "the annotations of a @GraphQLApi class that is a type of the schema as well are those of the type"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLDirectiveDefinition("directive @tag on OBJECT | FIELD_DEFINITION")
+            @GraphQLDescription("A shop")
+            @GraphQLName("Shop")
+            @GraphQLDirective("@tag")
+            @Introspected
+            @GraphQLApi
+            class Api {
+                @Query
+                Api shop() { return this; }
+
+                public String getName() { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type Query {\n  shop: Shop\n}')
+        sdl.contains('"A shop"\ntype Shop @tag {\n  name: String\n}')
+        warnings().every { !it.contains("has no effect") }
+    }
+
+    void "an invalid @GraphQLDirective of a sealed interface is not reported for its record accessors"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLDirective("@tag(")
+            sealed interface Medium permits Disc {
+                String title();
+                String author();
+            }
+
+            @Introspected
+            record Disc(String title, String author) implements Medium {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Medium medium() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.count("Invalid @GraphQLDirective '@tag('") == 1
+    }
+
+    void "an invalid @GraphQLDirective is reported once for its element: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            ''' + types + '''
+
+            @GraphQLApi
+            class Api {
+                ''' + methods + '''
+            }
+            ''')
+
+        then: "with the line of the element"
+        def e = thrown(RuntimeException)
+        e.message.count("Invalid @GraphQLDirective '@tag('") == 1
+        e.message =~ /\.java:\d+: error: Invalid @GraphQLDirective '@tag\('/
+
+        where:
+        description                             | types | methods
+        "a scalar of two fields"                | '@GraphQLScalar("Url") @GraphQLDirective("@tag(") class Url {}' | '@Query Url first() { return null; } @Query Url second(Url url) { return null; }'
+        "a class that is an output and input"   | '@GraphQLDirective("@tag(") @Introspected record Book(String title) {}' | '@Query Book book(Book book) { return null; }'
+        "a component of an output and input"    | '@Introspected record Book(@GraphQLDirective("@tag(") String title) {}' | '@Query Book book(Book book) { return null; }'
+        "a component of an output"              | '@Introspected record Book(@GraphQLDirective("@tag(") String title) {}' | '@Query Book book() { return null; }'
+        "a property of an output and input"     | '@Introspected class Book { private String title; @GraphQLDirective("@tag(") public String getTitle() { return title; } public void setTitle(String title) { this.title = title; } }' | '@Query Book book(Book book) { return null; }'
+        "a property that two classes inherit"   | '@Introspected class Work { @GraphQLDirective("@tag(") public String getTitle() { return null; } } @Introspected class Book extends Work {} @Introspected class Song extends Work {}' | '@Query Book book() { return null; } @Query Song song() { return null; }'
+    }
+
+    void "the same invalid @GraphQLDirective is reported for each element that has it"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLScalar("Url") @GraphQLDirective("@tag(") class Link {}
+            @GraphQLScalar("Url") @GraphQLDirective("@tag(") class Page {}
+
+            @Introspected
+            record Book(@GraphQLDirective("@tag(") String title, @GraphQLDirective("@tag(") String author) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book(@GraphQLDirective("@tag(") Link link, @GraphQLDirective("@tag(") Page page) { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.count("Invalid @GraphQLDirective '@tag('") == 6
     }
 
     void "a primitive optional inside a list, an Optional or an InputValue has the type of its value"() {
@@ -2762,6 +3689,71 @@ interface Titled {
         return field.name + ": " + AstPrinter.printAst(field.type) + (field.defaultValue == null ? "" : " = " + AstPrinter.printAst(field.defaultValue))
     }
 
+    /**
+     * @return a module with members of its API, and types to declare wildcards of
+     */
+    private static String wildcards(String members) {
+        return """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import graphql.execution.DataFetcherResult;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.InputValue;
+            import io.micronaut.graphql.pagination.Connection;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+            import org.reactivestreams.Publisher;
+            import reactor.core.publisher.Flux;
+            import reactor.core.publisher.Mono;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.Optional;
+            import java.util.Set;
+            import java.util.concurrent.CompletableFuture;
+            import java.util.concurrent.CompletionStage;
+
+            enum Genre { FICTION, HISTORY }
+
+            @Introspected
+            class Shelf {
+                private String name;
+                public String getName() { return name; }
+                public void setName(String name) { this.name = name; }
+            }
+
+            sealed interface Media permits Film, Podcast {}
+
+            @Introspected
+            record Film(String title) implements Media {}
+
+            @Introspected
+            record Podcast(int minutes) implements Media {}
+
+            @Introspected
+            record Library(List<? extends Genre> genres, List<? extends List<? extends Shelf>> shelves) {}
+
+            @Introspected
+            record Box<T>(T value) {}
+
+            @Introspected
+            record Boxes<T>(List<? extends T> values) {}
+
+            @GraphQLScalar("Point")
+            class Point {}
+
+            interface Events<M, T> extends Publisher<T> {}
+
+            class Later<M, T> extends CompletableFuture<T> {}
+
+            @GraphQLApi
+            class Api {
+                ${members}
+            }
+            """
+    }
+
     private static graphql.schema.GraphQLSchema buildSchema(String sdl) {
         return new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse(sdl), RuntimeWiring.MOCKED_WIRING)
     }
@@ -2792,11 +3784,20 @@ interface Titled {
         return sdl
     }
 
+    /**
+     * @return the warnings of the last compilation
+     */
+    private List<String> warnings() {
+        return lastParser.diagnosticCollector.diagnostics
+                .findAll { it.kind == Diagnostic.Kind.WARNING || it.kind == Diagnostic.Kind.MANDATORY_WARNING }
+                .collect { it.getMessage(Locale.ROOT) }
+    }
+
     @Override
     protected JavaParser newJavaParser() {
         Map<String, String> processorOptions = new LinkedHashMap<>(options)
         List<Path> libraries = new ArrayList<>(classpath)
-        return new JavaParser() {
+        lastParser = new JavaParser() {
             @Override
             protected Set<String> getCompilerOptions() {
                 Set<String> compilerOptions = new LinkedHashSet<>(super.getCompilerOptions())
@@ -2808,5 +3809,6 @@ interface Titled {
                 return compilerOptions
             }
         }
+        return lastParser
     }
 }

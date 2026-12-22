@@ -170,7 +170,9 @@ public class GraphQLClientConfiguration {
     /**
      * Whether Automatic Persisted Queries (APQ) are enabled for client operations. When enabled,
      * requests first send only the SHA-256 document hash and automatically register the document
-     * if the server returns {@code PersistedQueryNotFound}. Default {@code false}.
+     * if the server returns {@code PersistedQueryNotFound}. If it returns
+     * {@code PersistedQueryNotSupported}, they send it the documents alone from then on. Default
+     * {@code false}.
      *
      * @param automaticPersistedQueries whether APQ is enabled
      */

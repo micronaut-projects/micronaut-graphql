@@ -24,7 +24,6 @@ import io.micronaut.http.exceptions.HttpStatusException;
 import org.jspecify.annotations.Nullable;
 
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletionException;
 
 /**
  * How the execution of a request ended, as the {@code graphql.request} timer and the span of an
@@ -75,10 +74,7 @@ public enum GraphQLRequestOutcome {
      * @return the outcome
      */
     public static GraphQLRequestOutcome of(@Nullable ExecutionResult result, @Nullable Throwable error) {
-        Throwable cause = error;
-        while (cause instanceof CompletionException && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
+        Throwable cause = error == null ? null : StreamErrors.unwrap(error);
         if (cause instanceof CancellationException) {
             return CANCELLED;
         }
