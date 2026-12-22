@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.microprofile
 
+import graphql.ErrorType
 import graphql.ExecutionResult
 import io.micronaut.context.ApplicationContext
 import io.micronaut.graphql.GraphQLErrorType
@@ -61,6 +62,16 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
             PublicException(String message) { super(message); }
         }
 
+        class ClassifiedException extends Exception implements graphql.GraphQLError {
+            ClassifiedException(String message) { super(message); }
+            @Override
+            public List<graphql.language.SourceLocation> getLocations() { return null; }
+            @Override
+            public graphql.ErrorClassification getErrorType() { return graphql.ErrorType.ValidationError; }
+            @Override
+            public java.util.Map<String, Object> getExtensions() { return java.util.Map.of("reason", "retired"); }
+        }
+
         @GraphQLApi
         public class Api {
 
@@ -72,6 +83,26 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
 
             @Query
             public String hidden() throws SecretException { throw new TransitiveSecretException("Secret plan"); }
+
+            @Query
+            public String wrappedChecked() throws Exception { return failed(new UnknownHeroException("No such hero")).get(); }
+
+            @Query
+            public String wrappedUnchecked() throws Exception { return failed(new IllegalStateException("Database password is 1234")).get(); }
+
+            @Query
+            public String wrappedHidden() throws Exception { return failed(new SecretException("Secret plan")).get(); }
+
+            @Query
+            public String classified() throws ClassifiedException { throw new ClassifiedException("The hero retired"); }
+
+            @Query
+            public String wrappedClassified() throws Exception { return failed(new ClassifiedException("The hero retired")).get(); }
+
+            @Query
+            public String wrappedShown() throws Exception { return failed(new PublicException("Try again later")).get(); }
+
+            private static CompletableFuture<String> failed(Throwable error) { return CompletableFuture.failedFuture(error); }
 
             @Query
             public String shown() { throw new PublicException("Try again later"); }
@@ -132,6 +163,63 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
             showMessagesFor == ['test.PublicException', "java.io.UncheckedIOException"]
             hideMessagesFor == ['test.SecretException']
         }
+
+        cleanup:
+        context.close()
+    }
+
+    void "an exception that a future wraps shows its message as the one that the future failed with does: #field"() {
+        given:
+        ApplicationContext context = start([
+            "mp.graphql.defaultErrorMessage": "Something went wrong",
+            "mp.graphql.exceptionsBlackList": 'test.SecretException',
+            "mp.graphql.exceptionsWhiteList": 'test.PublicException'], api)
+
+        expect:
+        message(context, field) == expected
+
+        cleanup:
+        context.close()
+
+        where:
+        field              | expected
+        "wrappedChecked"   | "No such hero"
+        "wrappedUnchecked" | "Something went wrong"
+        "wrappedHidden"    | "Something went wrong"
+        "wrappedShown"     | "Try again later"
+    }
+
+    void "a checked exception that is a GraphQLError keeps its classification and extensions, #description"() {
+        given:
+        ApplicationContext context = start([:], api)
+
+        when:
+        ExecutionResult result = execute(context, "{ $field }")
+
+        then:
+        result.errors.size() == 1
+        with(result.errors[0]) {
+            message == "The hero retired"
+            errorType == ErrorType.ValidationError
+            extensions == [reason: "retired"]
+            path == [field]
+        }
+
+        cleanup:
+        context.close()
+
+        where:
+        description           | field
+        "thrown"              | "classified"
+        "wrapped by a future" | "wrappedClassified"
+    }
+
+    void "the message of an unchecked exception is that of MicroProfile GraphQL by default"() {
+        given:
+        ApplicationContext context = start([:], api)
+
+        expect:
+        message(context, "unchecked") == "Server Error"
 
         cleanup:
         context.close()
@@ -313,7 +401,7 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         e.cause instanceof StackOverflowError
 
         and: "another exception is still an error of its field"
-        message(context, "unchecked") == GraphQLExecutionConfiguration.ErrorsConfiguration.DEFAULT_MESSAGE
+        message(context, "unchecked") == "Server Error"
 
         cleanup:
         context.close()

@@ -63,6 +63,11 @@ final class MicroProfileErrorsConfigurer implements BeanCreatedEventListener<Gra
     static final String DEFAULT_ERROR_MESSAGE = "mp.graphql.defaultErrorMessage";
 
     /**
+     * The value of {@value #DEFAULT_ERROR_MESSAGE} when it is not set, as MicroProfile GraphQL defines it.
+     */
+    static final String SERVER_ERROR = "Server Error";
+
+    /**
      * The exceptions whose messages are shown, as the {@code ConfigKey} of MicroProfile GraphQL names them.
      */
     static final String EXCEPTIONS_WHITE_LIST = "mp.graphql.exceptionsWhiteList";
@@ -99,7 +104,7 @@ final class MicroProfileErrorsConfigurer implements BeanCreatedEventListener<Gra
         // the configuration of the errors is bound to that of the execution, as a bean only when it has properties
         GraphQLExecutionConfiguration.ErrorsConfiguration errors = event.getBean().getErrors();
         if (!environment.containsProperty(ERRORS + "default-message")) {
-            property(DEFAULT_ERROR_MESSAGE).ifPresent(errors::setDefaultMessage);
+            errors.setDefaultMessage(property(DEFAULT_ERROR_MESSAGE).orElse(SERVER_ERROR));
         }
         List<String> show = classNames(SHOW_ERROR_MESSAGE, EXCEPTIONS_WHITE_LIST);
         if (!show.isEmpty()) {
