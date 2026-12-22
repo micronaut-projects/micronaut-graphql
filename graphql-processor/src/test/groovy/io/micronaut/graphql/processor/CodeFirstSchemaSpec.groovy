@@ -1548,6 +1548,59 @@ enum Genre {
         sdl.contains("  asset(like: Upload, file: File): Upload\n")
     }
 
+    void "an iterable class or a map mapped to a built-in scalar is one value of it, as an output and an input"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "test.Codes=ID,test.Keys=ID"
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.*;
+
+            @GraphQLScalar("String")
+            class Words implements Iterable<String> {
+                public Iterator<String> iterator() { return null; }
+            }
+
+            class Codes extends AbstractList<String> {
+                public String get(int index) { return null; }
+                public int size() { return 0; }
+            }
+
+            @GraphQLScalar("String")
+            class Labels extends AbstractMap<String, String> {
+                public Set<Map.Entry<String, String>> entrySet() { return null; }
+            }
+
+            class Keys extends AbstractMap<String, String> {
+                public Set<Map.Entry<String, String>> entrySet() { return null; }
+            }
+
+            @Introspected
+            record Book(String title, Words words, Codes codes, Labels labels, Keys keys) {}
+
+            @Introspected
+            record BookInput(Words words, Codes codes, Labels labels, Keys keys) {}
+
+            @GraphQLApi
+            class Api {
+                @Query Book book(BookInput input, Words words, Codes codes, Labels labels, Keys keys) { return null; }
+                @Query List<Words> all(List<Codes> codes) { return null; }
+                @Field @Batched Map<Book, Words> summary(@Source List<Book> books) { return null; }
+                @Field @Batched List<Keys> index(@Source List<Book> books) { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains('  all(codes: [ID]): [String]\n')
+        sdl.contains('  book(input: BookInput, words: String, codes: ID, labels: String, keys: ID): Book\n')
+        sdl.contains('type Book {\n  title: String\n  words: String\n  codes: ID\n  labels: String\n  keys: ID\n  index: ID\n  summary: String\n}')
+        sdl.contains('input BookInput {\n  words: String\n  codes: ID\n  labels: String\n  keys: ID\n}')
+    }
+
     void "a module with no dependency declares the directives it applies"() {
         when: "the example of @GraphQLDirective, in a module of its own"
         String sdl = generate('''
