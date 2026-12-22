@@ -314,7 +314,7 @@ final class FormatMapping {
             // not a date or a time, or one with a scalar of its own, which may format it otherwise
             return;
         }
-        String given = describes.stringValue(GraphQLDescription.class).orElse("");
+        String given = description(describes).orElse("");
         if (given.equals(ISO_8601) || given.endsWith("(" + ISO_8601 + ")")) {
             // described already, as the classes of a module are, in each of its annotation processors
             return;
@@ -328,7 +328,7 @@ final class FormatMapping {
      * annotations of the field and the accessors of a property are not merged.
      */
     private static void describe(List<Element> sources, List<Element> targets, Element describes, String described) {
-        String description = describes.stringValue(GraphQLDescription.class).filter(value -> !value.isEmpty())
+        String description = description(describes)
             .map(value -> value + " (" + described + ")")
             .orElse(described);
         if (description.isEmpty()) {
@@ -338,6 +338,15 @@ final class FormatMapping {
             source.removeAnnotation(GraphQLDescription.class);
         }
         targets.get(0).annotate(GraphQLDescription.class, builder -> builder.value(description));
+    }
+
+    /**
+     * @return the description of an element, if any: of a method, not that of its class, which its
+     * annotations include
+     */
+    private static Optional<String> description(Element element) {
+        AnnotationMetadata annotations = element instanceof MethodElement method ? method.getMethodAnnotationMetadata() : element;
+        return annotations.stringValue(GraphQLDescription.class).filter(value -> !value.isEmpty());
     }
 
     /**
