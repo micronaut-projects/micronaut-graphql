@@ -48,6 +48,7 @@ import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -135,7 +136,7 @@ final class SchemaValidator {
         this.registry = registry;
         this.problems = problems;
         this.rootTypes = rootTypes(registry);
-        this.outputs = new Outputs(new HashSet<>(), new LinkedHashMap<>(), new HashSet<>(),
+        this.outputs = new Outputs(new HashSet<>(), new LinkedHashMap<>(), new HashSet<>(), new ArrayList<>(),
                 new EnumBindings(registry, files.externalEnumValues(), problems), new ObjectTypes(context, registry));
     }
 
@@ -171,6 +172,9 @@ final class SchemaValidator {
             validate(binding);
         }
         checkRootFields();
+        for (Warning warning : outputs.warnings()) {
+            context.warn(warning.message(), warning.element());
+        }
     }
 
     /**
@@ -582,8 +586,8 @@ final class SchemaValidator {
                     + (introspection.metadata() ? WITHOUT_PROPERTY : WITHOUT_METADATA), named.element(), field);
             return null;
         }
-        context.warn(reads + type.getName() + " is not annotated with @Introspected or @Serdeable: unless another"
-                + " class introspects it, with @Introspected(classes = ...), the field is always null", named.element());
+        outputs.warnings().add(new Warning(reads + type.getName() + " is not annotated with @Introspected or @Serdeable: unless another"
+                + " class introspects it, with @Introspected(classes = ...), the field is always null", named.element()));
         return named;
     }
 
@@ -614,10 +618,10 @@ final class SchemaValidator {
             }
         } else if (namedFits) {
             String type = named.owner().getName();
-            context.warn(THE_FIELD + coordinate + " is read as the " + describe(named)
+            outputs.warnings().add(new Warning(THE_FIELD + coordinate + " is read as the " + describe(named)
                     + ", which @GraphQLName names " + field.getName() + ", only if another class introspects " + type
                     + " with @Introspected(classes = ...): otherwise the " + byName.kind() + " " + byName.name()
-                    + " is read, which does not fit the field", byName.element());
+                    + " is read, which does not fit the field", byName.element()));
             return named;
         } else {
             // neither fits: the error is that of the element read without an introspection
@@ -1067,18 +1071,29 @@ final class SchemaValidator {
      *                        type it is checked against, so the type is not part of the key: when
      *                        a different property fits for another type, the field is ambiguous
      * @param ambiguousFields the fields of a class read from properties of different names
+     * @param warnings        the warnings, given once the whole module is checked, so that a check that
+     *                        is undone gives none
      * @param enums           the enum values that were bound, by input types too
      * @param objectTypes     the object types that classes were bound to
      */
     private record Outputs(Set<String> checked, Map<String, String> fieldProperties, Set<String> ambiguousFields,
-                           EnumBindings enums, ObjectTypes objectTypes) {
+                           List<Warning> warnings, EnumBindings enums, ObjectTypes objectTypes) {
 
         /**
          * @return a copy that shares nothing that a check modifies
          */
         Outputs copy() {
             return new Outputs(new HashSet<>(checked), new LinkedHashMap<>(fieldProperties), new HashSet<>(ambiguousFields),
-                    enums.copy(), objectTypes.copy());
+                    new ArrayList<>(warnings), enums.copy(), objectTypes.copy());
         }
+    }
+
+    /**
+     * A warning, and the element it is about.
+     *
+     * @param message the message
+     * @param element the element
+     */
+    private record Warning(String message, Element element) {
     }
 }
