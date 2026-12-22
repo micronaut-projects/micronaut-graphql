@@ -8,6 +8,17 @@ type Query {
     slowGreeting: String!
     search(filter: SearchFilter!): TaggedItem!
     price: Price!
+    ordered(by: Sorting!): Order!
+}
+
+input Sorting {
+    first: Order = NEWEST
+    then: Order
+}
+
+enum Order {
+    NEWEST
+    OLDEST
 }
 
 type Price {
