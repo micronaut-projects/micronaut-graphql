@@ -25,7 +25,6 @@ import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.json.JsonMapper;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
-import reactor.core.Disposable;
 import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
 
@@ -137,6 +136,23 @@ final class DefaultGraphQLTester implements GraphQLTester {
         return new AssertionError(message);
     }
 
+    /**
+     * Waits for a result until the timeout, and stops what still runs if there is none.
+     */
+    private <T> T await(CompletableFuture<T> result, Runnable stop) throws ExecutionException {
+        try {
+            return result.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            stop.run();
+            throw fail("No response within " + timeout);
+        } catch (InterruptedException e) {
+            // the test runner stopped the test: what the request still runs is stopped too
+            Thread.currentThread().interrupt();
+            stop.run();
+            throw fail("Interrupted while waiting for a response");
+        }
+    }
+
     private final class DefaultRequest implements Request {
 
         private final String document;
@@ -194,7 +210,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
             // a query or a mutation only, whatever the operation turns out to be, such as one that a
             // request names by its hash alone, which the executor resolves
             GraphQLRequest request = request().mutate().allowedOperations(SINGLE_RESPONSE).build();
-            Map<String, String> headersSnapshot = headers.isEmpty() ? Map.of() : Map.copyOf(headers);
+            Map<String, String> headersSnapshot = headersSnapshot();
             CompletableFuture<Map<String, Object>> response = new CompletableFuture<>();
             // the transport's stage, or CANCELLED once the request has timed out, so that a stage
             // the transport returns after the timeout is cancelled too
@@ -202,45 +218,41 @@ final class DefaultGraphQLTester implements GraphQLTester {
             // dispatched on a thread of its own, since an in-process execution runs synchronous
             // data fetchers on the thread that dispatches it: the timeout applies to them too. The
             // thread runs in the caller's propagated context, as the fetchers would otherwise
-            Thread dispatch = Thread.ofVirtual().name("graphql-tester").unstarted(PropagatedContext.wrapCurrent(() -> {
-                try {
-                    CompletionStage<Map<String, Object>> stage;
-                    if (user != null) {
-                        stage = transport.execute(request, headersSnapshot, user);
-                    } else if (headersSnapshot.isEmpty()) {
-                        stage = transport.execute(request);
-                    } else {
-                        stage = transport.execute(request, headersSnapshot);
-                    }
-                    if (!dispatched.compareAndSet(null, stage)) {
-                        cancel(stage);
-                        return;
-                    }
-                    stage.whenComplete((result, error) -> {
-                        if (error != null) {
-                            response.completeExceptionally(error instanceof CompletionException && error.getCause() != null ? error.getCause() : error);
-                        } else {
-                            response.complete(result);
-                        }
-                    });
-                } catch (Throwable e) {
-                    response.completeExceptionally(e);
-                }
-            }));
+            Thread dispatch = Thread.ofVirtual().name("graphql-tester").unstarted(PropagatedContext.wrapCurrent(
+                () -> dispatch(request, headersSnapshot, response, dispatched)));
             dispatch.start();
             try {
-                return new DefaultResponse(response.get(timeout.toMillis(), TimeUnit.MILLISECONDS));
-            } catch (TimeoutException e) {
-                stop(dispatch, dispatched);
-                throw fail("No response within " + timeout);
-            } catch (InterruptedException e) {
-                // the test runner stopped the test: what the request still runs is stopped too
-                Thread.currentThread().interrupt();
-                stop(dispatch, dispatched);
-                throw fail("Interrupted while waiting for a response");
+                return new DefaultResponse(await(response, () -> stop(dispatch, dispatched)));
             } catch (ExecutionException e) {
                 throw new IllegalStateException("The request failed: " + e.getCause().getMessage(), e.getCause());
             }
+        }
+
+        private void dispatch(GraphQLRequest request, Map<String, String> headers,
+                              CompletableFuture<Map<String, Object>> response, AtomicReference<Object> dispatched) {
+            try {
+                CompletionStage<Map<String, Object>> stage = send(request, headers);
+                if (!dispatched.compareAndSet(null, stage)) {
+                    cancel(stage);
+                    return;
+                }
+                stage.whenComplete((result, error) -> {
+                    if (error != null) {
+                        response.completeExceptionally(error instanceof CompletionException && error.getCause() != null ? error.getCause() : error);
+                    } else {
+                        response.complete(result);
+                    }
+                });
+            } catch (Throwable e) {
+                response.completeExceptionally(e);
+            }
+        }
+
+        private CompletionStage<Map<String, Object>> send(GraphQLRequest request, Map<String, String> headers) {
+            if (user != null) {
+                return transport.execute(request, headers, user);
+            }
+            return headers.isEmpty() ? transport.execute(request) : transport.execute(request, headers);
         }
 
         /**
@@ -275,86 +287,17 @@ final class DefaultGraphQLTester implements GraphQLTester {
         @Override
         public Subscription executeSubscription() {
             GraphQLRequest request = request();
-            Map<String, String> headersSnapshot = headers.isEmpty() ? Map.of() : Map.copyOf(headers);
-            Publisher<Map<String, Object>> responses;
+            Map<String, String> headersSnapshot = headersSnapshot();
             if (user != null) {
-                responses = transport.executeSubscription(request, headersSnapshot, user);
-            } else if (headersSnapshot.isEmpty()) {
-                responses = transport.executeSubscription(request);
-            } else {
-                responses = transport.executeSubscription(request, headersSnapshot);
+                return new DefaultSubscription(transport.executeSubscription(request, headersSnapshot, user));
             }
-            return new Subscription() {
-                @Override
-                public Publisher<Response> toPublisher() {
-                    return Flux.from(responses).map(DefaultResponse::new);
-                }
-
-                @Override
-                public List<Response> take(int count) {
-                    if (count < 0) {
-                        throw new IllegalArgumentException("count must be >= 0");
-                    }
-                    if (count == 0) {
-                        return List.of();
-                    }
-                    CompletableFuture<List<Response>> result = new CompletableFuture<>();
-                    // can be cancelled before the publisher returns from subscribe(), or even
-                    // before it calls onSubscribe, which a publisher may do and then wait
-                    BaseSubscriber<List<Response>> subscriber = new BaseSubscriber<>() {
-                        @Override
-                        protected void hookOnNext(List<Response> value) {
-                            result.complete(value);
-                        }
-
-                        @Override
-                        protected void hookOnError(Throwable throwable) {
-                            result.completeExceptionally(throwable);
-                        }
-
-                        @Override
-                        protected void hookOnComplete() {
-                            result.complete(List.of());
-                        }
-                    };
-                    Thread runner = Thread.ofVirtual().name("graphql-tester-subscription").unstarted(PropagatedContext.wrapCurrent(() -> {
-                        try {
-                            Flux.from(toPublisher())
-                                .take(count)
-                                .collectList()
-                                .subscribe(subscriber);
-                        } catch (Throwable e) {
-                            result.completeExceptionally(e);
-                        }
-                    }));
-                    runner.start();
-                    try {
-                        List<Response> taken = result.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
-                        return taken == null ? List.of() : taken;
-                    } catch (TimeoutException e) {
-                        stopSubscription(runner, subscriber);
-                        throw fail("No response within " + timeout);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        stopSubscription(runner, subscriber);
-                        throw fail("Interrupted while waiting for a response");
-                    } catch (ExecutionException e) {
-                        Throwable cause = e.getCause();
-                        if (cause instanceof RuntimeException runtime) {
-                            throw runtime;
-                        }
-                        if (cause instanceof Error error) {
-                            throw error;
-                        }
-                        throw new IllegalStateException("The subscription failed: " + cause.getMessage(), cause);
-                    }
-                }
-            };
+            return new DefaultSubscription(headersSnapshot.isEmpty()
+                ? transport.executeSubscription(request)
+                : transport.executeSubscription(request, headersSnapshot));
         }
 
-        private static void stopSubscription(Thread runner, Disposable subscriber) {
-            subscriber.dispose();
-            runner.interrupt();
+        private Map<String, String> headersSnapshot() {
+            return headers.isEmpty() ? Map.of() : Map.copyOf(headers);
         }
 
         /**
@@ -388,6 +331,75 @@ final class DefaultGraphQLTester implements GraphQLTester {
                 .variables(Collections.unmodifiableMap(new LinkedHashMap<>(variables)))
                 .extensions(Collections.unmodifiableMap(new LinkedHashMap<>(extensions)))
                 .build();
+        }
+    }
+
+    private final class DefaultSubscription implements Subscription {
+
+        private final Publisher<Map<String, Object>> responses;
+
+        DefaultSubscription(Publisher<Map<String, Object>> responses) {
+            this.responses = responses;
+        }
+
+        @Override
+        public Publisher<Response> toPublisher() {
+            return Flux.from(responses).map(DefaultResponse::new);
+        }
+
+        @Override
+        public List<Response> take(int count) {
+            if (count < 0) {
+                throw new IllegalArgumentException("count must be >= 0");
+            }
+            if (count == 0) {
+                return List.of();
+            }
+            CompletableFuture<List<Response>> result = new CompletableFuture<>();
+            // can be cancelled before the publisher returns from subscribe(), or even
+            // before it calls onSubscribe, which a publisher may do and then wait
+            BaseSubscriber<List<Response>> subscriber = new BaseSubscriber<>() {
+                @Override
+                protected void hookOnNext(List<Response> value) {
+                    result.complete(value);
+                }
+
+                @Override
+                protected void hookOnError(Throwable throwable) {
+                    result.completeExceptionally(throwable);
+                }
+
+                @Override
+                protected void hookOnComplete() {
+                    result.complete(List.of());
+                }
+            };
+            Thread runner = Thread.ofVirtual().name("graphql-tester-subscription").unstarted(PropagatedContext.wrapCurrent(() -> {
+                try {
+                    Flux.from(toPublisher())
+                        .take(count)
+                        .collectList()
+                        .subscribe(subscriber);
+                } catch (Throwable e) {
+                    result.completeExceptionally(e);
+                }
+            }));
+            runner.start();
+            try {
+                return await(result, () -> {
+                    subscriber.dispose();
+                    runner.interrupt();
+                });
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof RuntimeException runtime) {
+                    throw runtime;
+                }
+                if (cause instanceof Error error) {
+                    throw error;
+                }
+                throw new IllegalStateException("The subscription failed: " + cause.getMessage(), cause);
+            }
         }
     }
 
@@ -505,22 +517,9 @@ final class DefaultGraphQLTester implements GraphQLTester {
             String current = path;
             Object at = value;
             for (String segment : segments(relative)) {
-                if (segment.startsWith("[")) {
-                    int index;
-                    try {
-                        index = Integer.parseInt(segment.substring(1, segment.length() - 1));
-                    } catch (NumberFormatException e) {
-                        throw new IllegalArgumentException("Invalid index " + segment + " in the path: " + relative);
-                    }
-                    if (index < 0) {
-                        throw new IllegalArgumentException("Invalid index " + segment + " in the path: " + relative);
-                    }
-                    current = current + segment;
-                    at = at instanceof List<?> list && index < list.size() ? list.get(index) : MISSING;
-                } else {
-                    current = current.isEmpty() ? segment : current + "." + segment;
-                    at = at instanceof Map<?, ?> map && map.containsKey(segment) ? map.get(segment) : MISSING;
-                }
+                boolean element = segment.startsWith("[");
+                at = element ? element(at, index(segment, relative)) : field(at, segment);
+                current += element || current.isEmpty() ? segment : "." + segment;
             }
             return new DefaultPath(current, at);
         }
@@ -528,7 +527,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
         @Override
         public Path hasValue() {
             if (value == MISSING || value == null) {
-                throw fail("Expected a value at " + describe() + ", but it is " + (value == null ? "null" : "missing"));
+                throw unexpected("a value", value == null ? null : "missing");
             }
             return this;
         }
@@ -536,7 +535,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
         @Override
         public Path valueIsNull() {
             if (value != null) {
-                throw fail("Expected null at " + describe() + ", but it is " + (value == MISSING ? "missing" : value));
+                throw unexpected("null", value == MISSING ? "missing" : value);
             }
             return this;
         }
@@ -544,7 +543,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
         @Override
         public Path pathDoesNotExist() {
             if (value != MISSING) {
-                throw fail("Expected no value at " + describe() + ", but it is " + value);
+                throw unexpected("no value", value);
             }
             return this;
         }
@@ -564,7 +563,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
         public <T> EntityList<T> entityList(Class<T> elementType) {
             hasValue();
             if (!(value instanceof List<?>)) {
-                throw fail("Expected a list at " + describe() + ", but it is " + value);
+                throw unexpected("a list", value);
             }
             return new DefaultEntityList<>(this, convert(value, Argument.listOf(elementType)));
         }
@@ -581,6 +580,18 @@ final class DefaultGraphQLTester implements GraphQLTester {
             return path.isEmpty() ? "the data" : "'" + path + "'";
         }
 
+        AssertionError unexpected(String expected, @Nullable Object actual) {
+            return fail("Expected " + expected + " at " + describe() + ", but it is " + actual);
+        }
+
+        private static @Nullable Object element(@Nullable Object value, int index) {
+            return value instanceof List<?> list && index < list.size() ? list.get(index) : MISSING;
+        }
+
+        private static @Nullable Object field(@Nullable Object value, String name) {
+            return value instanceof Map<?, ?> map && map.containsKey(name) ? map.get(name) : MISSING;
+        }
+
         /**
          * Splits a path, such as {@code books[0].title}, into its field names and indexes. The whole
          * path must be read: a field name follows the start of the path or a dot, and an index or a
@@ -588,40 +599,59 @@ final class DefaultGraphQLTester implements GraphQLTester {
          */
         private static List<String> segments(String path) {
             List<String> segments = new ArrayList<>();
-            int length = path.length();
-            int i = 0;
-            while (i < length) {
-                if (path.charAt(i) == '[') {
-                    int end = path.indexOf(']', i);
-                    if (end < 0) {
-                        throw invalidPath(path);
-                    }
-                    segments.add(path.substring(i, end + 1));
-                    i = end + 1;
-                } else {
-                    int end = i;
-                    while (end < length && "[].".indexOf(path.charAt(end)) < 0) {
-                        end++;
-                    }
-                    if (end == i) {
-                        throw invalidPath(path);
-                    }
-                    segments.add(path.substring(i, end));
-                    i = end;
-                }
-                if (i < length) {
-                    char next = path.charAt(i);
-                    if (next == '.') {
-                        i++;
-                        if (i == length || path.charAt(i) == '[') {
-                            throw invalidPath(path);
-                        }
-                    } else if (next != '[') {
-                        throw invalidPath(path);
-                    }
-                }
+            int start = 0;
+            while (start < path.length()) {
+                int end = path.charAt(start) == '[' ? endOfIndex(path, start) : endOfName(path, start);
+                segments.add(path.substring(start, end));
+                start = nextSegment(path, end);
             }
             return segments;
+        }
+
+        private static int endOfIndex(String path, int start) {
+            int end = path.indexOf(']', start);
+            if (end < 0) {
+                throw invalidPath(path);
+            }
+            return end + 1;
+        }
+
+        private static int endOfName(String path, int start) {
+            int end = start;
+            while (end < path.length() && "[].".indexOf(path.charAt(end)) < 0) {
+                end++;
+            }
+            if (end == start) {
+                throw invalidPath(path);
+            }
+            return end;
+        }
+
+        /**
+         * @return where the segment after the one that ends starts, or the length of the path
+         */
+        private static int nextSegment(String path, int end) {
+            if (end == path.length() || path.charAt(end) == '[') {
+                return end;
+            }
+            int next = end + 1;
+            if (path.charAt(end) != '.' || next == path.length() || path.charAt(next) == '[') {
+                throw invalidPath(path);
+            }
+            return next;
+        }
+
+        private static int index(String segment, String path) {
+            int index;
+            try {
+                index = Integer.parseInt(segment.substring(1, segment.length() - 1));
+            } catch (NumberFormatException e) {
+                index = -1;
+            }
+            if (index < 0) {
+                throw new IllegalArgumentException("Invalid index " + segment + " in the path: " + path);
+            }
+            return index;
         }
 
         private static IllegalArgumentException invalidPath(String path) {
@@ -634,7 +664,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
         @Override
         public Entity<T> isEqualTo(@Nullable Object expected) {
             if (!Objects.equals(value, expected)) {
-                throw fail("Expected " + expected + " at " + path.describe() + ", but it is " + value);
+                throw path.unexpected(String.valueOf(expected), value);
             }
             return this;
         }
@@ -692,7 +722,7 @@ final class DefaultGraphQLTester implements GraphQLTester {
         @SafeVarargs
         public final EntityList<T> containsExactly(T... elements) {
             if (!value.equals(Arrays.asList(elements))) {
-                throw fail("Expected exactly " + Arrays.asList(elements) + " at " + path.describe() + ", but it is " + value);
+                throw path.unexpected("exactly " + Arrays.asList(elements), value);
             }
             return this;
         }

@@ -102,36 +102,35 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
         }
         boolean rolesAllowed = source.hasStereotype(ROLES_ALLOWED);
         Set<String> roles = rolesAllowed ? new LinkedHashSet<>(Arrays.asList(source.stringValues(ROLES_ALLOWED))) : Set.of();
-        AccessRule secured = null;
         if (source.hasStereotype(SECURED)) {
-            if (hasExpression(source)) {
-                throw new ConfigurationException("The @Secured rule of a resolver method is an expression, which resolver methods do not support."
-                        + " Use roles, isAuthenticated(), isAnonymous() or denyAll()");
+            Set<String> rules = rules(source);
+            if (!rolesAllowed) {
+                return secured(rules);
             }
-            Set<String> rules = new LinkedHashSet<>(Arrays.asList(source.stringValues(SECURED)));
             // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are
             // role names, not rules, so a role named denyAll() does not deny everyone. A @Secured
             // with any other values, even only some of the roles, is declared of its own
-            if (rolesAllowed && !rules.equals(roles)) {
+            if (!rules.equals(roles)) {
                 // the two cannot be combined without one of them being read differently than its
                 // own framework reads it, so neither is chosen
                 throw new ConfigurationException(MIXED_ANNOTATIONS + ": @RolesAllowed" + roles + ", @Secured" + rules);
             }
-            secured = rolesAllowed ? null : secured(rules);
-        }
-        if (secured != null && secured.denyAll()) {
-            return secured;
         }
         if (rolesAllowed) {
             return roles.isEmpty() ? DENY : new AccessRule(false, false, false, Set.copyOf(roles));
         }
-        if (secured != null) {
-            return secured;
+        return source.hasStereotype(PERMIT_ALL) ? new AccessRule(true, false, false, Set.of()) : null;
+    }
+
+    /**
+     * @return the values of {@code @Secured}
+     */
+    private static Set<String> rules(AnnotationMetadata source) {
+        if (hasExpression(source)) {
+            throw new ConfigurationException("The @Secured rule of a resolver method is an expression, which resolver methods do not support."
+                    + " Use roles, isAuthenticated(), isAnonymous() or denyAll()");
         }
-        if (source.hasStereotype(PERMIT_ALL)) {
-            return new AccessRule(true, false, false, Set.of());
-        }
-        return null;
+        return new LinkedHashSet<>(Arrays.asList(source.stringValues(SECURED)));
     }
 
     private static boolean hasExpression(AnnotationMetadata source) {

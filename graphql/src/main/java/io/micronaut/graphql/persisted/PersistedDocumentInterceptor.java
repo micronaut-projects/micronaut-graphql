@@ -47,6 +47,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Resolves the document of a request that names a persisted document: by its identifier, in the
@@ -111,49 +112,59 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
 
     @Override
     public CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
-        String document = request.getDocument();
         String documentId = request.getDocumentId();
-        Object persistedQuery = request.getExtensions().get(PERSISTED_QUERY);
         if (documentId != null) {
-            if (!document.isEmpty()) {
-                return error(GraphQLErrorType.BAD_REQUEST, "A request cannot have both a document and a documentId", null);
-            }
-            return then(trusted(DocumentIds.canonical(documentId)), found -> found == null
-                    ? error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND, "No persisted document has the identifier " + describe(documentId), null)
-                    : chain.proceed(request.mutate().document(found).build()));
+            return byIdentifier(documentId, request, chain);
         }
-        if (persistedQuery == null) {
-            return trustedOnly ? ifTrusted(DocumentIds.sha256(document), request, chain) : chain.proceed(request);
+        Object persistedQuery = request.getExtensions().get(PERSISTED_QUERY);
+        if (persistedQuery != null) {
+            return byHash(persistedQuery, request, chain);
         }
+        return trustedOnly ? ifTrusted(DocumentIds.sha256(request.getDocument()), request, chain) : chain.proceed(request);
+    }
+
+    private CompletionStage<ExecutionResult> byIdentifier(String documentId, GraphQLRequest request, Chain chain) {
+        if (!request.getDocument().isEmpty()) {
+            return error(GraphQLErrorType.BAD_REQUEST, "A request cannot have both a document and a documentId", null);
+        }
+        return then(trusted(DocumentIds.canonical(documentId)), found -> found == null
+                ? error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND, "No persisted document has the identifier " + describe(documentId), null)
+                : chain.proceed(request.mutate().document(found).build()));
+    }
+
+    private CompletionStage<ExecutionResult> byHash(Object persistedQuery, GraphQLRequest request, Chain chain) {
         String hash = hash(persistedQuery);
         if (hash == null) {
             return error(GraphQLErrorType.BAD_REQUEST, "The persistedQuery extension must have version 1 and a SHA-256 sha256Hash", null);
         }
+        String document = request.getDocument();
         if (document.isEmpty()) {
-            return then(trusted(hash), found -> {
-                String resolved = found != null ? found : registered(hash);
-                if (resolved != null) {
-                    return chain.proceed(request.mutate().document(resolved).build());
-                }
-                // a client that is told the document is not found sends it to register it, which
-                // it would do for every request if registration were off: it stops sending hashes
-                return registered == null
-                        ? error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED, NOT_SUPPORTED, NOT_SUPPORTED_CODE)
-                        : error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND, NOT_FOUND, NOT_FOUND_CODE);
-            });
+            return then(trusted(hash), found -> proceedWith(found != null ? found : registered(hash), request, chain));
         }
         String mismatch = DocumentIds.mismatch(hash, document);
         if (mismatch != null) {
             return error(GraphQLErrorType.BAD_REQUEST, "The persistedQuery sha256Hash does not match the document. " + mismatch, null);
         }
-        if (trustedOnly) {
-            return ifTrusted(hash, request, chain);
+        return trustedOnly ? ifTrusted(hash, request, chain) : proceedAndRegister(hash, document, request, chain);
+    }
+
+    /**
+     * Executes the document that the hash of a request names, if there is one.
+     */
+    private CompletionStage<ExecutionResult> proceedWith(@Nullable String document, GraphQLRequest request, Chain chain) {
+        if (document != null) {
+            return chain.proceed(request.mutate().document(document).build());
         }
-        return proceedAndRegister(hash, document, request, chain);
+        // a client that is told the document is not found sends it to register it, which
+        // it would do for every request if registration were off: it stops sending hashes
+        return registered == null
+                ? error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED, NOT_SUPPORTED, NOT_SUPPORTED_CODE)
+                : error(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_FOUND, NOT_FOUND, NOT_FOUND_CODE);
     }
 
     private CompletionStage<ExecutionResult> proceedAndRegister(String hash, String document, GraphQLRequest request, Chain chain) {
-        if (registered == null || registered.containsKey(hash)) {
+        BoundedDocumentMap<String, String> documents = registered;
+        if (documents == null || documents.containsKey(hash)) {
             return chain.proceed(request);
         }
         if (document.length() > maxDocumentLength) {
@@ -172,28 +183,30 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         CompletionStage<ExecutionResult> stage = chain.proceed(executing);
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         stage.whenComplete((executionResult, error) -> {
-            if (error != null) {
-                result.completeExceptionally(error);
-                return;
+            if (error == null) {
+                registerIfValid(documents, hash, document, executionResult, executed);
             }
-            try {
-                if (executionResult != null
-                        && (executionResult.isDataPresent() || executionResult.getErrors().isEmpty())
-                        && isValidDocument(document, executed.get())) {
-                    registered.put(hash, document);
-                }
-            } catch (RuntimeException e) {
-                // the request was answered: a document that cannot be checked is not registered
-                LOG.warn("The persisted query {} could not be checked, and is not registered: {}", hash, e.getMessage(), e);
-            }
-            result.complete(executionResult);
+            complete(result, executionResult, error);
         });
-        result.whenComplete((r, e) -> {
-            if (e instanceof CancellationException) {
-                stage.toCompletableFuture().cancel(false);
-            }
-        });
+        onCancel(result, () -> stage.toCompletableFuture().cancel(false));
         return result;
+    }
+
+    /**
+     * Registers the document that a request sent with its hash, if it was executed and is valid.
+     */
+    private void registerIfValid(BoundedDocumentMap<String, String> documents, String hash, String document,
+                                 @Nullable ExecutionResult result, ExecutionSchema executed) {
+        try {
+            if (result != null
+                    && (result.isDataPresent() || result.getErrors().isEmpty())
+                    && isValidDocument(document, executed.get())) {
+                documents.put(hash, document);
+            }
+        } catch (RuntimeException e) {
+            // the request was answered: a document that cannot be checked is not registered
+            LOG.warn("The persisted query {} could not be checked, and is not registered: {}", hash, e.getMessage(), e);
+        }
     }
 
     /**
@@ -217,10 +230,10 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         AtomicReference<@Nullable CompletableFuture<@Nullable String>> active = new AtomicReference<>();
         // a store asked after another one's lookup completed runs on the completion thread
         find(id, 0, result, active, PropagatedContext.getOrEmpty());
-        // cancelling the result cancels the lookup of the store that is being asked
-        result.whenComplete((document, e) -> {
+        onCancel(result, () -> {
+            // the lookup of the store that is being asked
             CompletableFuture<@Nullable String> lookup = active.get();
-            if (e instanceof CancellationException && lookup != null) {
+            if (lookup != null) {
                 lookup.cancel(false);
             }
         });
@@ -277,41 +290,54 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         found.whenComplete((document, error) -> propagated.propagate(() -> {
             if (error != null) {
                 result.completeExceptionally(error);
-                return;
-            }
-            if (result.isDone()) {
-                return;
-            }
-            CompletionStage<ExecutionResult> stage;
-            try {
-                stage = next.apply(document);
-            } catch (RuntimeException e) {
-                result.completeExceptionally(e);
-                return;
-            }
-            following.set(stage);
-            stage.whenComplete((executionResult, e) -> {
-                if (e != null) {
-                    result.completeExceptionally(e);
-                } else {
-                    result.complete(executionResult);
-                }
-            });
-            if (result.isDone()) {
-                // cancelled meanwhile
-                stage.toCompletableFuture().cancel(false);
+            } else if (!result.isDone()) {
+                follow(() -> next.apply(document), result, following);
             }
         }));
-        result.whenComplete((r, e) -> {
-            if (e instanceof CancellationException) {
-                found.cancel(false);
-                CompletionStage<ExecutionResult> stage = following.get();
-                if (stage != null) {
-                    stage.toCompletableFuture().cancel(false);
-                }
+        onCancel(result, () -> {
+            found.cancel(false);
+            CompletionStage<ExecutionResult> stage = following.get();
+            if (stage != null) {
+                stage.toCompletableFuture().cancel(false);
             }
         });
         return result;
+    }
+
+    /**
+     * Completes a result as the stage that follows a lookup does.
+     */
+    private static void follow(Supplier<CompletionStage<ExecutionResult>> next, CompletableFuture<ExecutionResult> result,
+                               AtomicReference<@Nullable CompletionStage<ExecutionResult>> following) {
+        CompletionStage<ExecutionResult> stage;
+        try {
+            stage = next.get();
+        } catch (RuntimeException e) {
+            result.completeExceptionally(e);
+            return;
+        }
+        following.set(stage);
+        stage.whenComplete((executionResult, e) -> complete(result, executionResult, e));
+        if (result.isDone()) {
+            // cancelled meanwhile
+            stage.toCompletableFuture().cancel(false);
+        }
+    }
+
+    private static <T> void complete(CompletableFuture<T> result, T value, @Nullable Throwable error) {
+        if (error != null) {
+            result.completeExceptionally(error);
+        } else {
+            result.complete(value);
+        }
+    }
+
+    private static void onCancel(CompletableFuture<?> result, Runnable action) {
+        result.whenComplete((value, e) -> {
+            if (e instanceof CancellationException) {
+                action.run();
+            }
+        });
     }
 
     private static @Nullable String hash(Object persistedQuery) {

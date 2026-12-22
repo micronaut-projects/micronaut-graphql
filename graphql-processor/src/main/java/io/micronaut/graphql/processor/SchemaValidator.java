@@ -396,44 +396,27 @@ final class SchemaValidator {
         if (JavaTypes.isMap(type) || !checkedOutputs.add(typeName + "|" + type.getName())) {
             return;
         }
+        TypeIntrospection introspection = TypeIntrospection.of(type);
+        if (JavaTypes.hasAccessAnnotation(type)) {
+            String unchecked = introspection.uncheckedAccess();
+            if (unchecked != null) {
+                problems.fail(unchecked, type);
+            }
+        }
         Map<String, PropertyElement> properties = properties(type);
-        // the default property fetcher checks access annotations only through bean introspection
-        boolean introspected = type.hasStereotype(JavaTypes.INTROSPECTED);
-        if (!introspected && JavaTypes.hasAccessAnnotation(type)) {
-            problems.fail(accessNotChecked(type.getName(), type), type);
-        }
-        // an introspection generated without annotation metadata carries no access annotation
-        boolean metadata = type.booleanValue(JavaTypes.INTROSPECTED, "annotationMetadata").orElse(true);
-        if (introspected && !metadata && JavaTypes.hasAccessAnnotation(type)) {
-            problems.fail(accessNotCarried(type.getName(), type, "is generated without annotation metadata"), type);
-        }
-        Set<String> includes = Set.of(type.stringValues(JavaTypes.INTROSPECTED, "includes"));
-        Set<String> excludes = Set.of(type.stringValues(JavaTypes.INTROSPECTED, "excludes"));
         for (FieldDefinition field : fields(typeName).values()) {
             String coordinate = typeName + "." + field.getName();
             PropertyElement property = properties.get(field.getName());
+            if (property != null && JavaTypes.hasAccessAnnotation(property)) {
+                checkPropertyAccess(property, field, coordinate, introspection);
+            }
             if (resolvedFields.contains(coordinate)) {
-                if (property != null && JavaTypes.hasAccessAnnotation(property)) {
-                    problems.fail("The property " + property.getName() + " of " + type.getName() + " has an access annotation,"
-                            + " which has no effect, as a @Field method resolves the field " + coordinate + ". Annotate the"
-                            + " method instead", property, field);
-                }
                 continue;
             }
             if (property == null) {
                 problems.fail("No resolver method or property resolves the field " + coordinate + ": " + type.getName()
                         + " has no property " + field.getName() + ", and no @Field method resolves it", type, field);
                 continue;
-            }
-            if (!introspected && JavaTypes.hasAccessAnnotation(property)) {
-                problems.fail(accessNotChecked("The property " + property.getName() + " of " + type.getName(), type), property, field);
-            } else if (introspected && JavaTypes.hasAccessAnnotation(property)) {
-                String what = "The property " + property.getName() + " of " + type.getName();
-                if (!metadata) {
-                    problems.fail(accessNotCarried(what, type, "is generated without annotation metadata"), property, field);
-                } else if (excludes.contains(property.getName()) || !includes.isEmpty() && !includes.contains(property.getName())) {
-                    problems.fail(accessNotCarried(what, type, "does not include the property"), property, field);
-                }
             }
             ClassElement propertyType = property.getGenericType();
             boolean nullable = JavaTypes.isNullable(property, propertyType);
@@ -444,15 +427,20 @@ final class SchemaValidator {
         }
     }
 
-    private static String accessNotCarried(String what, ClassElement type, String reason) {
-        return what + " has an access annotation, which cannot be checked, as the introspection of " + type.getName() + " "
-                + reason + ": the property would be denied to every user. Introspect the type with its annotation metadata and"
-                + " the property";
-    }
-
-    private static String accessNotChecked(String what, ClassElement type) {
-        return what + " has an access annotation, which is checked only for a type whose properties are read through bean"
-                + " introspection, but " + type.getName() + " is not annotated with @Introspected or @Serdeable";
+    /**
+     * Checks that the access annotation of a property is one that the default property fetcher
+     * checks when it reads the property for a field.
+     */
+    private void checkPropertyAccess(PropertyElement property, FieldDefinition field, String coordinate,
+                                     TypeIntrospection type) {
+        String what = "The property " + property.getName() + " of " + type.name();
+        String problem = resolvedFields.contains(coordinate)
+                ? what + " has an access annotation, which has no effect, as a @Field method resolves the field " + coordinate
+                        + ". Annotate the method instead"
+                : type.uncheckedAccess(what, property.getName());
+        if (problem != null) {
+            problems.fail(problem, property, field);
+        }
     }
 
     /**

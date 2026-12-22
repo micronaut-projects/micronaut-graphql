@@ -226,17 +226,25 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         if (type == Locale.class) {
             return (keys, environment, request) -> request == null ? null : request.getLocale();
         }
-        // the HTTP request and its user as a resolver method that is not batched sees them
         if (HttpRequest.class.isAssignableFrom(type)) {
-            return (keys, environment, request) -> environment.getContext() instanceof GraphQLContext context
-                    ? PrincipalBinding.httpRequest(context) : request == null ? null : request.getHttpRequest();
+            return (keys, environment, request) -> httpRequest(environment, request);
         }
         PrincipalBinding principal = PrincipalBinding.of(argument);
         if (principal != null) {
             return (keys, environment, request) -> environment.getContext() instanceof GraphQLContext context
-                    ? principal.bind(context) : principal.bind(request == null ? null : request.getHttpRequest());
+                    ? principal.bind(context) : principal.bind(httpRequest(environment, request));
         }
         return null;
+    }
+
+    /**
+     * @return the HTTP request, as a resolver method that is not batched sees it
+     */
+    private static @Nullable HttpRequest<?> httpRequest(BatchLoaderEnvironment environment, @Nullable GraphQLRequest request) {
+        if (environment.getContext() instanceof GraphQLContext context) {
+            return PrincipalBinding.httpRequest(context);
+        }
+        return request == null ? null : request.getHttpRequest();
     }
 
     /**

@@ -105,22 +105,35 @@ public final class PropertyAccess {
                 : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
         Set<String> accessors = Set.of("get" + capitalized, "is" + capitalized, propertyName);
         for (Class<?> current : hierarchy(type)) {
-            for (Method method : current.getDeclaredMethods()) {
-                if (method.getParameterCount() == 0 && accessors.contains(method.getName())) {
-                    own = own.and(access(method));
-                }
-            }
-            if (!current.isInterface()) {
-                for (Field field : current.getDeclaredFields()) {
-                    if (field.getName().equals(propertyName)) {
-                        own = own.and(access(field));
-                    }
-                }
+            own = own.and(declaredAccess(current, propertyName, accessors));
+        }
+        // the annotation of a property takes precedence over an annotation of the type
+        return own != Access.NONE ? own == Access.RESTRICTED : isTypeRestricted(type);
+    }
+
+    /**
+     * @return the access of the annotations on the getters, record accessor and field of a
+     * property that a class itself declares
+     */
+    private static Access declaredAccess(Class<?> type, String propertyName, Set<String> accessors) {
+        Access declared = Access.NONE;
+        for (Method method : type.getDeclaredMethods()) {
+            if (method.getParameterCount() == 0 && accessors.contains(method.getName())) {
+                declared = declared.and(access(method));
             }
         }
-        if (own != Access.NONE) {
-            return own == Access.RESTRICTED;
+        if (type.isInterface()) {
+            return declared;
         }
+        for (Field field : type.getDeclaredFields()) {
+            if (field.getName().equals(propertyName)) {
+                declared = declared.and(access(field));
+            }
+        }
+        return declared;
+    }
+
+    private static boolean isTypeRestricted(Class<?> type) {
         for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
             if (access(current) == Access.RESTRICTED) {
                 return true;
