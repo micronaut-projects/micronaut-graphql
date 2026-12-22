@@ -514,15 +514,16 @@ final class SchemaValidator {
     }
 
     /**
-     * Fails for a collection that is used for a type of the schema that is not a list, unless the
-     * type is a custom scalar: a collection is then one value, which the scalar's coercer reads or
-     * builds.
+     * Fails for a collection that is used for a type of the schema that is not a list, unless it is
+     * one value of a scalar: a custom scalar's coercer can read and build any collection, and a class
+     * that is mapped to a scalar as a whole is one value of a built-in one too.
      *
      * @return whether the Java type can be used for the type of the schema
      */
     private boolean checkNoCollection(@Nullable TypeDefinition<?> typeDefinition, ClassElement type, Usage usage) {
         if (!JavaTypes.isCollection(type)
-                || typeDefinition instanceof ScalarTypeDefinition scalar && !BUILT_IN_SCALARS.contains(scalar.getName())) {
+                || typeDefinition instanceof ScalarTypeDefinition scalar
+                && (!BUILT_IN_SCALARS.contains(scalar.getName()) || scalarTypes.collectionScalarName(type) != null)) {
             return true;
         }
         problems.fail(usage, " is not a list in the schema, but " + type.getName() + " is a collection");
