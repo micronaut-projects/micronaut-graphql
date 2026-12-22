@@ -80,6 +80,7 @@ final class SchemaValidator {
     private final EnumBindings enums;
     private final ObjectTypes objectTypes;
     private final ScalarTypes scalarTypes;
+    private final InputAccessCheck inputAccess;
     /**
      * The fields that the resolver methods of the module and of its dependencies resolve.
      */
@@ -107,6 +108,7 @@ final class SchemaValidator {
         this.rootTypes = rootTypes(registry);
         this.enums = new EnumBindings(registry, files.externalEnumValues(), problems);
         this.objectTypes = new ObjectTypes(context, registry);
+        this.inputAccess = new InputAccessCheck(context, problems);
     }
 
     void validate() {
@@ -141,6 +143,7 @@ final class SchemaValidator {
             validate(binding);
         }
         checkRootFields();
+        inputAccess.report();
     }
 
     /**
@@ -337,6 +340,7 @@ final class SchemaValidator {
             return;
         }
         if (JavaTypes.isUntyped(type)) {
+            inputAccess.addUntypedOutput(registry.getTypeOrNull(schemaType));
             return;
         }
         if (schemaType instanceof ListType list) {
@@ -399,6 +403,7 @@ final class SchemaValidator {
         if (JavaTypes.isMap(type) || !checkedOutputs.add(typeName + "|" + type.getName())) {
             return;
         }
+        inputAccess.addOutputType(type);
         TypeIntrospection introspection = TypeIntrospection.of(type);
         if (JavaTypes.hasAccessAnnotation(type)) {
             String unchecked = introspection.uncheckedAccess();
@@ -421,6 +426,7 @@ final class SchemaValidator {
                         + " has no property " + field.getName() + ", and no @Field method resolves it", type, field);
                 continue;
             }
+            inputAccess.addOutputProperty(type, property);
             ClassElement propertyType = property.getGenericType();
             boolean nullable = JavaTypes.isNullable(property, propertyType);
             ClassElement value = JavaTypes.unwrapOptional(propertyType);
@@ -523,6 +529,7 @@ final class SchemaValidator {
                     + type.getName() + " is not annotated with @Introspected or @Serdeable");
             return;
         }
+        inputAccess.addInputType(typeName, type);
         Map<String, InputValueDefinition> fields = inputFields(typeName);
         Map<String, InputTarget> targets = inputTargets(typeName, type, fields.keySet());
         for (InputValueDefinition field : fields.values()) {
@@ -532,6 +539,7 @@ final class SchemaValidator {
                         + " has no constructor parameter or writable property named " + field.getName(), type, field);
                 continue;
             }
+            inputAccess.addInputField(typeName, type, target.element(), field);
             checkInput(field.getType(), target.type(),
                     new Usage(target.element(), field, "The input field " + typeName + "." + field.getName()));
         }

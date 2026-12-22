@@ -29,9 +29,12 @@ import io.micronaut.inject.ast.PropertyElement;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -68,6 +71,8 @@ final class JavaTypes {
      */
     static final String ROLES_ALLOWED = "jakarta.annotation.security.RolesAllowed";
 
+    private static final String DENY_ALL = "jakarta.annotation.security.DenyAll";
+
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
 
     /**
@@ -91,7 +96,7 @@ final class JavaTypes {
             SECURED,
             ROLES_ALLOWED,
             "jakarta.annotation.security.PermitAll",
-            "jakarta.annotation.security.DenyAll");
+            DENY_ALL);
 
     /**
      * Types that give one value later.
@@ -363,6 +368,40 @@ final class JavaTypes {
             }
         }
         return false;
+    }
+
+    /**
+     * @param element an element with an access annotation
+     * @return whether its rule keeps any user out, unlike {@code @PermitAll} and
+     * {@code @Secured("isAnonymous()")}
+     */
+    static boolean restrictsAccess(Element element) {
+        if (element.hasStereotype(DENY_ALL) || element.hasStereotype(ROLES_ALLOWED)) {
+            return true;
+        }
+        List<String> rules = List.of(element.stringValues(SECURED));
+        return element.hasStereotype(SECURED) && (rules.contains("denyAll()") || !rules.contains("isAnonymous()"));
+    }
+
+    /**
+     * @param type a type
+     * @return the type, its superclasses and its interfaces, and theirs
+     */
+    static Set<ClassElement> hierarchy(ClassElement type) {
+        Set<ClassElement> types = new LinkedHashSet<>();
+        Set<String> seen = new HashSet<>();
+        Deque<ClassElement> pending = new ArrayDeque<>();
+        pending.add(type);
+        while (!pending.isEmpty()) {
+            ClassElement current = pending.poll();
+            if (current.getName().equals("java.lang.Object") || !seen.add(current.getName())) {
+                continue;
+            }
+            types.add(current);
+            current.getSuperType().ifPresent(pending::add);
+            pending.addAll(current.getInterfaces());
+        }
+        return types;
     }
 
     static boolean isCollection(ClassElement type) {

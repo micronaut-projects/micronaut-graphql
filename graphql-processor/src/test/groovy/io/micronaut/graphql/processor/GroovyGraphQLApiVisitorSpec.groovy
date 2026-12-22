@@ -22,6 +22,7 @@ import io.micronaut.inject.BeanDefinition
 import io.micronaut.json.JsonMapper
 import org.codehaus.groovy.control.CompilationUnit
 import org.codehaus.groovy.control.CompilerConfiguration
+import org.codehaus.groovy.control.MultipleCompilationErrorsException
 import spock.lang.TempDir
 
 import java.nio.file.Files
@@ -228,6 +229,43 @@ type Shelf {
 
         then:
         definition.getExecutableMethods().find { it.methodName == "summary" }.stringValue(Field, "type").get() == "Book"
+    }
+
+    void "an access annotation of a Groovy class that is only an input type fails the build"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books(filter: BookFilter): String }
+            input BookFilter { title: String }
+            ''')
+
+        when:
+        buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import jakarta.annotation.security.RolesAllowed
+
+            @Introspected
+            class BookFilter {
+                private String title
+
+                String getTitle() { title }
+
+                @RolesAllowed("ADMIN")
+                void setTitle(String title) { this.title = title }
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                String books(BookFilter filter) { filter.title }
+            }
+            ''')
+
+        then:
+        def e = thrown(MultipleCompilationErrorsException)
+        e.message.contains("The property title of test.BookFilter has an access annotation, which has no effect on the input field BookFilter.title")
     }
 
     void "a Kotlin input class from a library that a Groovy resolver takes is registered for reflection on its constructors"() {

@@ -20,9 +20,9 @@ import org.codehaus.groovy.ast.AnnotationNode;
 import org.codehaus.groovy.ast.ClassNode;
 
 /**
- * Recognizes a Kotlin class, such as one from a library, that a Groovy resolver uses. Micronaut
- * keeps no {@code kotlin.Metadata} annotation in its annotation metadata, but the class node read
- * from the class file has it. Loaded only when the processor runs in Groovy, which puts Micronaut's
+ * Tells of a class that a Groovy resolver uses whether it is compiled from Groovy with it, or a
+ * Kotlin class, such as one from a library. Micronaut keeps no {@code kotlin.Metadata} annotation in
+ * its annotation metadata, but the class node read from the class file has it. Loaded only when the processor runs in Groovy, which puts Micronaut's
  * Groovy visitor on the path.
  *
  * @since 6.0.0
@@ -47,5 +47,14 @@ final class GroovyClasses {
             }
         }
         return false;
+    }
+
+    /**
+     * @param nativeType the native type of a class element
+     * @return whether the compilation has the source of the class
+     */
+    static boolean isSource(Object nativeType) {
+        return nativeType instanceof GroovyNativeElement element && element.annotatedNode() instanceof ClassNode node
+                && node.redirect().isPrimaryClassNode();
     }
 }

@@ -39,6 +39,7 @@ import java.util.List;
 final class Problems {
 
     private final List<Problem> found = new ArrayList<>();
+    private final List<Problem> warnings = new ArrayList<>();
 
     /**
      * Records a mismatch.
@@ -86,13 +87,27 @@ final class Problems {
     }
 
     /**
-     * Reports the mismatches as compilation errors.
+     * Records what the application may want to correct, but which does not fail the build.
+     *
+     * @param message    the message
+     * @param element    the Java element that causes it
+     * @param definition the SDL definition that it concerns, or {@code null} if none does
+     */
+    void warn(String message, Element element, @Nullable Node<?> definition) {
+        warnings.add(new Problem(location(definition != null ? definition.getSourceLocation() : null) + message, element));
+    }
+
+    /**
+     * Reports the mismatches as compilation errors, and the warnings.
      *
      * @param context the visitor context
      */
     void report(VisitorContext context) {
         for (Problem problem : found) {
             context.fail(problem.message(), problem.element());
+        }
+        for (Problem warning : warnings) {
+            context.warn(warning.message(), warning.element());
         }
     }
 

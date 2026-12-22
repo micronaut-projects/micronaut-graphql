@@ -27,11 +27,8 @@ import io.micronaut.inject.visitor.TypeElementQuery;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 
-import java.util.ArrayDeque;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 
@@ -78,7 +75,7 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
         }
         Map<String, Set<String>> methodAccess = new HashMap<>();
         Map<String, Set<String>> fieldAccess = new HashMap<>();
-        index(hierarchy(element), methodAccess, fieldAccess);
+        index(JavaTypes.hierarchy(element), methodAccess, fieldAccess);
         for (PropertyElement property : element.getBeanProperties()) {
             if (!access(property.getAnnotationMetadata()).containsAll(declaredAccess(methodAccess, fieldAccess, property.getName()))) {
                 return;
@@ -121,23 +118,6 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
         }
         found.addAll(fieldAccess.getOrDefault(propertyName, Set.of()));
         return found;
-    }
-
-    private static Set<ClassElement> hierarchy(ClassElement type) {
-        Set<ClassElement> types = new LinkedHashSet<>();
-        Set<String> seen = new HashSet<>();
-        Deque<ClassElement> pending = new ArrayDeque<>();
-        pending.add(type);
-        while (!pending.isEmpty()) {
-            ClassElement current = pending.poll();
-            if (current.getName().equals("java.lang.Object") || !seen.add(current.getName())) {
-                continue;
-            }
-            types.add(current);
-            current.getSuperType().ifPresent(pending::add);
-            pending.addAll(current.getInterfaces());
-        }
-        return types;
     }
 
     private static Set<String> access(AnnotationMetadata metadata) {

@@ -118,7 +118,7 @@ final class JavacComments {
         if (!(type.getNativeType() instanceof JavaNativeElement nativeType)
                 || !(nativeType.element() instanceof TypeElement element)
                 || element.getNestingKind().isNested()
-                || !isSource(element)
+                || !isSource(elements, element)
                 || !recorded.add(elements.getBinaryName(element).toString())) {
             return;
         }
@@ -153,7 +153,7 @@ final class JavacComments {
         }
         Element member = nativeType.element();
         TypeElement top = member == null ? null : topLevel(member);
-        if (top == null || isSource(top)) {
+        if (top == null || isSource(elements, top)) {
             // the compiler gives the comments of a class compiled from its source
             return null;
         }
@@ -230,7 +230,19 @@ final class JavacComments {
         return (TypeElement) current;
     }
 
-    private boolean isSource(TypeElement type) {
+    /**
+     * @param context the visitor context
+     * @param type    a class
+     * @return whether the compilation, by javac, has the source of the class
+     */
+    static boolean isSource(VisitorContext context, ClassElement type) {
+        return context instanceof JavaVisitorContext javaContext
+                && type.getNativeType() instanceof JavaNativeElement nativeType
+                && nativeType.element() instanceof TypeElement element
+                && isSource(javaContext.getProcessingEnv().getElementUtils(), element);
+    }
+
+    private static boolean isSource(Elements elements, TypeElement type) {
         JavaFileObject file = elements.getFileObjectOf(type);
         return file != null && file.getKind() == JavaFileObject.Kind.SOURCE;
     }
