@@ -44,8 +44,8 @@ final class UnweightedMeasure {
     private final Predicate<DirectivesContainer<?>> included;
     private final boolean expanded;
     private final LongBinaryOperator siblings;
-    private final Map<String, Long> measured = new HashMap<>();
-    private final Set<String> visited = new HashSet<>();
+    private final Map<String, Long> measured;
+    private final Set<String> visited;
 
     private UnweightedMeasure(Map<String, FragmentDefinition> fragments,
                               Predicate<DirectivesContainer<?>> included,
@@ -55,6 +55,9 @@ final class UnweightedMeasure {
         this.included = included;
         this.expanded = expanded;
         this.siblings = siblings;
+        // nothing is added to them without fragments, as in most documents: every request is measured
+        this.measured = fragments.isEmpty() ? Map.of() : new HashMap<>();
+        this.visited = fragments.isEmpty() ? Set.of() : new HashSet<>();
     }
 
     /**
