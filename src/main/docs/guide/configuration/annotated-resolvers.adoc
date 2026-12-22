@@ -78,14 +78,17 @@ When the application has `@GraphQLApi` beans and declares no `GraphQL` bean of i
 The processor parses the SDL files when the application compiles, and checks the annotated methods, and the Java types they take and return, against the schema. Each mismatch is a compilation error reported on the Java element that causes it:
 
 * a method whose field, or whose parameter's argument, is not in the schema;
+* an argument of a field that no parameter of its method takes, unless the method takes a `DataFetchingEnvironment`, and an argument of a field that a property or a `@Batched` method resolves, neither of which can take one;
+* a method, or the constructor of an input class, whose parameters have no names, as its class was compiled without the `-parameters` option of `javac`. Compile it with the option, or name each parameter with `@GraphQLName`;
 * a field of a root type that no method resolves, and a field of an object type that neither a `@Field` method nor a property of the Java type resolves;
+* a field that the module adds with `extend type` to an object type of a dependency, when neither a method, nor a property of a class that a method of the module returns for the type, resolves it. The compilation does not see the classes that the resolvers of the dependency return, so add a `@Field` method even if one of them has the property;
 * a result that may be `null`, being `@Nullable` or `Optional`, for a non-null field;
 * a list field bound to a type that is not a collection, and the reverse;
-* a scalar bound to a Java type it cannot be, such as an `Int` to a `String`;
-* a nullable argument bound to a primitive parameter;
+* a scalar bound to a Java type it cannot be, such as an `Int` to a `String`, a `Date` to a `boolean`, or a `String` or an `ID` to a class, whose `toString()` a client would get. A `String` or an `ID` can be text, a number, a UUID, an enum, a date or time, or a type of the JDK with a text form, such as `URI`, `Path`, `Locale`, `Currency` or `Duration`. To bind another class, map it to the scalar with `@GraphQLScalar`, on the class or where it is used, or with the `micronaut.graphql.schema.scalars` option, as described in <<code-first, Code-first Schemas>>;
+* a nullable argument, input field or list element bound to a primitive, or to a type that is declared non-null, with an annotation such as `@NonNull`, by `@NullMarked`, or in Kotlin. A non-null type can bind to an argument or input field with a default value, or to one that sets a parameter with a default argument of a Kotlin constructor. A type that says nothing of `null` can bind to either, and so can one with the `@NotNull` constraint of Bean Validation, which rejects the `null` when the method is called;
 * an enum whose constants and values differ, in either direction, or two Java enums that bind one value of a schema enum to constants of different names, in one module or in a module and a dependency it compiles against. An application that combines modules compiled apart which disagree fails at startup;
 * an input type that is not introspected, or that has a field the Java type cannot be built with;
-* a sealed type whose permitted subtypes are not all members of the union it is returned as;
+* a sealed type whose permitted subtypes are not all possible types of the union or interface it is returned as, or, when the type is named after the union or interface, that has no permitted subtype for one of its possible types;
 * an SDL file that does not parse, or a schema that is not valid.
 
 A message that concerns an SDL definition starts with where the definition is: the path of the SDL file on the classpath, such as `graphql/schema.graphqls`, its line and its column. An error that a Java element causes is still reported on that element, so that the compiler shows both. An error that only the SDL causes, such as a root field that no method resolves, a file that does not parse, or a schema that GraphQL Java rejects, is reported with its SDL location alone. With javac:
@@ -183,7 +186,7 @@ An added file is found by scanning the classpath directory that holds the module
 
 A library can contribute SDL files and resolvers. The processor describes each module it compiles in a class that it generates in the package `io.micronaut.graphql.generated`, with the module's SDL and the fields its methods resolve, and the compilation of a module that depends on the library reads that class from its classpath: an application validates its own resolvers against the whole schema, and counts the library's resolvers when it checks that every root field is resolved. The processor also writes, under `META-INF/micronaut/graphql/modules/<module>/`, the resources that the runtime loads: an index of the module's SDL files, and a copy of each file as the module was compiled with it. As every module writes to paths of its own, two modules can both have a `graphql/schema.graphqls`, and an application packaged as a single jar keeps the schema of every module.
 
-Define each type, and each field, in one module, and add to a type of another module with `extend type`: the build fails when two modules define the same type, field or `schema` definition. A module is named by a hash of the names of its `@GraphQLApi` classes. To give it a name of your own, pass the `micronaut.graphql.module` annotation processor option.
+Define each type, and each field, in one module, and add to a type of another module with `extend type`: the build fails when two modules define the same type, field or `schema` definition. A module is named by a hash of the names of its `@GraphQLApi` classes. To give it a name of your own, pass the `micronaut.graphql.module` annotation processor option. Give each module, and each source set with `@GraphQLApi` classes, such as the tests of a module, a name of its own: the build fails when a module that it depends on has the same name.
 
 ==== Resolver methods
 
