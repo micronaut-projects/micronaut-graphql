@@ -1,0 +1,308 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql
+
+import graphql.ExecutionResult
+import graphql.analysis.FieldComplexityCalculator
+import graphql.schema.idl.SchemaParser
+import graphql.schema.idl.TypeDefinitionRegistry
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Requires
+import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.Query
+import io.micronaut.graphql.binding.TypeDefinitionRegistryConfigurer
+import jakarta.inject.Singleton
+import spock.lang.Specification
+
+class ExecutionLimitsInstrumentationSpec extends Specification {
+
+    static final String SPEC = "ExecutionLimitsInstrumentationSpec"
+
+    void "expanded fragment counting counts every spread by default"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "graphql.execution.limits.max-depth": 10,
+            "graphql.execution.limits.max-complexity": 20
+        ])
+        Recorder recorder = context.getBean(Recorder)
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+
+        when:
+        ExecutionResult nested = executor.execute(GraphQLRequest.builder("""
+            query Nested {
+              node { ...F child { ...F } }
+            }
+            fragment F on Node { id child { id } }
+        """).build()).toCompletableFuture().join()
+
+        ExecutionResult sibling = executor.execute(GraphQLRequest.builder("""
+            query Sibling {
+              a: node { ...F }
+              b: node { ...F }
+            }
+            fragment F on Node { id child { id } }
+        """).build()).toCompletableFuture().join()
+
+        then:
+        nested.errors.isEmpty()
+        sibling.errors.isEmpty()
+        recorder.measurements.size() == 2
+        recorder.measurements[0].operationName() == "Nested"
+        recorder.measurements[0].depth() == 4
+        recorder.measurements[0].complexity() == 8
+        recorder.measurements[1].operationName() == "Sibling"
+        recorder.measurements[1].depth() == 3
+        recorder.measurements[1].complexity() == 8
+
+        cleanup:
+        context.close()
+    }
+
+    void "deduplicated fragment counting expands each fragment once per operation"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "graphql.execution.limits.count-fragments": "deduplicated",
+            "graphql.execution.limits.max-depth": 10,
+            "graphql.execution.limits.max-complexity": 20
+        ])
+        Recorder recorder = context.getBean(Recorder)
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+
+        when:
+        ExecutionResult nested = executor.execute(GraphQLRequest.builder("""
+            query Nested {
+              node { ...F child { ...F } }
+            }
+            fragment F on Node { id child { id } }
+        """).build()).toCompletableFuture().join()
+
+        ExecutionResult sibling = executor.execute(GraphQLRequest.builder("""
+            query Sibling {
+              a: node { ...F }
+              b: node { ...F }
+            }
+            fragment F on Node { id child { id } }
+        """).build()).toCompletableFuture().join()
+
+        then:
+        nested.errors.isEmpty()
+        sibling.errors.isEmpty()
+        recorder.measurements[0].depth() == 3
+        recorder.measurements[0].complexity() == 5
+        recorder.measurements[1].complexity() == 5
+
+        cleanup:
+        context.close()
+    }
+
+    void "deep DAG fragment bomb completes quickly without overflow and is rejected"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "graphql.execution.limits.max-depth": 100,
+            "graphql.execution.limits.max-complexity": 500
+        ])
+        Recorder recorder = context.getBean(Recorder)
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+        // 15 levels = ~65k expanded fields, below graphql-java's 100k field validation cap
+        StringBuilder doc = new StringBuilder("query Bomb { node { ...F0 } }\n")
+        for (int i = 0; i < 14; i++) {
+            doc.append("fragment F").append(i).append(" on Node { a: child { ...F").append(i + 1)
+                .append(" } b: child { ...F").append(i + 1).append(" } }\n")
+        }
+        doc.append("fragment F14 on Node { id }\n")
+
+        when:
+        long startNanos = System.nanoTime()
+        ExecutionResult result = executor.execute(GraphQLRequest.builder(doc.toString()).build())
+            .toCompletableFuture().join()
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+
+        then:
+        elapsedMs < 2000
+        !result.errors.isEmpty()
+        result.errors[0].message.contains("maximum query complexity exceeded")
+        recorder.measurements.size() == 1
+        recorder.measurements[0].complexity() > 500
+        recorder.measurements[0].complexityExceeded()
+        !recorder.measurements[0].complexityObserveOnly()
+
+        cleanup:
+        context.close()
+    }
+
+    void "memoised expanded complexity clamps huge fragment DAG to Integer.MAX_VALUE without overflow"() {
+        given:
+        StringBuilder doc = new StringBuilder("query Bomb { node { ...F0 } }\n")
+        for (int i = 0; i < 40; i++) {
+            doc.append("fragment F").append(i).append(" on Node { a: child { ...F").append(i + 1)
+                .append(" } b: child { ...F").append(i + 1).append(" } }\n")
+        }
+        doc.append("fragment F40 on Node { id }\n")
+        def parsed = new graphql.parser.Parser().parseDocument(doc.toString())
+        def op = parsed.getDefinitionsOfType(graphql.language.OperationDefinition)[0]
+        def frags = parsed.getDefinitionsOfType(graphql.language.FragmentDefinition).collectEntries { [(it.name): it] }
+
+        when:
+        long startNanos = System.nanoTime()
+        long complexity = ExecutionLimitsInstrumentation.unweightedComplexity(op.selectionSet, frags, true, new HashMap<>(), new HashSet<>())
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+
+        then:
+        elapsedMs < 500
+        complexity == Integer.MAX_VALUE
+    }
+
+    void "observe-only mode allows exceeding queries and notifies listeners"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "graphql.execution.limits.max-depth": 2,
+            "graphql.execution.limits.max-complexity": 3,
+            "graphql.execution.limits.observe-only": "true"
+        ])
+        Recorder recorder = context.getBean(Recorder)
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+
+        when:
+        ExecutionResult result = executor.execute(GraphQLRequest.builder("""
+            query Deep { node { id child { id child { id } } } }
+        """).build()).toCompletableFuture().join()
+
+        then:
+        result.errors.isEmpty()
+        result.getData() != null
+        recorder.measurements.size() == 1
+        def m = recorder.measurements[0]
+        m.depth() == 4
+        m.maxDepth() == 2
+        m.depthExceeded()
+        m.depthObserveOnly()
+        m.complexity() == 6
+        m.maxComplexity() == 3
+        m.complexityExceeded()
+        m.complexityObserveOnly()
+
+        cleanup:
+        context.close()
+    }
+
+    void "observe-only-depth allows depth while still enforcing complexity"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "graphql.execution.limits.max-depth": 2,
+            "graphql.execution.limits.max-complexity": 4,
+            "graphql.execution.limits.observe-only-depth": "true"
+        ])
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+
+        when:
+        ExecutionResult result = executor.execute(GraphQLRequest.builder("""
+            query TooComplex { node { id child { id child { id } } } }
+        """).build()).toCompletableFuture().join()
+
+        then:
+        !result.errors.isEmpty()
+        result.errors[0].message.contains("maximum query complexity exceeded")
+
+        cleanup:
+        context.close()
+    }
+
+    void "FieldComplexityCalculator weights list fields by page size argument"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.weighted": "true",
+            "graphql.execution.limits.max-complexity": 50
+        ])
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+
+        when:
+        ExecutionResult allowed = executor.execute(GraphQLRequest.builder("{ items(first: 10) { id } }").build())
+            .toCompletableFuture().join()
+        ExecutionResult rejected = executor.execute(GraphQLRequest.builder("{ items(first: 50) { id } }").build())
+            .toCompletableFuture().join()
+
+        then:
+        allowed.errors.isEmpty()
+        !rejected.errors.isEmpty()
+        rejected.errors[0].message.contains("maximum query complexity exceeded")
+
+        cleanup:
+        context.close()
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = SPEC)
+    static class Recorder implements GraphQLProtectionListener {
+        final List<GraphQLProtectionMeasurement> measurements = []
+
+        @Override
+        void onMeasured(GraphQLProtectionMeasurement measurement) {
+            measurements << measurement
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.weighted", value = "true")
+    static class WeightedCalculator implements FieldComplexityCalculator {
+        @Override
+        int calculate(graphql.analysis.FieldComplexityEnvironment env, int childComplexity) {
+            Object first = env.getArguments().get("first")
+            if (first instanceof Number n) {
+                long total = (long) Math.max(1, n.intValue()) * Math.max(1, childComplexity) + 1L
+                return total > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) total
+            }
+            return (int) Math.min(Integer.MAX_VALUE, 1L + childComplexity)
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = SPEC)
+    static class Schema implements TypeDefinitionRegistryConfigurer {
+        @Override
+        void configure(TypeDefinitionRegistry registry) {
+            registry.merge(new SchemaParser().parse("""
+                type Query {
+                    node: Node
+                    items(first: Int!): [Node!]!
+                }
+                type Node {
+                    id: ID!
+                    child: Node
+                }
+            """))
+        }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.name", value = SPEC)
+    static class Api {
+        @Query
+        Map<String, Object> node() {
+            return [id: "1", child: [id: "2", child: [id: "3"]]]
+        }
+
+        @Query
+        List<Map<String, Object>> items(int first) {
+            return [[id: "1"]]
+        }
+    }
+}

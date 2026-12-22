@@ -91,10 +91,34 @@ java.net.ConnectException: Connection refused
     ...
 ----
 
+Built-in error classifications are defined by api:graphql.GraphQLErrorType[] and emitted under `extensions.classification`:
+
+[cols="1,2"]
+|===
+|Classification |Meaning
+
+|`INTERNAL_ERROR` |An unmapped data-fetching exception whose message is masked (`errorId` correlates to the server log).
+|`BAD_REQUEST` |Malformed request, invalid argument conversion, constraint violation, or document exceeding `max-document-length`.
+|`OPERATION_NOT_ALLOWED` |Operation type disallowed by the transport or interceptor (for example a mutation over HTTP `GET`).
+|`TIMEOUT` |Operation exceeded `graphql.execution.timeout` and was cancelled.
+|`UNAUTHORIZED` |Field requires authentication and the request is unauthenticated.
+|`FORBIDDEN` |Authenticated user lacks the required roles.
+|`PERSISTED_DOCUMENT_NOT_FOUND` |Referenced persisted document id or hash was not found.
+|`PERSISTED_DOCUMENT_NOT_SUPPORTED` |Persisted document sent when persisted documents are disabled.
+|`PERSISTED_DOCUMENT_REQUIRED` |Non-persisted document sent when `trusted-only` mode is enabled.
+|`TOO_MANY_ERRORS` |Sentinel error replacing errors beyond `graphql.execution.limits.max-errors`.
+|===
+
+Clients that inspect `extensions.code` instead of `extensions.classification` can opt in to mirroring every error's classification into `extensions.code` (when not already set) with `graphql.execution.errors.code-extension: true` (default `false`).
+
 [[limits]]
 == Timeouts and query limits
 
 Protect the server from deeply nested queries, high fan-out documents, oversized documents, and runaway executions. Limits on depth (`15`), complexity (`500`, each field counts one), document length (`100000` characters) and errors per result (`100`) apply by default in Micronaut GraphQL 6.0, even when not configured. A limit set to `0` or less is disabled, which a properties file or an environment variable can express too, for example `GRAPHQL_EXECUTION_LIMITS_MAX_DEPTH=0`.
+
+By default (`graphql.execution.limits.count-fragments: expanded`), every fragment spread is counted using a memoised linear-time traversal so reused fragments cannot bypass depth or complexity limits. Set `count-fragments: deduplicated` to match GraphQL Java's built-in behaviour of expanding each fragment definition once per operation.
+
+To measure real traffic before enforcing limits, enable observe-only mode (`observe-only: true`, or independently `observe-only-depth: true` / `observe-only-complexity: true`) and optionally register one or more api:graphql.GraphQLProtectionListener[] beans to receive api:graphql.GraphQLProtectionMeasurement[] records. Register a `graphql.analysis.FieldComplexityCalculator` bean to weight complexity by arguments such as page sizes; guard against integer overflow when multiplying by untrusted argument values (the built-in accumulator uses saturating arithmetic clamped to `Integer.MAX_VALUE`).
 
 .src/main/resources/application.yml
 [configuration]
@@ -108,6 +132,8 @@ graphql:
       max-tokens: 15000
       max-document-length: 100000
       max-errors: 100
+      count-fragments: expanded
+      observe-only: false
 ----
 
 include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLExecutionConfiguration.adoc[]
@@ -116,7 +142,7 @@ include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLExecuti
 
 A document longer than `max-document-length` is not parsed: the request is answered with classification `BAD_REQUEST` (`400 Bad Request` over HTTP). Errors beyond `max-errors` are replaced with one error, classified `TOO_MANY_ERRORS`, that says how many were dropped, also in its `droppedErrors` extension.
 
-When `graphql.execution.timeout` elapses, GraphQL Java cancels remaining field fetches and responds with classification `TIMEOUT` (`503 Service Unavailable` over HTTP). The time counts from the call to `GraphQLExecutor.execute`, so it covers the interceptors, the `GraphQLExecutionInputCustomizer`, the lookup of a <<persisted-documents, persisted document>> and the execution, including data fetchers that run synchronously. With a timeout, a request runs on a virtual thread of its own, so the answer does not wait for an interceptor or a fetcher that blocks. When the deadline passes, the execution is cancelled, so GraphQL Java starts no further data fetcher, and that thread is interrupted, which stops a fetcher blocked in an interruptible call such as I/O or a lock. For a subscription, the timeout covers only the start.
+When `graphql.execution.timeout` elapses, GraphQL Java cancels remaining field fetches and responds with classification `TIMEOUT` (`503 Service Unavailable` over HTTP by default; override with `graphql.http.execution-timeout-status`, and executor rejections with `graphql.http.execution-rejected-status`). The time counts from the call to `GraphQLExecutor.execute`, so it covers the interceptors, the `GraphQLExecutionInputCustomizer`, the lookup of a <<persisted-documents, persisted document>> and the execution, including data fetchers that run synchronously. With a timeout, a request runs on a virtual thread of its own, so the answer does not wait for an interceptor or a fetcher that blocks. When the deadline passes, the execution is cancelled, so GraphQL Java starts no further data fetcher, and that thread is interrupted, which stops a fetcher blocked in an interruptible call such as I/O or a lock. For a subscription, the timeout covers only the start.
 
 Cancelling the `CompletionStage` returned by `GraphQLExecutor` likewise cancels execution and, with a timeout, interrupts the request's thread. The HTTP endpoint does this when the client closes the connection, or resets the HTTP/2 stream, before the response is written, and the graphql-ws handler when a client sends `complete` or drops the connection.
 

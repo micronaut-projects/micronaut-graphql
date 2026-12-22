@@ -16,8 +16,7 @@
 package io.micronaut.graphql;
 
 import graphql.GraphQL;
-import graphql.analysis.MaxQueryComplexityInstrumentation;
-import graphql.analysis.MaxQueryDepthInstrumentation;
+import graphql.analysis.FieldComplexityCalculator;
 import graphql.execution.instrumentation.ChainedInstrumentation;
 import graphql.execution.instrumentation.DocumentAndVariables;
 import graphql.execution.instrumentation.Instrumentation;
@@ -32,6 +31,7 @@ import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
+import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
@@ -77,14 +77,27 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
     private final GraphQLExecutionConfiguration configuration;
     private final List<Instrumentation> instrumentations;
     private final @Nullable GraphQLRolesResolver rolesResolver;
+    private final @Nullable FieldComplexityCalculator complexityCalculator;
+    private final List<GraphQLProtectionListener> protectionListeners;
 
     GraphQLBeanCreatedEventListener(GraphQLExecutionConfiguration configuration, List<Instrumentation> instrumentations,
                                     @Nullable GraphQLRolesResolver rolesResolver) {
+        this(configuration, instrumentations, rolesResolver, null, List.of());
+    }
+
+    @Inject
+    GraphQLBeanCreatedEventListener(GraphQLExecutionConfiguration configuration,
+                                    List<Instrumentation> instrumentations,
+                                    @Nullable GraphQLRolesResolver rolesResolver,
+                                    @Nullable FieldComplexityCalculator complexityCalculator,
+                                    List<GraphQLProtectionListener> protectionListeners) {
         this.configuration = configuration;
         this.rolesResolver = rolesResolver;
+        this.complexityCalculator = complexityCalculator;
         List<Instrumentation> sorted = new ArrayList<>(instrumentations);
         OrderUtil.sort(sorted);
         this.instrumentations = List.copyOf(sorted);
+        this.protectionListeners = List.copyOf(protectionListeners);
     }
 
     @Override
@@ -93,11 +106,10 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
         GraphQLSchema graphQLSchema = graphQL.getGraphQLSchema();
         GraphQLExecutionConfiguration.LimitsConfiguration limits = configuration.getLimits();
         List<Instrumentation> limiting = new ArrayList<>(3);
-        if (limits.getMaxDepth() != null) {
-            limiting.add(new MaxQueryDepthInstrumentation(limits.getMaxDepth()));
-        }
-        if (limits.getMaxComplexity() != null) {
-            limiting.add(new MaxQueryComplexityInstrumentation(limits.getMaxComplexity()));
+        boolean enforcingLimits = (limits.getMaxDepth() != null && !limits.isObserveOnlyDepth())
+                || (limits.getMaxComplexity() != null && !limits.isObserveOnlyComplexity());
+        if (limits.getMaxDepth() != null || limits.getMaxComplexity() != null || !protectionListeners.isEmpty()) {
+            limiting.add(new ExecutionLimitsInstrumentation(limits, complexityCalculator, protectionListeners));
         }
         // the operation type, then the instrumentation beans, such as metrics and tracing; the
         // limits come last
@@ -116,8 +128,8 @@ final class GraphQLBeanCreatedEventListener implements BeanCreatedEventListener<
                     documentCache.getMaximumSize(),
                     documentCache.getMaximumWeight(),
                     documentCache.getMaximumDocumentLength(),
-                    !limiting.isEmpty());
-            if (!limiting.isEmpty()) {
+                    enforcingLimits);
+            if (enforcingLimits) {
                 limiting.add(cache.admission());
             }
             // last, to see the schema that the request executes against, which the document is

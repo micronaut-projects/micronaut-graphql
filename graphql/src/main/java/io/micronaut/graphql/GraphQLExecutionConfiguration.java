@@ -278,6 +278,10 @@ public class GraphQLExecutionConfiguration {
         private @Nullable Integer maxTokens = DEFAULT_MAX_TOKENS;
         private @Nullable Integer maxDocumentLength = DEFAULT_MAX_DOCUMENT_LENGTH;
         private @Nullable Integer maxErrors = DEFAULT_MAX_ERRORS;
+        private FragmentCounting countFragments = FragmentCounting.EXPANDED;
+        private boolean observeOnly;
+        private boolean observeOnlyDepth;
+        private boolean observeOnlyComplexity;
 
         /**
          * @return the maximum depth of a selection, or {@code null} for no limit
@@ -373,8 +377,104 @@ public class GraphQLExecutionConfiguration {
             this.maxErrors = enabled(maxErrors);
         }
 
+        /**
+         * @return how fragment spreads are counted when measuring depth and complexity
+         * @since 6.0.0
+         */
+        public FragmentCounting getCountFragments() {
+            return countFragments;
+        }
+
+        /**
+         * Sets how fragment spreads are counted when measuring query depth and complexity. Default
+         * {@link FragmentCounting#EXPANDED}, which counts every spread so reused fragments cannot
+         * bypass limits.
+         *
+         * @param countFragments the fragment counting mode
+         * @since 6.0.0
+         */
+        public void setCountFragments(FragmentCounting countFragments) {
+            this.countFragments = Objects.requireNonNull(countFragments, "countFragments");
+        }
+
+        /**
+         * @return whether both depth and complexity limits run in observe-only mode
+         * @since 6.0.0
+         */
+        public boolean isObserveOnly() {
+            return observeOnly;
+        }
+
+        /**
+         * Sets whether both depth and complexity limits run in observe-only mode: operations
+         * exceeding the configured limit are logged and reported to
+         * {@link GraphQLProtectionListener} beans instead of rejected. Default {@code false}.
+         *
+         * @param observeOnly whether to observe limits without rejecting
+         * @since 6.0.0
+         */
+        public void setObserveOnly(boolean observeOnly) {
+            this.observeOnly = observeOnly;
+        }
+
+        /**
+         * @return whether the depth limit runs in observe-only mode
+         * @since 6.0.0
+         */
+        public boolean isObserveOnlyDepth() {
+            return observeOnly || observeOnlyDepth;
+        }
+
+        /**
+         * Sets whether the depth limit runs in observe-only mode. Default {@code false}.
+         *
+         * @param observeOnlyDepth whether to observe depth without rejecting
+         * @since 6.0.0
+         */
+        public void setObserveOnlyDepth(boolean observeOnlyDepth) {
+            this.observeOnlyDepth = observeOnlyDepth;
+        }
+
+        /**
+         * @return whether the complexity limit runs in observe-only mode
+         * @since 6.0.0
+         */
+        public boolean isObserveOnlyComplexity() {
+            return observeOnly || observeOnlyComplexity;
+        }
+
+        /**
+         * Sets whether the complexity limit runs in observe-only mode. Default {@code false}.
+         *
+         * @param observeOnlyComplexity whether to observe complexity without rejecting
+         * @since 6.0.0
+         */
+        public void setObserveOnlyComplexity(boolean observeOnlyComplexity) {
+            this.observeOnlyComplexity = observeOnlyComplexity;
+        }
+
         private static @Nullable Integer enabled(@Nullable Integer limit) {
             return limit == null || limit < 1 ? null : limit;
+        }
+
+        /**
+         * How fragment spreads are counted when measuring query depth and complexity.
+         *
+         * @since 6.0.0
+         */
+        public enum FragmentCounting {
+            /**
+             * Counts every fragment spread using memoised traversal so reused fragments cannot
+             * bypass limits.
+             */
+            EXPANDED,
+
+            /**
+             * Expands each named fragment definition at most once per operation, matching GraphQL
+             * Java's built-in {@code MaxQueryDepthInstrumentation} and
+             * {@code MaxQueryComplexityInstrumentation}.
+             */
+            DEDUPLICATED
         }
     }
 
@@ -397,6 +497,7 @@ public class GraphQLExecutionConfiguration {
         private List<String> showMessagesFor = List.of();
         private List<String> hideMessagesFor = List.of();
         private String defaultMessage = DEFAULT_MESSAGE;
+        private boolean codeExtension;
 
         /**
          * @return the exception types whose messages are reported to clients
@@ -449,6 +550,27 @@ public class GraphQLExecutionConfiguration {
          */
         public void setDefaultMessage(String defaultMessage) {
             this.defaultMessage = Objects.requireNonNull(defaultMessage, "defaultMessage");
+        }
+
+        /**
+         * @return whether each error's classification is mirrored into {@code extensions.code}
+         * @since 6.0.0
+         */
+        public boolean isCodeExtension() {
+            return codeExtension;
+        }
+
+        /**
+         * Sets whether each error's {@code ErrorClassification} is mirrored into
+         * {@code extensions.code} when not already set. Useful for clients migrating from
+         * libraries that inspect {@code extensions.code} instead of
+         * {@code extensions.classification}. Default {@code false}.
+         *
+         * @param codeExtension whether to populate {@code extensions.code}
+         * @since 6.0.0
+         */
+        public void setCodeExtension(boolean codeExtension) {
+            this.codeExtension = codeExtension;
         }
     }
 

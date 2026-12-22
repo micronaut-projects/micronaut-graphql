@@ -43,10 +43,17 @@ public class GraphQLHttpConfiguration {
      */
     public static final int DEFAULT_PARTIAL_SUCCESS_STATUS = 200;
 
+    /**
+     * The default HTTP status of an operation timeout response.
+     */
+    public static final int DEFAULT_EXECUTION_TIMEOUT_STATUS = 503;
+
     private BatchingConfiguration batching = new BatchingConfiguration();
     private MultipartConfiguration multipart = new MultipartConfiguration();
     private SseConfiguration sse = new SseConfiguration();
     private int partialSuccessStatus = DEFAULT_PARTIAL_SUCCESS_STATUS;
+    private int executionTimeoutStatus = DEFAULT_EXECUTION_TIMEOUT_STATUS;
+    private @Nullable Integer executionRejectedStatus;
     private boolean legacyStatusCodes;
     private boolean legacyContentTypes;
 
@@ -97,6 +104,58 @@ public class GraphQLHttpConfiguration {
                     + partialSuccessStatus + " does not, so the data and errors of a partial success can be sent");
         }
         this.partialSuccessStatus = partialSuccessStatus;
+    }
+
+    /**
+     * @return the HTTP status code returned when an operation times out
+     * @since 6.0.0
+     */
+    public int getExecutionTimeoutStatus() {
+        return executionTimeoutStatus;
+    }
+
+    /**
+     * Sets the HTTP status code returned when an operation times out (for example {@code 504} or
+     * {@code 200}). Default {@value #DEFAULT_EXECUTION_TIMEOUT_STATUS}.
+     *
+     * @param executionTimeoutStatus an HTTP status in {@code 200..599} that allows a body
+     * @since 6.0.0
+     */
+    public void setExecutionTimeoutStatus(int executionTimeoutStatus) {
+        validateBodyStatus("graphql.http.execution-timeout-status", executionTimeoutStatus);
+        this.executionTimeoutStatus = executionTimeoutStatus;
+    }
+
+    /**
+     * @return the HTTP status code returned when execution is rejected by an executor, or
+     * {@code null} to use the default {@code 500}
+     * @since 6.0.0
+     */
+    public @Nullable Integer getExecutionRejectedStatus() {
+        return executionRejectedStatus;
+    }
+
+    /**
+     * Sets the HTTP status code returned when an executor rejects execution (for example
+     * {@code 503}). When unset, the default {@code 500} status is used.
+     *
+     * @param executionRejectedStatus an HTTP status in {@code 200..599} that allows a body, or {@code null}
+     * @since 6.0.0
+     */
+    public void setExecutionRejectedStatus(@Nullable Integer executionRejectedStatus) {
+        if (executionRejectedStatus != null) {
+            validateBodyStatus("graphql.http.execution-rejected-status", executionRejectedStatus);
+        }
+        this.executionRejectedStatus = executionRejectedStatus;
+    }
+
+    private static void validateBodyStatus(String property, int status) {
+        if (status < 200 || status > 599) {
+            throw new ConfigurationException(property + " must be an HTTP status between 200 and 599, not " + status);
+        }
+        if (status == 204 || status == 205) {
+            throw new ConfigurationException(property + " must allow a response body, which " + status + " does not");
+        }
     }
 
     /**

@@ -234,7 +234,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
     private CompletionStage<ExecutionResult> execute(GraphQLRequest request, Duration timeout, @Nullable Map<Object, Object> observed) {
         OwnThreads threads = new OwnThreads();
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
-        ExecutionResult timedOut = GraphQLErrorMapper.notExecuted(GraphQLErrorType.TIMEOUT,
+        ExecutionResult timedOut = errorMapper.notExecutedResult(GraphQLErrorType.TIMEOUT,
                 "The operation did not complete within " + timeout);
         result.completeOnTimeout(timedOut, timeout.toMillis(), TimeUnit.MILLISECONDS);
         AtomicReference<@Nullable CompletionStage<ExecutionResult>> chained = new AtomicReference<>();
@@ -312,7 +312,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             return CompletableFuture.failedFuture(e);
         }
         if (restricted == null) {
-            return CompletableFuture.completedFuture(GraphQLErrorMapper.notExecuted(GraphQLErrorType.OPERATION_NOT_ALLOWED,
+            return CompletableFuture.completedFuture(errorMapper.notExecutedResult(GraphQLErrorType.OPERATION_NOT_ALLOWED,
                     "This request cannot execute any operation"));
         }
         if (index == interceptors.size()) {
@@ -355,7 +355,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
      * @return the result of a request that names a persisted document, which reaches the execution
      * without its document only when persisted documents are not turned on, or {@code null}
      */
-    private static @Nullable ExecutionResult persistedDocumentNotSupported(GraphQLRequest request) {
+    private @Nullable ExecutionResult persistedDocumentNotSupported(GraphQLRequest request) {
         if (request.getExtensions().get("persistedQuery") != null) {
             // the message and code that clients of automatic persisted queries look for
             return ExecutionResult.newExecutionResult()
@@ -367,7 +367,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     .build();
         }
         if (request.getDocumentId() != null) {
-            return GraphQLErrorMapper.notExecuted(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED,
+            return errorMapper.notExecutedResult(GraphQLErrorType.PERSISTED_DOCUMENT_NOT_SUPPORTED,
                     "Persisted documents are not supported");
         }
         return null;
@@ -454,7 +454,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 result.completeExceptionally(GraphQLErrorMapper.unwrap(error));
             } else if (input == null) {
                 // a customizer that completes empty stops the request, as it did before 6.0
-                result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.BAD_REQUEST, "The request was not executed"));
+                result.complete(errorMapper.notExecutedResult(GraphQLErrorType.BAD_REQUEST, "The request was not executed"));
             } else {
                 carryOverContext(executionInput.getGraphQLContext(), input.getGraphQLContext());
                 // the input is known before GraphQL Java runs, which can run synchronous data
@@ -612,7 +612,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             return result;
         } else if (maxDocumentLength != null && executionInput.getQuery().length() > maxDocumentLength) {
             // checked before the document is parsed
-            result.complete(GraphQLErrorMapper.notExecuted(GraphQLErrorType.BAD_REQUEST,
+            result.complete(errorMapper.notExecutedResult(GraphQLErrorType.BAD_REQUEST,
                     "The document is longer than the maximum of " + maxDocumentLength + " characters"));
             return result;
         } else if (threads != null && !threads.isCurrent()) {
