@@ -66,18 +66,20 @@ final class ResolverMethod {
     private final ExecutableMethod<Object, Object> method;
     private final Supplier<Object> bean;
     private final @Nullable Executor executor;
+    private final KotlinSupport.@Nullable SuspendInvoker suspendInvoker;
     private final boolean singleValued;
 
     /**
      * @param method   the method
      * @param bean     the bean the method is invoked on
      * @param executor the executor a blocking method runs on, or {@code null} to run it on the
-     *                 calling thread
+     *                 calling thread; a suspend method resumes on it too
      */
     ResolverMethod(ExecutableMethod<Object, Object> method, Supplier<Object> bean, @Nullable Executor executor) {
         this.method = method;
         this.bean = bean;
         this.executor = executor;
+        this.suspendInvoker = method.isSuspend() ? new KotlinSupport.SuspendInvoker(executor) : null;
         this.singleValued = computeSingleValued(method);
     }
 
@@ -193,8 +195,8 @@ final class ResolverMethod {
     }
 
     private @Nullable Object call(Object[] arguments) {
-        if (method.isSuspend()) {
-            return KotlinSupport.invokeSuspend(continuation -> {
+        if (suspendInvoker != null) {
+            return suspendInvoker.invoke(continuation -> {
                 arguments[arguments.length - 1] = continuation;
                 return method.invoke(bean.get(), arguments);
             });
