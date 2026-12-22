@@ -6,6 +6,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.incremental.IncrementalExecutionResult
 import graphql.schema.DataFetcher
 import graphql.schema.DataFetchingEnvironment
 import graphql.schema.idl.RuntimeWiring
@@ -18,9 +19,11 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
 import jakarta.inject.Singleton
 import org.slf4j.LoggerFactory
+import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
+import java.time.Duration
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
@@ -177,6 +180,29 @@ class GraphQLErrorsSpec extends Specification {
         field       | message           | path            | locations
         "notFound"  | "located only"    | ["notFound"]    | [[7, 9]]  // the handler's location, the field's path
         "bookError" | "with path only"  | ["custom"]      | [[2, 3]]  // the handler's path, the field's location
+    }
+
+    void "an error of a deferred fragment that a handler gives a path or locations is filled in with the other: #field"() {
+        given:
+        start(["spec.located": true, "graphql.execution.incremental.enabled": true])
+
+        when:
+        IncrementalExecutionResult result = context.getBean(GraphQLExecutor)
+                .execute(GraphQLRequest.builder("{\n  ... @defer {\n    ${field}\n  }\n}").incrementalDelivery(true).build())
+                .toCompletableFuture().get(10, TimeUnit.SECONDS) as IncrementalExecutionResult
+        List<Map> payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(5))*.toSpecification()
+        List<Map> errors = payloads.collectMany { it.incremental ?: [] }.collectMany { it.errors ?: [] }
+
+        then: "the error keeps what the handler set, and identifies the failed field with the rest"
+        errors.size() == 1
+        errors[0].message == message
+        errors[0].path == path
+        errors[0].locations == locations
+
+        where:
+        field       | message          | path         | locations
+        "notFound"  | "located only"   | ["notFound"] | [[line: 7, column: 9]] // the handler's location, the field's path
+        "bookError" | "with path only" | ["custom"]   | [[line: 3, column: 5]] // the handler's path, the field's location
     }
 
     void "the distance of a type to its supertypes counts superclasses and interfaces"() {

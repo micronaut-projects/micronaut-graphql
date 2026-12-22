@@ -295,6 +295,7 @@ graphql:
 
 include::{includedir}configurationProperties/io.micronaut.graphql.binding.GraphQLSchemaConfiguration.adoc[]
 
+[[batched-fields]]
 == Batched fields and DataLoaders
 
 Annotating a `@Field` method with api:graphql.annotation.Batched[] resolves the field once per selection level for all parent objects instead of once per object. The `@Source` parameter must be a `List` or `Set`, and the method returns either a `Map` keyed by source object or an aligned `List` (directly or wrapped in a `CompletionStage`, `Mono`, or `Flux`). `BatchLoaderEnvironment` is only available on `@Batched` methods. Set `@Batched(maxBatchSize = 50)` to chunk large batches into smaller calls (`0` means no limit). In a subscription, which executes each event with the same data loader, an object is cached only until its value is loaded, so that the cache does not grow while the subscription lasts and each event loads the values of its own objects.

@@ -13,6 +13,8 @@ enableFeaturePreview 'TYPESAFE_PROJECT_ACCESSORS'
 
 micronautBuild {
     useStandardizedProjectNames = true
+    // the benchmarks are not published, so they keep their own names
+    nonStandardProjectNamePrefixes.add("benchmarks")
     importMicronautCatalog()
     importMicronautCatalog("micronaut-kotlin")
     importMicronautCatalog("micronaut-security")
@@ -65,9 +67,7 @@ include 'docs-examples:client-python'
 
 [
         "chat",
-        "jwt-security",
-        "todo-java-tools",
-        "todo-spqr"
+        "jwt-security"
 ].each { name ->
     include name
     def project = findProject(":${name}")
@@ -85,6 +85,16 @@ include 'test-suite-security'
 include 'test-suite-observability'
 include 'test-suite-microprofile'
 include 'test-suite-microprofile-tck'
+
+// JMH benchmarks: not published; check compiles them without running them. The schema-first and code-first APIs they
+// measure are separate modules, since the annotation processor decides the style per module.
+include 'benchmarks'
+include 'benchmarks-schema-first'
+include 'benchmarks-code-first'
+include 'benchmarks-app'
+project(':benchmarks-schema-first').projectDir = new File(settingsDir, 'benchmarks/schema-first')
+project(':benchmarks-code-first').projectDir = new File(settingsDir, 'benchmarks/code-first')
+project(':benchmarks-app').projectDir = new File(settingsDir, 'benchmarks/app')
 include 'test-suite-binding-ksp'
 include 'test-suite-incremental'
 include 'test-suite-http-conformance'
