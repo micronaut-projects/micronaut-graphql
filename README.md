@@ -10,6 +10,9 @@ Integration between [Micronaut](https://micronaut.io) and [GraphQL Java](https:/
 
 * **Compile-time Annotated Resolvers & Code-First Schemas**: Bind SDL schemas to annotated bean methods at compile time, or generate GraphQL schemas directly from Java, Kotlin, Groovy, or Python types.
 * **GraphQL over HTTP, SSE & `graphql-transport-ws`**: Spec-compliant HTTP transport, Server-Sent Events, GraphQL multipart uploads, persisted queries / APQ, and WebSocket subscriptions.
+* **Incremental Delivery**: opt-in `@defer` over HTTP (`multipart/mixed` or Server-Sent Events) and WebSocket.
+* **Declarative Client**: `@GraphQLClient` interfaces that call other GraphQL services, validated against their schema at compile time.
+* **Build Plugins**: Gradle and Maven plugins that validate schemas and operations, find breaking schema changes and generate client records.
 * **Security & Resilience**: Default depth/complexity limits, execution timeouts, introspection controls, error masking, and security rule enforcement.
 * **Observability**: Automatic Micrometer metrics and OpenTelemetry tracing.
 
@@ -20,7 +23,7 @@ Integration between [Micronaut](https://micronaut.io) and [GraphQL Java](https:/
 
 ## Examples
 
-Runnable examples for Java, Kotlin, Groovy, and Python live under [`docs-examples/`](docs-examples) and [`examples/`](examples).
+The examples of the guide, in Java, Kotlin, Groovy, and Python, live under [`docs-examples/`](docs-examples), and runnable Java applications under [`examples/`](examples).
 
 ## Snapshots and Releases
 
