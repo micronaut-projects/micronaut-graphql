@@ -79,12 +79,13 @@ final class GraphQLErrorResponseProcessorListener implements BeanCreatedEventLis
      */
     private boolean isGraphQLRequest(HttpRequest<?> request) {
         String path = withoutTrailingSlash(request.getPath());
-        String graphQLPath = withoutTrailingSlash(configuration.getPath());
+        String graphQLPath = withoutTrailingSlash(GraphQLConfiguration.withLeadingSlash(configuration.getPath()));
         if (path.equals(graphQLPath)) {
             return true;
         }
         String contextPath = serverConfiguration.isPresent() ? serverConfiguration.get().getContextPath() : null;
-        return contextPath != null && path.equals(withoutTrailingSlash(contextPath) + graphQLPath);
+        return contextPath != null
+                && path.equals(withoutTrailingSlash(GraphQLConfiguration.withLeadingSlash(contextPath)) + graphQLPath);
     }
 
     private static String withoutTrailingSlash(@Nullable String path) {
