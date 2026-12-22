@@ -337,6 +337,109 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         context.close()
     }
 
+    void "the partial results of a batch method are those of each object, with its error once: #field"() {
+        given:
+        Path heroes = compile("test.HeroApi", HEROES)
+        ApplicationContext context = start([:], heroes)
+
+        when:
+        ExecutionResult result = execute(context, "{ heroes { name $field } }")
+
+        then: "each object has its own, and the first the error"
+        result.data == [heroes: [[name: "Iron Man", (field): values[0]], [name: "Thor", (field): values[1]], [name: "Hulk", (field): values[2]]]]
+        result.errors*.message == ["No team for Thor"]
+        result.errors*.path == [["heroes", 0, field]]
+
+        cleanup:
+        context.close()
+
+        where:
+        field        | values
+        "team"       | ["Avengers", null, "Defenders"]
+        "teamLater"  | ["Avengers", null, "Defenders"]
+        "teamByHero" | ["Avengers", null, "Defenders"]
+        "allies"     | [["Thor"], null, []]
+        "joined"     | ["04/05/2012", null, "13/06/2008"]
+    }
+
+    void "the partial results of a batch method that are not one for each object are left out: #field"() {
+        given:
+        Path heroes = compile("test.HeroApi", HEROES)
+        ApplicationContext context = start([:], heroes)
+
+        when:
+        ExecutionResult result = execute(context, "{ heroes { $field } }")
+
+        then: "as those of a batch method that fails without any"
+        result.data == [heroes: [[(field): null], [(field): null], [(field): null]]]
+        result.errors*.message == ["No teams"] * 3
+        result.errors*.path == [["heroes", 0, field], ["heroes", 1, field], ["heroes", 2, field]]
+
+        cleanup:
+        context.close()
+
+        where:
+        field << ["short", "notAList", "none"]
+    }
+
+    private static final String HEROES = '''
+        package test;
+
+        import java.time.LocalDate;
+        import java.util.Arrays;
+        import java.util.List;
+        import java.util.Map;
+        import java.util.concurrent.CompletableFuture;
+        import java.util.concurrent.CompletionStage;
+        import org.eclipse.microprofile.graphql.*;
+
+        @io.micronaut.core.annotation.Introspected
+        record Hero(String name) { }
+
+        @GraphQLApi
+        public class HeroApi {
+
+            private static final List<String> TEAMS = Arrays.asList("Avengers", null, "Defenders");
+
+            @Query
+            public List<Hero> heroes() { return List.of(new Hero("Iron Man"), new Hero("Thor"), new Hero("Hulk")); }
+
+            public List<String> team(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No team for Thor", TEAMS);
+            }
+
+            public CompletionStage<List<String>> teamLater(@Source List<Hero> heroes) {
+                return CompletableFuture.failedFuture(new GraphQLException("No team for Thor", TEAMS));
+            }
+
+            public Map<Hero, String> teamByHero(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No team for Thor", Map.of(new Hero("Hulk"), "Defenders", new Hero("Iron Man"), "Avengers"));
+            }
+
+            public List<List<String>> allies(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No team for Thor", Arrays.asList(List.of("Thor"), null, List.of()));
+            }
+
+            @DateFormat("dd/MM/yyyy")
+            public List<LocalDate> joined(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No team for Thor", Arrays.asList(LocalDate.of(2012, 5, 4), null, LocalDate.of(2008, 6, 13)));
+            }
+
+            @Name("short")
+            public List<String> tooShort(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No teams", List.of("Avengers"));
+            }
+
+            public List<String> notAList(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No teams", "Avengers");
+            }
+
+            public List<String> none(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No teams");
+            }
+        }
+        '''
+
     void "a date that does not parse is reported with the argument it is the value of"() {
         given:
         ApplicationContext context = start([:], api)

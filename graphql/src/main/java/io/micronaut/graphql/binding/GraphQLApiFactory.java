@@ -506,6 +506,7 @@ final class GraphQLApiFactory {
         private final RuntimeWiring.Builder wiring;
         private final List<GraphQLFieldDecorator> fieldDecorators;
         private final ClassNameTypeResolver typeResolver;
+        private final @Nullable BatchPartialResults batchPartialResults;
         private final Map<String, ExecutableMethod<?, ?>> bound = new HashMap<>();
         private final Map<String, Set<String>> requiredDataLoaders = new TreeMap<>();
 
@@ -559,6 +560,7 @@ final class GraphQLApiFactory {
             this.wiring = wiring;
             this.fieldDecorators = List.copyOf(fieldDecorators);
             this.typeResolver = typeResolver;
+            this.batchPartialResults = beanContext.findBean(BatchPartialResults.class).orElse(null);
         }
 
         Map<String, Set<String>> requiredDataLoaders() {
@@ -702,7 +704,7 @@ final class GraphQLApiFactory {
             ResolverMethod method = new ResolverMethod((ExecutableMethod<Object, Object>) executableMethod, bean,
                     executor(beanContext, configuration, executableMethod, subscription));
             DataFetcher<?> resolver = batched
-                    ? new BatchedDataFetcher(coordinate, method, converter)
+                    ? new BatchedDataFetcher(coordinate, method, converter, batchPartialResults)
                     : new ResolverDataFetcher(method, converter, subscription, sourceArgument);
             if (!fieldDecorators.isEmpty()) {
                 GraphQLFieldDescriptor descriptor = new GraphQLFieldDescriptor(typeName, fieldName, executableMethod, subscription, batched);
