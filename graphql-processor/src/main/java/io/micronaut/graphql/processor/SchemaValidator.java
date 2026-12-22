@@ -96,28 +96,17 @@ final class SchemaValidator {
     private final TypeDefinitionRegistry registry;
     private final Problems problems;
     private final Map<String, String> rootTypes;
-    private final EnumBindings enums;
-    private final ObjectTypes objectTypes;
+    /**
+     * What the checks of the output types have recorded, replaced by a copy for a check that may be
+     * undone, so it is always read from this field.
+     */
+    private Outputs outputs;
     /**
      * The fields that the resolver methods of the module and of its dependencies resolve.
      */
     private final Set<String> resolvedFields = new HashSet<>();
-    private final Set<String> checkedOutputs = new HashSet<>();
     private final Set<String> checkedInputs = new HashSet<>();
     private final Set<String> constructedInputs = new TreeSet<>();
-    /**
-     * The Java property that each field of an object type that no resolver method resolves is
-     * read from, by the class it is read from and the name of the field, as {@code class#field}:
-     * the runtime reads the property by this name rather than by the GraphQL name its
-     * introspection gives it, which the annotation processors of the module that compiled the
-     * class decided. A class names the property of a field the same way whatever type it is
-     * checked against, so the type is not part of the key.
-     */
-    private final Map<String, String> fieldProperties = new LinkedHashMap<>();
-    /**
-     * The fields of a class read from properties of different names.
-     */
-    private final Set<String> ambiguousFields = new HashSet<>();
     /**
      * The constructor parameter or writable property that each field of an input object type
      * sets, by GraphQL input type, the class it builds, and the name of the field, as
@@ -146,8 +135,8 @@ final class SchemaValidator {
         this.registry = registry;
         this.problems = problems;
         this.rootTypes = rootTypes(registry);
-        this.enums = new EnumBindings(registry, files.externalEnumValues(), problems);
-        this.objectTypes = new ObjectTypes(context, registry);
+        this.outputs = new Outputs(new HashSet<>(), new LinkedHashMap<>(), new HashSet<>(),
+                new EnumBindings(registry, files.externalEnumValues(), problems), new ObjectTypes(context, registry));
     }
 
     void validate() {
@@ -213,7 +202,7 @@ final class SchemaValidator {
      * {@code Enum.VALUE=CONSTANT} lines
      */
     Set<String> enumValues() {
-        return enums.enumValues();
+        return outputs.enums().enumValues();
     }
 
     /**
@@ -222,7 +211,7 @@ final class SchemaValidator {
      * @see ObjectTypes#typeNames()
      */
     Map<String, String> typeNames() {
-        return objectTypes.typeNames();
+        return outputs.objectTypes().typeNames();
     }
 
     /**
@@ -231,7 +220,7 @@ final class SchemaValidator {
      * lines
      */
     Set<String> fieldProperties() {
-        return lines(fieldProperties, ambiguousFields);
+        return lines(outputs.fieldProperties(), outputs.ambiguousFields());
     }
 
     /**
@@ -263,9 +252,9 @@ final class SchemaValidator {
 
     private void readFrom(ClassElement type, String field, String property) {
         String key = type.getName() + "#" + field;
-        String previous = fieldProperties.putIfAbsent(key, property);
+        String previous = outputs.fieldProperties().putIfAbsent(key, property);
         if (previous != null && !previous.equals(property)) {
-            ambiguousFields.add(key);
+            outputs.ambiguousFields().add(key);
         }
     }
 
@@ -462,7 +451,7 @@ final class SchemaValidator {
         if (typeDefinition instanceof ScalarTypeDefinition scalar) {
             checkScalar(scalar.getName(), type, usage);
         } else if (typeDefinition instanceof EnumTypeDefinition enumType) {
-            enums.checkEnum(enumType, type, usage);
+            outputs.enums().checkEnum(enumType, type, usage);
         } else if (typeDefinition instanceof ObjectTypeDefinition object) {
             checkObject(object.getName(), type);
         } else if (typeDefinition instanceof UnionTypeDefinition || typeDefinition instanceof InterfaceTypeDefinition) {
@@ -487,10 +476,10 @@ final class SchemaValidator {
     }
 
     private void checkObject(String typeName, ClassElement type) {
-        if (JavaTypes.isMap(type) || !checkedOutputs.add(typeName + "|" + type.getName())) {
+        if (JavaTypes.isMap(type) || !outputs.checked().add(typeName + "|" + type.getName())) {
             return;
         }
-        objectTypes.bind(typeName, type);
+        outputs.objectTypes().bind(typeName, type);
         ReadableProperties properties = new ReadableProperties(type);
         checkAccess(properties.introspection());
         for (FieldDefinition field : fields(typeName).values()) {
@@ -609,27 +598,22 @@ final class SchemaValidator {
      */
     private void checkEither(FieldDefinition field, String coordinate, ReadableProperties.Property byName,
                              ReadableProperties.Property named) {
-        Checked before = checked();
-        checkValue(field, coordinate, byName);
-        if (problems.size() == before.problems()) {
+        Outputs before = outputs;
+        boolean byNameFits = fits(field, coordinate, byName);
+        Outputs withByName = outputs;
+        outputs = before;
+        boolean namedFits = fits(field, coordinate, named);
+        if (byNameFits) {
             // the named element, which an introspection that another class declares reads, may
             // bind enum values that the runtime needs too. Whether it fits is checked on its own,
             // so that a conflict with the bindings of the element of the field's name is not taken
             // for a misfit: an element that fits is checked again with those bindings, as the
             // runtime may read either, and a value that the two bind to different constants is an error
-            Checked fitting = checked();
-            before.restore(this);
-            checkValue(field, coordinate, named);
-            boolean namedFits = problems.size() == before.problems();
-            fitting.restore(this);
+            outputs = withByName;
             if (namedFits) {
                 checkValue(field, coordinate, named);
             }
-            return;
-        }
-        before.restore(this);
-        checkValue(field, coordinate, named);
-        if (problems.size() == before.problems()) {
+        } else if (namedFits) {
             String type = named.owner().getName();
             context.warn(THE_FIELD + coordinate + " is read as the " + describe(named)
                     + ", which @GraphQLName names " + field.getName() + ", only if another class introspects " + type
@@ -637,17 +621,23 @@ final class SchemaValidator {
                     + " is read, which does not fit the field", byName.element());
         } else {
             // neither fits: the error is that of the element read without an introspection
-            before.restore(this);
+            outputs = before;
             checkValue(field, coordinate, byName);
         }
     }
 
     /**
-     * @return what the checks of the output types have recorded so far, to restore after a check
-     * of an element that the fetcher may not read
+     * Checks on its own whether an element that the fetcher may read fits a field. What the check
+     * records goes to a copy, so that a caller that does not keep it puts back the
+     * {@link #outputs} from before, and its problems are forgotten.
      */
-    private Checked checked() {
-        return new Checked(problems.size(), Set.copyOf(checkedOutputs), enums.checked());
+    private boolean fits(FieldDefinition field, String coordinate, ReadableProperties.Property read) {
+        int found = problems.size();
+        outputs = outputs.copy();
+        checkValue(field, coordinate, read);
+        boolean fits = problems.size() == found;
+        problems.truncate(found);
+        return fits;
     }
 
     private void checkValue(FieldDefinition field, String coordinate, ReadableProperties.Property read) {
@@ -704,14 +694,14 @@ final class SchemaValidator {
      * type of the field's type, and resolves the fields of that object type.
      */
     private void checkAbstract(TypeDefinition<?> abstractType, ClassElement type, Usage usage) {
-        if (JavaTypes.isMap(type) || !checkedOutputs.add(abstractType.getName() + "|" + type.getName())) {
+        if (JavaTypes.isMap(type) || !outputs.checked().add(abstractType.getName() + "|" + type.getName())) {
             return;
         }
-        Set<String> possibleTypes = objectTypes.possibleTypes(abstractType);
+        Set<String> possibleTypes = outputs.objectTypes().possibleTypes(abstractType);
         boolean union = abstractType instanceof UnionTypeDefinition;
         String kind = union ? "union" : "interface";
-        for (ClassElement implementation : objectTypes.implementations(type, possibleTypes)) {
-            String objectType = objectTypes.objectType(implementation);
+        for (ClassElement implementation : outputs.objectTypes().implementations(type, possibleTypes)) {
+            String objectType = outputs.objectTypes().objectType(implementation);
             String mapping = " has the " + kind + " type " + abstractType.getName() + ", but "
                     + implementation.getName() + ", which its values can be, maps to ";
             if (objectType == null) {
@@ -777,7 +767,7 @@ final class SchemaValidator {
         if (typeDefinition instanceof ScalarTypeDefinition scalar) {
             checkScalar(scalar.getName(), javaType, usage);
         } else if (typeDefinition instanceof EnumTypeDefinition enumType) {
-            enums.checkEnum(enumType, javaType, usage);
+            outputs.enums().checkEnum(enumType, javaType, usage);
         } else if (typeDefinition instanceof InputObjectTypeDefinition input) {
             checkInputObject(input.getName(), javaType, usage);
         }
@@ -1063,18 +1053,30 @@ final class SchemaValidator {
     }
 
     /**
-     * What the checks of the output types have recorded, to undo the check of a property that the
-     * fetcher may not read.
+     * What the checks of the output types have recorded, apart from the problems.
      *
-     * @param problems how many problems were recorded
-     * @param outputs  the output types that were checked
-     * @param enums    what the checks of the enum types have recorded
+     * @param checked         the output types that were checked, each with the class it was checked
+     *                        against
+     * @param fieldProperties the Java property that each field of an object type that no resolver
+     *                        method resolves is read from, by the class it is read from and the name
+     *                        of the field, as {@code class#field}: the runtime reads the property by
+     *                        this name rather than by the GraphQL name its introspection gives it,
+     *                        which the annotation processors of the module that compiled the class
+     *                        decided. A class names the property of a field the same way whatever
+     *                        type it is checked against, so the type is not part of the key
+     * @param ambiguousFields the fields of a class read from properties of different names
+     * @param enums           the enum values that were bound, by input types too
+     * @param objectTypes     the object types that classes were bound to
      */
-    private record Checked(int problems, Set<String> outputs, EnumBindings.Checked enums) {
-        void restore(SchemaValidator validator) {
-            validator.problems.truncate(problems);
-            validator.checkedOutputs.retainAll(outputs);
-            enums.restore(validator.enums);
+    private record Outputs(Set<String> checked, Map<String, String> fieldProperties, Set<String> ambiguousFields,
+                           EnumBindings enums, ObjectTypes objectTypes) {
+
+        /**
+         * @return a copy that shares nothing that a check modifies
+         */
+        Outputs copy() {
+            return new Outputs(new HashSet<>(checked), new LinkedHashMap<>(fieldProperties), new HashSet<>(ambiguousFields),
+                    enums.copy(), objectTypes.copy());
         }
     }
 }

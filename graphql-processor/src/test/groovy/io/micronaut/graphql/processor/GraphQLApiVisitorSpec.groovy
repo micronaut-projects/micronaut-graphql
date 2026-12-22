@@ -828,6 +828,104 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         !module(files).enumValues().contains("Phase.READY=OLD")
     }
 
+    void "the enum of the getter of a field's name stays bound when the getter renamed for the field does not fit it"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { genre: Genre }\nenum Genre { FICTION HISTORY }")
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            enum Kind {
+                @GraphQLName("FICTION") NOVEL,
+                HISTORY
+            }
+
+            class Book {
+                public Kind getGenre() {
+                    return null;
+                }
+
+                @GraphQLName("genre")
+                public java.util.List<String> getGenres() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        module(files).enumValues().toList() == ["Genre.FICTION=NOVEL", "Genre.HISTORY=HISTORY"]
+    }
+
+    void "the class of a getter that does not fit a field is not bound to the field's type: #description"() {
+        given:
+        schema("""
+            type Query { book: Book ${field} }
+            type Book { part: Chapter }
+            type Chapter { pages: Int title: String }
+            type Section { pages: Int }
+            """)
+
+        when:
+        GeneratedGraphQLModule module = GeneratedModules.load(newJavaParser().generate('test.Api', """
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            class Part {
+                public Integer getPages() {
+                    return null;
+                }
+            }
+
+            class Opening {
+                public Integer getPages() {
+                    return null;
+                }
+
+                public String getTitle() {
+                    return null;
+                }
+            }
+
+            class Book {
+                public Part getPart() {
+                    return null;
+                }
+
+                @GraphQLName("part")
+                public Opening getOpening() {
+                    return null;
+                }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+
+                ${method}
+            }
+            """))
+
+        then:
+        module.typeNames().toList() == typeNames
+        module.fieldProperties().findAll { it.startsWith("test.Part#") } == fieldProperties
+
+        where:
+        description               | field              | method                                    | typeNames                                                             | fieldProperties
+        "bound to no other type"  | ""                 | ""                                        | ["test.Book=Book", "test.Opening=Chapter"]                            | []
+        "bound to another type"   | "section: Section" | "@Query Part section() { return null; }"  | ["test.Book=Book", "test.Opening=Chapter", "test.Part=Section"]       | ["test.Part#pages=pages"]
+    }
+
     void "a field that a renamed getter names needs an introspection that carries the name: #description"() {
         given:
         schema("type Query { book: Book }\ntype Book { label: String }")
