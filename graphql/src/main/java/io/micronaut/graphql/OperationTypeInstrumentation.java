@@ -150,7 +150,7 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
         GraphQLContext context = parameters.getExecutionInput().getGraphQLContext();
         FetchEnvironments environments = context.get(FetchEnvironments.KEY);
         InFlightFetches fetches = context.get(InFlightFetches.KEY);
-        return environments == null && fetches == null ? null : new FetchState(environments, fetches, ConcurrentHashMap.newKeySet(0));
+        return environments == null && fetches == null ? null : new FetchState(environments, fetches);
     }
 
     @Override
@@ -171,7 +171,7 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     @Override
     public @Nullable FieldFetchingInstrumentationContext beginFieldFetching(InstrumentationFieldFetchParameters parameters,
                                                                            @Nullable InstrumentationState state) {
-        FetchEnvironments environments = state instanceof FetchState fetchState ? fetchState.environments() : null;
+        FetchEnvironments environments = state instanceof FetchState fetchState ? fetchState.environments : null;
         if (environments != null) {
             return new RecordingContext(environments, parameters.getEnvironment());
         }
@@ -181,9 +181,9 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
     @Override
     public @Nullable InstrumentationContext<Object> beginDeferredField(InstrumentationFieldParameters parameters,
                                                                        @Nullable InstrumentationState state) {
-        if (state instanceof FetchState fetchState && fetchState.fetches() != null) {
+        if (state instanceof FetchState fetchState && fetchState.fetches != null) {
             // its data fetcher is instrumented next, on this thread
-            fetchState.deferred().add(parameters.getExecutionStepInfo().getPath());
+            fetchState.defer(parameters.getExecutionStepInfo().getPath());
         }
         return super.beginDeferredField(parameters, state);
     }
@@ -193,12 +193,12 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
                                                 @Nullable InstrumentationState state) {
         // a trivial data fetcher, such as one that reads a property, does no I/O and is left as it
         // is: a light one then still spares GraphQL Java making its environment
-        if (!(state instanceof FetchState fetchState) || fetchState.fetches() == null) {
+        if (!(state instanceof FetchState fetchState) || fetchState.fetches == null) {
             return dataFetcher;
         }
-        InFlightFetches fetches = fetchState.fetches();
+        InFlightFetches fetches = fetchState.fetches;
         boolean convertPublishers = !parameters.getExecutionContext().isSubscriptionOperation();
-        if (!fetchState.deferred().isEmpty() && fetchState.deferred().remove(parameters.getExecutionStepInfo().getPath())) {
+        if (fetchState.hasDeferred() && fetchState.removeDeferred(parameters.getExecutionStepInfo().getPath())) {
             return environment -> fetchDeferred(dataFetcher, environment, fetches);
         }
         return parameters.isTrivialDataFetcher()
@@ -319,14 +319,51 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
 
     /**
      * What the execution records: the environments of the fields that fail, and the pending values.
-     *
-     * @param environments the environments to record, if any
-     * @param fetches      the pending values, if they are registered
-     * @param deferred     the fields of deferred fragments that are about to be fetched
      */
-    private record FetchState(@Nullable FetchEnvironments environments,
-                              @Nullable InFlightFetches fetches,
-                              Set<ResultPath> deferred) implements InstrumentationState {
+    private static final class FetchState implements InstrumentationState {
+        private final @Nullable FetchEnvironments environments;
+        private final @Nullable InFlightFetches fetches;
+        /**
+         * The fields of deferred fragments that are about to be fetched, once there are any: most
+         * operations defer none.
+         */
+        private volatile @Nullable Set<ResultPath> deferred;
+
+        /**
+         * @param environments the environments to record, if any
+         * @param fetches      the pending values, if they are registered
+         */
+        FetchState(@Nullable FetchEnvironments environments, @Nullable InFlightFetches fetches) {
+            this.environments = environments;
+            this.fetches = fetches;
+        }
+
+        void defer(ResultPath path) {
+            Set<ResultPath> paths = deferred;
+            if (paths == null) {
+                synchronized (this) {
+                    paths = deferred;
+                    if (paths == null) {
+                        paths = ConcurrentHashMap.newKeySet();
+                        deferred = paths;
+                    }
+                }
+            }
+            paths.add(path);
+        }
+
+        /**
+         * @return whether any field is about to be fetched, which spares the others making their path
+         */
+        boolean hasDeferred() {
+            Set<ResultPath> paths = deferred;
+            return paths != null && !paths.isEmpty();
+        }
+
+        boolean removeDeferred(ResultPath path) {
+            Set<ResultPath> paths = deferred;
+            return paths != null && paths.remove(path);
+        }
     }
 
     /**
