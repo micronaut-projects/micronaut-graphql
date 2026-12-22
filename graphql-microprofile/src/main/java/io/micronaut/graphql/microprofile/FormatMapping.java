@@ -131,6 +131,7 @@ final class FormatMapping {
         "java.time.LocalTime",
         "java.time.LocalDateTime",
         "java.time.OffsetDateTime",
+        "java.time.OffsetTime",
         "java.time.ZonedDateTime",
         "java.time.Instant");
 

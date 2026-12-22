@@ -176,6 +176,73 @@ class MicroProfileScalarsSpec extends CompilingSpec {
         e.message.contains("The annotation processor option micronaut.graphql.microprofile.scalars is spec, which is none of micronaut and microprofile")
     }
 
+    void "an OffsetTime is a Time with an offset, as a LocalTime is one without, #description"() {
+        when:
+        Path api = compileWithOptions("test.Api", '''
+            package test;
+
+            import java.time.LocalTime;
+            import java.time.OffsetTime;
+            import java.util.List;
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Patrol {
+                @Description("The start")
+                private OffsetTime start;
+                @DefaultValue("18:00+01:00")
+                private OffsetTime end;
+                private List<OffsetTime> breaks;
+
+                public OffsetTime getStart() { return start; }
+                public void setStart(OffsetTime start) { this.start = start; }
+                public OffsetTime getEnd() { return end; }
+                public void setEnd(OffsetTime end) { this.end = end; }
+                public List<OffsetTime> getBreaks() { return breaks; }
+                public void setBreaks(List<OffsetTime> breaks) { this.breaks = breaks; }
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public OffsetTime at(@DefaultValue("09:00Z") OffsetTime at) { return at; }
+
+                @Query
+                public LocalTime local(LocalTime local) { return local; }
+
+                @Query
+                public Patrol patrol(Patrol patrol) { return patrol; }
+            }
+            ''', options)
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then:
+        field(registry, "Query", "at") == 'at(at: Time): Time'
+        field(registry, "Patrol", "start") == 'start: Time'
+        field(registry, "Patrol", "breaks") == 'breaks: [Time]'
+        inputField(registry, "PatrolInput", "start") == 'start: Time'
+
+        and: "described and given a default value as the other dates and times are"
+        ObjectTypeDefinition patrol = registry.getType("Patrol", ObjectTypeDefinition).orElseThrow()
+        patrol.fieldDefinitions.find { it.name == "start" }.description.content == "The start (ISO-8601)"
+        InputObjectTypeDefinition input = registry.getType("PatrolInput", InputObjectTypeDefinition).orElseThrow()
+        AstPrinter.printAst(input.inputValueDefinitions.find { it.name == "end" }.defaultValue) == '"18:00+01:00"'
+
+        expect:
+        query('{ at local(local: "10:15:30") }', api) == [at: "09:00Z", local: "10:15:30"]
+        query('{ at(at: "10:15:30+02:00") patrol(patrol: {start: "08:00Z", breaks: ["12:00Z"]}) { start end breaks } }', api) ==
+                [at: "10:15:30+02:00", patrol: [start: "08:00Z", end: "18:00+01:00", breaks: ["12:00Z"]]]
+
+        and: "a value without the offset, or with one that is not kept, is an error of its argument"
+        execute('{ at(at: "10:15:30") }', api).errors*.message == ["Exception while fetching data (/at) : Invalid value for at: expected OffsetTime"]
+        execute('{ local(local: "10:15:30Z") }', api).errors*.message == ["Exception while fetching data (/local) : Invalid value for local: expected LocalTime"]
+
+        where:
+        description                                          | options
+        "with the scalars of Micronaut GraphQL"              | []
+        "with the scalars of MicroProfile GraphQL"           | [OPTION]
+    }
+
     private static String field(TypeDefinitionRegistry registry, String type, String name) {
         ObjectTypeDefinition object = registry.getType(type, ObjectTypeDefinition).orElseThrow()
         FieldDefinition field = object.fieldDefinitions.find { it.name == name }
