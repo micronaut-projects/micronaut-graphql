@@ -73,13 +73,23 @@ import java.util.stream.Stream;
 @Internal
 public final class MicroProfileModelVisitor implements TypeElementVisitor<Object, Object> {
 
+    /**
+     * The end of the default name of an input type.
+     */
+    private static final String INPUT_SUFFIX = "Input";
+
+    /**
+     * The member of {@link GraphQLName} and {@link GraphQLIgnore} for the input type.
+     */
+    private static final String FOR_INPUT = "input";
+
     private static final String PACKAGE = MicroProfileAnnotationMapper.PACKAGE;
     private static final String GRAPHQL_API = PACKAGE + "GraphQLApi";
     private static final String NAME = PACKAGE + "Name";
     private static final String TYPE = PACKAGE + "Type";
     private static final String INTERFACE = PACKAGE + "Interface";
     private static final String ENUM = PACKAGE + "Enum";
-    private static final String INPUT = PACKAGE + "Input";
+    private static final String INPUT = PACKAGE + INPUT_SUFFIX;
     private static final String IGNORE = PACKAGE + "Ignore";
     private static final String QUERY = PACKAGE + "Query";
     private static final String DEFAULT_VALUE = PACKAGE + "DefaultValue";
@@ -92,7 +102,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
     @Override
     public Set<String> getSupportedAnnotationNames() {
         // the classes of the model, which javac gives the processor for their annotations
-        return Set.of(TYPE, INPUT, NAME, IGNORE, QUERY, DEFAULT_VALUE, IdTypes.ID, PACKAGE + "DateFormat", PACKAGE + "NumberFormat",
+        return Set.of(TYPE, INPUT, NAME, IGNORE, QUERY, DEFAULT_VALUE, IdTypes.ID, FormatMapping.DATE_FORMAT, FormatMapping.NUMBER_FORMAT,
             JSONB_PROPERTY, JSONB_TRANSIENT, FormatMapping.JSONB_DATE_FORMAT, FormatMapping.JSONB_NUMBER_FORMAT, JSON_FORMAT, JSON_IGNORE);
     }
 
@@ -143,7 +153,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
                 .findFirst()
                 .orElse(named);
             String simple = simpleName(element);
-            String defaultInput = simple.endsWith("Input") ? simple : simple + "Input";
+            String defaultInput = simple.endsWith(INPUT_SUFFIX) ? simple : simple + INPUT_SUFFIX;
             String input = element.stringValue(INPUT).filter(s -> !s.isEmpty())
                 .orElse(named != null ? named : defaultInput);
             element.removeAnnotation(GraphQLName.class);
@@ -151,7 +161,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
                 if (output != null) {
                     builder.value(output);
                 }
-                builder.member("input", input);
+                builder.member(FOR_INPUT, input);
             });
         }
         ParameterElement[] constructor = element.getPrimaryConstructor().map(MethodElement::getParameters)
@@ -161,8 +171,8 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
             constructed.add(parameter.getName());
         }
         for (PropertyElement property : element.getBeanProperties()) {
-            name(property);
-            ignore(property);
+            mapNames(property);
+            mapIgnored(property);
             FormatMapping.map(property, constructor, graphQL, context);
             if (!constructed.contains(property.getName())) {
                 defaultValue(property, context);
@@ -296,7 +306,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
      * type and {@code @GraphQLName(input = ...)} for the input type, so that the annotations of
      * its field and accessors are not merged.
      */
-    private static void name(PropertyElement property) {
+    private static void mapNames(PropertyElement property) {
         Optional<? extends Element> field = property.getField();
         Optional<? extends Element> getter = property.getReadMethod();
         Optional<? extends Element> setter = property.getWriteMethod();
@@ -313,13 +323,23 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
         field.ifPresent(f -> f.removeAnnotation(GraphQLName.class));
         getter.ifPresent(g -> g.removeAnnotation(GraphQLName.class));
         setter.ifPresent(s -> s.removeAnnotation(GraphQLName.class));
-        Element at = field.isPresent() ? field.get() : getter.isPresent() ? getter.get() : setter.orElseThrow();
-        at.annotate(GraphQLName.class, builder -> {
+        annotated(property).annotate(GraphQLName.class, builder -> {
             if (output != null) {
                 builder.value(output);
             }
-            builder.member("input", input);
+            builder.member(FOR_INPUT, input);
         });
+    }
+
+    /**
+     * @return the element of a property that has the annotations mapped from those of all its
+     * elements: its field, or else its getter, or else its setter
+     */
+    private static Element annotated(PropertyElement property) {
+        return property.getField().<Element>map(field -> field)
+            .or(property::getReadMethod)
+            .or(property::getWriteMethod)
+            .orElseThrow();
     }
 
     private static Optional<String> declaredName(Element element) {
@@ -352,7 +372,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
      * out of: on one of its elements, so that the annotations of its field and accessors are not
      * merged.
      */
-    private static void ignore(PropertyElement property) {
+    private static void mapIgnored(PropertyElement property) {
         Optional<? extends Element> field = property.getField();
         Optional<? extends Element> getter = property.getReadMethod();
         Optional<? extends Element> setter = property.getWriteMethod();
@@ -362,8 +382,7 @@ public final class MicroProfileModelVisitor implements TypeElementVisitor<Object
         if (!input && !output) {
             return;
         }
-        Element at = field.isPresent() ? field.get() : getter.isPresent() ? getter.get() : setter.orElseThrow();
-        at.annotate(GraphQLIgnore.class, builder -> builder.member("input", input).member("output", output));
+        annotated(property).annotate(GraphQLIgnore.class, builder -> builder.member(FOR_INPUT, input).member("output", output));
     }
 
     private static boolean isIgnored(Element element) {
