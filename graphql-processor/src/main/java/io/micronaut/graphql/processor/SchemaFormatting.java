@@ -32,6 +32,7 @@ import java.util.List;
 final class SchemaFormatting {
 
     private static final String KOTLIN_DEPRECATED = "kotlin.Deprecated";
+    private static final String BLOCK_QUOTES = "\"\"\"";
 
     private SchemaFormatting() {
     }
@@ -46,15 +47,15 @@ final class SchemaFormatting {
         if (description == null) {
             return "";
         }
-        String text = description.replace("\"\"\"", "\\\"\"\"");
+        String text = description.replace(BLOCK_QUOTES, "\\" + BLOCK_QUOTES);
         // a description that ends with a quote would run into the closing quotes on its line, and
         // one that ends with a backslash would escape them
         if (!text.contains("\n") && !text.endsWith("\"") && !text.endsWith("\\")) {
-            return indent + "\"\"\"" + text + "\"\"\"\n";
+            return indent + BLOCK_QUOTES + text + BLOCK_QUOTES + "\n";
         }
-        StringBuilder block = new StringBuilder(indent).append("\"\"\"\n");
+        StringBuilder block = new StringBuilder(indent).append(BLOCK_QUOTES).append('\n');
         text.lines().forEach(line -> block.append(line.isBlank() ? "" : indent + line).append('\n'));
-        return block.append(indent).append("\"\"\"\n").toString();
+        return block.append(indent).append(BLOCK_QUOTES).append('\n').toString();
     }
 
     /**
@@ -90,17 +91,16 @@ final class SchemaFormatting {
      */
     static String deprecated(Element element, @Nullable String javadocReason) {
         if (element.hasAnnotation(GraphQLDeprecated.class)) {
-            String reason = element.stringValue(GraphQLDeprecated.class).orElse("").trim();
-            return reason.isEmpty() ? " @deprecated" : " @deprecated(reason: " + quote(reason) + ")";
+            return deprecated(element.stringValue(GraphQLDeprecated.class).map(String::trim).filter(s -> !s.isEmpty()).orElse(null));
         }
         if (element.hasAnnotation(KOTLIN_DEPRECATED)) {
-            String message = element.stringValue(KOTLIN_DEPRECATED, "message").orElse("").trim();
-            return message.isEmpty() ? " @deprecated" : " @deprecated(reason: " + quote(message) + ")";
+            return deprecated(element.stringValue(KOTLIN_DEPRECATED, "message").map(String::trim).filter(s -> !s.isEmpty()).orElse(null));
         }
-        if (!element.hasAnnotation(Deprecated.class)) {
-            return "";
-        }
-        return javadocReason == null ? " @deprecated" : " @deprecated(reason: " + quote(javadocReason) + ")";
+        return element.hasAnnotation(Deprecated.class) ? deprecated(javadocReason) : "";
+    }
+
+    private static String deprecated(@Nullable String reason) {
+        return reason == null ? " @deprecated" : " @deprecated(reason: " + quote(reason) + ")";
     }
 
     static String directives(Element element) {
@@ -116,5 +116,16 @@ final class SchemaFormatting {
             }
         }
         return sb.toString();
+    }
+
+    /**
+     * @param header the start of a definition, such as {@code type Book}
+     * @param lines  its fields, each with the indentation and the description it has
+     * @return the definition of the header with the fields as its body, and a line break after it
+     */
+    static String block(String header, Iterable<String> lines) {
+        StringBuilder sdl = new StringBuilder(header).append(" {\n");
+        lines.forEach(line -> sdl.append(line).append('\n'));
+        return sdl.append("}\n").toString();
     }
 }
