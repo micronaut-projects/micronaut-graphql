@@ -157,6 +157,41 @@ class SecuredPropertySpec extends Specification {
         result.errors*.errorType == [GraphQLErrorType.FORBIDDEN]
     }
 
+    void "the access annotation that a property inherits from an interface is checked: #user, #account.class.simpleName"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> roles } as GraphQLRolesResolver, [account])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: "alice", balance: balance]]]
+        result.errors*.errorType == errors
+
+        where:
+        user               | roles     | account                              | balance | errors
+        "a user"           | ["USER"]  | new SecuredInheritingAccount("alice", 1) | null | [GraphQLErrorType.FORBIDDEN]
+        "an administrator" | ["ADMIN"] | new SecuredInheritingAccount("alice", 1) | 1    | []
+        "a user"           | ["USER"]  | new OverridingAccount("alice", 1)        | 1    | []
+    }
+
+    void "an access annotation of #description that the introspection does not carry denies the properties to every user"() {
+        given:
+        GraphQL graphQL = graphQL({ request, context -> ["ADMIN"] } as GraphQLRolesResolver, [account])
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ accounts { owner balance } }"))
+
+        then:
+        result.data == [accounts: [[owner: null, balance: null]]]
+        result.errors*.errorType == [GraphQLErrorType.FORBIDDEN, GraphQLErrorType.FORBIDDEN]
+
+        where:
+        description    | account
+        "an interface" | new RestrictedAssetAccount("alice", 1)
+        "a superclass" | new RestrictedBaseAccount("alice", 1)
+    }
+
     private static GraphQL graphQL(GraphQLRolesResolver resolver, List<Object> accounts) {
         RuntimeWiring wiring = RuntimeWiring.newRuntimeWiring()
                 .codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(resolver)))
@@ -306,6 +341,74 @@ class SecuredPropertySpec extends Specification {
         @Override
         Integer getBalance() {
             return balance
+        }
+    }
+
+    interface HasSecuredBalance {
+        @Secured("ADMIN")
+        Integer getBalance()
+    }
+
+    @Introspected
+    static class SecuredInheritingAccount implements HasSecuredBalance {
+        final String owner
+        private final Integer balance
+
+        SecuredInheritingAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Override
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    static class OverridingAccount implements HasSecuredBalance {
+        final String owner
+        private final Integer balance
+
+        OverridingAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Override
+        @Secured("USER")
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @RolesAllowed("ADMIN")
+    interface RestrictedAsset {
+    }
+
+    @RolesAllowed("ADMIN")
+    static class RestrictedBase {
+    }
+
+    @Introspected
+    static class RestrictedAssetAccount implements RestrictedAsset {
+        final String owner
+        final Integer balance
+
+        RestrictedAssetAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+    }
+
+    @Introspected
+    static class RestrictedBaseAccount extends RestrictedBase {
+        final String owner
+        final Integer balance
+
+        RestrictedBaseAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
         }
     }
 }

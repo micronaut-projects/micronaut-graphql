@@ -32,8 +32,11 @@ import io.micronaut.inject.ast.WildcardElement;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -70,6 +73,13 @@ final class JavaTypes {
      */
     static final String ROLES_ALLOWED = "jakarta.annotation.security.RolesAllowed";
 
+    /**
+     * The Jakarta access annotation that permits everyone.
+     */
+    static final String PERMIT_ALL = "jakarta.annotation.security.PermitAll";
+
+    private static final String DENY_ALL = "jakarta.annotation.security.DenyAll";
+
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
 
     /**
@@ -92,8 +102,8 @@ final class JavaTypes {
     static final List<String> ACCESS_ANNOTATIONS = List.of(
             SECURED,
             ROLES_ALLOWED,
-            "jakarta.annotation.security.PermitAll",
-            "jakarta.annotation.security.DenyAll");
+            PERMIT_ALL,
+            DENY_ALL);
 
     /**
      * Types that give one value later.
@@ -357,16 +367,50 @@ final class JavaTypes {
     }
 
     /**
-     * @param element a type, or a property
+     * @param element a type, a method or a property, or its annotations
      * @return whether it has an access annotation, directly or as a stereotype
      */
-    static boolean hasAccessAnnotation(Element element) {
+    static boolean hasAccessAnnotation(AnnotationMetadata element) {
         for (String annotation : ACCESS_ANNOTATIONS) {
             if (element.hasStereotype(annotation)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * @param element an element with an access annotation, or its annotations
+     * @return whether its rule keeps any user out, unlike {@code @PermitAll} and
+     * {@code @Secured("isAnonymous()")}
+     */
+    static boolean restrictsAccess(AnnotationMetadata element) {
+        if (element.hasStereotype(DENY_ALL) || element.hasStereotype(ROLES_ALLOWED)) {
+            return true;
+        }
+        List<String> rules = List.of(element.stringValues(SECURED));
+        return element.hasStereotype(SECURED) && (rules.contains("denyAll()") || !rules.contains("isAnonymous()"));
+    }
+
+    /**
+     * @param type a type
+     * @return the type, its superclasses and its interfaces, and theirs
+     */
+    static Set<ClassElement> hierarchy(ClassElement type) {
+        Set<ClassElement> types = new LinkedHashSet<>();
+        Set<String> seen = new HashSet<>();
+        Deque<ClassElement> pending = new ArrayDeque<>();
+        pending.add(type);
+        while (!pending.isEmpty()) {
+            ClassElement current = pending.poll();
+            if (current.getName().equals("java.lang.Object") || !seen.add(current.getName())) {
+                continue;
+            }
+            types.add(current);
+            current.getSuperType().ifPresent(pending::add);
+            pending.addAll(current.getInterfaces());
+        }
+        return types;
     }
 
     static boolean isCollection(ClassElement type) {

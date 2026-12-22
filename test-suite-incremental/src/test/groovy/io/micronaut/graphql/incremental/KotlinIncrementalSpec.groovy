@@ -487,6 +487,87 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, an access annotation that a resolver method does not inherit from a generic class is found by #task"() {
+        given: "a method that Kotlin overrides through a bridge method, which the stubs of kapt do not tell"
+        sample(tool)
+        file("src/main/resources/graphql/schema.graphqls", """
+            type Query { books: [Book!]! count(of: Int!): Int! }
+            type Book { title: String! }
+            """)
+        file("src/main/kotlin/app/CountApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+            import jakarta.annotation.security.RolesAllowed
+
+            abstract class Counting<T> {
+                @RolesAllowed("ADMIN")
+                abstract fun count(of: T): Int
+            }
+
+            @GraphQLApi
+            open class CountApi : Counting<Int>() {
+                @Query
+                override fun count(of: Int): Int = of
+            }
+            """)
+        file("src/main/kotlin/app/Application.kt", """
+            package app
+
+            fun main() = io.micronaut.context.ApplicationContext.run().close()
+            """)
+        Path buildFile = projectDir.resolve("build.gradle")
+        Files.writeString(buildFile, Files.readString(buildFile) + """
+            dependencies {
+                implementation ${files("runtime")}
+            }
+            tasks.register('run', JavaExec) {
+                classpath = sourceSets.main.runtimeClasspath
+                mainClass = 'app.ApplicationKt'
+            }
+            """.stripIndent())
+
+        when:
+        def result = fail("run")
+        report(result)
+
+        then:
+        result.tasks(TaskOutcome.FAILED)*.path == [task]
+        result.output.contains("The access annotation of app.Counting.count, which the resolver method")
+        result.output.contains("does not apply to it, as the annotation is not inherited. Put an access annotation on the resolver method")
+
+        where:
+        tool   | task
+        "ksp"  | ":kspKotlin"
+        "kapt" | ":run"
+    }
+
+    void "with #tool, an access annotation of a constructor property that its getter does not have is reported: #reported"() {
+        given: "KSP gives the property the annotation, and the stubs of kapt only the parameter of the constructor"
+        sample(tool)
+        file("src/main/kotlin/app/Book.kt", """
+            package app
+
+            @jakarta.annotation.security.RolesAllowed("ADMIN")
+            annotation class AdminOnly
+
+            @io.micronaut.core.annotation.Introspected
+            data class Book(@AdminOnly val title: String)
+            """)
+
+        when:
+        def result = reported ? fail("compileKotlin") : build("compileKotlin")
+        report(result)
+
+        then:
+        result.output.contains("The property title of app.Book has an access annotation that the getter does not have") == reported
+
+        where:
+        tool   | reported
+        "ksp"  | false
+        "kapt" | true
+    }
+
     void "with KSP, the parameters of a Java library compiled without their names cannot name an argument"() {
         given: "a library compiled without -parameters: kapt, unlike KSP, reads the names from its debug information"
         sample("ksp", true)
