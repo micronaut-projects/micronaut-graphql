@@ -16,11 +16,16 @@
 package io.micronaut.graphql.binding;
 
 import io.micronaut.context.annotation.ConfigurationProperties;
+import io.micronaut.core.convert.format.MapFormat;
+import io.micronaut.core.naming.conventions.StringConvention;
 import io.micronaut.core.util.Toggleable;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.scheduling.TaskExecutors;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * Configuration of the schema that is built from {@code @GraphQLApi} beans.
@@ -61,6 +66,7 @@ public class GraphQLSchemaConfiguration {
     private boolean checkFiles = DEFAULT_CHECK_FILES;
     private String blockingExecutor = TaskExecutors.BLOCKING;
     private PrinterConfiguration printer = new PrinterConfiguration();
+    private ScalarsConfiguration scalars = new ScalarsConfiguration();
 
     /**
      * @return the locations of the SDL files
@@ -153,6 +159,78 @@ public class GraphQLSchemaConfiguration {
      */
     public void setPrinter(PrinterConfiguration printer) {
         this.printer = printer;
+    }
+
+    /**
+     * @return the scalar wiring configuration
+     * @since 6.0.0
+     */
+    public ScalarsConfiguration getScalars() {
+        return scalars;
+    }
+
+    /**
+     * Sets the scalar wiring configuration.
+     *
+     * @param scalars the scalar configuration
+     * @since 6.0.0
+     */
+    public void setScalars(ScalarsConfiguration scalars) {
+        this.scalars = Objects.requireNonNull(scalars, "scalars");
+    }
+
+    /**
+     * Configuration for built-in GraphQL scalar wiring.
+     *
+     * @since 6.0.0
+     */
+    @ConfigurationProperties(ScalarsConfiguration.PREFIX)
+    public static class ScalarsConfiguration {
+
+        /**
+         * The prefix of the scalar configuration properties.
+         */
+        public static final String PREFIX = "scalars";
+
+        private Set<String> disabled = Set.of();
+        private Map<String, String> aliases = Map.of();
+
+        /**
+         * @return the names of built-in scalars that must not be wired automatically
+         */
+        public Set<String> getDisabled() {
+            return disabled;
+        }
+
+        /**
+         * Sets the names of built-in scalars ({@code Long}, {@code BigInteger}, {@code BigDecimal},
+         * {@code Date}, {@code Time}, {@code LocalDateTime}, {@code DateTime}) to disable from
+         * automatic wiring, for example when a custom module supplies them instead.
+         *
+         * @param disabled the built-in scalar names to disable
+         */
+        public void setDisabled(Set<String> disabled) {
+            this.disabled = disabled == null ? Set.of() : Set.copyOf(disabled);
+        }
+
+        /**
+         * @return aliases mapping built-in scalar names to alternate SDL scalar names
+         */
+        public Map<String, String> getAliases() {
+            return aliases;
+        }
+
+        /**
+         * Sets aliases mapping built-in scalar names (for example {@code Date} or
+         * {@code DateTime}) to alternate SDL scalar names (for example {@code LocalDate} or
+         * {@code OffsetDateTime}). When a built-in scalar is aliased, it is wired under the alias
+         * name instead of its default name.
+         *
+         * @param aliases the built-in scalar name to SDL alias name map
+         */
+        public void setAliases(@MapFormat(keyFormat = StringConvention.RAW) Map<String, String> aliases) {
+            this.aliases = aliases == null ? Map.of() : Map.copyOf(aliases);
+        }
     }
 
     /**

@@ -241,7 +241,7 @@ Alongside GraphQL field arguments, resolver methods can inject context and reque
 
 Use `@Argument` to map a parameter to a differently named GraphQL argument (or to set a schema default value with `@Argument(defaultValue = "...")` in <<code-first, code-first schemas>>).
 
-Wrap partial-update arguments or input fields in api:graphql.binding.InputValue[] to distinguish between an omitted field and an explicit `null`:
+Wrap partial-update arguments or input fields in api:graphql.InputValue[] to distinguish between an omitted field and an explicit `null`:
 
 snippet::io.micronaut.graphql.docs.BookPatch[project-base="docs-examples/guide", tags="clazz"]
 

@@ -16,7 +16,7 @@
 package io.micronaut.graphql.docs
 
 // tag::imports[]
-import io.micronaut.graphql.binding.InputValue
+import io.micronaut.graphql.InputValue
 import io.micronaut.serde.annotation.Serdeable
 // end::imports[]
 

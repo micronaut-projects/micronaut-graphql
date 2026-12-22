@@ -16,7 +16,7 @@
 package example.binding;
 
 import io.micronaut.core.annotation.Introspected;
-import io.micronaut.graphql.binding.InputValue;
+import io.micronaut.graphql.InputValue;
 import jakarta.validation.constraints.Min;
 import org.jspecify.annotations.Nullable;
 

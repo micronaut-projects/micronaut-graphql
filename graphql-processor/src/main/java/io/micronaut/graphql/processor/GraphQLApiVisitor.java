@@ -196,7 +196,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             schema = SchemaFiles.load(context, ModuleWriter.className(id));
             if (schema.mode() == SchemaFiles.Mode.CODE_FIRST) {
                 // the schema is derived from the resolver methods and the types they reach
-                Map<String, String> scalars = configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, classes.get(0));
+                Map<String, String> scalars = new LinkedHashMap<>(ScalarDescriptors.load(context, classes.get(0)));
+                scalars.putAll(configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, classes.get(0)));
                 String descriptionsOption = ProcessorOptions.get(context, Descriptions.OPTION);
                 Descriptions descriptions = Descriptions.of(context, descriptionsOption);
                 if (descriptions == null) {

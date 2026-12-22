@@ -1094,7 +1094,7 @@ enum Genre {
             import io.micronaut.core.annotation.Introspected;
             import io.micronaut.core.annotation.NonNull;
             import io.micronaut.graphql.annotation.*;
-            import io.micronaut.graphql.binding.InputValue;
+            import io.micronaut.graphql.InputValue;
 
             @Introspected
             record Filter(String text, @GraphQLIgnore @NonNull InputValue<String> source) {}
@@ -1801,7 +1801,7 @@ log: String) on FIELD_DEFINITION
             package test;
 
             import io.micronaut.graphql.annotation.*;
-            import io.micronaut.graphql.binding.InputValue;
+            import io.micronaut.graphql.InputValue;
             import java.util.List;
             import java.util.Optional;
             import java.util.OptionalDouble;

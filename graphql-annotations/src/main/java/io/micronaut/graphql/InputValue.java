@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.graphql.binding;
+package io.micronaut.graphql;
 
 import org.jspecify.annotations.Nullable;
 
@@ -25,7 +25,8 @@ import java.util.Objects;
  *
  * <p>A mutation that updates only the fields a client sends declares them as
  * {@code InputValue<T>}: an omitted field leaves the value unchanged, while {@code null}
- * clears it.</p>
+ * clears it. Declarative clients and generated inputs use the same type to distinguish omitting
+ * a variable or input field from sending an explicit {@code null}.</p>
  *
  * @param <T> the type of the value
  * @since 6.0.0
@@ -51,6 +52,16 @@ public final class InputValue<T> {
     @SuppressWarnings("unchecked")
     public static <T> InputValue<T> of(@Nullable T value) {
         return value == null ? (InputValue<T>) NULL : new InputValue<>(true, value);
+    }
+
+    /**
+     * @param <T> the type of the value
+     * @return an input value that represents an explicit {@code null}
+     * @since 6.0.0
+     */
+    @SuppressWarnings("unchecked")
+    public static <T> InputValue<T> nullValue() {
+        return (InputValue<T>) NULL;
     }
 
     /**

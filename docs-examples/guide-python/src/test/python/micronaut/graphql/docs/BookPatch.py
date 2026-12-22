@@ -1,7 +1,7 @@
 # tag::imports[]
 from dataclasses import dataclass
 
-from micronaut.graphql.binding import InputValue
+from micronaut.graphql import InputValue
 from micronaut.serde.annotation import Serdeable
 # end::imports[]
 

@@ -106,9 +106,30 @@ The file is a build output that you can diff in review, publish to a schema regi
 |Custom GraphQL scalar
 |===
 
-Built-in scalars in the last rows are wired automatically. To wire a custom scalar, or to override a built-in one, register a bean of type api:graphql.binding.RuntimeWiringConfigurer[]. Its `configure` method registers the scalar on the `RuntimeWiring.Builder`, under the scalar's name. A configurer runs after the annotated methods are wired, so the scalar it registers replaces a built-in one of the same name:
+Built-in scalars in the last rows are wired automatically. To wire a custom scalar, or to override a built-in one, register a bean of type api:graphql.binding.RuntimeWiringConfigurer[] or api:graphql.binding.GraphQLScalarProvider[]. A `GraphQLScalarProvider` supplies named `GraphQLScalarType` instances that are registered automatically whenever the schema declares a scalar with that name; providers are ordered via `Ordered`, override built-in scalars of the same name, and are themselves overridden by `RuntimeWiringConfigurer` beans:
 
 snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples/guide", tags="imports,clazz"]
+
+To rename or disable built-in scalars (for example, to expose `LocalDate` as `LocalDate` and `OffsetDateTime` as `DateTime` or `OffsetDateTime` to match an existing schema), configure `graphql.schema.scalars`:
+
+[source,yaml]
+----
+graphql:
+  schema:
+    scalars:
+      disabled:
+        - LocalDateTime
+      aliases:
+        Date: LocalDate
+        DateTime: OffsetDateTime
+----
+
+Libraries that ship `GraphQLScalarProvider` beans can also declare their compile-time scalar mappings in two ways so code-first schema generation discovers them automatically:
+
+* On the **compile classpath** (seen across Java, Kotlin KSP/kapt, and Groovy): annotate a class in package `io.micronaut.graphql.scalars` with api:graphql.annotation.GraphQLScalars[] listing `fully.qualified.JavaType=ScalarName` entries.
+* On the **annotation processor** or **generator** classpath: include a `META-INF/micronaut/graphql/scalars.properties` descriptor with `fully.qualified.JavaType=ScalarName` entries.
+
+Resolution precedence is `@GraphQLScalar` > `-Amicronaut.graphql.schema.scalars` > `META-INF/micronaut/graphql/scalars.properties` > `@GraphQLScalars` > built-in mappings.
 
 For security, `BigInteger` and `BigDecimal` enforce at most 1000 digits and exponents within `[-1000, 1000]`. Temporal scalars accept and emit only values matching their own ISO-8601 format.
 

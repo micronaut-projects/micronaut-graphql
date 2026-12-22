@@ -70,9 +70,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Supplier;
@@ -105,18 +107,19 @@ final class GraphQLApiFactory {
                     GraphQLSchemaConfiguration configuration,
                     List<RuntimeWiringConfigurer> configurers,
                     ConversionService conversionService) {
-        return graphQL(beanContext, resourceResolver, configuration, List.of(), configurers, null, conversionService, null);
+        return graphQL(beanContext, resourceResolver, configuration, List.of(), List.of(), configurers, null, conversionService, null);
     }
 
     /**
-     * @param beanContext        the bean context
-     * @param resourceResolver   resolves the SDL files
-     * @param configuration      the schema configuration
+     * @param beanContext         the bean context
+     * @param resourceResolver    resolves the SDL files
+     * @param configuration       the schema configuration
      * @param registryConfigurers the type definition registry configurers
-     * @param configurers        the runtime wiring configurers
-     * @param schemaFactory      optional executable schema factory (for example for Apollo Federation)
-     * @param conversionService  converts arguments
-     * @param rolesResolver      finds the roles of a request's user, for access annotations
+     * @param scalarProviders     providers of custom scalar types
+     * @param configurers         the runtime wiring configurers
+     * @param schemaFactory       optional executable schema factory (for example for Apollo Federation)
+     * @param conversionService   converts arguments
+     * @param rolesResolver       finds the roles of a request's user, for access annotations
      * @return the GraphQL instance
      */
     @Inject
@@ -126,6 +129,7 @@ final class GraphQLApiFactory {
                     ResourceResolver resourceResolver,
                     GraphQLSchemaConfiguration configuration,
                     List<TypeDefinitionRegistryConfigurer> registryConfigurers,
+                    List<GraphQLScalarProvider> scalarProviders,
                     List<RuntimeWiringConfigurer> configurers,
                     @Nullable ExecutableSchemaFactory schemaFactory,
                     ConversionService conversionService,
@@ -147,13 +151,6 @@ final class GraphQLApiFactory {
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring();
         new ResolverBinder(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), rolesResolver, wiring)
                 .bind(modules);
-        registry.scalars().forEach((name, scalar) -> {
-            GraphQLScalarType builtIn = BuiltInScalars.SCALARS.get(name);
-            if (builtIn != null) {
-                // a configurer that wires a scalar of the same name replaces it
-                wiring.scalar(builtIn);
-            }
-        });
         wireRenamedEnumValues(modules, registry, wiring);
         for (TypeDefinition<?> type : registry.types().values()) {
             if (type instanceof InterfaceTypeDefinition || type instanceof UnionTypeDefinition) {
@@ -166,10 +163,85 @@ final class GraphQLApiFactory {
             configurer.configure(wiring);
         }
         RuntimeWiring runtimeWiring = wiring.build();
+        Map<String, GraphQLScalarType> scalars = effectiveScalars(configuration.getScalars(), scalarProviders);
+        Map<String, GraphQLScalarType> configuredScalars = runtimeWiring.getScalars();
+        boolean addedScalar = false;
+        for (String name : registry.scalars().keySet()) {
+            if (!configuredScalars.containsKey(name)) {
+                GraphQLScalarType resolved = scalars.get(name);
+                if (resolved != null) {
+                    wiring.scalar(resolved);
+                    addedScalar = true;
+                }
+            }
+        }
+        if (addedScalar) {
+            runtimeWiring = wiring.build();
+        }
         GraphQLSchema schema = schemaFactory != null
                 ? schemaFactory.build(registry, runtimeWiring)
                 : new SchemaGenerator().makeExecutableSchema(registry, runtimeWiring);
         return GraphQL.newGraphQL(schema).build();
+    }
+
+    /**
+     * Resolves the effective scalar types from built-in scalars (honouring disabled names and
+     * aliases) and ordered {@link GraphQLScalarProvider} beans. Providers override built-in
+     * scalars, and among providers the lowest {@link io.micronaut.core.order.Ordered#getOrder()}
+     * wins.
+     */
+    static Map<String, GraphQLScalarType> effectiveScalars(GraphQLSchemaConfiguration.ScalarsConfiguration configuration,
+                                                           List<GraphQLScalarProvider> scalarProviders) {
+        Set<String> disabled = configuration.getDisabled();
+        Map<String, String> aliases = configuration.getAliases();
+        for (Map.Entry<String, String> entry : aliases.entrySet()) {
+            String builtInName = entry.getKey();
+            String alias = entry.getValue();
+            if (!BuiltInScalars.SCALARS.containsKey(builtInName)) {
+                throw new ConfigurationException("Unknown built-in GraphQL scalar '" + builtInName + "' in "
+                        + GraphQLSchemaConfiguration.PREFIX + ".scalars.aliases. Known built-in scalars are: "
+                        + String.join(", ", new TreeSet<>(BuiltInScalars.SCALARS.keySet())));
+            }
+            if (alias == null || alias.isBlank()) {
+                throw new ConfigurationException("Alias for built-in GraphQL scalar '" + builtInName + "' in "
+                        + GraphQLSchemaConfiguration.PREFIX + ".scalars.aliases must not be blank");
+            }
+        }
+        Map<String, GraphQLScalarType> scalars = new LinkedHashMap<>();
+        for (Map.Entry<String, GraphQLScalarType> entry : BuiltInScalars.SCALARS.entrySet()) {
+            String name = entry.getKey();
+            if (disabled.contains(name)) {
+                continue;
+            }
+            String alias = aliases.get(name);
+            GraphQLScalarType scalar = entry.getValue();
+            String effectiveName = name;
+            if (alias != null && !alias.equals(name)) {
+                effectiveName = alias.strip();
+                scalar = GraphQLScalarType.newScalar(scalar).name(effectiveName).build();
+            }
+            GraphQLScalarType previous = scalars.putIfAbsent(effectiveName, scalar);
+            if (previous != null) {
+                throw new ConfigurationException("Multiple built-in GraphQL scalars are mapped to '" + effectiveName + "' in "
+                        + GraphQLSchemaConfiguration.PREFIX + ".scalars.aliases");
+            }
+        }
+        if (!scalarProviders.isEmpty()) {
+            List<GraphQLScalarProvider> sorted = new ArrayList<>(scalarProviders);
+            OrderUtil.sort(sorted);
+            // iterate in reverse order so the highest-precedence provider (lowest order) wins
+            for (int i = sorted.size() - 1; i >= 0; i--) {
+                Collection<GraphQLScalarType> provided = sorted.get(i).getScalars();
+                if (provided != null) {
+                    for (GraphQLScalarType scalar : provided) {
+                        if (scalar != null) {
+                            scalars.put(scalar.getName(), scalar);
+                        }
+                    }
+                }
+            }
+        }
+        return scalars;
     }
 
     /**

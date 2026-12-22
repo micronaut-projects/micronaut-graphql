@@ -280,7 +280,7 @@ final class DefaultValueConverter {
 
     private static ClassElement unwrapOptional(ClassElement type) {
         return switch (type.getName()) {
-            case "java.util.Optional", "io.micronaut.graphql.binding.InputValue" ->
+            case "java.util.Optional", "io.micronaut.graphql.InputValue" ->
                 type.getFirstTypeArgument().orElse(ClassElement.of(Object.class));
             case "java.util.OptionalInt" -> PrimitiveElement.INT;
             case "java.util.OptionalLong" -> PrimitiveElement.LONG;
