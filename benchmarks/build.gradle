@@ -31,6 +31,8 @@ sourceSets {
             srcDir("src/portable/java")
         }
     }
+    // the comparison of the allocation check, which is not part of the benchmark jar
+    allocation
 }
 
 dependencies {
@@ -48,6 +50,15 @@ dependencies {
     jmhAnnotationProcessor(libs.jmh.generator.annprocess)
     // so that a bean added to the benchmark sources is processed too
     jmhAnnotationProcessor(mn.micronaut.inject.java)
+
+    allocationImplementation(mn.jackson.databind)
+    // the plugin adds the serde processor without a version, since the platform is not imported
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
+    testImplementation(sourceSets.allocation.output)
+    testImplementation(mnTest.junit.jupiter.api)
+    testRuntimeOnly(mn.jackson.databind)
+    testRuntimeOnly(mnTest.junit.jupiter.engine)
+    testRuntimeOnly(mnTest.junit.platform.launcher)
 }
 
 def stringProperty = { String name ->
@@ -63,6 +74,8 @@ def smoke = providers.gradleProperty("jmhSmoke").isPresent()
 jmh {
     jmhVersion = libs.versions.jmh.asProvider().get()
     duplicateClassesStrategy = DuplicatesStrategy.EXCLUDE
+    // the tests are those of the allocation check, not benchmarks
+    includeTests = false
     // an exception in a benchmark, or in a @Setup check, fails the build
     failOnError = true
     resultFormat = stringProperty("jmh.resultFormat") ?: 'JSON'
@@ -147,4 +160,76 @@ tasks.named("jmhJar", Jar) {
     from(mergedServices)
     // the signatures of signed jars do not match the fat jar
     exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
+}
+
+tasks.named("test") {
+    useJUnitPlatform()
+}
+
+// The allocation check: runs the benchmarks for a short time with JMH's gc profiler, and fails when
+// one allocates more per operation than allocation-baseline.txt says. See "The allocation check" in
+// README.md.
+//   ./gradlew :benchmarks:checkAllocation               (measures, and compares with the baseline)
+//   ./gradlew :benchmarks:updateAllocationBaseline      (measures, and writes the baseline)
+
+// What the check leaves out, as what it allocates is not stable enough to compare, or the same as that
+// of another benchmark: README.md says why for each. Everything else is measured, so a new benchmark
+// fails the check until it has a baseline.
+def allocationExcludes = ['HttpEndToEndBenchmark.latency']
+// the values of a parameter that are measured, instead of all of them
+def allocationParameters = [
+        'api': 'schema-first-inline,graphql-bean',
+        'callCost': '0'
+]
+// in percent: README.md says how it was chosen
+def allocationTolerance = '2'
+def allocationResults = layout.buildDirectory.file("results/allocation/results.json")
+def allocationReport = layout.buildDirectory.file("reports/allocation/report.txt")
+def allocationBaseline = layout.projectDirectory.file("allocation-baseline.txt")
+
+def measureAllocation = tasks.register("measureAllocation", JavaExec) {
+    description = "Measures the bytes that each benchmark allocates per operation"
+    group = "verification"
+    classpath = files(tasks.named("jmhJar"))
+    mainClass = 'org.openjdk.jmh.Main'
+    // a context reads every environment variable when it starts, so what it allocates would depend on
+    // how many the machine has
+    environment = [:]
+    // what a benchmark allocates doesn't depend on what else runs, unlike its time
+    systemProperty('jmh.ignoreLock', 'true')
+    args('-prof', 'gc', '-f', '1', '-wi', '3', '-w', '500ms', '-i', '5', '-r', '500ms', '-foe', 'true')
+    // only the C1 compiler: the optimizing compilers, C2 and Graal, remove allocations when they inline
+    // enough, which differs between runs and JDKs. C1 removes none, so that the same code allocates the
+    // same bytes each time. The other options keep the JVM's choices the same on every machine
+    args('-jvmArgsAppend', '-Xmx512m -XX:+UseSerialGC -XX:TieredStopAtLevel=1')
+    allocationExcludes.each { args('-e', it) }
+    allocationParameters.each { name, values -> args('-p', "$name=$values".toString()) }
+    args('-rf', 'json', '-rff', allocationResults.get().asFile.path)
+    outputs.file(allocationResults)
+    // a measurement, which each check makes anew
+    outputs.upToDateWhen { false }
+    doFirst {
+        allocationResults.get().asFile.parentFile.mkdirs()
+    }
+}
+
+tasks.register("checkAllocation", JavaExec) {
+    description = "Fails when a benchmark allocates more per operation than its baseline"
+    group = "verification"
+    dependsOn(measureAllocation)
+    classpath = sourceSets.allocation.runtimeClasspath
+    mainClass = 'io.micronaut.graphql.benchmarks.allocation.AllocationCheck'
+    args('check', allocationResults.get().asFile.path, allocationBaseline.asFile.path, allocationTolerance, allocationReport.get().asFile.path)
+    doFirst {
+        allocationReport.get().asFile.parentFile.mkdirs()
+    }
+}
+
+tasks.register("updateAllocationBaseline", JavaExec) {
+    description = "Writes what the benchmarks allocate per operation as the new baseline"
+    group = "verification"
+    dependsOn(measureAllocation)
+    classpath = sourceSets.allocation.runtimeClasspath
+    mainClass = 'io.micronaut.graphql.benchmarks.allocation.AllocationCheck'
+    args('update', allocationResults.get().asFile.path, allocationBaseline.asFile.path)
 }

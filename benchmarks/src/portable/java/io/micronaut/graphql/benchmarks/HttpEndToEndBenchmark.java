@@ -59,6 +59,8 @@ import java.util.concurrent.TimeUnit;
  *     <li>{@code list}: the 100-item list, 100 books with 10 scalars each.</li>
  *     <li>{@code batched}: N+1 with {@code @Batched}, 100 authors with their books, loaded in one
  *     backend call.</li>
+ *     <li>{@code naive}: N+1 without batching, the same authors and books, loaded in one backend call
+ *     for each author.</li>
  *     <li>{@code large}: the 5 KB document.</li>
  * </ul>
  *
@@ -94,7 +96,7 @@ public class HttpEndToEndBenchmark {
     @Param({SCHEMA_FIRST, SCHEMA_FIRST_INLINE, PortableGraphQLFactory.API})
     String api;
 
-    @Param({"trivial", "list", "batched", "large"})
+    @Param({"trivial", "list", "batched", "naive", "large"})
     String query;
 
     /**
@@ -141,6 +143,10 @@ public class HttpEndToEndBenchmark {
             case "batched" -> {
                 document = Queries.authorsWithBooks("books");
                 expected = Queries.authorsWithBooksData("books");
+            }
+            case "naive" -> {
+                document = Queries.authorsWithBooks("booksNaive");
+                expected = Queries.authorsWithBooksData("booksNaive");
             }
             case "large" -> {
                 document = Queries.LARGE;
