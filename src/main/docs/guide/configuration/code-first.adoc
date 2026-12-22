@@ -112,6 +112,9 @@ The file is a build output that you can diff in review, publish to a schema regi
 |`Optional<T>`, `InputValue<T>`, `CompletionStage<T>` and other single-value types
 |`T`, nullable for `Optional` and `InputValue`.
 
+|A wildcard with an upper bound, as in `List<? extends T>`, which kapt writes for a parameter of type `List<T>` of a Kotlin function
+|`T`
+
 |`String`, `char`, `CharSequence`
 |`String`
 
@@ -158,7 +161,7 @@ A class that implements `Iterable` is a list of its elements, unless the class i
 
 Each of these fails the build, reported on the element that reaches the type:
 
-* a `Map`, `Object` or type variable, which has no GraphQL type;
+* a `Map`, `Object`, type variable, or wildcard without an upper bound, such as `?` or `? super Book`, which has no GraphQL type;
 * an interface or abstract class that is not sealed, whose implementations the processor cannot know;
 * an object or input class that is not introspected, or that has no fields;
 * two Java types that map to the same GraphQL name;
