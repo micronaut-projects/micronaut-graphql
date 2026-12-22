@@ -273,6 +273,14 @@ final class TimeoutSweeper implements AutoCloseable {
     }
 
     /**
+     * @return the executor that ends each operation on a thread of its own as the application
+     * shuts down
+     */
+    static Executor shutdownCompleter() {
+        return SHUTDOWN_COMPLETER;
+    }
+
+    /**
      * Times out an operation unless it completes within the timeout. The caller calls
      * {@link Entry#done()} when the result completes.
      *

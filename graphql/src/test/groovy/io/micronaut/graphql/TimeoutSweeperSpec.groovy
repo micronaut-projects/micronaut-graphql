@@ -390,7 +390,11 @@ class TimeoutSweeperSpec extends Specification {
     }
 
     void "the entry of a finished operation that is still held does not hold the ones after it: #position"() {
-        given: "an operation in flight keeps the entries after it from becoming the first of the list"
+        given: "no walk unlinks an entry until the link was checked"
+        CountDownLatch checked = new CountDownLatch(1)
+        sweeper.afterSnapshot = { checked.await(5, TimeUnit.SECONDS) }
+
+        and: "an operation in flight keeps the entries after it from becoming the first of the list"
         Operation first = new Operation()
         if (position == "in the middle") {
             first.register(sweeper, Duration.ofSeconds(30))
@@ -412,6 +416,7 @@ class TimeoutSweeperSpec extends Specification {
         entry.isLinked()
 
         when: "those finish too, and another is the last of the list"
+        checked.countDown()
         later.each {
             it.entry.complete()
             it.entry.done()
@@ -423,6 +428,9 @@ class TimeoutSweeperSpec extends Specification {
             assert !entry.isLinked()
             assert later.every { !it.entry.isLinked() || it.is(later.last()) }
         }
+
+        cleanup:
+        checked.countDown()
 
         where:
         position << ["at the start", "in the middle"]

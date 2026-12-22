@@ -57,6 +57,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -933,9 +934,11 @@ class IncrementalDeliverySpec extends Specification {
         state?.release?.countDown()
     }
 
-    void "an operation whose payloads no one subscribes to is cancelled at its deadline, and its registry released"() {
+    void "an operation whose payloads no one subscribes to is cancelled at its deadline, its registry released, and its observations completed"() {
         given:
-        start(true, ["graphql.execution.timeout": "300ms"])
+        start(true, ["graphql.execution.timeout": "300ms", "spec.incremental-tracing": "true", "spec.incremental-metrics": "true"])
+        InMemorySpanExporter spans = embeddedServer.applicationContext.getBean(InMemorySpanExporter)
+        MeterRegistry meters = embeddedServer.applicationContext.getBean(MeterRegistry)
         DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
 
         when: "the caller holds the initial result"
@@ -949,6 +952,11 @@ class IncrementalDeliverySpec extends Specification {
         and: "its deadline ends it, though the caller never subscribes"
         eventually { state.inputs[0].isCancelled() && state.registries[0].closed && executor.inFlight.isEmpty() }
 
+        and: "its timer and its span record the timeout"
+        eventually { meters.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, "TIMEOUT").timer()?.count() == 1 }
+        eventually { spans.finishedSpanItems.count { it.name == "query" } == 1 }
+        spans.finishedSpanItems.find { it.name == "query" }.attributes.get(io.opentelemetry.api.common.AttributeKey.stringKey("graphql.outcome")) == "TIMEOUT"
+
         when: "the caller subscribes after all"
         List<Map> payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(5))*.toSpecification()
 
@@ -957,6 +965,10 @@ class IncrementalDeliverySpec extends Specification {
         payloads[0].hasNext == false
         payloads[0].incremental[0].path == ["book"]
         payloads[0].incremental[0].errors[0].message == "The operation did not complete within PT0.3S"
+
+        and: "the request is not recorded again"
+        meters.find(GraphQLMetrics.REQUEST).timers().sum { it.count() } == 1
+        spans.finishedSpanItems.count { it.name == "query" } == 1
     }
 
     void "payloads delivered before the deadline are not affected by it"() {
@@ -1104,6 +1116,85 @@ class IncrementalDeliverySpec extends Specification {
 
         where:
         demand << [0, 1]
+    }
+
+    void "a subscriber that blocks as the executor closes keeps neither another subscriber nor a request in progress from being ended"() {
+        given: "a request in progress, and two subscribers that each wait for the other, and for that request, to end"
+        start(true, ["graphql.execution.timeout": "30s"])
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        state.ticks.complete(Flux.<Integer>never())
+        CyclicBarrier told = new CyclicBarrier(2)
+        def received = new CopyOnWriteArrayList<ExecutionResult>()
+        def released = new CopyOnWriteArrayList<Boolean>()
+        def failures = new CopyOnWriteArrayList<Throwable>()
+        CountDownLatch completed = new CountDownLatch(2)
+        List<Publisher<ExecutionResult>> events = (1..2).collect {
+            executor.execute(GraphQLRequest.builder("subscription { ticks }").build())
+                    .toCompletableFuture().get(10, TimeUnit.SECONDS).data as Publisher<ExecutionResult>
+        }
+        state.release = new CountDownLatch(1)
+        CompletableFuture<ExecutionResult> running = executor.execute(GraphQLRequest.builder('{ book(id: "1") { slow } }').build()).toCompletableFuture()
+        assert eventually { state.slowCalls.get() == 1 }
+        events.each {
+            Flux.from(it).subscribe({ ExecutionResult event ->
+                try {
+                    told.await(5, TimeUnit.SECONDS)
+                    released.add(state.registries[0].closed && state.registries[1].closed)
+                    running.get(5, TimeUnit.SECONDS)
+                    received.add(event)
+                } catch (Throwable e) {
+                    failures.add(e)
+                }
+            }, failures::add, completed::countDown)
+        }
+
+        when:
+        executor.close()
+
+        then: "each is told, once its own registry is released"
+        completed.await(15, TimeUnit.SECONDS)
+        failures.isEmpty()
+        received*.errors.flatten()*.errorType == [GraphQLErrorType.UNAVAILABLE] * 2
+        released == [true, true]
+        running.get().errors*.errorType == [GraphQLErrorType.UNAVAILABLE]
+
+        cleanup:
+        state?.release?.countDown()
+    }
+
+    void "closing the executor completes the observations of an operation whose payloads no one receives: #description"() {
+        given:
+        start(true, ["spec.incremental-tracing": "true", "spec.incremental-metrics": "true"])
+        InMemorySpanExporter spans = embeddedServer.applicationContext.getBean(InMemorySpanExporter)
+        MeterRegistry meters = embeddedServer.applicationContext.getBean(MeterRegistry)
+        state.release = new CountDownLatch(1)
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        if (subscribe) {
+            Flux.from(result.incrementalItemPublisher).subscribe(new BaseSubscriber<Object>() {
+                @Override
+                protected void hookOnSubscribe(Subscription subscription) {
+                    // asks for nothing
+                }
+            })
+        }
+
+        when:
+        executor.close()
+
+        then:
+        state.registries[0].closed
+        meters.find(GraphQLMetrics.REQUEST).timers().sum { it.count() } == 1
+        spans.finishedSpanItems.count { it.name == "query" } == 1
+
+        cleanup:
+        state?.release?.countDown()
+
+        where:
+        description                     | subscribe
+        "no one subscribed"             | false
+        "the subscriber asks for none"  | true
     }
 
     void "closing the executor ends events and payloads that no one has subscribed to, and tells one who subscribes later: #document"() {
