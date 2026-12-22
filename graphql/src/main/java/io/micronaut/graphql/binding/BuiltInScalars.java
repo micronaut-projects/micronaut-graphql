@@ -27,6 +27,7 @@ import graphql.schema.CoercingParseValueException;
 import graphql.schema.CoercingSerializeException;
 import graphql.schema.GraphQLScalarType;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.graphql.GraphQLUploadScalar;
 import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
@@ -46,7 +47,8 @@ import java.util.function.Function;
 
 /**
  * The scalars that a code-first schema declares for Java types the GraphQL built-in scalars do
- * not cover. Each is wired when the schema declares a scalar of its name, unless a
+ * not cover, among them {@link GraphQLUploadScalar#UPLOAD} for the files of multipart requests.
+ * Each is wired when the schema declares a scalar of its name, unless a
  * {@link RuntimeWiringConfigurer} wires its own. Numbers are written as JSON numbers, and dates
  * and times as ISO-8601 strings.
  *
@@ -67,7 +69,8 @@ final class BuiltInScalars {
             "LocalDateTime", temporal("LocalDateTime", "An ISO-8601 date and time without an offset, such as 2026-12-11T10:15:30",
                     LocalDateTime::parse, LocalDateTime.class),
             "DateTime", temporal("DateTime", "An ISO-8601 date and time with an offset, such as 2026-12-11T10:15:30Z",
-                    OffsetDateTime::parse, OffsetDateTime.class, ZonedDateTime.class, Instant.class));
+                    OffsetDateTime::parse, OffsetDateTime.class, ZonedDateTime.class, Instant.class),
+            GraphQLUploadScalar.NAME, GraphQLUploadScalar.UPLOAD);
 
     /**
      * The most digits a number may have, and the largest scale, so that converting a value does

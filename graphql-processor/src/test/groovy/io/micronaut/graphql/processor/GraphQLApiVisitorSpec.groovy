@@ -824,6 +824,111 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition != null
     }
 
+    void "the Upload scalar binds to a file of a multipart request, or to what the application maps to it: #parameter"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "java.net.URI=Upload"
+        schema(uploadSchema(argument))
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.Api', uploads("@Mutation String attach(" + parameter + ") { return \"\"; }"))
+
+        then:
+        definition.getExecutableMethods().size() == 2
+
+        where:
+        argument            | parameter
+        "file: Upload!"     | "CompletedFileUpload file"
+        "file: Upload"      | "@Nullable CompletedFileUpload file"
+        "file: Upload"      | "java.util.Optional<CompletedFileUpload> file"
+        "file: Upload"      | "io.micronaut.graphql.binding.InputValue<CompletedFileUpload> file"
+        "files: [Upload!]!" | "java.util.List<CompletedFileUpload> files"
+        "files: [Upload!]!" | "CompletedFileUpload[] files"
+        "album: AlbumInput" | "Album album"
+        "album: AlbumInput" | "java.util.Map<String, Object> album"
+        "file: Upload"      | "Object file"
+        "file: Upload"      | "Asset file"
+        "files: [Upload!]"  | "java.util.List<Asset> files"
+        "file: Upload"      | "java.net.URI file"
+        "file: Upload"      | "@GraphQLScalar(\"Upload\") String file"
+    }
+
+    void "a type that is not a file of a multipart request does not bind to the Upload scalar: #parameter"() {
+        given:
+        schema(uploadSchema(argument))
+
+        when:
+        buildBeanDefinition('test.Api', uploads("@Mutation String attach(" + parameter + ") { return \"\"; }"))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(what + " has the type Upload in the schema, a file of a multipart request, which " + type + " does not map to. Use"
+                + " io.micronaut.http.multipart.CompletedFileUpload, or map the type to a scalar of the application with @GraphQLScalar(\"Upload\")")
+
+        where:
+        argument            | parameter                                 | what                                           | type
+        "file: Upload"      | "String file"                             | "The argument Mutation.attach(file)"           | "java.lang.String"
+        "file: Upload"      | "byte[] file"                             | "The argument Mutation.attach(file)"           | "byte[]"
+        "file: Upload"      | "CompletedFileUpload[] file"              | "The argument Mutation.attach(file)"           | "io.micronaut.http.multipart.CompletedFileUpload[]"
+        "file: Upload"      | "java.util.List<CompletedFileUpload> file" | "The argument Mutation.attach(file)"          | "java.util.List<io.micronaut.http.multipart.CompletedFileUpload>"
+        "files: [Upload!]!" | "java.util.List<java.io.InputStream> files" | "The argument Mutation.attach(files) element" | "java.io.InputStream"
+        "album: AlbumInput" | "TextAlbum album"                         | "The input field AlbumInput.cover"             | "java.lang.String"
+    }
+
+    void "a field of the Upload scalar cannot return a file, only what the application maps to it"() {
+        given:
+        schema('scalar Upload\ntype Query { version: String cover: Upload }')
+
+        when:
+        buildBeanDefinition('test.Api', uploads("@Query Asset cover() { return null; }"))
+
+        then:
+        noExceptionThrown()
+
+        when:
+        buildBeanDefinition('test.Api', uploads("@Query CompletedFileUpload cover() { return null; }"))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.cover has the type Upload in the schema, a file of a multipart request, which a field cannot return")
+    }
+
+    private static String uploadSchema(String argument) {
+        return """
+            scalar Upload
+            type Query { version: String }
+            type Mutation { attach($argument): String }
+            input AlbumInput { cover: Upload! }
+            """
+    }
+
+    private static String uploads(String member) {
+        return """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.http.multipart.CompletedFileUpload;
+            import org.jspecify.annotations.Nullable;
+
+            @GraphQLScalar("Upload")
+            record Asset(String url) {}
+
+            @Introspected
+            record Album(CompletedFileUpload cover) {}
+
+            @Introspected
+            record TextAlbum(String cover) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+
+                $member
+            }
+            """
+    }
+
     void "a list binds to a custom scalar, whose coercing may produce or consume one, as an argument and as a result"() {
         given:
         schema('scalar Tags\ntype Query { tagged(tags: Tags!): Tags! }')

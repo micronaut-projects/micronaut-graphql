@@ -122,9 +122,12 @@ The file is a build output that you can diff in review, publish to a schema regi
 
 |`OffsetDateTime`, `ZonedDateTime`, `Instant`
 |`DateTime`, an ISO-8601 string with an offset
+
+|`CompletedFileUpload`
+|`Upload`, a file of a <<multipart, multipart request>>, only in arguments and input fields
 |===
 
-The module provides the scalars in the last four rows. A `RuntimeWiringConfigurer` that wires a scalar of the same name replaces it.
+The module provides the scalars in the last five rows. A `RuntimeWiringConfigurer` that wires a scalar of the same name replaces it.
 
 `BigInteger` and `BigDecimal` accept at most 1000 digits, and an exponent of at most 1000, so that a value such as `1e999999999` is rejected rather than expanded. A temporal scalar returns only the Java types of its row, or an ISO-8601 string of its own type: a `LocalDateTime` returned for a `Date` field is an error rather than a value of another format.
 
