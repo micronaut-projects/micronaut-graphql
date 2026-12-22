@@ -688,12 +688,26 @@ final class SchemaGenerator {
         objects.put(name, object);
         object.fields.addAll(outputFields(name, type, true));
         if (object.fields.isEmpty()) {
-            fail(type.getName() + " has no readable properties and no @Field methods, so the GraphQL type " + name
-                    + " would have no fields", at);
+            // the fields of a class that has some have all been reported
+            if (!declaresOutputField(name, type)) {
+                fail(type.getName() + " has no readable properties and no @Field methods, so the GraphQL type " + name
+                        + " would have no fields", at);
+            }
             return null;
         }
         typeNames.put(type.getName(), name);
         return name;
+    }
+
+    /**
+     * @return whether a class declares a field of its object type, even one that cannot be mapped
+     */
+    private boolean declaresOutputField(String typeName, ClassElement type) {
+        return fieldBindings.containsKey(typeName) || JavaTypes.beanProperties(type).stream().anyMatch(SchemaGenerator::isOutput);
+    }
+
+    private static boolean isOutput(PropertyElement property) {
+        return !JavaTypes.isIgnoredOutput(property) && !property.isWriteOnly();
     }
 
     private List<FieldDefinition> outputFields(String typeName, ClassElement type, boolean withResolvers) {
@@ -701,7 +715,7 @@ final class SchemaGenerator {
         List<FieldDefinition> fields = new ArrayList<>();
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
             String name = JavaTypes.graphQLName(property, property.getName());
-            if (JavaTypes.isIgnoredOutput(property) || property.isWriteOnly() || resolved.containsKey(name)) {
+            if (!isOutput(property) || resolved.containsKey(name)) {
                 continue;
             }
             FieldDefinition field = outputField(typeName, name, property.getGenericType(), descriptions.ofProperty(property, type), property);

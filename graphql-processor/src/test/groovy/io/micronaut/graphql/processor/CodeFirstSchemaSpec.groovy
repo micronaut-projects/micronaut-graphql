@@ -662,6 +662,67 @@ enum Genre {
         new SchemaParser().parse(sdl).getType("Query").get().fieldDefinitions*.name == ["day", "week", "year"]
     }
 
+    void "an output class whose fields are all invalid is not also reported as one without fields: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            ''' + type + '''
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+
+                ''' + method + '''
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('The field Book.page has no GraphQL type: java.lang.Object stands for any value')
+        !e.message.contains('has no readable properties and no @Field methods')
+
+        where:
+        description     | type                                                       | method
+        "a component"   | 'record Book(Object page) {}'                              | ''
+        "a property"    | 'class Book { public Object getPage() { return null; } }'  | ''
+        "a @Field"      | 'record Book() {}'                                         | '@Field Object page(@Source Book book) { return null; }'
+    }
+
+    void "an output class without fields fails the build: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            ''' + type + '''
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('test.Book has no readable properties and no @Field methods, so the GraphQL type Book would have no fields')
+
+        where:
+        description             | type
+        "no component"          | 'record Book() {}'
+        "a write-only property" | 'class Book { public void setPage(int page) {} }'
+        "an ignored property"   | 'class Book { @GraphQLIgnore public Object getPage() { return null; } }'
+    }
+
     void "an input class whose fields are all invalid is not also reported as one without fields: #description"() {
         when:
         generate('''
