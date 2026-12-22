@@ -1934,6 +1934,109 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition.getExecutableMethods().first().methodName == "tagged"
     }
 
+    void "an iterable class or a map mapped to a scalar binds to a built-in scalar, as an output and an input"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "test.Codes=ID,test.Keys=ID"
+        schema('''
+            type Query {
+                book(input: BookInput, words: String, codes: ID, labels: String, keys: ID): Book
+                all(codes: [ID]): [String]
+            }
+            type Book { title: String words: String codes: ID labels: String keys: ID index: ID summary: String }
+            input BookInput { words: String codes: ID labels: String keys: ID }
+            ''')
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.*;
+
+            @GraphQLScalar("String")
+            class Words implements Iterable<String> {
+                public Iterator<String> iterator() { return null; }
+            }
+
+            class Codes extends AbstractList<String> {
+                public String get(int index) { return null; }
+                public int size() { return 0; }
+            }
+
+            @GraphQLScalar("String")
+            class Labels extends AbstractMap<String, String> {
+                public Set<Map.Entry<String, String>> entrySet() { return null; }
+            }
+
+            class Keys extends AbstractMap<String, String> {
+                public Set<Map.Entry<String, String>> entrySet() { return null; }
+            }
+
+            @Introspected
+            record Book(String title, Words words, Codes codes, Labels labels, Keys keys) {}
+
+            @Introspected
+            record BookInput(Words words, Codes codes, Labels labels, Keys keys) {}
+
+            @GraphQLApi
+            class Api {
+                @Query Book book(BookInput input, Words words, Codes codes, Labels labels, Keys keys) { return null; }
+                @Query List<Words> all(List<Codes> codes) { return null; }
+                @Field @Batched Map<Book, Words> summary(@Source List<Book> books) { return null; }
+                @Field @Batched List<Keys> index(@Source List<Book> books) { return null; }
+            }
+            ''')
+
+        then:
+        noExceptionThrown()
+    }
+
+    void "#description does not bind to a type of the schema that is not a list: #type"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "test.Codes=ID"
+        schema("type Query { find(value: ${input}): ${output} }\n${types}")
+
+        when:
+        buildBeanDefinition('test.Api', """
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import java.util.*;
+
+            @GraphQLScalar("String")
+            abstract class Words implements Iterable<String> {
+            }
+
+            abstract class Codes extends AbstractList<String> {
+            }
+
+            abstract class Names implements Iterable<String> {
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                ${type} find(${type} value) { return null; }
+            }
+            """)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.find ${message}")
+        e.message.contains("The argument Query.find(value) ${message}")
+
+        where:
+        description                                 | type                                | input    | output   | types                             | message
+        "a list"                                    | "List<String>"                      | "String" | "String" | ""                                | "is not a list in the schema, but java.util.List is a collection"
+        "a list whose elements are mapped"          | '@GraphQLScalar("String") List<String>' | "String" | "String" | ""                            | "is not a list in the schema, but java.util.List is a collection"
+        "an array of a mapped class"                | "Words[]"                           | "String" | "String" | ""                                | "is not a list in the schema, but test.Words is a collection"
+        "an iterable class that nothing maps"       | "Names"                             | "String" | "String" | ""                                | "is not a list in the schema, but test.Names is a collection"
+        "a class mapped to a scalar, for an object" | "Words"                             | "ItemInput" | "Item"  | "type Item { size: Int } input ItemInput { size: Int }" | "is not a list in the schema, but test.Words is a collection"
+        "a class mapped to a scalar, for an enum"   | "Codes"                             | "Kind"   | "Kind"   | "enum Kind { A }"                 | "is not a list in the schema, but test.Codes is a collection"
+        "a class mapped to a scalar, for a number"  | "Codes"                             | "Int"    | "Int"    | ""                                | "has the type Int in the schema, which test.Codes does not map to"
+    }
+
     void "a publisher of several values does not bind to a custom scalar, of which the field would take only the first value"() {
         given:
         schema('scalar Tags\ntype Query { tagged: Tags! }')

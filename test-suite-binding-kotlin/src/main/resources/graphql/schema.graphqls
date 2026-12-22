@@ -12,6 +12,11 @@ type Query {
     reversed(shades: [Shade!]!): [Shade!]!
     toggled(drafts: [DraftInput!]!): [Draft!]!
     ordered(by: Sorting!): Order!
+    resumedValue: String!
+    resumedFlow: [String!]!
+    resumedFlux: [String!]!
+    executorThreads: [String!]!
+    switchedThreads: [String!]!
 }
 
 input Sorting {
@@ -41,6 +46,8 @@ type TaggedItem {
 type Subscription {
     ticks(count: Int!): Int!
     suspendTicks(count: Int!): Int!
+    resumedFlowEvents: String!
+    resumedFluxEvents: String!
 }
 
 type Book {
@@ -49,6 +56,9 @@ type Book {
     blurb: String!
     note: String!
     tagline: String!
+    resumedNote: String!
+    resumedFlowNote: String!
+    resumedFluxNote: String!
 }
 
 type Marked {

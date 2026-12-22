@@ -60,6 +60,21 @@ class ScopedValuePropagationTest {
         assertEquals(mapOf("dispatchedGreeting" to "Hello Kotlin from /graphql"), response["data"])
     }
 
+    @Test
+    @Timeout(20)
+    fun aResumedSuspendResolverSeesTheRequest() {
+        assertEquals(PropagatedContextConfiguration.Mode.SCOPED_VALUE, PropagatedContextConfiguration.get())
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ resumedValue resumedFlow }")).header("X-Caller", "Ada"),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+        assertEquals(null, response["errors"])
+        assertEquals(
+            mapOf("resumedValue" to "Ada at /graphql", "resumedFlow" to listOf("Ada at /graphql", "Ada at /graphql")),
+            response["data"]
+        )
+    }
+
     companion object {
         @JvmStatic
         @AfterAll
