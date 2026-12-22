@@ -18,7 +18,7 @@ dependency:micronaut-serde-jackson[groupId="io.micronaut.serde"]
 
 dependency:micronaut-serde-processor[groupId="io.micronaut.serde", scope="annotationProcessor"]
 
-Subscriptions over `graphql-transport-ws` also require `io.micronaut:micronaut-websocket` on the classpath.
+Subscriptions over `graphql-transport-ws` need the Netty HTTP client, `micronaut-http-client`, which brings `micronaut-websocket`.
 
 The client does not need the GraphQL server module, `micronaut-graphql`: it reads `application/graphql-response+json` and `application/json` responses itself, so an application that only calls a GraphQL service needs no more than the dependencies above.
 
@@ -134,7 +134,7 @@ Return types may be synchronous values, `CompletionStage` / `CompletableFuture`,
 
 snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/client", tags="async"]
 
-Queries containing `@defer` or `@stream` directives can return `Flux<T>` or `Flux<GraphQLResponse<T>>`. The client negotiates `multipart/mixed` or `text/event-stream`, merges incoming incremental patches by response path, and emits progressively enriched snapshots. Make fields selected solely inside `@defer` fragments nullable on your DTOs. An event stream that ends before its `complete` event, or a payload with a `hasNext` of `false`, fails the operation, as patches are missing.
+Queries containing `@defer`, or `@stream` for a service whose schema declares it, can return `Flux<T>` or `Flux<GraphQLResponse<T>>`. The client negotiates `multipart/mixed` or `text/event-stream`, merges incoming incremental patches by response path, and emits progressively enriched snapshots. Make fields selected solely inside `@defer` fragments nullable on your DTOs. An event stream that ends before its `complete` event, or a payload with a `hasNext` of `false`, fails the operation, as patches are missing.
 
 Each deferred fragment has to arrive within the `read-timeout` of the HTTP client, 10 seconds by default, counted from the last data received. After that the operation fails with a `ReadTimeoutException`: a `Flux` of snapshots has emitted those that arrived before, and a method that returns a single value gives only the error. For slower fragments, raise `micronaut.http.services.<id>.read-timeout` for a client declared with a service ID, or `micronaut.http.client.read-timeout` for every client. `graphql.client.sse-idle-timeout` applies to subscriptions only.
 
