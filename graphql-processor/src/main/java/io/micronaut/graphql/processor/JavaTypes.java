@@ -412,7 +412,8 @@ final class JavaTypes {
      * @return whether a nullable annotation marks its result
      */
     static boolean isNullableSuspendResult(MethodElement method, ClassElement result) {
-        return KspSources.isKsp(method) ? isNullable(method, result) : isNullableType(result);
+        // the annotations of its class say nothing of its result
+        return KspSources.isKsp(method) ? isNullable(withoutClassAnnotations(method), result) : isNullableType(result);
     }
 
     /**
