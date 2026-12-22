@@ -1128,6 +1128,101 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         beanDef.getRequiredMethod("deferred", String).getAnnotation(PreparedOperation).booleanValue("defer").orElse(false)
     }
 
+    void "a fragment on an interface or a union applies to a field whose every possible type has it: #condition on #field"() {
+        given:
+        Files.writeString(clientDir.resolve("interfaces.graphqls"), """
+            type Query { resource: Resource! media: Media! node: Node! }
+            interface Node { id: ID! }
+            interface Resource implements Node { id: ID! url: String! }
+            type Image implements Resource & Node { id: ID! url: String! }
+            type Video implements Resource & Node { id: ID! url: String! }
+            type Author implements Node { id: ID! }
+            union Media = Image | Video
+            """)
+        String source = """
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+            import org.jspecify.annotations.NonNull;
+
+            @Serdeable
+            record Item(@NonNull String id) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "interfaces.graphqls")
+            interface InterfacesClient {
+                @GraphQLOperation("{ $field { ... on $condition { id } } }")
+                Item item();
+            }
+            """
+
+        when:
+        String failure = null
+        try {
+            buildBeanDefinition('test.InterfacesClient\$Intercepted', source)
+        } catch (RuntimeException e) {
+            failure = e.message
+        }
+
+        then:
+        applies ? failure == null : failure.contains("may be left out of the response")
+
+        where:
+        field      | condition  || applies
+        "resource" | "Node"     || true
+        "media"    | "Node"     || true
+        "media"    | "Resource" || true
+        "node"     | "Resource" || false
+        "resource" | "Image"    || false
+    }
+
+    void "an operation records whether a @stream of the list is its only incremental delivery: #document"() {
+        given:
+        Files.writeString(clientDir.resolve("stream.graphqls"), """
+            directive @defer(if: Boolean! = true, label: String) on FRAGMENT_SPREAD | INLINE_FRAGMENT
+            directive @stream(if: Boolean! = true, label: String, initialCount: Int = 0) on FIELD
+            type Query { shelf: Shelf! }
+            type Shelf { books: [Book!]! }
+            type Book { id: ID! tags: [String!]! }
+            """)
+
+        when:
+        def beanDef = buildBeanDefinition('test.StreamClient$Intercepted', """
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+            import org.jspecify.annotations.Nullable;
+            import reactor.core.publisher.Flux;
+            import java.util.List;
+
+            @Serdeable
+            record StreamedBook(String id, @Nullable List<String> tags) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "stream.graphqls")
+            interface StreamClient {
+                @GraphQLOperation("$document")
+                @GraphQLPath("shelf.books")
+                Flux<StreamedBook> books();
+            }
+            """)
+        def prepared = beanDef.getRequiredMethod("books").getAnnotation(PreparedOperation)
+
+        then:
+        prepared.booleanValue("elements").get()
+        prepared.booleanValue("defer").get() == defer
+        prepared.booleanValue("streamsElements").get() == streams
+
+        where:
+        document                                                                              || defer | streams
+        "{ shelf { books { id tags } } }"                                                     || false | false
+        "{ shelf { books @stream { id tags } } }"                                             || true  | true
+        "{ shelf { ...S } } fragment S on Shelf { books @stream { id tags } }"                || true  | true
+        "{ shelf { books @stream { id tags @stream } } }"                                     || true  | false
+        "{ shelf { books @stream { id ... @defer { tags } } } }"                              || true  | false
+        "{ shelf { ... @defer { books { id tags } } } }"                                      || true  | false
+    }
+
     void "a field of a fragment deferred in a deferred fragment is not there when the outer one arrives"() {
         given:
         Files.writeString(clientDir.resolve("nested-defer.graphqls"), SCHEMA + "\ndirective @defer(if: Boolean = true, label: String) on FRAGMENT_SPREAD | INLINE_FRAGMENT\n")

@@ -41,6 +41,26 @@ class GraphQLResponsesSpec extends Specification {
     }
 
     @Unroll
+    void "a deferred fragment that failed, with data of null, leaves the object at #path as it was"() {
+        given:
+        Map<String, Object> accumulated = [:]
+        GraphQLResponses.mergeIncremental(jsonMapper, accumulated, node('{"data":{"birthday":{"day":1}},"hasNext":true}'))
+
+        when: "the non-null month of one fragment fails, and another fragment arrives after it"
+        GraphQLResponses.mergeIncremental(jsonMapper, accumulated,
+            node('{"incremental":[{"data":null,"path":' + path + ',"errors":[{"message":"month"}]}],"hasNext":true}'))
+        JsonNode merged = GraphQLResponses.mergeIncremental(jsonMapper, accumulated,
+            node('{"incremental":[{"data":{"year":2022},"path":["birthday"]}],"hasNext":false}'))
+
+        then:
+        map(merged).data == [birthday: [day: 1, year: 2022]]
+        map(merged).errors*.message == ["month"]
+
+        where:
+        path << ['["birthday"]', '[]']
+    }
+
+    @Unroll
     void "a @stream payload puts its items at the index its path ends with: #description"() {
         given:
         Map<String, Object> accumulated = [:]

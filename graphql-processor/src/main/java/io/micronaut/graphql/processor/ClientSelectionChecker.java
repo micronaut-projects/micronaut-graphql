@@ -37,7 +37,6 @@ import graphql.schema.GraphQLFieldDefinition;
 import graphql.schema.GraphQLFieldsContainer;
 import graphql.schema.GraphQLInterfaceType;
 import graphql.schema.GraphQLList;
-import graphql.schema.GraphQLNamedType;
 import graphql.schema.GraphQLNonNull;
 import graphql.schema.GraphQLObjectType;
 import graphql.schema.GraphQLOutputType;
@@ -45,6 +44,7 @@ import graphql.schema.GraphQLScalarType;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLType;
 import graphql.schema.GraphQLTypeUtil;
+import graphql.schema.GraphQLUnionType;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.MethodElement;
@@ -534,8 +534,8 @@ final class ClientSelectionChecker {
             : "at " + location.getLine() + ":" + location.getColumn() + (location.getSourceName() == null ? "" : " of " + location.getSourceName());
     }
 
-    private static Set<Condition> withTypeCondition(Set<Condition> conditions, GraphQLCompositeType fragmentType,
-                                                    GraphQLCompositeType parentType, int depth) {
+    private Set<Condition> withTypeCondition(Set<Condition> conditions, GraphQLCompositeType fragmentType,
+                                             GraphQLCompositeType parentType, int depth) {
         if (covers(fragmentType, parentType)) {
             return conditions;
         }
@@ -553,14 +553,26 @@ final class ClientSelectionChecker {
         return schema.getType(name) instanceof GraphQLCompositeType composite ? composite : fallback;
     }
 
-    private static boolean covers(GraphQLCompositeType fragmentType, GraphQLCompositeType parentType) {
+    /**
+     * @return whether a fragment applies to each object the parent type may be
+     */
+    private boolean covers(GraphQLCompositeType fragmentType, GraphQLCompositeType parentType) {
         if (fragmentType.getName().equals(parentType.getName())) {
             return true;
         }
-        if (parentType instanceof GraphQLObjectType object && fragmentType instanceof GraphQLInterfaceType) {
-            return object.getInterfaces().stream().anyMatch(type -> ((GraphQLNamedType) type).getName().equals(fragmentType.getName()));
+        List<GraphQLObjectType> objects;
+        if (parentType instanceof GraphQLObjectType object) {
+            objects = List.of(object);
+        } else if (parentType instanceof GraphQLInterfaceType anInterface) {
+            objects = schema.getImplementations(anInterface);
+        } else if (parentType instanceof GraphQLUnionType union) {
+            objects = union.getTypes().stream().map(GraphQLObjectType.class::cast).toList();
+        } else {
+            return false;
         }
-        return false;
+        return objects.stream().allMatch(object -> fragmentType instanceof GraphQLObjectType
+            ? fragmentType.getName().equals(object.getName())
+            : schema.isPossibleType(fragmentType, object));
     }
 
     private Set<String> syntacticKeys(SelectionSet selectionSet) {
