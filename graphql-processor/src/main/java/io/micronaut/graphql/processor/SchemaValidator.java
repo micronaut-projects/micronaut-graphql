@@ -1302,8 +1302,7 @@ final class SchemaValidator {
      * @param definition the SDL definition of the argument or input field, for messages
      */
     private void checkInput(Type<?> schemaType, ClassElement type, Element at, Node<?> definition, String what) {
-        ClassElement javaType = JavaTypes.isNamed(type, JavaTypes.INPUT_VALUE)
-                ? JavaTypes.elementType(type) : JavaTypes.unwrapOptional(type);
+        ClassElement javaType = JavaTypes.unwrapInput(type);
         if (schemaType instanceof NonNullType nonNull) {
             checkInputValue(nonNull.getType(), javaType, at, definition, what);
             return;
