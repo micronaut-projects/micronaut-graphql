@@ -114,6 +114,7 @@ final class SchemaGenerator {
      */
     private final ExternalSchema external;
     private final ScalarTypes scalars;
+    private final InvalidDirectives invalidDirectives;
     private final Map<String, String> owners = new HashMap<>();
     private final Map<String, Map<String, ResolverBinding>> fieldBindings = new TreeMap<>();
     private final Map<String, SDLDefinition<?>> definitions = new TreeMap<>();
@@ -145,6 +146,7 @@ final class SchemaGenerator {
         this.fallback = fallback;
         this.external = new ExternalSchema(files);
         this.scalars = new ScalarTypes(context, configuredScalars);
+        this.invalidDirectives = new InvalidDirectives(context);
         for (String root : external.rootTypes().values()) {
             owners.put(root, "the root type " + root);
         }
@@ -652,7 +654,7 @@ final class SchemaGenerator {
             if (claim(scalar, "the scalar " + scalar, at, what) == Claim.CONFLICT) {
                 return null;
             }
-            customScalars.putIfAbsent(scalar, SchemaFormatting.typeDirectives(type, context));
+            customScalars.putIfAbsent(scalar, SchemaFormatting.typeDirectives(type, invalidDirectives));
         }
         return scalar;
     }
@@ -682,7 +684,7 @@ final class SchemaGenerator {
                     + " but it is not annotated with @Introspected or @Serdeable", at);
             return null;
         }
-        ObjectType object = new ObjectType(name, SchemaFormatting.description(descriptions.of(type)), SchemaFormatting.typeDirectives(type, context));
+        ObjectType object = new ObjectType(name, SchemaFormatting.description(descriptions.of(type)), SchemaFormatting.typeDirectives(type, invalidDirectives));
         objects.put(name, object);
         object.fields.addAll(outputFields(name, type, true));
         if (object.fields.isEmpty()) {
@@ -749,7 +751,7 @@ final class SchemaGenerator {
             UnionTypeDefinition.Builder union = UnionTypeDefinition.newUnionTypeDefinition()
                     .name(name)
                     .description(SchemaFormatting.description(descriptions.of(type)))
-                    .directives(SchemaFormatting.typeDirectives(type, context));
+                    .directives(SchemaFormatting.typeDirectives(type, invalidDirectives));
             memberNames.forEach(member -> union.memberType(new TypeName(member)));
             definitions.put(name, union.build());
         } else {
@@ -757,7 +759,7 @@ final class SchemaGenerator {
             definitions.put(name, InterfaceTypeDefinition.newInterfaceTypeDefinition()
                     .name(name)
                     .description(SchemaFormatting.description(descriptions.of(type)))
-                    .directives(SchemaFormatting.typeDirectives(type, context))
+                    .directives(SchemaFormatting.typeDirectives(type, invalidDirectives))
                     .definitions(fields)
                     .build());
         }
@@ -870,7 +872,7 @@ final class SchemaGenerator {
         EnumTypeDefinition.Builder enumType = EnumTypeDefinition.newEnumTypeDefinition()
                 .name(name)
                 .description(SchemaFormatting.description(descriptions.of(type)))
-                .directives(SchemaFormatting.typeDirectives(type, context));
+                .directives(SchemaFormatting.typeDirectives(type, invalidDirectives));
         if (type instanceof EnumElement enumElement) {
             for (EnumConstantElement constant : enumElement.elements()) {
                 EnumValueDefinition.Builder value = EnumValueDefinition.newEnumValueDefinition()
@@ -1026,7 +1028,7 @@ final class SchemaGenerator {
         definitions.put(name, InputObjectTypeDefinition.newInputObjectDefinition()
                 .name(name)
                 .description(SchemaFormatting.description(descriptions.of(type)))
-                .directives(SchemaFormatting.typeDirectives(type, context))
+                .directives(SchemaFormatting.typeDirectives(type, invalidDirectives))
                 .inputValueDefinitions(new ArrayList<>(fields.byName.values()))
                 .build());
         return name;
@@ -1080,7 +1082,7 @@ final class SchemaGenerator {
      * documentation comment gives
      */
     private List<Directive> directives(Element element) {
-        return SchemaFormatting.directives(element, context,
+        return SchemaFormatting.directives(element, invalidDirectives,
                 element.hasAnnotation(Deprecated.class) ? descriptions.deprecation(element) : null);
     }
 

@@ -2366,6 +2366,63 @@ interface Media @tag(name: "type") {
         e.message.count("Invalid @GraphQLDirective '@tag('") == 1
     }
 
+    void "an invalid @GraphQLDirective is reported once for its element: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            ''' + types + '''
+
+            @GraphQLApi
+            class Api {
+                ''' + methods + '''
+            }
+            ''')
+
+        then: "with the line of the element"
+        def e = thrown(RuntimeException)
+        e.message.count("Invalid @GraphQLDirective '@tag('") == 1
+        e.message =~ /\.java:\d+: error: Invalid @GraphQLDirective '@tag\('/
+
+        where:
+        description                             | types | methods
+        "a scalar of two fields"                | '@GraphQLScalar("Url") @GraphQLDirective("@tag(") class Url {}' | '@Query Url first() { return null; } @Query Url second(Url url) { return null; }'
+        "a class that is an output and input"   | '@GraphQLDirective("@tag(") @Introspected record Book(String title) {}' | '@Query Book book(Book book) { return null; }'
+        "a component of an output and input"    | '@Introspected record Book(@GraphQLDirective("@tag(") String title) {}' | '@Query Book book(Book book) { return null; }'
+        "a component of an output"              | '@Introspected record Book(@GraphQLDirective("@tag(") String title) {}' | '@Query Book book() { return null; }'
+        "a property of an output and input"     | '@Introspected class Book { private String title; @GraphQLDirective("@tag(") public String getTitle() { return title; } public void setTitle(String title) { this.title = title; } }' | '@Query Book book(Book book) { return null; }'
+        "a property that two classes inherit"   | '@Introspected class Work { @GraphQLDirective("@tag(") public String getTitle() { return null; } } @Introspected class Book extends Work {} @Introspected class Song extends Work {}' | '@Query Book book() { return null; } @Query Song song() { return null; }'
+    }
+
+    void "the same invalid @GraphQLDirective is reported for each element that has it"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLScalar("Url") @GraphQLDirective("@tag(") class Link {}
+            @GraphQLScalar("Url") @GraphQLDirective("@tag(") class Page {}
+
+            @Introspected
+            record Book(@GraphQLDirective("@tag(") String title, @GraphQLDirective("@tag(") String author) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book(@GraphQLDirective("@tag(") Link link, @GraphQLDirective("@tag(") Page page) { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.count("Invalid @GraphQLDirective '@tag('") == 6
+    }
+
     void "a primitive optional inside a list, an Optional or an InputValue has the type of its value"() {
         when:
         String sdl = generate('''
