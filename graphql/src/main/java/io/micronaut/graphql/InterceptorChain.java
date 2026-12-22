@@ -82,25 +82,7 @@ final class InterceptorChain {
         // the incremental payloads that the result does not deliver, which an interceptor dropped,
         // are discarded: their execution is cancelled and their registry released
         CompletableFuture<ExecutionResult> delivered = new CompletableFuture<>();
-        stage.whenComplete((result, error) -> {
-            if (error != null || delivered.isDone()) {
-                // failed, or cancelled by the caller: nothing is delivered
-                pending.discardUnlessDelivered(null);
-                if (error != null) {
-                    delivered.completeExceptionally(error);
-                } else {
-                    ExecutionResults.discard(result);
-                }
-                return;
-            }
-            try {
-                // an interceptor may answer with errors of its own, which no execution mapped
-                ExecutionResults.deliver(delivered, pending.deliver(result == null ? null : errorMapper.withCodeExtension(result)), null);
-            } catch (RuntimeException | Error e) {
-                pending.discardUnlessDelivered(null);
-                delivered.completeExceptionally(e);
-            }
-        });
+        stage.whenComplete((result, error) -> deliver(delivered, pending, result, error));
         // cancelling the result cancels the request, and discards the payloads of its executions
         delivered.whenComplete((result, error) -> {
             if (error instanceof CancellationException) {
@@ -114,6 +96,31 @@ final class InterceptorChain {
             }
         });
         return delivered;
+    }
+
+    /**
+     * Completes the result of a request with that of the first interceptor, and discards what it
+     * does not deliver.
+     */
+    private void deliver(CompletableFuture<ExecutionResult> delivered, PendingPayloads pending,
+                         @Nullable ExecutionResult result, @Nullable Throwable error) {
+        if (error != null || delivered.isDone()) {
+            // failed, or cancelled by the caller: nothing is delivered
+            pending.discardUnlessDelivered(null);
+            if (error != null) {
+                delivered.completeExceptionally(error);
+            } else {
+                ExecutionResults.discard(result);
+            }
+            return;
+        }
+        try {
+            // an interceptor may answer with errors of its own, which no execution mapped
+            ExecutionResults.deliver(delivered, pending.deliver(result == null ? null : errorMapper.withCodeExtension(result)), null);
+        } catch (RuntimeException | Error e) {
+            pending.discardUnlessDelivered(null);
+            delivered.completeExceptionally(e);
+        }
     }
 
     /**

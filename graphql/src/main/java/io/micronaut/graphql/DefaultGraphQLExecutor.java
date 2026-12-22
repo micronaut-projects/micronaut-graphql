@@ -283,91 +283,15 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
      * data fetcher that blocks returns.
      */
     private CompletionStage<ExecutionResult> execute(GraphQLRequest request, Duration timeout, @Nullable Map<Object, Object> observed) {
-        CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         TimeoutSweeper sweeper = timeoutSweeper();
         if (sweeper == null) {
             // the executor is closed, and no sweeper would end the request: it is not started
+            CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
             endWithShutdownError(result);
             return result;
         }
         OwnThreads threads = new OwnThreads(executionStarter, timeout, TimeoutSweeper.deadlineNanos(timeout));
-        // the request's threads are stopped and interrupted as soon as it times out, apart from
-        // completing the result: a resolver blocked on a worker of the executor that completes
-        // it, which it may hold the last of, is interrupted first, rather than waited for
-        TimeoutSweeper.Entry deadline = sweeper.register(result, null, timeout, threads.deadlineNanos(), () -> {
-            threads.stop();
-            threads.interrupt();
-        });
-        threads.deadline = deadline;
-        AtomicReference<@Nullable CompletionStage<ExecutionResult>> chained = new AtomicReference<>();
-        // timing out, or cancelling the result, for example because the client went away, cancels
-        // the interceptor, the customizer or the execution in progress, and then interrupts the
-        // request's threads, e.g. a data fetcher blocked on I/O: GraphQL Java starts no further
-        // data fetcher of a cancelled execution
-        result.whenComplete((r, e) -> {
-            boolean cancelled = e instanceof CancellationException;
-            if (cancelled) {
-                // claimed, so that the sweeper leaves the request alone
-                deadline.complete();
-            }
-            // the sweeper no longer holds the result
-            deadline.done();
-            if (cancelled || deadline.isEnded()) {
-                threads.stop();
-                CompletionStage<ExecutionResult> stage = chained.get();
-                if (stage != null) {
-                    ExecutionResults.cancelQuietly(stage);
-                }
-                threads.interrupt();
-            }
-        });
-        if (result.isDone() || deadline.isEnded()) {
-            // ended as it registered, because the executor closed meanwhile: the sweeper claimed
-            // it, though its completer may not have completed the result yet
-            return result;
-        }
-        try {
-            threads.start(() -> {
-                if (result.isDone() || deadline.isEnded()) {
-                    // claimed, or cancelled, before its thread started
-                    return;
-                }
-                CompletionStage<ExecutionResult> stage;
-                try {
-                    stage = interceptorChain.chain(request, threads, observed);
-                } catch (Throwable e) {
-                    if (deadline.complete()) {
-                        result.completeExceptionally(e);
-                    }
-                    return;
-                }
-                chained.set(stage);
-                if (result.isDone() || deadline.isEnded()) {
-                    // timed out or cancelled while the chain started
-                    ExecutionResults.cancelQuietly(stage);
-                    stage.whenComplete((executionResult, e) -> {
-                        if (e == null) {
-                            ExecutionResults.discard(executionResult);
-                        }
-                    });
-                } else {
-                    // the outcome is claimed before the result completes: once the sweeper has
-                    // claimed it, the sweeper completes the result, and the chain's is dropped
-                    stage.whenComplete((executionResult, e) -> {
-                        if (deadline.complete()) {
-                            ExecutionResults.deliver(result, executionResult, e);
-                        } else if (e == null) {
-                            ExecutionResults.discard(executionResult);
-                        }
-                    });
-                }
-            });
-        } catch (Throwable e) {
-            if (deadline.complete()) {
-                result.completeExceptionally(e);
-            }
-        }
-        return result;
+        return new TimedRequest(sweeper, threads).start(interceptorChain, request, observed);
     }
 
     /**
