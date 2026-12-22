@@ -276,6 +276,47 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, a generated schema has the constants of the enums that are used only as type arguments"() {
+        given:
+        sample(tool)
+        delete("src/main/resources/graphql/schema.graphqls")
+        Files.writeString(projectDir.resolve("build.gradle"), read("build.gradle") + (tool == "ksp"
+                ? "\nksp { arg('micronaut.graphql.schema.mode', 'code-first') }\n"
+                : "\nkapt { arguments { arg('micronaut.graphql.schema.mode', 'code-first') } }\n"))
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            enum class Genre { @GraphQLName("FICTION") NOVEL, HISTORY }
+
+            enum class Format { PAPER, AUDIO }
+
+            @io.micronaut.core.annotation.Introspected
+            data class Box<T>(val value: T?)
+
+            @GraphQLApi
+            open class BookApi {
+                @Query
+                open fun genres(): List<Genre> = listOf()
+
+                @Query
+                open fun format(): Box<Format> = Box(Format.PAPER)
+            }
+            """)
+
+        when:
+        def result = build("compileKotlin")
+
+        then:
+        result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
+        generatedSchema().contains("enum Genre {\n  FICTION\n  HISTORY\n}")
+        generatedSchema().contains("enum Format {\n  PAPER\n  AUDIO\n}")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
     void "with #tool, a resolver removed fails the build"() {
         given:
         sample(tool)

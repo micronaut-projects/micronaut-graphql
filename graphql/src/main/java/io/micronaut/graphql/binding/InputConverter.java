@@ -30,6 +30,7 @@ import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.GenericPlaceholder;
+import io.micronaut.core.type.WildcardArgument;
 import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.graphql.annotation.GraphQLName;
@@ -418,6 +419,10 @@ final class InputConverter {
         if (typeVariables.isEmpty()) {
             return argument;
         }
+        if (argument instanceof WildcardArgument<?> wildcard) {
+            // also a placeholder, of the type parameter that the wildcard is given for, such as the E of List
+            return resolveWildcard(wildcard, typeVariables);
+        }
         if (argument instanceof GenericPlaceholder<?> placeholder) {
             Argument<?> bound = typeVariables.get(placeholder.getVariableName());
             if (bound != null) {
@@ -442,6 +447,17 @@ final class InputConverter {
             }
         }
         return changed ? Argument.of(argument.getType(), argument.getName(), argument.getAnnotationMetadata(), resolved) : argument;
+    }
+
+    /**
+     * @return the type that a value of a wildcard is converted to: what the {@code T} of
+     * {@code ? extends T} or {@code ? super T} stands for, or the wildcard itself, which has the type of
+     * its bound, if the bound has no type variable
+     */
+    private static Argument<?> resolveWildcard(WildcardArgument<?> wildcard, Map<String, Argument<?>> typeVariables) {
+        Argument<?> bound = (wildcard.hasLowerBound() ? wildcard.getLowerBounds() : wildcard.getUpperBounds()).get(0);
+        Argument<?> resolved = resolveArgument(bound, typeVariables);
+        return resolved == bound ? wildcard : resolved;
     }
 
     /**

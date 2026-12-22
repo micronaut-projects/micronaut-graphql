@@ -219,6 +219,37 @@ class InputAccessSpec extends AbstractTypeElementSpec {
         compilation.warnings[0].contains("The property cursor of test.Page has an access annotation")
     }
 
+    void "an access annotation of a wildcard's bound is reported only when the bound fits the input type: #fields"() {
+        when:
+        Compilation compilation = schemaFirst("""
+            type Query { ping: String }
+            type Mutation { save(inputs: [AccountInput!]!): String }
+            input AccountInput { $fields }
+            """, TYPES + '''
+            @GraphQLApi
+            class Api {
+                @Query @Nullable String ping() { return null; }
+                @Mutation @Nullable String save(java.util.List<? extends AccountInput> inputs) { return null; }
+            }
+            @Introspected
+            class AccountInput {
+                private Integer balance;
+                @RolesAllowed("ADMIN") public Integer getBalance() { return balance; }
+                public void setBalance(Integer balance) { this.balance = balance; }
+            }
+            ''')
+
+        then:
+        compilation.errors.count { it.contains("The property balance of test.AccountInput has an access annotation") } == reported
+        compilation.errors.size() == reported
+        compilation.warnings.isEmpty()
+
+        where: "a subclass of the bound can have a field that the bound does not, and nothing of the bound is then reported"
+        fields                   | reported
+        "balance: Int"           | 1
+        "balance: Int owner: ID" | 0
+    }
+
     void "an access annotation on a constructor parameter of a class that is also an output type fails the build"() {
         given:
         String source = TYPES + SHARED_API + '@Introspected record Account(@AdminParameter Integer balance) { }'

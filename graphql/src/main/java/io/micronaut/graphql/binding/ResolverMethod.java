@@ -146,23 +146,14 @@ final class ResolverMethod {
         }
         PropagatedContext context = propagatedContext == null ? PropagatedContext.getOrEmpty() : propagatedContext;
         CompletableFuture<Object> future = new CompletableFuture<>();
-        FutureTask<@Nullable Void> task = new FutureTask<>(context.wrap(() -> {
+        FutureTask<@Nullable Void> task = new FutureTask<>(() -> {
             try {
-                Object result = adaptInvocation(call(arguments), adapter);
-                if (result instanceof CompletionStage<?> stage) {
-                    future.whenComplete((r, cancelErr) -> {
-                        if (cancelErr instanceof CancellationException) {
-                            stage.toCompletableFuture().cancel(false);
-                        }
-                    });
-                    stage.whenComplete((value, error) -> complete(future, value, error));
-                } else {
-                    future.complete(result);
-                }
+                context.propagate(() -> completeWith(future, adaptInvocation(call(arguments), adapter)));
             } catch (Throwable e) {
+                // of the method, or of restoring the context
                 future.completeExceptionally(e);
             }
-        }), null);
+        }, null);
         // cancelling the result, when the operation is cancelled or times out, interrupts the
         // method if it runs, and stops it from running if it has not started
         future.whenComplete((r, e) -> {
@@ -202,6 +193,22 @@ final class ResolverMethod {
             });
         }
         return method.invoke(bean.get(), arguments);
+    }
+
+    /**
+     * Completes a future with a result, or as the stage does that the result is.
+     */
+    private static void completeWith(CompletableFuture<Object> future, @Nullable Object result) {
+        if (result instanceof CompletionStage<?> stage) {
+            future.whenComplete((r, cancelErr) -> {
+                if (cancelErr instanceof CancellationException) {
+                    stage.toCompletableFuture().cancel(false);
+                }
+            });
+            stage.whenComplete((value, error) -> complete(future, value, error));
+        } else {
+            future.complete(result);
+        }
     }
 
     private static void complete(CompletableFuture<Object> future, @Nullable Object value, @Nullable Throwable error) {

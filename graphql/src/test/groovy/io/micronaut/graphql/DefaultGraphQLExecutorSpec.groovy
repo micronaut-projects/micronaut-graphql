@@ -18,6 +18,7 @@ import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
+import io.micronaut.context.annotation.Property
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.async.publisher.Publishers
@@ -33,6 +34,7 @@ import spock.lang.Specification
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -425,6 +427,43 @@ class DefaultGraphQLExecutorSpec extends Specification {
         observers*.outcomes == [[GraphQLRequestOutcome.SUCCESS], [GraphQLRequestOutcome.SUCCESS]]
     }
 
+    void "the observations of a request end when #what throws an Error"() {
+        given:
+        start(customizer, ["spec.observers": true, "spec.interceptor": interceptor])
+        def observers = context.getBeansOfType(RecordingObserver).sort { it.order }
+
+        when:
+        CompletableFuture<ExecutionResult> result = executor()
+                .execute(GraphQLRequest.builder("{ hello }").httpRequest(HTTP_REQUEST).build()).toCompletableFuture()
+        result.get(5, TimeUnit.SECONDS)
+
+        then: "the request fails with it"
+        ExecutionException e = thrown()
+        e.cause instanceof NoClassDefFoundError
+        observers*.outcomes == [[GraphQLRequestOutcome.INTERNAL_ERROR], [GraphQLRequestOutcome.INTERNAL_ERROR]]
+
+        where:
+        what             | customizer | interceptor
+        "an interceptor" | "none"     | "error"
+        "the customizer" | "error"    | "none"
+    }
+
+    void "an observer that throws an Error #when does not fail the request, and the observations of the others are completed"() {
+        given:
+        start("none", ["spec.observers": true, "spec.observer-error": when])
+        def observers = context.getBeansOfType(RecordingObserver).sort { it.order }
+
+        when:
+        ExecutionResult result = execute(GraphQLRequest.builder("{ hello }").build())
+
+        then:
+        result.data == [hello: "world"]
+        observers*.outcomes == [[GraphQLRequestOutcome.SUCCESS], [GraphQLRequestOutcome.SUCCESS]]
+
+        where:
+        when << ["as it starts", "as it completes"]
+    }
+
     private void start(String customizer, Map<String, Object> properties = [:]) {
         context = ApplicationContext.run(["spec.name": DefaultGraphQLExecutorSpec.simpleName, "spec.customizer": customizer] + properties)
     }
@@ -460,6 +499,22 @@ class DefaultGraphQLExecutorSpec extends Specification {
         @Override
         GraphQLRequestObserver.Observation observe(GraphQLRequest request) {
             throw new IllegalStateException("cannot observe")
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.observer-error")
+    static class ErrorObserver implements GraphQLRequestObserver {
+        final int order = 2
+        @Property(name = "spec.observer-error")
+        String when
+
+        @Override
+        GraphQLRequestObserver.Observation observe(GraphQLRequest request) {
+            if (when == "as it starts") {
+                throw new NoClassDefFoundError("example/Observer")
+            }
+            return { outcome, result, error -> throw new NoClassDefFoundError("example/Observer") } as GraphQLRequestObserver.Observation
         }
     }
 
@@ -512,6 +567,15 @@ class DefaultGraphQLExecutorSpec extends Specification {
         CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
             // a stage that depends on the one Chain.proceed returned: cancelling it does not cancel that one
             return chain.proceed(request).thenApply { it }
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "error")
+    static class ErrorInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            throw new NoClassDefFoundError("example/Interceptor")
         }
     }
 
@@ -572,6 +636,16 @@ class DefaultGraphQLExecutorSpec extends Specification {
         Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
                                             MutableHttpResponse<String> httpResponse) {
             return Publishers.empty()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.customizer", value = "error")
+    static class ErrorCustomizer implements GraphQLExecutionInputCustomizer {
+        @Override
+        Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
+                                            MutableHttpResponse<String> httpResponse) {
+            throw new NoClassDefFoundError("example/Customizer")
         }
     }
 

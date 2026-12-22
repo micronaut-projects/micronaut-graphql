@@ -24,7 +24,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
+import java.util.SequencedSet;
 
 /**
  * The mismatches found between a module and its schema, reported once the whole module is
@@ -42,8 +42,8 @@ final class Problems {
     /**
      * Without repetitions, like the warnings, as when two uses of a generic class have the same problem.
      */
-    private final Set<Problem> found = new LinkedHashSet<>();
-    private final Set<Problem> warnings = new LinkedHashSet<>();
+    private final SequencedSet<Problem> found = new LinkedHashSet<>();
+    private final SequencedSet<Problem> warnings = new LinkedHashSet<>();
 
     /**
      * Records a mismatch.
@@ -99,6 +99,24 @@ final class Problems {
      */
     void warn(String message, Element element, @Nullable Node<?> definition) {
         warnings.add(new Problem(location(definition != null ? definition.getSourceLocation() : null) + message, element));
+    }
+
+    /**
+     * @return how many mismatches were recorded
+     */
+    int size() {
+        return found.size();
+    }
+
+    /**
+     * Forgets the last mismatches.
+     *
+     * @param size how many of the first mismatches to keep
+     */
+    void truncate(int size) {
+        while (found.size() > size) {
+            found.removeLast();
+        }
     }
 
     /**

@@ -16,7 +16,9 @@ snippet::io.micronaut.graphql.docs.GraphQLFactory[tags="imports,clazz", project-
 
 If a schema field relies on GraphQL Java's default property resolution instead of an explicit `DataFetcher`, Micronaut GraphQL uses Micronaut bean introspection before falling back to GraphQL Java's default property fetcher. For native image applications, annotate returned domain types with `@Introspected` so nested properties can be resolved without additional reflection metadata. If you have configured a custom GraphQL Java default data fetcher, Micronaut GraphQL preserves that custom configuration.
 
-There are various https://github.com/micronaut-projects/micronaut-graphql/tree/master/examples[examples] using different technologies
+GraphQL Java calls a `DataFetcher` on the thread that completed the value of the parent field. If another thread completed it, `ServerRequestContext.currentRequest()` is empty in the `DataFetcher`: read the HTTP request from the `GraphQLContext` of its `DataFetchingEnvironment` instead, with `environment.getGraphQlContext().get(HttpRequest.class)`. The methods of <<annotated-resolvers, annotated resolvers>> run in the context of the request on every thread.
+
+There are various https://github.com/micronaut-projects/micronaut-graphql/tree/6.0.x/examples[examples] using different technologies
 provided in the repository.
 
 For an example that combines GraphQL Java Tools with a request-scoped `DataLoaderRegistry`, see the <<data-loaders, Using DataLoaders>>

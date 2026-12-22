@@ -45,17 +45,17 @@ final class EnumBindings {
     private final TypeDefinitionRegistry registry;
     private final Set<String> externalEnumValues;
     private final Problems problems;
-    private final Set<String> checkedEnums = new HashSet<>();
+    private final Set<String> checkedEnums;
     /**
      * The Java constant that each schema enum value this module binds is bound to, as
      * {@code Enum.VALUE=CONSTANT}, renamed or not, which the runtime and the modules that depend
      * on this one read.
      */
-    private final Set<String> enumValues = new LinkedHashSet<>();
+    private final Set<String> enumValues;
     /**
      * For each schema enum, the Java constant each of its values is bound to, with what binds it.
      */
-    private final Map<String, Map<String, List<EnumBinding>>> enumConstants = new HashMap<>();
+    private final Map<String, Map<String, List<EnumBinding>>> enumConstants;
 
     /**
      * @param registry           the types of the schema
@@ -64,9 +64,30 @@ final class EnumBindings {
      * @param problems           where the mismatches are recorded
      */
     EnumBindings(TypeDefinitionRegistry registry, Set<String> externalEnumValues, Problems problems) {
+        this(registry, externalEnumValues, problems, new HashSet<>(), new LinkedHashSet<>(), new HashMap<>());
+    }
+
+    private EnumBindings(TypeDefinitionRegistry registry, Set<String> externalEnumValues, Problems problems, Set<String> checkedEnums,
+                         Set<String> enumValues, Map<String, Map<String, List<EnumBinding>>> enumConstants) {
         this.registry = registry;
         this.externalEnumValues = externalEnumValues;
         this.problems = problems;
+        this.checkedEnums = checkedEnums;
+        this.enumValues = enumValues;
+        this.enumConstants = enumConstants;
+    }
+
+    /**
+     * @return a copy with what the checks have recorded so far, for checks that may be undone
+     */
+    EnumBindings copy() {
+        Map<String, Map<String, List<EnumBinding>>> constants = new HashMap<>();
+        enumConstants.forEach((enumName, bindings) -> {
+            Map<String, List<EnumBinding>> copy = new HashMap<>();
+            bindings.forEach((value, bound) -> copy.put(value, new ArrayList<>(bound)));
+            constants.put(enumName, copy);
+        });
+        return new EnumBindings(registry, externalEnumValues, problems, new HashSet<>(checkedEnums), new LinkedHashSet<>(enumValues), constants);
     }
 
     /**

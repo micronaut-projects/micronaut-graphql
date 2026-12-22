@@ -6,6 +6,9 @@ type Query {
     filtered(filter: ShelfFilter!): String!
     shelf: [Book!]!
     slowGreeting: String!
+    opposite(marked: MarkedInput!): Marked!
+    reversed(shades: [Shade!]!): [Shade!]!
+    toggled(drafts: [DraftInput!]!): [Draft!]!
 }
 
 type Subscription {
@@ -19,6 +22,39 @@ type Book {
     blurb: String!
     note: String!
     tagline: String!
+}
+
+type Marked {
+    mark: Mark
+    others: [Mark!]
+}
+
+input MarkedInput {
+    mark: Mark
+    others: [Mark!]
+}
+
+enum Mark {
+    READ
+    UNREAD
+}
+
+type Draft {
+    state: DraftState
+}
+
+input DraftInput {
+    state: DraftState
+}
+
+enum DraftState {
+    OPEN
+    CLOSED
+}
+
+enum Shade {
+    LIGHT
+    DARK
 }
 
 input ShelfFilter {

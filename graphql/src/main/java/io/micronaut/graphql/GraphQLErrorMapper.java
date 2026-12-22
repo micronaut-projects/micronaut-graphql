@@ -22,6 +22,7 @@ import graphql.GraphqlErrorBuilder;
 import graphql.execution.AbortExecutionException;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
@@ -134,9 +135,11 @@ final class GraphQLErrorMapper {
             }
         }
         if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
-            // a subscription: map the errors of each event
-            Flux<ExecutionResult> mappedEvents = Flux.from(events).map(event ->
-                    event instanceof ExecutionResult eventResult ? mapErrors(eventResult, environments) : unexpectedEvent(event));
+            // a subscription: map the errors of each event, on whatever thread gives it, in the
+            // context of the request
+            PropagatedContext context = PropagatedContext.getOrEmpty();
+            Flux<ExecutionResult> mappedEvents = Flux.from(events).map(event -> StreamErrors.signalled(() -> context.propagate(() ->
+                    event instanceof ExecutionResult eventResult ? mapErrors(eventResult, environments) : unexpectedEvent(event))));
             return mapped.transform(builder -> builder.data(mappedEvents));
         }
         return mapped;

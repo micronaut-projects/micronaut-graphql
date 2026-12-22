@@ -55,16 +55,29 @@ final class InputAccessCheck {
 
     private final VisitorContext context;
     private final Problems problems;
-    private final List<InputAccess> found = new ArrayList<>();
-    private final List<OutputUse> outputs = new ArrayList<>();
+    private final List<InputAccess> found;
+    private final List<OutputUse> outputs;
 
     /**
      * @param context  the visitor context
      * @param problems where the annotations are reported
      */
     InputAccessCheck(VisitorContext context, Problems problems) {
+        this(context, problems, List.of(), List.of());
+    }
+
+    private InputAccessCheck(VisitorContext context, Problems problems, List<InputAccess> found, List<OutputUse> outputs) {
         this.context = context;
         this.problems = problems;
+        this.found = new ArrayList<>(found);
+        this.outputs = new ArrayList<>(outputs);
+    }
+
+    /**
+     * @return a copy that a check which may be undone adds types to
+     */
+    InputAccessCheck copy() {
+        return new InputAccessCheck(context, problems, found, outputs);
     }
 
     /**

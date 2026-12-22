@@ -620,6 +620,43 @@ enum Genre {
         sdl == null
     }
 
+    void "an enum given to a generic class as its type argument is an enum of the schema: #description"() {
+        when:
+        String sdl = generate("""
+            package test;
+
+            import java.util.List;
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            enum Genre { @GraphQLName("FICTION") NOVEL, HISTORY }
+
+            @Introspected
+            record Box<T>(T value, List<T> all) {}
+
+            class Genres<T> {
+                @Query
+                T first() { return null; }
+
+                @Query
+                int count(T genre) { return 0; }
+            }
+
+            @GraphQLApi
+            class Api ${api}
+            """)
+
+        then:
+        sdl.contains("enum Genre {\n  FICTION\n  HISTORY\n}")
+        fields.every { sdl.contains(it) }
+
+        where:
+        description                                      | api                                                     | fields
+        "a property"                                     | "{ @Query Box<Genre> box() { return null; } }"          | ["value: Genre", "all: [Genre]"]
+        "an input field"                                 | "{ @Query int count(Box<Genre> box) { return 0; } }"    | ["value: Genre", "all: [Genre]"]
+        "the result and an argument of inherited methods" | "extends Genres<Genre> {}"                             | ["first: Genre", "count(genre: Genre): Int!"]
+    }
+
     void "two uses of a generic class with different type arguments fail the build"() {
         when:
         generate('''
@@ -1786,6 +1823,187 @@ directive @key(fields: String!) repeatable on OBJECT | INTERFACE
   host: String
 }''')
         buildSchema(sdl) != null
+    }
+
+    void "the record accessors of a sealed interface do not have the annotations of the interface"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLName("Media")
+            @GraphQLDescription("A medium")
+            @GraphQLDirective("@tag(name: \\"type\\")")
+            @Deprecated
+            sealed interface Medium permits Disc {
+                String title();
+
+                @GraphQLName("by")
+                @GraphQLDescription("The author")
+                @GraphQLDirective("@tag(name: \\"field\\")")
+                @Deprecated
+                String author();
+            }
+
+            @Introspected
+            record Disc(String title, @GraphQLName("by") String author) implements Medium {}
+
+            @GraphQLDirectiveDefinition("directive @tag(name: String!) on INTERFACE | FIELD_DEFINITION")
+            @GraphQLApi
+            class Api {
+                @Query
+                Medium medium() { return null; }
+            }
+            ''')
+
+        then: "each accessor has its own"
+        sdl.contains('''"""A medium"""
+interface Media @tag(name: "type") {
+  title: String
+  """The author"""
+  by: String @deprecated @tag(name: "field")
+}''')
+    }
+
+    void "the annotations of a @GraphQLApi class are not those of the fields of its methods"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import io.micronaut.graphql.pagination.PageInfo;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+            import org.reactivestreams.Publisher;
+
+            @Introspected
+            record Book(String title) {}
+
+            @GraphQLDirectiveDefinition("directive @tag(name: String!) on FIELD_DEFINITION")
+            @GraphQLDescription("The API")
+            @GraphQLName("Library")
+            @GraphQLDirective("@tag(name: \\"class\\")")
+            @Deprecated
+            @NullMarked
+            @GraphQLApi
+            class Api {
+                @Query
+                String plain(String text) { return text; }
+
+                @Query
+                @GraphQLDescription("Its own")
+                @GraphQLDirective("@tag(name: \\"method\\")")
+                @Deprecated
+                @Nullable String annotated() { return null; }
+
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Mutation
+                String change() { return ""; }
+
+                @Subscription
+                Publisher<String> changes() { return null; }
+
+                @Field
+                String author(@Source Book book) { return ""; }
+
+                @Field(type = "BookConnection")
+                PageInfo pageInfo(@Source Connection<Book> books) { return null; }
+
+                @Field(type = "BookConnection")
+                int total(@Source Connection<Book> books) { return 0; }
+            }
+            ''')
+
+        then: "each field has only what its method declares, and the class still marks their types non-null"
+        sdl.contains('''type Query {
+  """Its own"""
+  annotated: String @deprecated @tag(name: "method")
+  books: BookConnection!
+  plain(text: String!): String!
+}''')
+        sdl.contains('type Mutation {\n  change: String!\n}')
+        sdl.contains('type Subscription {\n  changes: String!\n}')
+        sdl.contains('  author: String!\n')
+        sdl.contains('  pageInfo: PageInfo!\n')
+        sdl.contains('  total: Int!\n')
+        !sdl.contains('The API')
+        !sdl.contains('Library')
+        !sdl.contains('name: "class"')
+
+        and: "the class still defines the directive"
+        sdl.contains('directive @tag(name: String!) on FIELD_DEFINITION\n')
+    }
+
+    void "an annotation of a @GraphQLApi class does not change the types of the fields of its methods: #annotation"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import org.jspecify.annotations.*;
+            import java.util.List;
+
+            @Introspected
+            record Book(String title) {}
+
+            ''' + annotation + '''
+            @GraphQLApi
+            class Api {
+                @Query
+                String name() { return ""; }
+
+                @Query
+                int count() { return 0; }
+
+                @Query
+                List<String> names() { return null; }
+
+                @Query
+                @GraphQLScalar("Link")
+                String link() { return ""; }
+
+                @Query
+                @GraphQLId
+                String id() { return ""; }
+
+                @Query
+                @NonNull String required() { return ""; }
+
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Field
+                String author(@Source Book book) { return ""; }
+
+                @Field(type = "BookConnection")
+                int total(@Source Connection<Book> books) { return 0; }
+            }
+            ''')
+
+        then:
+        sdl.contains('''type Query {
+  books: BookConnection
+  count: Int!
+  id: ID
+  link: Link
+  name: String
+  names: [String]
+  required: String!
+}''')
+        sdl.contains('  author: String\n')
+        sdl.contains('  total: Int!\n')
+        !sdl.contains('Url')
+
+        where:
+        annotation << ['', '@GraphQLScalar("Url")', '@GraphQLId', '@Nullable', '@NonNull']
     }
 
     static final String DOCUMENTED = '''
