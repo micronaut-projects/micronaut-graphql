@@ -43,7 +43,7 @@ micronaut:
           - isAnonymous()
 ----
 
-The roles of a request's user are found by a `GraphQLRolesResolver` bean. With Micronaut Security on the classpath, it reads the roles of the request's `Authentication`, which for <<graphql-ws, graphql-ws>> is the authentication of the request that opened the connection. Provide a bean of your own to find the roles elsewhere. It is given the GraphQL context of the operation, which for graphql-ws holds the payload of the `connection_init` message, and what <<graphql-ws-init, connection interceptors>> added:
+The roles of a request's user are found by a `GraphQLRolesResolver` bean. With Micronaut Security on the classpath, it reads the roles of the request's `Authentication`. For <<graphql-ws, graphql-ws>>, that is the `Authentication` that a <<graphql-ws-init, connection interceptor>> put into the context of the connection, or else the one of the request that opened the connection. Provide a bean of your own to find the roles elsewhere. It is given the GraphQL context of the operation, which for graphql-ws holds the payload of the `connection_init` message, and what the connection interceptors put into the context of the connection:
 
 [source,java]
 ----
@@ -64,15 +64,17 @@ class TokenRolesResolver implements GraphQLRolesResolver {
 ----
 <1> `null` for an unknown token: the request is not authenticated.
 
+WARNING: The roles resolver is called on the thread that needs the roles, which may be an event loop thread, whatever thread the resolver methods run on. It must not block: look the roles up in memory, for example in a cache that is refreshed in the background, rather than with a call to a database or another service.
+
 The resolver sees the context entries of the request, such as the graphql-ws session and init payload, even when a `GraphQLExecutionInputCustomizer` gives the input a context of its own. The roles are found once for the fields of a query or mutation. For a subscription, they are found when it starts, and again before each event: the rule of the `@Subscription` method is checked again, and so are the rules of the event's fields. When the rule of the `@Subscription` method no longer allows the user, the event is replaced by an error with the classification `UNAUTHORIZED` or `FORBIDDEN`, and the subscription ends: graphql-ws sends that result and then `complete`, and a subscription over server-sent events sends it and closes the stream.
 
-Whether a revoked role is seen at the next event depends on where the roles resolver finds the roles. The default resolver reads the `Authentication` of the HTTP request, which for graphql-ws is the request that opened the connection. That authentication is fixed for as long as the request or the connection lasts, so a role revoked meanwhile, for example by the issuer of a token, is not seen until the client sends a new request or opens a new connection. To end subscriptions when a role is revoked, provide a roles resolver that looks the roles up afresh each time, such as the one above, which looks up the roles of the token of the connection.
+Whether a revoked role is seen at the next event depends on where the roles resolver finds the roles. The default resolver reads the `Authentication` of the HTTP request, or the one a connection interceptor put into the context of the graphql-ws connection. That authentication is fixed for as long as the request or the connection lasts, so a role revoked meanwhile, for example by the issuer of a token, is not seen until the client sends a new request or opens a new connection. To end subscriptions when a role is revoked, provide a roles resolver that looks the roles up afresh each time, such as the one above, which looks up the roles of the token of the connection.
 
 The application fails to start if a resolver method has an access annotation and no `GraphQLRolesResolver` bean exists, unless its access decision does not depend on the user. `@PermitAll` and `@Secured("isAnonymous()")` allow every request, and `@DenyAll` and `@Secured("denyAll()")` refuse every request, so these work without a roles resolver.
 
 ==== The user of a request
 
-A resolver method can take the `Authentication` of Micronaut Security, or another `java.security.Principal`, of the request's user. As for a controller, it is the user principal of the HTTP request, which for graphql-ws is the request that opened the connection, and it is not an argument of the field:
+A resolver method can take the `Authentication` of Micronaut Security, or another `java.security.Principal`, of the request's user. As for a controller, it is the user principal of the HTTP request. For graphql-ws, it is the one that a <<graphql-ws-init, connection interceptor>> put into the context of the connection, or else that of the request that opened the connection. It is not an argument of the field:
 
 [source,java]
 ----
@@ -89,7 +91,7 @@ public String greeting(@Nullable Authentication authentication) { // <2>
 <1> The field needs an authenticated request: without one, it is `null`, with an error with the classification `UNAUTHORIZED`.
 <2> `null` for a request that is not authenticated. An `Optional<Authentication>` is empty instead.
 
-The principal is the one Micronaut Security found for the HTTP request, not one a custom `GraphQLRolesResolver` finds, such as from the token of a `connection_init` message.
+A custom `GraphQLRolesResolver` finds roles, not the user, so it does not change this principal. To authenticate the user from the token of a `connection_init` message, put the user into the context of the connection.
 
 ==== Securing properties
 

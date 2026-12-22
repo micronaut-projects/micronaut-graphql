@@ -32,7 +32,9 @@ import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.StreamingHttpClient
+import io.micronaut.http.client.exceptions.HttpClientException
 import io.micronaut.http.client.exceptions.HttpClientResponseException
+import io.micronaut.http.server.HttpServerConfiguration
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Singleton
@@ -191,6 +193,43 @@ class GraphQLSseSpec extends Specification {
         // comments are not dispatched
         dispatched(body)*.type == ["next", "complete"]
         events(body).last() == [event: "complete", data: null]
+    }
+
+    void "a quiet stream is sent a comment every #keepAlive with the properties #configured, well within the idle timeout of the server"() {
+        when:
+        start(configured)
+
+        then:
+        embeddedServer.applicationContext.getBean(GraphQLHttpConfiguration).sse.keepAlive == keepAlive
+        embeddedServer.applicationContext.getBean(HttpServerConfiguration).idleTimeout >= Duration.ofSeconds(30).multipliedBy(2)
+
+        where:
+        configured                             | keepAlive
+        [:]                                    | Duration.ofSeconds(30)
+        ["graphql.http.sse.keep-alive": "10s"] | Duration.ofSeconds(10)
+        ["graphql.http.sse.keep-alive": "0s"]  | Duration.ZERO
+    }
+
+    void "the server closes a stream that is quiet for its idle timeout"() {
+        given:
+        start(["micronaut.server.idle-timeout": "1s", "graphql.http.sse.keep-alive": "0s"])
+
+        when:
+        stream([query: "subscription { quiet }"])
+
+        then:
+        thrown(HttpClientException)
+    }
+
+    void "keep-alive comments keep a stream that is quiet for the idle timeout of the server open"() {
+        given:
+        start(["micronaut.server.idle-timeout": "1s", "graphql.http.sse.keep-alive": "100ms"])
+
+        when:
+        String body = stream([query: "subscription { quiet }"]).body()
+
+        then:
+        dispatched(body)*.type == ["next", "complete"]
     }
 
     void "only a client that names text/event-stream and prefers it gets a stream for a query: #accept"() {
@@ -455,7 +494,7 @@ class GraphQLSseSpec extends Specification {
             def registry = new SchemaParser().parse('''
                 type Query { hello: String }
                 type Mutation { touch: Boolean }
-                type Subscription { ticks: Int, failing: Int, slow: Int, open: Int }
+                type Subscription { ticks: Int, failing: Int, slow: Int, quiet: Int, open: Int }
                 ''')
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query").dataFetcher("hello", { "world" } as DataFetcher))
@@ -464,6 +503,7 @@ class GraphQLSseSpec extends Specification {
                             .dataFetcher("ticks", { Flux.just(1, 2, 3) } as DataFetcher)
                             .dataFetcher("failing", { Flux.error(new IllegalStateException("boom")) } as DataFetcher)
                             .dataFetcher("slow", { Flux.just(1).delayElements(Duration.ofMillis(300)) } as DataFetcher)
+                            .dataFetcher("quiet", { Flux.just(1).delayElements(Duration.ofSeconds(3)) } as DataFetcher)
                             .dataFetcher("open", { Flux.just(1).concatWith(Flux.never()).doOnCancel { OPEN_CANCELLED.countDown() } } as DataFetcher))
                     .build()
             GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
