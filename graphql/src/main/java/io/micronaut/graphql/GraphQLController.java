@@ -309,7 +309,8 @@ public class GraphQLController {
         try {
             if (map.get(QUERY) instanceof String document) {
                 String name = map.get(OPERATION_NAME) instanceof String operationName && !operationName.isEmpty() ? operationName : null;
-                if (maxDocumentLength != null && document.length() > maxDocumentLength) {
+                // the keyword cannot be escaped, so most documents need no second parse
+                if (maxDocumentLength != null && document.length() > maxDocumentLength || !document.contains("subscription")) {
                     return false;
                 }
                 List<OperationDefinition> operations = Parser.parse(ParserEnvironment.newParserEnvironment()
