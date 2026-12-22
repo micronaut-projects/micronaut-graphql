@@ -23,6 +23,6 @@ This pattern matters for two reasons:
 You can explore the example here:
 
 * https://github.com/{githubSlug}/tree/master/examples/todo-java-tools[`examples/todo-java-tools`]
-* https://github.com/{githubSlug}/blob/master/examples/todo-java-tools/src/main/java/example/graphql/DataLoaderRegistryFactory.java[`DataLoaderRegistryFactory`]
-* https://github.com/{githubSlug}/blob/master/examples/todo-java-tools/src/main/java/example/graphql/AuthorDataLoader.java[`AuthorDataLoader`]
-* https://github.com/{githubSlug}/blob/master/examples/todo-java-tools/src/main/java/example/graphql/ToDoResolver.java[`ToDoResolver`]
+* https://github.com/{githubSlug}/blob/6.0.x/examples/todo-java-tools/src/main/java/example/graphql/DataLoaderRegistryFactory.java[`DataLoaderRegistryFactory`]
+* https://github.com/{githubSlug}/blob/6.0.x/examples/todo-java-tools/src/main/java/example/graphql/AuthorDataLoader.java[`AuthorDataLoader`]
+* https://github.com/{githubSlug}/blob/6.0.x/examples/todo-java-tools/src/main/java/example/graphql/ToDoResolver.java[`ToDoResolver`]
