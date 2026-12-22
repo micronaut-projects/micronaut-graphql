@@ -63,6 +63,18 @@ public final class GraphQLErrorVisitor implements TypeElementVisitor<Object, Gra
         } else if (!isA(parameters[0].getGenericType(), THROWABLE)) {
             context.fail(prefix + "its first parameter must be the exception it handles", parameters[0]);
         }
+        checkReturnType(method, prefix, context);
+        for (int i = 1; i < parameters.length; i++) {
+            ClassElement type = bound(parameters[i].getGenericType());
+            // the runtime gives these exact types, and no subtype of them
+            if (type.isArray() || !type.getName().equals(ENVIRONMENT) && !type.getName().equals(GRAPHQL_ERROR)) {
+                context.fail(prefix + "a parameter after the exception can only be the DataFetchingEnvironment or the graphql.GraphQLError",
+                        parameters[i]);
+            }
+        }
+    }
+
+    private static void checkReturnType(MethodElement method, String prefix, VisitorContext context) {
         ClassElement returned = method.getGenericReturnType();
         if (!isA(returned, GRAPHQL_ERROR) && !isA(returned, COLLECTION)) {
             context.fail(prefix + "it must return a graphql.GraphQLError or a list of them", method);
@@ -76,14 +88,6 @@ public final class GraphQLErrorVisitor implements TypeElementVisitor<Object, Gra
                     context.fail(prefix + "it must return a graphql.GraphQLError or a list of them, not a collection of "
                             + element.getName(), method);
                 }
-            }
-        }
-        for (int i = 1; i < parameters.length; i++) {
-            ClassElement type = bound(parameters[i].getGenericType());
-            // the runtime gives these exact types, and no subtype of them
-            if (type.isArray() || !type.getName().equals(ENVIRONMENT) && !type.getName().equals(GRAPHQL_ERROR)) {
-                context.fail(prefix + "a parameter after the exception can only be the DataFetchingEnvironment or the graphql.GraphQLError",
-                        parameters[i]);
             }
         }
     }
