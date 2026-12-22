@@ -309,6 +309,28 @@ class PersistedDocumentInterceptorSpec extends Specification {
         proceeded.isEmpty()
     }
 
+    void "a request is answered, and its document not registered, when its context cannot be restored to check the document"() {
+        given:
+        def interceptor = interceptor([] as List<PersistedDocumentStore>)
+        def extensions = [persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]
+        def element = new FailingContextElement(Thread.currentThread())
+
+        when:
+        CompletableFuture<ExecutionResult> result = io.micronaut.core.propagation.PropagatedContext.empty().plus(element).propagate({
+            interceptor.intercept(GraphQLRequest.builder(HELLO).extensions(extensions).build(), chain).toCompletableFuture()
+        } as java.util.function.Supplier<CompletableFuture<ExecutionResult>>)
+        Thread.start { execution.complete(ExecutionResult.newExecutionResult().data([hello: "world"]).build()) }
+
+        then:
+        result.get(1, TimeUnit.SECONDS).data == [hello: "world"]
+
+        when:
+        ExecutionResult byHash = interceptor.intercept(GraphQLRequest.builder("").extensions(extensions).build(), chain).toCompletableFuture().get(1, TimeUnit.SECONDS)
+
+        then:
+        byHash.errors*.message == ["PersistedQueryNotFound"]
+    }
+
     void "the length limit applies only to a document that would be registered: #description"() {
         given:
         def configuration = new PersistedDocumentsConfiguration(trustedOnly: trustedOnly)

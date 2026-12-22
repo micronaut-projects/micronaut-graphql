@@ -18,6 +18,8 @@ Register api:graphql.GraphQLInterceptor[] beans (sorted by `Ordered`) to inspect
 
 snippet::io.micronaut.graphql.docs.TenantInterceptor[project-base="docs-examples/guide", tags="clazz"]
 
+An interceptor that waits for a value, such as a lookup of the tenant, can call `chain.proceed` on the thread that completes it. The rest of the request still runs in the Micronaut propagated context that the interceptor was called in, so that `ServerRequestContext.currentRequest()` and `@RequestScope` beans work. Elements that the interceptor adds to that context are kept.
+
 Every `GraphQLContext` automatically contains the api:graphql.GraphQLRequest[] (keyed by `GraphQLRequest.class`) and originating `HttpRequest` when available (keyed by `HttpRequest.class`).
 
 NOTE: Legacy `GraphQLExecutionInputCustomizer` beans still execute after interceptors, but new code should use `GraphQLInterceptor`. A `GraphQL` bean scoped as `@Prototype` or `@Refreshable` is re-resolved per request rather than cached as a singleton.

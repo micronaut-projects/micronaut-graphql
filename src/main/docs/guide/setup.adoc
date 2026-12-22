@@ -24,13 +24,13 @@ Optional modules add build-time resolver binding, MicroProfile GraphQL compatibi
 
 By default, the GraphQL endpoint is exposed at `/graphql` and accepts specification-compliant HTTP requests:
 
-* `GET` requests with URL query parameters `query`, `operationName`, `variables` (JSON-encoded), and `extensions`. Only query operations are permitted over `GET`: mutations and subscriptions return `405 Method Not Allowed` with `Allow: POST`.
+* `GET` requests with URL query parameters `query`, `operationName`, `variables`, and `extensions`, the last two JSON-encoded. Only query operations are permitted over `GET`: mutations and subscriptions return `405 Method Not Allowed` with `Allow: POST`.
 * `POST` requests with `Content-Type: application/json` and JSON keys `query`, `operationName`, `variables`, and `extensions`.
 
 Three additional request formats are disabled by default and can be enabled individually:
 
 * `POST` with a JSON array body: see <<http-batching, Batched Requests>>.
-* `POST` with `application/graphql` body or query parameter: see <<http-legacy-requests, Legacy Requests>>.
+* `POST` with `application/graphql` body, or with the query parameters of a `GET` request: see <<http-legacy-requests, Legacy Requests>>.
 * `POST` with `multipart/form-data`: see <<multipart, GraphQL Multipart Requests>>.
 
 Responses use `application/graphql-response+json` by default, or `application/json` on success when preferred by the `Accept` header. Unsupported `POST` content types fail with `415 Unsupported Media Type`. See <<http-requests, HTTP Requests>> for complete content negotiation and status code rules.

@@ -74,7 +74,8 @@ public interface GraphQLWsConnectionInterceptor extends Ordered {
     String PRINCIPAL_CONTEXT_KEY = "micronaut.graphql.ws.principal";
 
     /**
-     * Called when a client initialises its connection.
+     * Called when a client initialises its connection, in the propagated context of the request that
+     * opened the connection.
      *
      * @param payload the payload of the {@code connection_init} message, empty if there is none
      * @param session the WebSocket session of the connection
