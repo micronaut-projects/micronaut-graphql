@@ -782,6 +782,7 @@ final class SchemaValidator {
         }
     }
 
+    /**
      * @return the fields of an object or interface type, those of its extensions included, by name.
      * They are collected once, as they are read for each resolver method and each class checked
      */
