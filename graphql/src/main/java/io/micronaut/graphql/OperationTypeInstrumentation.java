@@ -157,10 +157,12 @@ final class OperationTypeInstrumentation extends SimplePerformantInstrumentation
 
         @Override
         public void onDispatched() {
+            // only the errors of the field are recorded
         }
 
         @Override
         public void onCompleted(@Nullable Object result, @Nullable Throwable t) {
+            // GraphQL Java has turned the failure into an error by the time it calls onExceptionHandled
         }
 
         @Override

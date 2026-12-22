@@ -56,6 +56,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static io.micronaut.graphql.GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON;
 import static io.micronaut.http.HttpStatus.BAD_REQUEST;
@@ -334,32 +335,10 @@ public class GraphQLController {
         BiConsumer<T, @Nullable Throwable> next = (value, error) -> {
             if (error != null) {
                 result.completeExceptionally(error);
-                return;
+            } else if (!result.isDone()) {
+                // otherwise cancelled before the function ran
+                completeWith(result, active, () -> then.apply(value));
             }
-            if (result.isDone()) {
-                // cancelled before the function ran
-                return;
-            }
-            CompletionStage<U> stage;
-            try {
-                stage = then.apply(value);
-            } catch (RuntimeException e) {
-                result.completeExceptionally(e);
-                return;
-            }
-            active.set(stage);
-            if (result.isCancelled()) {
-                // cancelled while the function ran, before the stage was active
-                cancelQuietly(stage);
-                return;
-            }
-            stage.whenComplete((r, e) -> {
-                if (e != null) {
-                    result.completeExceptionally(e);
-                } else {
-                    result.complete(r);
-                }
-            });
         };
         if (executor == null) {
             first.whenComplete(next);
@@ -373,6 +352,33 @@ public class GraphQLController {
         }
         propagateCancellation(result, active);
         return result;
+    }
+
+    /**
+     * Completes a result with the stage a function returns, which becomes the active one.
+     */
+    private static <U> void completeWith(CompletableFuture<U> result, AtomicReference<CompletionStage<?>> active,
+                                         Supplier<CompletionStage<U>> function) {
+        CompletionStage<U> stage;
+        try {
+            stage = function.get();
+        } catch (RuntimeException e) {
+            result.completeExceptionally(e);
+            return;
+        }
+        active.set(stage);
+        if (result.isCancelled()) {
+            // cancelled while the function ran, before the stage was active
+            cancelQuietly(stage);
+            return;
+        }
+        stage.whenComplete((value, error) -> {
+            if (error != null) {
+                result.completeExceptionally(error);
+            } else {
+                result.complete(value);
+            }
+        });
     }
 
     private CompletionStage<MutableHttpResponse<byte[]>> executeJson(byte[] body, HttpRequest<?> httpRequest, MediaType responseType) {
@@ -593,13 +599,14 @@ public class GraphQLController {
         throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "The " + name + " parameter must be a string");
     }
 
-    @SuppressWarnings("unchecked")
     private static @Nullable Map<String, @Nullable Object> objectParameter(String name, @Nullable Object value) {
-        if (value == null) {
-            return null;
-        }
+        return value == null ? null : jsonObject(name, value);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, @Nullable Object> jsonObject(String name, Object value) {
         if (value instanceof Map<?, ?> map) {
-            return (Map<String, Object>) map;
+            return (Map<String, @Nullable Object>) map;
         }
         throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "The " + name + " parameter must be a JSON object");
     }
@@ -619,8 +626,7 @@ public class GraphQLController {
         } catch (RuntimeException e) {
             throw new GraphQLRequestException(BAD_REQUEST, "Invalid JSON in the GraphQL " + name + " parameter");
         }
-        Map<String, Object> map = objectParameter(name, decoded);
-        return map == null ? Map.of() : map;
+        return jsonObject(name, decoded);
     }
 
     private static @Nullable String emptyToNull(@Nullable String value) {

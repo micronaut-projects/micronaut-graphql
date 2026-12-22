@@ -32,7 +32,6 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -95,22 +94,20 @@ final class GraphQLErrorResponseProcessorListener implements BeanCreatedEventLis
     }
 
     private Map<String, Object> errors(ErrorContext errorContext, MutableHttpResponse<?> response) {
-        List<Map<String, Object>> errors = new ArrayList<>();
+        List<@Nullable String> messages;
         if (response.code() == HttpStatus.INTERNAL_SERVER_ERROR.getCode()) {
             // the message of an unexpected exception is not reported, as for one thrown by a data fetcher
-            errors.add(Map.of("message", executionConfiguration.get().getErrors().getDefaultMessage()));
+            messages = List.of(executionConfiguration.get().getErrors().getDefaultMessage());
         } else {
-            for (Error error : errorContext.getErrors()) {
-                String message = error.getMessage();
-                if (message != null && !message.isBlank()) {
-                    errors.add(Map.of("message", message));
-                }
-            }
-            if (errors.isEmpty()) {
-                errors.add(Map.of("message", response.reason()));
+            messages = errorContext.getErrors().stream()
+                    .map(Error::getMessage)
+                    .filter(message -> message != null && !message.isBlank())
+                    .toList();
+            if (messages.isEmpty()) {
+                messages = List.of(response.reason());
             }
         }
-        return Map.of("errors", errors);
+        return Map.of("errors", messages.stream().map(message -> Map.of("message", message)).toList());
     }
 
     /**
