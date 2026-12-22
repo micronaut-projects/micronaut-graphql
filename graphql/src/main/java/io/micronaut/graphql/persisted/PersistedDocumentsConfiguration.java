@@ -206,7 +206,7 @@ public class PersistedDocumentsConfiguration implements Toggleable {
         /**
          * Sets whether automatic persisted queries may register documents dynamically.
          * Default {@code true}. When {@code trusted-only} is {@code true}, no client registers a
-         * document, whatever this is set to, and {@link #isEnabled()} still returns the value set.
+         * document, whatever this is set to.
          *
          * @param enabled whether clients may register documents
          */
@@ -244,7 +244,7 @@ public class PersistedDocumentsConfiguration implements Toggleable {
          * Sets the maximum total length, in characters, of the dynamically registered APQ documents
          * to keep in memory. No more than {@code max-size} documents are kept either. A document
          * that is longer than the total is rejected as one longer than {@code max-document-length}
-         * is. Default {@value #DEFAULT_MAX_WEIGHT}.
+         * is. Default 1048576.
          *
          * @param maxWeight the maximum total length of the registered documents
          */
