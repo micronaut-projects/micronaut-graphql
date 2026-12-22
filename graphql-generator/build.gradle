@@ -17,9 +17,3 @@ dependencies {
     // compiles the generated client sources that use @Serdeable
     testImplementation(mnSerde.micronaut.serde.api)
 }
-
-micronautBuild {
-    resolutionStrategy {
-        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java.get()}"
-    }
-}
