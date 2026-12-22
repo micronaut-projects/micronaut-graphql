@@ -23,7 +23,7 @@ graphql:
     mutations-enabled: true # <8>
 ----
 <1> Enables/disables the graphql-ws implementation of GraphQL over web sockets. Default `false`.
-<2> Configures the graphql-ws endpoint path. Default `/graphql-ws`. The path can be that of the HTTP endpoint, `/graphql`, since a WebSocket upgrade request is routed apart from other requests.
+<2> Configures the graphql-ws endpoint path. Default `/graphql-ws`. A path with URI template variables, such as `/graphql-ws/{tenant}`, requires `allowed-origins` to be `*`, since the origin of a connection is checked on a fixed path only: otherwise the application fails to start. The path can be that of the HTTP endpoint, `/graphql`, since a WebSocket upgrade request is routed apart from other requests.
 <3> Configures the maximum time allowed for a client to initiate a graphql-ws connection after the WebSocket is initially opened, until the connection is acknowledged: it includes the time the connection interceptors take. A connection not acknowledged by then is closed with code `4408`. Default `15s`.
 <4> The interval at which the server sends a `ping` message on an acknowledged connection, so that proxies keep it open. Default none.
 <5> The maximum number of operations a connection may run at once. A `subscribe` message beyond it is answered with an `error` message for its id, and the connection stays open. Zero or less sets no limit. Default `100`.
