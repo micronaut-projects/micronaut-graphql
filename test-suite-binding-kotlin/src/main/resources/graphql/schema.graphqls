@@ -25,10 +25,12 @@ type Book {
 
 type Marked {
     mark: Mark
+    others: [Mark!]
 }
 
 input MarkedInput {
     mark: Mark
+    others: [Mark!]
 }
 
 enum Mark {

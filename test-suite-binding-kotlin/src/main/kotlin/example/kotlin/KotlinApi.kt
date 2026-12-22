@@ -58,7 +58,7 @@ enum class Mark {
 }
 
 @Introspected
-data class Marked<T>(val mark: T?)
+data class Marked<T>(val mark: T?, val others: List<T>? = null)
 
 /**
  * An enum that the module uses only as the element of a list.
@@ -101,7 +101,9 @@ open class KotlinApi {
 
     @Query
     open fun opposite(marked: Marked<Mark>): Marked<Mark> =
-        Marked(if (marked.mark == Mark.DONE) Mark.UNREAD else Mark.DONE)
+        Marked(opposite(marked.mark), marked.others?.map(::opposite))
+
+    private fun opposite(mark: Mark?): Mark = if (mark == Mark.DONE) Mark.UNREAD else Mark.DONE
 
     @Query
     open fun reversed(shades: List<Shade>): List<Shade> = shades.map { if (it == Shade.PALE) Shade.DARK else Shade.PALE }
