@@ -18,15 +18,18 @@ package io.micronaut.graphql.client.it;
 import io.micronaut.graphql.client.GraphQLResponse;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.annotation.GraphQLOperation;
+import io.micronaut.graphql.client.annotation.GraphQLPath;
 import io.micronaut.http.annotation.Header;
 import io.micronaut.serde.annotation.Serdeable;
 import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.concurrent.CompletionStage;
 
 /**
  * A client of canned responses, without a schema.
@@ -53,6 +56,23 @@ public interface CannedClient {
 
     @GraphQLOperation("query ($kind: String!) { id title ... @defer { detail } }")
     Flux<DeferredBook> deferred(String kind);
+
+    @GraphQLOperation("query ($kind: String!) { id title ... @defer { detail } }")
+    DeferredBook deferredBlocking(String kind);
+
+    @GraphQLOperation("query ($kind: String!) { id title ... @defer { detail } }")
+    CompletionStage<DeferredBook> deferredStage(String kind);
+
+    @GraphQLOperation("query ($kind: String!) { id title ... @defer { detail } }")
+    Mono<DeferredBook> deferredMono(String kind);
+
+    @GraphQLOperation("query ($kind: String!) { titles @stream(initialCount: 1) }")
+    @GraphQLPath("titles")
+    Flux<String> streamedTitles(String kind);
+
+    @GraphQLOperation("query ($kind: String!) { books { id title ... @defer { detail } } }")
+    @GraphQLPath("books")
+    Flux<DeferredBook> deferredBooks(String kind);
 
     @GraphQLOperation("query ($kind: String!) { value }")
     @Nullable Integer number(String kind);

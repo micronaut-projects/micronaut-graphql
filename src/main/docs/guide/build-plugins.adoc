@@ -24,6 +24,18 @@ plugins {
 }
 ----
 
+The generated client records are annotated with JSpecify's `@NullMarked` and `@Nullable`. The Micronaut modules bring JSpecify, so a Micronaut project needs nothing else. A project that has no Micronaut module on its compile class path declares it:
+
+[source,groovy]
+.build.gradle
+----
+dependencies {
+    compileOnly "org.jspecify:jspecify:1.0.0"
+}
+----
+
+or sets `nullability = "NONE"` to generate records without the annotations.
+
 The plugin adds these tasks:
 
 [cols="1,3"]
@@ -177,6 +189,19 @@ Add the plugin to the `pom.xml` and bind the goals you need:
         </scalars>
     </configuration>
 </plugin>
+----
+
+As with Gradle, the records that `generate-client` writes use the JSpecify annotations, which the Micronaut modules bring. A project without a Micronaut module declares them, or sets `<nullability>NONE</nullability>`:
+
+[source,xml]
+.pom.xml
+----
+<dependency>
+    <groupId>org.jspecify</groupId>
+    <artifactId>jspecify</artifactId>
+    <version>1.0.0</version>
+    <scope>provided</scope>
+</dependency>
 ----
 
 [cols="1,1,3"]

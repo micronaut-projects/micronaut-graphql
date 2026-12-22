@@ -614,6 +614,30 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void theDocumentedSetupCompilesTheGeneratedSources() {
+        // everything from repositories, as the guide shows: the JSpecify dependency is the project's
+        write("build.gradle", PLUGINS + """
+
+            repositories {
+                maven { url = uri('%s') }
+                mavenCentral()
+            }
+
+            dependencies {
+                compileOnly 'org.jspecify:jspecify:1.0.0'
+            }
+            """.formatted(System.getProperty("graphql.build.repository")));
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+
+        BuildResult result = run("compileJava");
+
+        assertEquals(TaskOutcome.SUCCESS, result.task(":compileJava").getOutcome());
+        assertTrue(read("build/generated/sources/graphql-client/graphql/client/package-info.java").contains("@NullMarked"));
+        assertTrue(Files.isRegularFile(projectDir.resolve("build/classes/java/main/graphql/client/GetBookQuery.class")));
+    }
+
+    @Test
     void resolvesTheGeneratorAndKeepsGraphQLJavaOffTheBuildClassPath() {
         write("build.gradle", PLUGINS + """
 

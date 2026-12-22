@@ -858,6 +858,43 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void deferredFieldsAreNullableAsTheFirstSnapshotLeavesThemOut() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            directive @defer(if: Boolean! = true, label: String) on FRAGMENT_SPREAD | INLINE_FRAGMENT
+            type Query { book: Book! }
+            type Book { id: ID! title: String! isbn: String! pages: String! genre: String! author: Author! }
+            type Author { name: String! bio: String! born: String! }
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", """
+            query Deferred($later: Boolean!) {
+              book {
+                id
+                title
+                ... @defer { title isbn author { name ... @defer { born } } }
+                ... @defer(if: false) { pages }
+                ...Later @defer(if: $later)
+              }
+            }
+            fragment Later on Book { genre author { bio } }
+            """);
+
+        ClientGenerator.generate(config(false, Map.of()));
+
+        String source = Fixtures.read(dir.resolve("out/example/client/DeferredQuery.java"));
+        assertTrue(source.contains("String id"), source);
+        // also selected outside of the deferred fragment, or in one that is not deferred
+        for (String present : List.of("id", "title", "pages")) {
+            assertFalse(source.contains("@Nullable String " + present), present + " in " + source);
+        }
+        // each deferred fragment that selects the author arrives without the fields of the other
+        for (String deferred : List.of("isbn", "genre", "name", "bio", "born")) {
+            assertTrue(source.contains("@Nullable String " + deferred), deferred + " in " + source);
+        }
+        assertTrue(source.contains("Nullable Author author"), source);
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
+    }
+
+    @Test
     void nullabilityModeNoneOmitsAnnotationsAndPackageInfo() {
         Fixtures.write(dir, "schema.graphqls", Fixtures.SCHEMA);
         Fixtures.write(dir, "ops/ops.graphql", "query Find($id: ID!) { book(id: $id) { id title genre } }");

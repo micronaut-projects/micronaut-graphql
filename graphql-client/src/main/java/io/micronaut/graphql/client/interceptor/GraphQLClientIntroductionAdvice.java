@@ -66,6 +66,8 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -159,19 +161,22 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             Flux<JsonNode> responses = executeOperation(operation, baseRequest, staticHeaders);
             return switch (interceptedMethod.resultType()) {
                 case PUBLISHER -> {
+                    if (Publishers.isSingle(context.getReturnType().getType())) {
+                        yield interceptedMethod.handleResult(value(operation, responses, interceptedMethod.returnTypeValue()));
+                    }
                     Flux<Object> values = values(operation, responses, interceptedMethod.returnTypeValue());
                     if (operation.subscription() && operation.transports().givesEventsAsSent()) {
                         // bound the buffered events where the subscriber's demand arrives, past any prefetch
                         values = SubscriptionBuffer.bound(values, configuration.getMaxBufferedEvents());
                     }
-                    yield interceptedMethod.handleResult(Publishers.isSingle(context.getReturnType().getType()) ? values.next() : values);
+                    yield interceptedMethod.handleResult(values);
                 }
                 case COMPLETION_STAGE -> interceptedMethod.handleResult(
-                    values(operation, responses, interceptedMethod.returnTypeValue()).next().toFuture());
+                    value(operation, responses, interceptedMethod.returnTypeValue()).toFuture());
                 case SYNCHRONOUS -> {
                     assertNotEventLoop(operation.name());
                     Argument<?> returnType = context.getReturnType().asArgument();
-                    Object value = values(operation, responses, returnType).next().block();
+                    Object value = value(operation, responses, returnType).block();
                     if (value == null && returnType.isPrimitive() && !returnType.isVoid()) {
                         throw new IllegalStateException("The GraphQL operation of " + operation.name()
                             + " gave null, which its primitive return type " + returnType.getType().getName() + " cannot hold");
@@ -381,6 +386,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             metadata.stringValue(PreparedOperation.class, "sha256").orElse(""),
             metadata.booleanValue(PreparedOperation.class, "useGet").orElse(false),
             metadata.booleanValue(PreparedOperation.class, "defer").orElse(false),
+            metadata.booleanValue(PreparedOperation.class, "streamsElements").orElse(false),
             Map.copyOf(headers),
             metadata.stringValues(PreparedOperation.class, "headerParameters"),
             transports.computeIfAbsent(endpoint, this::transports));
@@ -425,11 +431,53 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         return variables;
     }
 
-    private Flux<Object> values(Operation operation, Flux<JsonNode> responses, Argument<?> type) {
-        return responses.concatMapIterable(response -> values(operation, response, type));
+    /**
+     * The value of a method that returns one: of an operation with incremental delivery, that of the
+     * response once its last payload is merged, rather than of the first snapshot, which lacks the
+     * deferred fields and their errors.
+     */
+    private Mono<Object> value(Operation operation, Flux<JsonNode> responses, Argument<?> type) {
+        Flux<JsonNode> results = operation.incremental() ? responses.takeLast(1) : responses;
+        return results.<Object>concatMapIterable(response -> values(operation, response, type, 0)).next();
     }
 
-    private List<Object> values(Operation operation, JsonNode response, Argument<?> type) {
+    private Flux<Object> values(Operation operation, Flux<JsonNode> responses, Argument<?> type) {
+        if (operation.incremental() && operation.elements()) {
+            return incrementalElements(operation, responses, type);
+        }
+        return responses.concatMapIterable(response -> values(operation, response, type, 0));
+    }
+
+    /**
+     * Gives each element of a list delivered incrementally once, although each snapshot has the
+     * elements of the ones before: as it arrives, if it is complete then, or else with the last snapshot.
+     */
+    private Flux<Object> incrementalElements(Operation operation, Flux<JsonNode> responses, Argument<?> type) {
+        return Flux.defer(() -> {
+            AtomicInteger given = new AtomicInteger();
+            AtomicReference<@Nullable JsonNode> last = new AtomicReference<>();
+            return responses.<Object>concatMapIterable(response -> {
+                JsonNode list = select(response.get("data"), operation.path());
+                if (list == null || !list.isArray()) {
+                    // without a schema the processor cannot tell a list from a single value, whose snapshots are given
+                    return values(operation, response, type, 0);
+                }
+                if (operation.streamsElements()) {
+                    return values(operation, response, type, given.getAndSet(list.size()));
+                }
+                last.set(response);
+                return List.of();
+            }).concatWith(Flux.defer(() -> {
+                JsonNode response = last.get();
+                return response == null ? Flux.empty() : Flux.fromIterable(values(operation, response, type, 0));
+            }));
+        });
+    }
+
+    /**
+     * @param firstElement the index of the first element to give, if the value is a list whose elements the method returns
+     */
+    private List<Object> values(Operation operation, JsonNode response, Argument<?> type, int firstElement) {
         List<GraphQLResponseError> errors = errors(response.get("errors"));
         JsonNode data = response.get("data");
         if (type.getType() == GraphQLResponse.class) {
@@ -447,7 +495,11 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         // without a schema the processor cannot tell a list from a single value, which is then given as one
         if (operation.elements() && value != null && value.isArray()) {
             List<Object> elements = new ArrayList<>();
+            int index = 0;
             for (JsonNode element : value.values()) {
+                if (index++ < firstElement) {
+                    continue;
+                }
                 Object converted = read(operation, element, type);
                 if (converted != null) {
                     elements.add(converted);
@@ -571,6 +623,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
      * @param sha256           SHA-256 hex digest of the document
      * @param useGet           whether HTTP GET was requested
      * @param defer            whether the document uses incremental delivery
+     * @param streamsElements  whether the list elements are complete as they arrive
      * @param headers          static headers declared on client or method
      * @param headerParameters header names per parameter index
      * @param transports       transports for the target endpoint
@@ -587,9 +640,17 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
                              String sha256,
                              boolean useGet,
                              boolean defer,
+                             boolean streamsElements,
                              Map<String, String> headers,
                              String[] headerParameters,
                              Transports transports) {
+
+        /**
+         * @return whether the responses are snapshots of one response, delivered incrementally
+         */
+        boolean incremental() {
+            return defer && !subscription;
+        }
     }
 
     /**

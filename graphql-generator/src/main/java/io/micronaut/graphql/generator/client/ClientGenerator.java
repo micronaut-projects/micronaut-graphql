@@ -31,6 +31,7 @@ import graphql.language.NonNullType;
 import graphql.language.OperationDefinition;
 import graphql.language.Selection;
 import graphql.language.SelectionSet;
+import graphql.language.SourceLocation;
 import graphql.language.Type;
 import graphql.language.TypeName;
 import graphql.language.VariableDefinition;
@@ -629,18 +630,30 @@ public final class ClientGenerator {
     private static Set<String> with(Set<String> conditions, List<Directive> directives,
                                     @Nullable GraphQLNamedType typeCondition, String path) {
         Set<String> result = new HashSet<>(conditions);
-        directives.stream().filter(ClientGenerator::isConditional).map(AstPrinter::printAst).forEach(result::add);
+        directives.stream().filter(ClientGenerator::isConditional).map(directive -> condition(directive, path)).forEach(result::add);
         if (typeCondition != null) {
             result.add("... on " + typeCondition.getName() + " at " + path);
         }
         return result;
     }
 
+    private static String condition(Directive directive, String path) {
+        if (!directive.getName().equals("defer")) {
+            return AstPrinter.printAst(directive);
+        }
+        // each deferred fragment arrives on its own, so each is a condition of its own: a fragment
+        // deferred in another one is not there when the outer one arrives
+        SourceLocation location = directive.getSourceLocation();
+        return "@defer at " + path + " " + (location == null ? "#" + System.identityHashCode(directive)
+            : location.getSourceName() + ":" + location.getLine() + ":" + location.getColumn());
+    }
+
     private static boolean isConditional(Directive directive) {
         return switch (directive.getName()) {
             case "include" -> !(directive.getArgument("if") != null
                 && directive.getArgument("if").getValue() instanceof BooleanValue value && value.isValue());
-            case "skip" -> !(directive.getArgument("if") != null
+            // a deferred fragment is not in the first snapshot of the response
+            case "defer", "skip" -> !(directive.getArgument("if") != null
                 && directive.getArgument("if").getValue() instanceof BooleanValue value && !value.isValue());
             default -> false;
         };

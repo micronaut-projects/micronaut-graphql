@@ -123,6 +123,29 @@ class MicroProfileLegacyValidationErrorsSpec extends CompilingSpec {
         '{ checkIn(date: "Today") }'                           | [checkIn: null]   | "Validation error of type WrongType: argument 'date' with value 'StringValue{value='Today'}' is not a valid 'Date' @ 'checkIn'"
     }
 
+    void "with the option and error codes, a request that fails validation has a data entry and the codes"() {
+        given:
+        ApplicationContext context = start(["graphql.microprofile.legacy-validation-errors": true,
+                                            "graphql.execution.errors.code-extension"       : true], api)
+
+        when:
+        Map<String, Object> specification = execute(context, document).toSpecification()
+
+        then:
+        specification.containsKey("data")
+        specification.data == data
+        specification.errors*.message == [message]
+        specification.errors*.extensions*.code == ["ValidationError"]
+
+        cleanup:
+        context.close()
+
+        where:
+        document                       | data          | message
+        '{ hero { name weakness } }'   | null          | "Validation error of type FieldUndefined: Field 'weakness' in type 'Hero' is undefined @ 'hero/weakness'"
+        '{ count(count: "many") }'     | [count: null] | "Validation error of type WrongType: argument 'count' with value 'StringValue{value='many'}' is not a valid 'Int' @ 'count'"
+    }
+
     void "with the option, a request that validates is answered as it is without it"() {
         expect:
         execute(legacy, document).toSpecification() == execute(current, document).toSpecification()

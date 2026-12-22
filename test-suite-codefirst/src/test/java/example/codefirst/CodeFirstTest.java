@@ -35,6 +35,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -111,6 +112,17 @@ class CodeFirstTest {
         Map<String, Object> data = data("{ midpoint(from: \"0,0\", to: \"10,20\") }");
 
         assertEquals(Map.of("midpoint", "5.0,10.0"), data);
+    }
+
+    @Test
+    void anElementOfAListOfInputValuesIsAValueOrAnExplicitNull() throws IOException {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
+            assertNotNull(in);
+            String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(sdl.contains("ratings(values: [Int]!): String!"), sdl);
+        }
+
+        assertEquals(Map.of("ratings", "4,none,5"), data("{ ratings(values: [4, null, 5]) }"));
     }
 
     @Test
@@ -241,6 +253,13 @@ class CodeFirstTest {
         assertEquals(new BookSearch("Dune", 2, Genre.SCIFI, LocalDate.of(1900, 1, 1)), jsonMapper.readValue("{}", Argument.of(BookSearch.class)));
         assertEquals(new BookSearch("Emma", 2, Genre.SCIFI, LocalDate.of(1900, 1, 1)),
                 jsonMapper.readValue("{\"title\":\"Emma\"}", Argument.of(BookSearch.class)));
+    }
+
+    @Test
+    void anEmptyElementOfAListOfOptionalsIsNull() {
+        List<?> tags = (List<?>) data("{ firstTags }").get("firstTags");
+
+        assertEquals(Arrays.asList("classic", "rome", null, "pilgrimage"), tags.subList(0, 4));
     }
 
     @Test

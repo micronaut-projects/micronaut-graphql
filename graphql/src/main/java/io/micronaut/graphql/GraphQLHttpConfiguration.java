@@ -153,7 +153,7 @@ public class GraphQLHttpConfiguration {
         if (status < 200 || status > 599) {
             throw new ConfigurationException(property + " must be an HTTP status between 200 and 599, not " + status);
         }
-        if (status == 204 || status == 205) {
+        if (status == 204 || status == 205 || status == 304) {
             throw new ConfigurationException(property + " must allow a response body, which " + status + " does not");
         }
     }

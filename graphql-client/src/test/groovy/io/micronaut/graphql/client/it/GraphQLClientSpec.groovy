@@ -551,6 +551,54 @@ class GraphQLClientSpec extends Specification {
         ]
     }
 
+    void "a method that returns one value gives it once every deferred field has arrived: #method"() {
+        given:
+        CannedClient canned = server.applicationContext.getBean(CannedClient)
+
+        when:
+        def sse = result(canned."$method"("defer-sse"))
+        def multipart = result(canned."$method"("defer-multipart"))
+
+        then:
+        sse == new CannedClient.DeferredBook("1", "Initial", "Deferred")
+        multipart == new CannedClient.DeferredBook("1", "Initial", "Multipart")
+
+        when: "the error of a deferred field arrives after the first snapshot"
+        result(canned."$method"("defer-sse-error"))
+
+        then:
+        GraphQLClientException e = thrown()
+        e.errors*.message == ["late"]
+
+        where:
+        method << ["deferredBlocking", "deferredStage", "deferredMono"]
+    }
+
+    private static Object result(Object value) {
+        if (value instanceof java.util.concurrent.CompletionStage) {
+            try {
+                return value.toCompletableFuture().get(10, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (java.util.concurrent.ExecutionException e) {
+                throw e.cause
+            }
+        }
+        value instanceof Mono ? value.block(Duration.ofSeconds(10)) : value
+    }
+
+    void "each element of a list delivered incrementally is given once"() {
+        given:
+        CannedClient canned = server.applicationContext.getBean(CannedClient)
+
+        expect: "a streamed item as it arrives, even one equal to an earlier item"
+        canned.streamedTitles("stream-sse").collectList().block(Duration.ofSeconds(10)) == ["A", "B", "C", "A"]
+
+        and: "an item with deferred fields once they have arrived"
+        canned.deferredBooks("defer-list-sse").collectList().block(Duration.ofSeconds(10)) == [
+            new CannedClient.DeferredBook("1", "A", "a"),
+            new CannedClient.DeferredBook("2", "B", "b")
+        ]
+    }
+
     void "a multipart/mixed response that ends within a part fails, rather than dropping the part"() {
         given:
         CannedClient canned = server.applicationContext.getBean(CannedClient)

@@ -46,6 +46,7 @@ import java.io.Writer;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -145,6 +146,10 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      * by name when the module is checked.
      */
     private final Set<String> apis = new LinkedHashSet<>();
+    /**
+     * The KSP source file of each visited class, in a KSP compilation.
+     */
+    private final Map<String, Object> kspFiles = new HashMap<>();
     private boolean written;
 
     @Override
@@ -161,6 +166,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     @Override
     public void start(VisitorContext context) {
         apis.clear();
+        kspFiles.clear();
         written = false;
     }
 
@@ -173,6 +179,10 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     + " processing, or write them by hand", element);
         }
         apis.add(element.getName());
+        Object file = KspSources.file(context, element);
+        if (file != null) {
+            kspFiles.put(element.getName(), file);
+        }
     }
 
     @Override
@@ -196,8 +206,6 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (written) {
             return;
         }
-        // an incremental KSP compilation visits only the classes of the files that changed
-        apis.addAll(KspSources.apiClasses(context));
         if (apis.isEmpty()) {
             return;
         }
@@ -325,6 +333,21 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 validator != null ? validator.enumValues() : Set.of(), typeNames,
                 validator != null ? validator.fieldProperties() : Set.of(),
                 validator != null ? validator.inputProperties() : Set.of(), new TreeSet<>(apis), originating);
+        if (KspSources.isKsp(context)) {
+            // an incremental KSP compilation deletes the module after any change, and processes again
+            // the files of the classes it is generated from only if they are associated with it
+            List<Object> files = new ArrayList<>(originating.length);
+            for (Element api : originating) {
+                Object file = kspFiles.get(api.getName());
+                if (file == null) {
+                    file = KspSources.file(context, (ClassElement) api);
+                }
+                if (file != null) {
+                    files.add(file);
+                }
+            }
+            KspSources.associate(context, ModuleWriter.className(id), files);
+        }
     }
 
     /**

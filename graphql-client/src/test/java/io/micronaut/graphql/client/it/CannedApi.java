@@ -144,6 +144,21 @@ public class CannedApi {
                 "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
                     + "event: next\ndata: {\"incremental\":[{\"data\":{\"detail\":\"Deferred\"},\"path\":[]}],\"hasNext\":false}\n\n"
                     + "event: complete\ndata:\n\n");
+            case "defer-sse-error" -> events(
+                "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
+                    + "event: next\ndata: {\"incremental\":[{\"data\":null,\"path\":[],\"errors\":[{\"message\":\"late\"}]}],\"hasNext\":false}\n\n"
+                    + "event: complete\ndata:\n\n");
+            case "stream-sse" -> events(
+                "event: next\ndata: {\"data\":{\"titles\":[\"A\"]},\"hasNext\":true}\n\n"
+                    + "event: next\ndata: {\"incremental\":[{\"items\":[\"B\",\"C\"],\"path\":[\"titles\",1]}],\"hasNext\":true}\n\n"
+                    + "event: next\ndata: {\"incremental\":[{\"items\":[\"A\"],\"path\":[\"titles\",3]}],\"hasNext\":true}\n\n"
+                    + "event: next\ndata: {\"hasNext\":false}\n\n"
+                    + "event: complete\ndata:\n\n");
+            case "defer-list-sse" -> events(
+                "event: next\ndata: {\"data\":{\"books\":[{\"id\":\"1\",\"title\":\"A\"},{\"id\":\"2\",\"title\":\"B\"}]},\"hasNext\":true}\n\n"
+                    + "event: next\ndata: {\"incremental\":[{\"data\":{\"detail\":\"a\"},\"path\":[\"books\",0]}],\"hasNext\":true}\n\n"
+                    + "event: next\ndata: {\"incremental\":[{\"data\":{\"detail\":\"b\"},\"path\":[\"books\",1]}],\"hasNext\":false}\n\n"
+                    + "event: complete\ndata:\n\n");
             case "defer-multipart" -> HttpResponse.ok(
                     "--graphql\r\nContent-Type: application/json\r\n\r\n"
                         + "{\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\r\n"

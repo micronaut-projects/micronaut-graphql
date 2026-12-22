@@ -24,7 +24,10 @@ import io.micronaut.http.MutableHttpResponse;
 import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import java.util.Map;
 
 import static io.micronaut.graphql.GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE;
 import static io.micronaut.http.MediaType.APPLICATION_JSON_TYPE;
@@ -36,6 +39,22 @@ import static io.micronaut.http.MediaType.APPLICATION_JSON_TYPE;
  */
 @Internal
 final class GraphQLMediaTypeNegotiator {
+
+    /**
+     * The specificity of {@code *}{@code /*}. The levels are apart by more than the parameters of
+     * a range can add, so that parameters rank the ranges of one level only.
+     */
+    private static final int ANY = 0;
+
+    /**
+     * The specificity of a range that names the type, such as {@code application/*}.
+     */
+    private static final int TYPE = 1000;
+
+    /**
+     * The specificity of a range that names the media type.
+     */
+    private static final int NAMED = 2000;
 
     private GraphQLMediaTypeNegotiator() {
     }
@@ -86,7 +105,7 @@ final class GraphQLMediaTypeNegotiator {
      */
     private static boolean names(Collection<MediaType> accept, MediaType type) {
         for (MediaType range : accept) {
-            if (specificity(range, type) == 2) {
+            if (specificity(range, type) >= NAMED) {
                 return true;
             }
         }
@@ -113,17 +132,57 @@ final class GraphQLMediaTypeNegotiator {
         return quality;
     }
 
+    /**
+     * How specifically a media range matches a media type: by its name, its type alone, or as
+     * {@code *}{@code /*}, and among the ranges of each of these, by how many parameters it has. A range whose parameters are not those of
+     * the response, such as another charset than the UTF-8 that every response has, does not match.
+     *
+     * @return the specificity, or a negative number if the range does not match
+     */
     static int specificity(MediaType range, MediaType type) {
+        int parameters = 0;
+        for (Map.Entry<CharSequence, String> parameter : range.getParametersMap().entrySet()) {
+            String name = parameter.getKey().toString();
+            if (name.equalsIgnoreCase(MediaType.Q_PARAMETER)) {
+                continue;
+            }
+            if (!matches(name, unquote(parameter.getValue()), type)) {
+                return -1;
+            }
+            parameters = Math.min(parameters + 1, TYPE - 1);
+        }
         if (range.getName().equalsIgnoreCase(type.getName())) {
-            return 2;
+            return NAMED + parameters;
         }
         if (range.getType().equalsIgnoreCase(type.getType()) && "*".equals(range.getSubtype())) {
-            return 1;
+            return TYPE + parameters;
         }
         if ("*".equals(range.getType()) && "*".equals(range.getSubtype())) {
-            return 0;
+            return ANY + parameters;
         }
         return -1;
+    }
+
+    private static boolean matches(String name, String value, MediaType type) {
+        if (name.equalsIgnoreCase(MediaType.CHARSET_PARAMETER)) {
+            try {
+                return StandardCharsets.UTF_8.equals(Charset.forName(value));
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
+        }
+        for (Map.Entry<CharSequence, String> parameter : type.getParametersMap().entrySet()) {
+            if (name.equalsIgnoreCase(parameter.getKey().toString())) {
+                return value.equalsIgnoreCase(unquote(parameter.getValue()));
+            }
+        }
+        return false;
+    }
+
+    private static String unquote(String value) {
+        String trimmed = value.trim();
+        return trimmed.length() > 1 && trimmed.startsWith("\"") && trimmed.endsWith("\"")
+                ? trimmed.substring(1, trimmed.length() - 1) : trimmed;
     }
 
     static BigDecimal parseQuality(MediaType range) {

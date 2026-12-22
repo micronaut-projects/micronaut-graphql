@@ -286,7 +286,8 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         List<String> allHeaders = new ArrayList<>(mergedHeaders.size());
         mergedHeaders.forEach((k, v) -> allHeaders.add(k + '\0' + v));
         String sha256 = sha256(document);
-        boolean defer = hasIncrementalDirective(parsed, operation);
+        boolean defer = hasIncrementalDirective(parsed, operation, List.of());
+        boolean streamsElements = defer && result.elements() && !hasIncrementalDirective(parsed, operation, List.of(result.path()));
         method.annotate(PREPARED_OPERATION, builder -> {
             builder.member("document", document);
             if (sentName != null) {
@@ -300,6 +301,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
             builder.member("sha256", sha256);
             builder.member("useGet", useGet);
             builder.member("defer", defer);
+            builder.member("streamsElements", streamsElements);
             if (!allHeaders.isEmpty()) {
                 builder.member("headers", allHeaders.toArray(String[]::new));
             }
@@ -317,37 +319,41 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
     }
 
     /**
+     * @param streamed the response keys to a list whose own {@code @stream} is left out, or none
      * @return whether the operation, or a fragment that it spreads, directly or through another,
      * asks for incremental delivery: another operation of the document does not
      */
-    private static boolean hasIncrementalDirective(Document document, OperationDefinition operation) {
+    private static boolean hasIncrementalDirective(Document document, OperationDefinition operation, List<String> streamed) {
         Map<String, FragmentDefinition> fragments = new HashMap<>();
         for (FragmentDefinition fragment : document.getDefinitionsOfType(FragmentDefinition.class)) {
             fragments.putIfAbsent(fragment.getName(), fragment);
         }
-        return hasIncrementalSelection(operation.getSelectionSet(), fragments, new HashSet<>());
+        return hasIncrementalSelection(operation.getSelectionSet(), fragments, new HashSet<>(), streamed);
     }
 
     private static boolean hasIncrementalSelection(@Nullable SelectionSet selectionSet, Map<String, FragmentDefinition> fragments,
-                                                   Set<String> spread) {
+                                                   Set<String> spread, List<String> streamed) {
         if (selectionSet == null) {
             return false;
         }
         for (Selection<?> selection : selectionSet.getSelections()) {
+            boolean onPath = selection instanceof Field field && !streamed.isEmpty() && streamed.get(0).equals(field.getResultKey());
+            List<String> below = onPath ? streamed.subList(1, streamed.size()) : List.of();
             if (selection instanceof DirectivesContainer<?> container) {
                 for (Directive directive : container.getDirectives()) {
-                    if ("defer".equals(directive.getName()) || "stream".equals(directive.getName())) {
+                    if ("defer".equals(directive.getName())
+                        || "stream".equals(directive.getName()) && !(onPath && below.isEmpty())) {
                         return true;
                     }
                 }
             }
-            if (selection instanceof Field field && hasIncrementalSelection(field.getSelectionSet(), fragments, spread)) {
+            if (selection instanceof Field field && hasIncrementalSelection(field.getSelectionSet(), fragments, spread, below)) {
                 return true;
-            } else if (selection instanceof InlineFragment inline && hasIncrementalSelection(inline.getSelectionSet(), fragments, spread)) {
+            } else if (selection instanceof InlineFragment inline && hasIncrementalSelection(inline.getSelectionSet(), fragments, spread, streamed)) {
                 return true;
-            } else if (selection instanceof FragmentSpread fragmentSpread && spread.add(fragmentSpread.getName())) {
+            } else if (selection instanceof FragmentSpread fragmentSpread && spread.add(fragmentSpread.getName() + streamed)) {
                 FragmentDefinition fragment = fragments.get(fragmentSpread.getName());
-                if (fragment != null && hasIncrementalSelection(fragment.getSelectionSet(), fragments, spread)) {
+                if (fragment != null && hasIncrementalSelection(fragment.getSelectionSet(), fragments, spread, streamed)) {
                     return true;
                 }
             }

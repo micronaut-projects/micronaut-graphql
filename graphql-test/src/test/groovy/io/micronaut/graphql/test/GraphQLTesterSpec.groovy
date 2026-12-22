@@ -542,6 +542,74 @@ class GraphQLTesterSpec extends Specification {
         context?.close()
     }
 
+    void "a request that names a persisted document by its identifier executes it over HTTP"() {
+        given:
+        File manifest = File.createTempFile("manifest", ".json")
+        manifest.deleteOnExit()
+        manifest.text = jsonMapper.writeValueAsString([books: "{ books { title } }", ticks: "subscription { ticks }"])
+        def persisted = ApplicationContext.run(EmbeddedServer, ["spec.name"                            : "GraphQLTesterSpec",
+                                                                "graphql.http.sse.enabled"             : true,
+                                                                "graphql.persisted-documents.enabled"  : true,
+                                                                "graphql.persisted-documents.manifests": ["file:" + manifest.absolutePath]])
+        def persistedClient = persisted.applicationContext.createBean(HttpClient, persisted.URL)
+        def transport = new HttpGraphQLTransport(persistedClient, "/graphql", jsonMapper)
+
+        when: "as JSON"
+        def response = transport.execute(GraphQLRequest.builder("").documentId("books").build()).toCompletableFuture().get(10, TimeUnit.SECONDS)
+
+        then:
+        response == [data: [books: [[title: "Excession"], [title: "The Dispossessed"]]]]
+
+        when: "as a stream of server-sent events"
+        def events = Flux.from(transport.executeSubscription(GraphQLRequest.builder("").documentId("ticks").build()))
+                .take(1).collectList().block(Duration.ofSeconds(10))
+
+        then:
+        events.size() == 1
+        events[0].data.ticks != null
+
+        cleanup:
+        persistedClient?.close()
+        persisted?.close()
+        manifest?.delete()
+    }
+
+    void "a stream that ends before its complete event fails the subscription, unless it was cancelled first"() {
+        given:
+        def truncated = GraphQLTester.create(new HttpGraphQLTransport(client, "/status/truncated", jsonMapper), jsonMapper)
+
+        when:
+        truncated.document("subscription { ticks }").executeSubscription().take(2)
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "The stream of events ended before its complete event: results may be missing"
+
+        expect: "the response asked for, which came before the end"
+        truncated.document("subscription { ticks }").executeSubscription().take(1).size() == 1
+    }
+
+    void "an incremental response with an error status fails the request, whether or not the client raises an error: #raises #kind"() {
+        given:
+        def configuration = new DefaultHttpClientConfiguration()
+        configuration.exceptionOnErrorStatus = raises
+        def errorClient = HttpClient.create(server.URL, configuration)
+        def incremental = GraphQLTester.create(new HttpGraphQLTransport(errorClient, "/incremental/error/" + kind, jsonMapper), jsonMapper)
+
+        when:
+        incremental.document("{ books { title } }").execute()
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == "The request failed: " + INCREMENTAL
+
+        cleanup:
+        errorClient.close()
+
+        where:
+        [raises, kind] << [[true, false], ["json", "multipart"]].combinations()
+    }
+
     private static String sha256(String document) {
         return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(document.getBytes("UTF-8")))
     }
@@ -1099,6 +1167,15 @@ class GraphQLTesterSpec extends Specification {
             return HttpResponse.ok(body).contentType(MediaType.of('multipart/mixed; boundary="-"; deferSpec=20220824'))
         }
 
+        @Post(value = "/error/{kind}", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> error(String kind) {
+            String result = '{"errors":[{"message":"down"}],"hasNext":true}'
+            return kind == "json"
+                    ? HttpResponse.serverError(result).contentType(MediaType.APPLICATION_JSON_TYPE)
+                    : HttpResponse.serverError("\r\n---\r\nContent-Type: application/json\r\n\r\n" + result + "\r\n-----\r\n")
+                            .contentType(MediaType.of('multipart/mixed; boundary="-"'))
+        }
+
         @Post(value = "/json", consumes = MediaType.ALL, produces = MediaType.ALL)
         HttpResponse<String> json() {
             return HttpResponse.ok('{"data":{"books":[{"title":"Excession"}]},"pending":[{"id":"0","path":["books",0]}],"hasNext":true}')
@@ -1112,6 +1189,11 @@ class GraphQLTesterSpec extends Specification {
         @Post(consumes = MediaType.ALL, produces = MediaType.ALL)
         HttpResponse<String> status() {
             return HttpResponse.ok('{"status":"UP"}').contentType(MediaType.APPLICATION_JSON_TYPE)
+        }
+
+        @Post(value = "/truncated", consumes = MediaType.ALL, produces = MediaType.ALL)
+        HttpResponse<String> truncated() {
+            return HttpResponse.ok('event: next\ndata: {"data":{"ticks":1}}\n\n').contentType(MediaType.TEXT_EVENT_STREAM_TYPE)
         }
 
         @Post(value = "/stream", consumes = MediaType.ALL, produces = MediaType.ALL)

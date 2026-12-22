@@ -26,6 +26,7 @@ import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
+import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
 import org.jspecify.annotations.Nullable;
 
@@ -208,6 +209,34 @@ final class JavaTypes {
             }
         }
         return null;
+    }
+
+    /**
+     * @param type a type
+     * @param name the name of a class
+     * @return whether the type is that class, rather than an array of it, whose name is the same
+     */
+    static boolean isNamed(ClassElement type, String name) {
+        return !type.isArray() && type.getName().equals(name);
+    }
+
+    /**
+     * @param type a type
+     * @return the type that an {@code Optional}, or an {@code OptionalInt}, {@code OptionalLong} or
+     * {@code OptionalDouble}, wraps, whose value is nullable, or the type itself if it is none of
+     * them, such as an array of them, whose elements are unwrapped one by one
+     */
+    static ClassElement unwrapOptional(ClassElement type) {
+        if (type.isArray()) {
+            return type;
+        }
+        return switch (type.getName()) {
+            case OPTIONAL -> elementType(type);
+            case OPTIONAL_INT -> PrimitiveElement.INT;
+            case OPTIONAL_LONG -> PrimitiveElement.LONG;
+            case OPTIONAL_DOUBLE -> PrimitiveElement.DOUBLE;
+            default -> type;
+        };
     }
 
     static boolean isMap(ClassElement type) {
@@ -440,7 +469,7 @@ final class JavaTypes {
      * {@code Optional} of one
      */
     private static boolean isPrincipal(ClassElement type) {
-        if (type.getName().equals(OPTIONAL)) {
+        if (isNamed(type, OPTIONAL)) {
             return type.getFirstTypeArgument().filter(argument -> argument.isAssignable(PRINCIPAL)).isPresent();
         }
         return type.isAssignable(PRINCIPAL);

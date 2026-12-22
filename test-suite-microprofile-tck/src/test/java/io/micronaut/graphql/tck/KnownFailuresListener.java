@@ -42,7 +42,9 @@ import java.util.stream.Collectors;
  * key is a test: {@code schema/<csv file>/<row>} for a row of the schema tests,
  * {@code execution/<test name>} for an execution test, and {@code schema/response} for the
  * download of the schema. Its value is its causes, separated by commas, each of which a
- * {@code cause.<name>} key must describe; a cause that no test has is an error too.</p>
+ * {@code cause.<name>} key must describe; a cause that no test has is an error too. Its
+ * {@code failure.<test>} key is a part of the message it fails with: a listed test that fails for
+ * another reason, such as a connection that is refused, is still a failure.</p>
  *
  * <p>The outcome of each test, and each known failure that did not run, is written to the file
  * named by the {@code tck.report} system property, one line for each test.</p>
@@ -51,6 +53,7 @@ public class KnownFailuresListener implements IInvokedMethodListener {
 
     private static final Logger LOG = Logger.getLogger(KnownFailuresListener.class.getName());
     private static final String CAUSE = "cause.";
+    private static final String FAILURE = "failure.";
     private static final String ID = "tck.id";
     private static final String SCHEMA_DATA = "org.eclipse.microprofile.graphql.tck.dynamic.schema.TestData";
     private static final String EXECUTION_DATA = "org.eclipse.microprofile.graphql.tck.dynamic.execution.TestData";
@@ -89,10 +92,15 @@ public class KnownFailuresListener implements IInvokedMethodListener {
             .collect(Collectors.joining("; "));
         if (result.getStatus() == ITestResult.FAILURE) {
             Throwable failure = result.getThrowable();
-            SkipException skip = new SkipException("Known failure of " + id + " (" + reason + "): "
-                + (failure == null ? "" : failure.getMessage()));
-            result.setStatus(ITestResult.SKIP);
-            result.setThrowable(skip);
+            String message = failure == null ? "" : String.valueOf(failure.getMessage());
+            String expected = knownFailures.getProperty(FAILURE + id);
+            if (normalize(message).contains(normalize(expected))) {
+                result.setStatus(ITestResult.SKIP);
+                result.setThrowable(new SkipException("Known failure of " + id + " (" + reason + "): " + message));
+            } else {
+                result.setThrowable(new AssertionError(id + " is listed as a known failure (" + reason + ") that fails with \""
+                    + expected + "\", but it failed with: " + (failure == null ? "no exception" : failure), failure));
+            }
         } else if (result.getStatus() == ITestResult.SUCCESS) {
             result.setStatus(ITestResult.FAILURE);
             result.setThrowable(new AssertionError(id + " is listed as a known failure (" + reason
@@ -109,7 +117,7 @@ public class KnownFailuresListener implements IInvokedMethodListener {
         };
         Throwable throwable = result.getThrowable();
         String message = throwable == null || throwable.getMessage() == null ? ""
-            : " " + throwable.getMessage().replaceAll("\\s+", " ");
+            : " " + normalize(throwable.getMessage());
         outcomes.put(id, status + message);
         writeReport();
     }
@@ -125,7 +133,7 @@ public class KnownFailuresListener implements IInvokedMethodListener {
         }
         Map<String, String> lines = new TreeMap<>(outcomes);
         for (String key : knownFailures.stringPropertyNames()) {
-            if (!key.startsWith(CAUSE) && !seen.contains(key)) {
+            if (isTest(key) && !seen.contains(key)) {
                 lines.put(key, "not-run, but listed as a known failure");
             }
         }
@@ -166,6 +174,18 @@ public class KnownFailuresListener implements IInvokedMethodListener {
         }
     }
 
+    private static String normalize(String message) {
+        return message.replaceAll("\\s+", " ");
+    }
+
+    /**
+     * @return whether a key of the known failures is a test, rather than the description of a
+     * cause or the message of a failure
+     */
+    private static boolean isTest(String key) {
+        return !key.startsWith(CAUSE) && !key.startsWith(FAILURE);
+    }
+
     private static List<String> causes(String value) {
         return Arrays.stream(value.split(",")).map(String::strip).filter(name -> !name.isEmpty()).toList();
     }
@@ -183,10 +203,18 @@ public class KnownFailuresListener implements IInvokedMethodListener {
         }
         Set<String> described = new HashSet<>();
         Set<String> used = new HashSet<>();
+        Set<String> tests = new HashSet<>();
+        Set<String> failures = new HashSet<>();
         for (String key : properties.stringPropertyNames()) {
             if (key.startsWith(CAUSE)) {
                 described.add(key.substring(CAUSE.length()));
+            } else if (key.startsWith(FAILURE)) {
+                if (properties.getProperty(key).isBlank()) {
+                    throw new IllegalStateException("The known failures " + file + " have no message for " + key);
+                }
+                failures.add(key.substring(FAILURE.length()));
             } else {
+                tests.add(key);
                 used.addAll(causes(properties.getProperty(key)));
             }
         }
@@ -197,6 +225,14 @@ public class KnownFailuresListener implements IInvokedMethodListener {
             unused.removeAll(used);
             throw new IllegalStateException("The known failures " + file + " have causes without a description "
                 + undescribed + ", and descriptions of causes that no test has " + unused);
+        }
+        if (!tests.equals(failures)) {
+            Set<String> withoutMessage = new HashSet<>(tests);
+            withoutMessage.removeAll(failures);
+            Set<String> withoutTest = new HashSet<>(failures);
+            withoutTest.removeAll(tests);
+            throw new IllegalStateException("The known failures " + file + " have tests without the message they fail with "
+                + withoutMessage + ", and messages of tests that are not listed " + withoutTest);
         }
         return properties;
     }

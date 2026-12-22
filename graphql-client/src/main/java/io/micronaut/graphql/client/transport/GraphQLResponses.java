@@ -174,6 +174,8 @@ public final class GraphQLResponses {
                     continue;
                 }
                 List<?> path = item.get("path") instanceof List<?> p ? p : List.of();
+                // data of null is that of a deferred fragment whose non-null field failed: the fragment
+                // is the boundary of the error, so what the object at the path has already is kept
                 Object patchData = item.get("data");
                 if (patchData instanceof Map<?, ?> patchMap) {
                     Map<String, Object> target = navigateToMap(ensureDataMap(accumulated), path);

@@ -91,6 +91,13 @@ public @interface PreparedOperation {
     boolean defer() default false;
 
     /**
+     * @return whether {@code @stream} on the list whose elements the method returns is the only
+     * incremental delivery the operation asks for, so that an element is complete as it arrives.
+     * Otherwise a later payload may add to an element that arrived before.
+     */
+    boolean streamsElements() default false;
+
+    /**
      * @return flattened {@code name\0value} static header entries declared on the client or method
      */
     String[] headers() default {};

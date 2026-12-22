@@ -45,6 +45,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
+import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
@@ -387,17 +388,15 @@ public class GraphQLWsHandler {
             // the id stays reserved until the client has been told, as for an operation that fails.
             // The send is the operation, so that a complete message from the client cancels it
             // before the id can be used again
-            operation.update(Mono.<Message>from(session.send(new ErrorMessage(id, List.of(Map.of("message",
+            Mono<Message> refusal = Mono.<Message>from(session.send(new ErrorMessage(id, List.of(Map.of("message",
                 "A request cannot have both a query and a documentId")))))
                 .doFinally(signal -> {
                     if (state.removeOperation(id, operation)) {
                         armIdleTimer(session, state);
                     }
                 })
-                .contextWrite(context)
-                .subscribe(
-                    m -> { },
-                    e -> LOG.debug("graphql-ws operation {} for session id {} failed: {}", id, session.getId(), e.getMessage())));
+                .contextWrite(context);
+            start(id, session, operation, refusal);
             return Mono.empty();
         }
         GraphQLRequest graphQLRequest = GraphQLRequest.builder(query == null ? "" : query)
@@ -438,7 +437,7 @@ public class GraphQLWsHandler {
             })
             .concatWith(Mono.fromSupplier(() -> failed.get() ? null : new CompleteMessage(id)));
 
-        operation.update(messages
+        Flux<Message> sends = messages
             .concatMap(session::send)
             // the error message is part of the operation, so that its id is released only once
             // the client has been told, and a new operation with the id cannot receive it
@@ -448,11 +447,21 @@ public class GraphQLWsHandler {
                     armIdleTimer(session, state);
                 }
             })
-            .contextWrite(context)
-            .subscribe(
-                m -> { },
-                e -> LOG.debug("graphql-ws operation {} for session id {} failed: {}", id, session.getId(), e.getMessage())));
+            .contextWrite(context);
+        start(id, session, operation, sends);
         return Mono.empty();
+    }
+
+    /**
+     * Starts an operation, unless it has been disposed. Its subscriber can be cancelled before it
+     * is subscribed: subscribing can execute the operation and send its results before it returns,
+     * while the client completes the operation or the connection closes.
+     */
+    private static void start(String id, WebSocketSession session, Disposable.Swap operation, Publisher<Message> sends) {
+        OperationSubscriber subscriber = new OperationSubscriber(id, session.getId());
+        if (operation.update(subscriber)) {
+            sends.subscribe(subscriber);
+        }
     }
 
     /**
@@ -627,6 +636,26 @@ public class GraphQLWsHandler {
         @Override
         public int hashCode() {
             return System.identityHashCode(session);
+        }
+    }
+
+    /**
+     * Runs an operation, which disposing the subscriber cancels, whether it has started or not.
+     */
+    private static final class OperationSubscriber extends BaseSubscriber<Message> {
+
+        private final String operationId;
+
+        private final String sessionId;
+
+        OperationSubscriber(String operationId, String sessionId) {
+            this.operationId = operationId;
+            this.sessionId = sessionId;
+        }
+
+        @Override
+        protected void hookOnError(Throwable e) {
+            LOG.debug("graphql-ws operation {} for session id {} failed: {}", operationId, sessionId, e.getMessage());
         }
     }
 

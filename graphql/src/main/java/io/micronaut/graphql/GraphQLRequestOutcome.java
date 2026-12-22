@@ -20,6 +20,7 @@ import graphql.ErrorType;
 import graphql.ExecutionResult;
 import graphql.GraphQLError;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.http.exceptions.HttpStatusException;
 import org.jspecify.annotations.Nullable;
 
 import java.util.concurrent.CancellationException;
@@ -64,7 +65,7 @@ public enum GraphQLRequestOutcome {
     /**
      * The request was refused without being executed, for example by a depth or complexity
      * limit, a persisted document policy, an operation type that it may not execute, or an
-     * interceptor.
+     * interceptor, including one that throws an {@link HttpStatusException} with a 4xx status.
      */
     REJECTED;
 
@@ -80,6 +81,9 @@ public enum GraphQLRequestOutcome {
         }
         if (cause instanceof CancellationException) {
             return CANCELLED;
+        }
+        if (cause instanceof HttpStatusException refusal && isClientError(refusal)) {
+            return REJECTED;
         }
         if (cause != null || result == null) {
             return INTERNAL_ERROR;
@@ -107,6 +111,11 @@ public enum GraphQLRequestOutcome {
             }
         }
         return REQUEST_ERROR;
+    }
+
+    private static boolean isClientError(HttpStatusException e) {
+        int code = e.getStatus().getCode();
+        return code >= 400 && code < 500;
     }
 
     private static boolean hasError(ExecutionResult result, ErrorClassification type) {
