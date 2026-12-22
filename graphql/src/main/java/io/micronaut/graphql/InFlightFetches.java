@@ -22,6 +22,7 @@ import org.reactivestreams.FlowAdapters;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Mono;
 
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -110,7 +111,8 @@ public final class InFlightFetches {
      */
     void cancel() {
         cancelled = true;
-        for (CompletableFuture<?> future : pending) {
+        // a value added from now on is cancelled by add
+        for (CompletableFuture<?> future : List.copyOf(pending)) {
             if (pending.remove(future)) {
                 future.cancel(true);
             }

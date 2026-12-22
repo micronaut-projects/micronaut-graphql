@@ -37,6 +37,15 @@ final class ScalarTypes {
     static final String STRING = "String";
     static final String BOOLEAN = "Boolean";
     static final String ID = "ID";
+    /**
+     * The scalar of a file of a multipart request, {@code GraphQLUploadScalar}.
+     */
+    static final String UPLOAD = "Upload";
+    /**
+     * The class of the values of {@link #UPLOAD}, known by name: only a module that uses it needs
+     * Micronaut HTTP on its classpath.
+     */
+    static final String FILE_UPLOAD = "io.micronaut.http.multipart.CompletedFileUpload";
 
     private static final String INT = "Int";
     private static final String FLOAT = "Float";
@@ -72,6 +81,7 @@ final class ScalarTypes {
             entry("java.time.OffsetDateTime", DATE_TIME),
             entry("java.time.ZonedDateTime", DATE_TIME),
             entry("java.time.Instant", DATE_TIME),
+            entry(FILE_UPLOAD, UPLOAD),
             entry(JavaTypes.OPTIONAL_INT, INT),
             entry(JavaTypes.OPTIONAL_LONG, LONG),
             entry(JavaTypes.OPTIONAL_DOUBLE, FLOAT));
@@ -118,14 +128,14 @@ final class ScalarTypes {
      */
     @Nullable String customScalarName(@Nullable Element at, ClassElement type, boolean id) {
         if (at != null && at.hasAnnotation(GraphQLScalar.class)) {
-            return at.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+            return at.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(JavaTypes.simpleName(type));
         }
         if (JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLScalar.class)) {
             return JavaTypes.typeAnnotationMetadata(type).stringValue(GraphQLScalar.class)
-                    .filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+                    .filter(s -> !s.isBlank()).orElse(JavaTypes.simpleName(type));
         }
         if (type.hasAnnotation(GraphQLScalar.class)) {
-            return type.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+            return type.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(JavaTypes.simpleName(type));
         }
         return id ? null : configuredScalars.get(type.getName());
     }
@@ -152,6 +162,6 @@ final class ScalarTypes {
         if (declaration == null || !declaration.hasDeclaredAnnotation(GraphQLScalar.class)) {
             return null;
         }
-        return declaration.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(declaration.getSimpleName());
+        return declaration.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(JavaTypes.simpleName(declaration));
     }
 }

@@ -13,14 +13,15 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.graphql.docs;
+package io.micronaut.graphql.docs
 
-import org.reactivestreams.Publisher;
+import io.micronaut.security.authentication.Authentication
+import org.reactivestreams.Publisher
 
 /**
  * Validates the token of a graphql-ws connection, giving its user.
  */
-public interface TokenValidator {
+interface TokenValidator {
 
-    Publisher<String> validate(String token);
+    Publisher<Authentication> validate(String token)
 }

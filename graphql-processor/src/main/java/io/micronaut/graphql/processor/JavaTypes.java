@@ -63,12 +63,22 @@ final class JavaTypes {
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
     /**
+     * The access annotation of Micronaut Security, whose rules are checked for each field.
+     */
+    static final String SECURED = "io.micronaut.security.annotation.Secured";
+
+    /**
+     * The Jakarta access annotation that grants roles.
+     */
+    static final String ROLES_ALLOWED = "jakarta.annotation.security.RolesAllowed";
+
+    /**
      * The annotations whose access rules are checked for resolver methods, and for the properties
      * that the default property fetcher reads through bean introspection.
      */
     static final List<String> ACCESS_ANNOTATIONS = List.of(
-            "io.micronaut.security.annotation.Secured",
-            "jakarta.annotation.security.RolesAllowed",
+            SECURED,
+            ROLES_ALLOWED,
             "jakarta.annotation.security.PermitAll",
             "jakarta.annotation.security.DenyAll");
 

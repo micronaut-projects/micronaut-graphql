@@ -13,14 +13,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.graphql.docs
+package example.binding;
 
-import org.reactivestreams.Publisher
+import io.micronaut.core.annotation.Introspected;
+import io.micronaut.http.multipart.CompletedFileUpload;
 
-/**
- * Validates the token of a graphql-ws connection, giving its user.
- */
-interface TokenValidator {
+import java.util.List;
 
-    Publisher<String> validate(String token)
+@Introspected
+public record AlbumInput(String title, List<CompletedFileUpload> photos) {
 }

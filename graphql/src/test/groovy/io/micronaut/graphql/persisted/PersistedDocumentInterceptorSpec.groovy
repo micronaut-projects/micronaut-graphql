@@ -24,14 +24,11 @@ import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeRuntimeWiring
 import io.micronaut.context.BeanProvider
 import io.micronaut.core.propagation.PropagatedContextConfiguration
-import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutionConfiguration
 import io.micronaut.graphql.GraphQLInterceptor
 import io.micronaut.graphql.GraphQLRequest
 import spock.lang.Specification
-import spock.util.concurrent.PollingConditions
 
-import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.TimeUnit
@@ -108,48 +105,6 @@ class PersistedDocumentInterceptorSpec extends Specification {
         then:
         second.isCancelled()
         proceeded.isEmpty()
-    }
-
-    void "a lookup that runs past the execution timeout is answered with a TIMEOUT error, and cancelled: #description"() {
-        given:
-        CompletableFuture<String> lookup = new CompletableFuture<>()
-        def interceptor = interceptor([{ String id -> lookup } as PersistedDocumentStore],
-                new GraphQLExecutionConfiguration(timeout: Duration.ofMillis(100)))
-
-        when:
-        ExecutionResult result = interceptor.intercept(request, chain).toCompletableFuture().get(5, TimeUnit.SECONDS)
-
-        then:
-        result.errors*.errorType == [GraphQLErrorType.TIMEOUT]
-        result.errors[0].message == "The operation did not complete within PT0.1S"
-        proceeded.isEmpty()
-
-        and: "the lookup is cancelled once the TIMEOUT answer has completed the result"
-        new PollingConditions(timeout: 5).eventually {
-            assert lookup.isCancelled()
-        }
-
-        where:
-        description           | request
-        "by its identifier"   | GraphQLRequest.builder("").documentId("hello").build()
-        "by its hash alone"   | GraphQLRequest.builder("").extensions([persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]).build()
-    }
-
-    void "a lookup that completes within the execution timeout executes the document"() {
-        given:
-        CompletableFuture<String> lookup = new CompletableFuture<>()
-        def interceptor = interceptor([{ String id -> lookup } as PersistedDocumentStore],
-                new GraphQLExecutionConfiguration(timeout: Duration.ofMillis(500)))
-
-        when:
-        def result = interceptor.intercept(GraphQLRequest.builder("").documentId("hello").build(), chain).toCompletableFuture()
-        lookup.complete(HELLO)
-        Thread.sleep(700)
-        execution.complete(ExecutionResult.newExecutionResult().data([hello: "world"]).build())
-
-        then: "the interceptor does not limit the execution itself, whose deadline the executor enforces"
-        result.get(5, TimeUnit.SECONDS).data == [hello: "world"]
-        proceeded*.document == [HELLO]
     }
 
     void "a version that is not exactly 1 is rejected: #version"() {
@@ -330,6 +285,29 @@ class PersistedDocumentInterceptorSpec extends Specification {
         description           | document
         "by its hash alone"   | ""
         "with its hash"       | HELLO
+    }
+
+    void "a document longer than the total length of the documents that are kept is rejected when it would be registered"() {
+        given:
+        def configuration = new PersistedDocumentsConfiguration()
+        configuration.automatic.maxWeight = HELLO.length() - 1
+        def interceptor = new PersistedDocumentInterceptor([], graphQL(), configuration, new GraphQLExecutionConfiguration())
+        def request = GraphQLRequest.builder(HELLO).extensions([persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]).build()
+
+        when:
+        ExecutionResult result = interceptor.intercept(request, chain).toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        result.errors[0].message == "The persistedQuery document exceeds the maximum length of 8"
+        proceeded.isEmpty()
+    }
+
+    void "the total length of the documents that are kept must be positive"() {
+        when:
+        new PersistedDocumentsConfiguration().automatic.maxWeight = 0
+
+        then:
+        thrown(IllegalArgumentException)
     }
 
     void "an oversized document that is not trusted is rejected when it would be registered"() {

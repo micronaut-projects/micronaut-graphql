@@ -16,8 +16,11 @@
 package io.micronaut.graphql.docs
 
 // tag::imports[]
+import graphql.GraphQLContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.graphql.ws.GraphQLWsConnectionInterceptor
+import io.micronaut.http.HttpStatus
+import io.micronaut.http.exceptions.HttpStatusException
 import io.micronaut.websocket.WebSocketSession
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
@@ -29,9 +32,10 @@ import reactor.core.publisher.Mono
 @Singleton
 class TokenInterceptor(private val validator: TokenValidator) : GraphQLWsConnectionInterceptor {
 
-    override fun onConnectionInit(payload: Map<String, Any>, session: WebSocketSession): Publisher<Map<String, Any>> =
-        Mono.from(validator.validate(payload["token"] as String))
-            .switchIfEmpty(Mono.error(IllegalArgumentException("Invalid token")))
-            .thenReturn(emptyMap<String, Any>()) // the connection is acknowledged
+    override fun onConnectionInit(payload: Map<String, Any>, session: WebSocketSession, context: GraphQLContext): Publisher<Map<String, Any>> =
+        Mono.from(validator.validate(payload["token"] as String)) // <1>
+            .switchIfEmpty(Mono.error(HttpStatusException(HttpStatus.UNAUTHORIZED, "Invalid token"))) // <2>
+            .doOnNext { context.put(GraphQLWsConnectionInterceptor.PRINCIPAL_CONTEXT_KEY, it) } // <3>
+            .thenReturn(emptyMap<String, Any>()) // <4>
 }
 // end::clazz[]

@@ -78,10 +78,17 @@
     }
 
     const root = ReactDOM.createRoot(document.getElementById('graphiql'));
-    const fetcher = GraphiQL.createFetcher({
+    const fetcherOptions = {
         url: pathToService() + '${graphqlPath}',
         headers: { 'X-GraphiQL-Version': '${graphiqlVersion}' },
-    });
+    };
+    // empty unless graphql-ws is enabled
+    const graphqlWsPath = '${graphqlWsPath}';
+    if (graphqlWsPath) {
+        const webSocketScheme = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+        fetcherOptions.subscriptionUrl = webSocketScheme + window.location.host + pathToService() + graphqlWsPath;
+    }
+    const fetcher = GraphiQL.createFetcher(fetcherOptions);
     const explorerPlugin = GraphiQLPluginExplorer.explorerPlugin();
     root.render(
         React.createElement(GraphiQL, {

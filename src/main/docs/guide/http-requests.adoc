@@ -160,8 +160,10 @@ graphql:
   http:
     sse:
       enabled: true
-      keep-alive: 15s
+      keep-alive: 30s
 ----
+
+Every `keep-alive`, 30 seconds by default, a comment is sent on an open stream that sends no event, so that proxies, and the server itself, keep it open: the server closes a connection on which nothing was read or written for `micronaut.server.idle-timeout`, five minutes by default. Keep the interval well below that timeout. `0s` sends none.
 
 include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration$SseConfiguration.adoc[]
 

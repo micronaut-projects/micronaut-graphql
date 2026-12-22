@@ -21,6 +21,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.graphql.ws.GraphQLWsConnectionInterceptor;
 import io.micronaut.http.HttpRequest;
 import org.jspecify.annotations.Nullable;
 
@@ -31,8 +32,9 @@ import java.util.Optional;
  * Binds a parameter of a resolver method that is the user of the request, such as Micronaut
  * Security's {@code Authentication}, or an {@link Optional} of one, as Micronaut binds it for a
  * controller: from the user principal of the HTTP request, which for graphql-ws is the request that
- * opened the connection. A parameter that is neither nullable nor an {@code Optional} needs an
- * authenticated request, and its field fails with an {@code UNAUTHORIZED} error without one.
+ * opened the connection, unless a connection interceptor put the user of the connection into its
+ * context. A parameter that is neither nullable nor an {@code Optional} needs an authenticated
+ * request, and its field fails with an {@code UNAUTHORIZED} error without one.
  *
  * @since 6.0.0
  */
@@ -71,6 +73,11 @@ final class PrincipalBinding {
      * @return the value of the parameter
      */
     @Nullable Object bind(GraphQLContext context) {
+        if (context.hasKey(GraphQLWsConnectionInterceptor.PRINCIPAL_CONTEXT_KEY)) {
+            // one of another type is not replaced by the user of the request that opened the connection
+            Object principal = context.get(GraphQLWsConnectionInterceptor.PRINCIPAL_CONTEXT_KEY);
+            return value(type.isInstance(principal) ? type.cast(principal) : null);
+        }
         return bind(httpRequest(context));
     }
 
@@ -95,7 +102,10 @@ final class PrincipalBinding {
      * @return the value of the parameter
      */
     @Nullable Object bind(@Nullable HttpRequest<?> httpRequest) {
-        Principal principal = httpRequest == null ? null : httpRequest.getUserPrincipal(type).orElse(null);
+        return value(httpRequest == null ? null : httpRequest.getUserPrincipal(type).orElse(null));
+    }
+
+    private @Nullable Object value(@Nullable Principal principal) {
         if (optional) {
             return Optional.ofNullable(principal);
         }

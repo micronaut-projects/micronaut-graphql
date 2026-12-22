@@ -227,7 +227,7 @@ Alongside GraphQL field arguments, resolver methods can inject context and reque
 |The HTTP request (or WebSocket upgrade request)
 
 |`Authentication`, or another `Principal`
-|The user of the HTTP request (or WebSocket upgrade request), see <<security-user, The user of a request>>
+|The user of the HTTP request, or of the <<graphql-ws-init, graphql-ws connection>>, see <<security-user, The user of a request>>
 
 |`GraphQLRequest`
 |The request wrapper seen by <<interceptors, interceptors>>
@@ -326,7 +326,7 @@ For example, register a custom scalar from `graphql-java-extended-scalars`:
 
 snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples/guide", tags="clazz"]
 
-Built-in scalars (`Date`, `Time`, `LocalDateTime`, `DateTime`, `Long`, `BigInteger`, `BigDecimal`) are wired automatically unless overridden by a `RuntimeWiringConfigurer`.
+Built-in scalars (`Date`, `Time`, `LocalDateTime`, `DateTime`, `Long`, `BigInteger`, `BigDecimal`, `Upload`) are wired automatically unless overridden by a `RuntimeWiringConfigurer`.
 
 == Printing the schema
 

@@ -143,9 +143,9 @@ class BatchedDataFetcherSpec extends Specification {
         then:
         result.errors.isEmpty()
         result.getData() == [items: [[limited: "1"], [limited: "2"], [limited: "3"]]]
-        // in any order: the method runs on the blocking executor, for both batches at once
-        api.batches as Set == [["1", "2"], ["3"]] as Set
-        api.batches.size() == 2
+
+        and: "in any order, as the batches run at the same time"
+        api.batches.toSorted { it.first() } == [["1", "2"], ["3"]]
     }
 
     void "a batch method with a parameter that is not of the batch fails at startup"() {

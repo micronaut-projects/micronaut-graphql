@@ -132,6 +132,55 @@ class MicroProfileScalarsSpec extends CompilingSpec {
         invalid.errors*.message == ["Validation error (WrongType@[at]) : argument 'at' with value 'StringValue{value='Today'}' is not a valid 'DateTime' - Expected an ISO-8601 DateTime but was Today"]
     }
 
+    void "a file of a multipart request maps to Upload #title"() {
+        when:
+        Path api = compileWithOptions("test.Api", '''
+            package test;
+
+            import io.micronaut.http.multipart.CompletedFileUpload;
+            import java.util.List;
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Album {
+                private String title;
+                private List<CompletedFileUpload> photos;
+
+                public String getTitle() { return title; }
+                public void setTitle(String title) { this.title = title; }
+                public List<CompletedFileUpload> getPhotos() { return photos; }
+                public void setPhotos(List<CompletedFileUpload> photos) { this.photos = photos; }
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String ping() { return "pong"; }
+
+                @Mutation
+                public String attach(@NonNull CompletedFileUpload file) { return file.getFilename(); }
+
+                @Mutation
+                public String attachAll(List<CompletedFileUpload> files) { return files.get(1).getFilename(); }
+
+                @Mutation
+                public String attachAlbum(Album album) { return album.getTitle() + " " + album.getPhotos().get(0).getFilename(); }
+            }
+            ''', options)
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then:
+        registry.scalars().containsKey("Upload")
+        field(registry, "Mutation", "attach") == 'attach(file: Upload!): String'
+        field(registry, "Mutation", "attachAll") == 'attachAll(files: [Upload]): String'
+        inputField(registry, "AlbumInput", "photos") == 'photos: [Upload]'
+
+        where:
+        title                                      | options
+        "with the scalars of MicroProfile GraphQL" | [OPTION]
+        "with the scalars of Micronaut GraphQL"    | []
+    }
+
     void "a list converts to a sorted set, a deque and an array of lists, of the scalars and the formats of MicroProfile GraphQL"() {
         when:
         Path api = compileWithOptions("test.Api", '''
