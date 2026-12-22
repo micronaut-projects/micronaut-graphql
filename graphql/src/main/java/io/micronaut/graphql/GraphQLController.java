@@ -94,6 +94,7 @@ public class GraphQLController {
     private static final Set<OperationDefinition.Operation> POST_OPERATIONS = EnumSet.of(
             OperationDefinition.Operation.QUERY, OperationDefinition.Operation.MUTATION);
     private static final Set<OperationDefinition.Operation> SSE_OPERATIONS = EnumSet.allOf(OperationDefinition.Operation.class);
+    private static final String CONTENT_TYPE = " content type";
     private static final String QUERY = "query";
     private static final String OPERATION_NAME = "operationName";
     private static final String VARIABLES = "variables";
@@ -211,7 +212,7 @@ public class GraphQLController {
             if (preference == EventStreamPreference.PREFERRED) {
                 if (!json) {
                     return CompletableFuture.completedFuture(statusMapper.requestError(UNSUPPORTED_MEDIA_TYPE,
-                            "GraphQL SSE requests must use the " + APPLICATION_JSON + " content type"));
+                            "GraphQL SSE requests must use the " + APPLICATION_JSON + CONTENT_TYPE));
                 }
                 return streamedResponse(httpRequest, executed -> postEventStream(httpRequest, readBody(httpRequest), executed));
             }
@@ -363,8 +364,8 @@ public class GraphQLController {
         // preflight: a form post, a text/plain body, or a POST with no body at all.
         if (!json && !(httpConfiguration.isLegacyContentTypes() && APPLICATION_GRAPHQL_TYPE.equals(contentType))) {
             return CompletableFuture.completedFuture(statusMapper.requestError(UNSUPPORTED_MEDIA_TYPE, httpConfiguration.isLegacyContentTypes()
-                    ? "GraphQL POST requests must use the " + APPLICATION_JSON + " or " + MediaType.APPLICATION_GRAPHQL + " content type"
-                    : "GraphQL POST requests must use the " + APPLICATION_JSON + " content type"));
+                    ? "GraphQL POST requests must use the " + APPLICATION_JSON + " or " + MediaType.APPLICATION_GRAPHQL + CONTENT_TYPE
+                    : "GraphQL POST requests must use the " + APPLICATION_JSON + CONTENT_TYPE));
         }
         // cancelling the response cancels the reading of the body, or the execution once it has started
         return composeCancellable(readBody.get(), body -> {
@@ -450,7 +451,7 @@ public class GraphQLController {
                     byte[] data;
                     try {
                         data = body.toByteArray();
-                    } catch (RuntimeException ex) {
+                    } catch (Throwable ex) {
                         bytes.completeExceptionally(ex);
                         return;
                     }
@@ -630,7 +631,7 @@ public class GraphQLController {
         CompletionStage<U> stage;
         try {
             stage = function.get();
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             result.completeExceptionally(e);
             return;
         }
@@ -693,7 +694,7 @@ public class GraphQLController {
     private CompletionStage<ExecutionResult> executeSafely(GraphQLRequest request) {
         try {
             return executor.execute(request);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             return CompletableFuture.failedFuture(e);
         }
     }

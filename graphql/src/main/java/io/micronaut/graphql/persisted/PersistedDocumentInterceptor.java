@@ -47,7 +47,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 /**
  * Resolves the document of a request that names a persisted document: by its identifier, in the
@@ -203,7 +202,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                     && isValidDocument(document, executed.get())) {
                 documents.put(hash, document);
             }
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             // the request was answered: a document that cannot be checked is not registered
             LOG.warn("The persisted query {} could not be checked, and is not registered: {}", hash, e.getMessage(), e);
         }
@@ -252,7 +251,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         CompletableFuture<@Nullable String> lookup;
         try {
             lookup = propagated.propagate(() -> stores.get(index).find(id).toCompletableFuture());
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             result.completeExceptionally(e);
             return;
         }
@@ -287,13 +286,19 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         PropagatedContext propagated = PropagatedContext.getOrEmpty();
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         AtomicReference<@Nullable CompletionStage<ExecutionResult>> following = new AtomicReference<>();
-        found.whenComplete((document, error) -> propagated.propagate(() -> {
-            if (error != null) {
-                result.completeExceptionally(error);
-            } else if (!result.isDone()) {
-                follow(() -> next.apply(document), result, following);
+        found.whenComplete((document, error) -> {
+            try {
+                propagated.propagate(() -> {
+                    if (error != null) {
+                        result.completeExceptionally(error);
+                    } else if (!result.isDone()) {
+                        follow(next.apply(document), result, following);
+                    }
+                });
+            } catch (Throwable e) {
+                result.completeExceptionally(e);
             }
-        }));
+        });
         onCancel(result, () -> {
             found.cancel(false);
             CompletionStage<ExecutionResult> stage = following.get();
@@ -307,15 +312,8 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
     /**
      * Completes a result as the stage that follows a lookup does.
      */
-    private static void follow(Supplier<CompletionStage<ExecutionResult>> next, CompletableFuture<ExecutionResult> result,
+    private static void follow(CompletionStage<ExecutionResult> stage, CompletableFuture<ExecutionResult> result,
                                AtomicReference<@Nullable CompletionStage<ExecutionResult>> following) {
-        CompletionStage<ExecutionResult> stage;
-        try {
-            stage = next.get();
-        } catch (RuntimeException e) {
-            result.completeExceptionally(e);
-            return;
-        }
         following.set(stage);
         stage.whenComplete((executionResult, e) -> complete(result, executionResult, e));
         if (result.isDone()) {

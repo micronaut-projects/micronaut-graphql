@@ -186,7 +186,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             GraphQLRequestObserver.Observation observation;
             try {
                 observation = observer.observe(request);
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {
                 // as when it fails to complete: the request executes, and the observations that
                 // the other observers started are completed
                 LOG.warn("Observer of a GraphQL request failed", e);
@@ -200,7 +200,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             // the observations are put into the context of the input that is executed, whatever
             // request an interceptor passes on, such as one it builds itself
             stage = deadline(request, context);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             stage = CompletableFuture.failedFuture(e);
         }
         // the stage itself is returned, so that cancelling it completes the observations too
@@ -209,7 +209,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
             for (GraphQLRequestObserver.Observation observation : observations) {
                 try {
                     observation.complete(outcome, result, error);
-                } catch (RuntimeException e) {
+                } catch (Throwable e) {
                     LOG.warn("Observer of a GraphQL request failed", e);
                 }
             }
@@ -318,7 +318,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         GraphQLRequest restricted;
         try {
             restricted = restrict(request, allowed);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             return CompletableFuture.failedFuture(e);
         }
         if (restricted == null) {
@@ -342,7 +342,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                 proceeded.add(stage);
                 return stage;
             });
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             return CompletableFuture.failedFuture(e);
         }
     }
@@ -397,7 +397,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         ExecutionInput executionInput;
         try {
             executionInput = executionInput(request);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             return CompletableFuture.failedFuture(e);
         }
         if (observed != null) {
@@ -441,7 +441,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     // a customizer may read the originating request from the Reactor context
                     .contextWrite(context -> context.put(ServerRequestContext.KEY, httpRequest))
                     .toFuture();
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             return CompletableFuture.failedFuture(e);
         }
     }

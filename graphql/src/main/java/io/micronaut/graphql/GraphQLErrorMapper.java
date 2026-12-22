@@ -135,8 +135,8 @@ final class GraphQLErrorMapper {
         }
         if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
             // a subscription: map the errors of each event
-            Flux<ExecutionResult> mappedEvents = Flux.from(events).map(event ->
-                    event instanceof ExecutionResult eventResult ? mapErrors(eventResult, environments) : unexpectedEvent(event));
+            Flux<ExecutionResult> mappedEvents = Flux.from(events).map(event -> StreamErrors.signalled(() ->
+                    event instanceof ExecutionResult eventResult ? mapErrors(eventResult, environments) : unexpectedEvent(event)));
             return mapped.transform(builder -> builder.data(mappedEvents));
         }
         return mapped;

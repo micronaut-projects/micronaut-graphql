@@ -30,8 +30,10 @@ import org.reactivestreams.Publisher
 import reactor.core.publisher.Flux
 import spock.lang.Specification
 
+import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -108,6 +110,32 @@ class SecuredDataFetcherSpec extends Specification {
         events[1].data == [ticks: [n: 1, secret: null]]
         events[1].errors*.message == ["Forbidden"]
         calls.get() == 2
+    }
+
+    void "a subscription ends when the roles of an event cannot be found for a #error.class.simpleName"() {
+        given:
+        AtomicInteger calls = new AtomicInteger()
+        GraphQLRolesResolver resolver = { request, context ->
+            if (calls.incrementAndGet() > 1) {
+                throw error
+            }
+            ["ADMIN"]
+        } as GraphQLRolesResolver
+        GraphQL graphQL = graphQL(resolver, [
+                Subscription: [ticks: { env -> Flux.just([n: 1]).delayElements(Duration.ofMillis(10)) } as DataFetcher]
+        ], null, true)
+
+        when:
+        ExecutionResult result = graphQL.execute(input("subscription { ticks { n } }"))
+        def events = Flux.from((Publisher<ExecutionResult>) result.data).collectList().toFuture()
+        events.get(1, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        e.cause.is(error) || e.cause.cause.is(error)
+
+        where:
+        error << [new AssertionError("unexpected"), new NoClassDefFoundError("example/Missing")]
     }
 
     void "the rule of the subscribed field is checked again for each event, and a failed check ends the subscription"() {
