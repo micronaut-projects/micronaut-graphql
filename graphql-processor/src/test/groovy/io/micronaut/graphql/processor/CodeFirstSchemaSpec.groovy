@@ -953,6 +953,88 @@ enum Genre {
         sdl.contains('other(other: NamedInput): Named')
     }
 
+    void "a wildcard with an upper bound is generated as its bound: #description"() {
+        when: "the bounds are written with a wildcard, and without one"
+        String sdl = generate(wildcards(members))
+        String plain = generate(wildcards(members.replace("? extends ", "")))
+
+        then:
+        sdl.contains(expected)
+        sdl == plain
+        buildSchema(sdl)
+
+        where:
+        description                                 | members                                                                                         | expected
+        "an enum in an argument"                    | "@Query int count(List<? extends Genre> genres) { return 0; }"                                  | "count(genres: [Genre]): Int!"
+        "an open class in an argument"              | "@Query int count(List<? extends Shelf> shelves) { return 0; }"                                 | "count(shelves: [ShelfInput]): Int!"
+        "scalars in an argument"                    | "@Query int count(Set<? extends CharSequence> a, List<? extends Integer> b) { return 0; }"      | "count(a: [String], b: [Int]): Int!"
+        "an enum in a result"                       | "@Query List<? extends Genre> genres() { return null; }"                                        | "genres: [Genre]\n"
+        "an open class in a result"                 | "@Query List<? extends Shelf> shelves() { return null; }"                                       | "shelves: [Shelf]\n"
+        "a sealed type in a result"                 | "@Query List<? extends Media> media() { return null; }"                                         | "media: [Media]\n"
+        "lists of lists"                            | "@Query List<? extends List<? extends Genre>> grid(List<? extends List<? extends Genre>> of) { return null; }" | "grid(of: [[Genre]]): [[Genre]]\n"
+        "lists of arrays"                           | "@Query List<? extends Genre[]> grid(List<? extends Genre[]> of) { return null; }"              | "grid(of: [[Genre]]): [[Genre]]\n"
+        "lists of arrays of optional values"        | "@Query List<? extends Optional<Genre>[]> grid(List<? extends Optional<Genre>[]> of) { return null; }" | "grid(of: [[Genre]]): [[Genre]]\n"
+        "optional values"                           | "@Query Optional<? extends Genre> first(Optional<? extends Shelf> of) { return null; }"         | "first(of: ShelfInput): Genre\n"
+        "an optional list"                          | "@Query Optional<? extends List<? extends Genre>> all(Optional<? extends List<? extends Genre>> of) { return null; }" | "all(of: [Genre]): [Genre]\n"
+        "input values"                              | "@Query int count(InputValue<? extends Genre> a, List<? extends InputValue<? extends Genre>> b) { return 0; }" | "count(a: Genre, b: [Genre]): Int!"
+        "the elements of a subscription"            | "@Query int count() { return 0; } @Subscription Publisher<? extends Genre> genres() { return null; }" | "type Subscription {\n  genres: Genre\n}"
+        "lists of a subscription"                   | "@Query int count() { return 0; } @Subscription Flux<? extends List<? extends Shelf>> shelves() { return null; }" | "type Subscription {\n  shelves: [Shelf]\n}"
+        "a subtype of a publisher"                  | "@Query int count() { return 0; } @Subscription Events<String, ? extends Genre> genres() { return null; }" | "type Subscription {\n  genres: Genre\n}"
+        "a publisher that is a list"                | "@Query Flux<? extends Genre> genres() { return null; }"                                        | "genres: [Genre]\n"
+        "the value of a future"                     | "@Query CompletionStage<? extends Shelf> shelf() { return null; }"                              | "shelf: Shelf\n"
+        "a list in the value of a future"           | "@Query CompletableFuture<? extends List<? extends Genre>> genres() { return null; }"           | "genres: [Genre]\n"
+        "an optional value of a single publisher"   | "@Query Mono<? extends Optional<? extends Genre>> genre() { return null; }"                     | "genre: Genre\n"
+        "a subtype of a future"                     | "@Query Later<String, ? extends Genre> genre() { return null; }"                                | "genre: Genre\n"
+        "the data of a result"                      | "@Query DataFetcherResult<? extends Genre> genre() { return null; }"                            | "genre: Genre\n"
+        "a list in the data of a result"            | "@Query DataFetcherResult<? extends List<? extends Shelf>> shelves() { return null; }"          | "shelves: [Shelf]\n"
+        "lists of the data of a result"             | "@Query List<? extends DataFetcherResult<? extends Genre>> genres() { return null; }"           | "genres: [Genre]\n"
+        "the data of a result in a future"          | "@Query CompletionStage<? extends DataFetcherResult<? extends Optional<? extends Genre>>> genre() { return null; }" | "genre: Genre\n"
+        "a property"                                | "@Query Library library() { return null; }"                                                     | "type Library {\n  genres: [Genre]\n  shelves: [[Shelf]]\n}"
+        "an input field"                            | "@Query int count(Library library) { return 0; }"                                               | "input LibraryInput {\n  genres: [Genre]\n  shelves: [[ShelfInput]]\n}"
+        "the type argument of a generic class"      | "@Query Box<? extends Genre> box(Box<? extends Genre> of) { return null; }"                     | "type Box {\n  value: Genre\n}"
+        "the type argument that bounds a wildcard"  | "@Query Boxes<Genre> boxes(Boxes<Genre> of) { return null; }"                                   | "type Boxes {\n  values: [Genre]\n}"
+        "a type argument that is an array"          | "@Query Box<? extends Genre[]> box(Box<? extends Genre[]> of) { return null; }"                 | "type Box {\n  value: [Genre]\n}"
+        "a wildcard that bounds a wildcard"         | "@Query Boxes<? extends Genre> boxes(Boxes<? extends Genre> of) { return null; }"               | "input BoxesInput {\n  values: [Genre]\n}"
+        "a generic class used with and without one" | "@Query Box<? extends Genre> first() { return null; } @Query Box<Genre> second() { return null; }" | "first: Box\n  second: Box\n"
+        "the node of a connection"                  | "@Query Connection<? extends Shelf> shelves() { return null; }"                                 | "shelves: ShelfConnection\n"
+        "the objects and values of a batched field" | "@Query Shelf shelf() { return null; } @Field @Batched Map<? extends Shelf, ? extends List<? extends Genre>> genres(@Source List<? extends Shelf> shelves) { return null; }" | "  genres: [Genre]\n"
+        "the values of a batched list"              | "@Query int count() { return 0; } @Field @Batched List<? extends Genre> genre(@Source List<? extends Shelf> shelves) { return null; }" | "  genre: Genre\n"
+        "a bound that is nullable"                  | "@NullMarked @Query List<? extends @Nullable Genre> genres(List<? extends @Nullable Genre> of) { return null; }" | "genres(of: [Genre]!): [Genre]!\n"
+        "a bound that is not nullable"              | "@NullMarked @Query List<? extends Genre> genres(List<? extends Genre> of) { return null; }"    | "genres(of: [Genre!]!): [Genre!]!\n"
+        "a bound that is marked non-null"           | "@Query List<? extends @NonNull Genre> genres(List<? extends @NonNull Genre> of) { return null; }" | "genres(of: [Genre!]): [Genre!]\n"
+        "a bound that is an ID"                     | "@Query List<? extends @GraphQLId String> ids(List<? extends @GraphQLId String> of) { return null; }" | "ids(of: [ID]): [ID]\n"
+        "a bound that is a custom scalar"           | "@Query List<? extends Point> points(List<? extends Point> of) { return null; }"                | "points(of: [Point]): [Point]\n"
+    }
+
+    void "a wildcard that no upper bound tells the type of fails the build: #members"() {
+        when:
+        generate(wildcards(members))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        members                                                                      | message
+        "@Query List<?> all() { return null; }"                                      | "The field Query.all element has the type ?, which stands for any value. Declare a concrete type"
+        "@Query List<? extends Object> all() { return null; }"                       | "The field Query.all element has the type ? extends java.lang.Object, which stands for any value. Declare a concrete type"
+        "@Query List<? super Genre> all() { return null; }"                          | "The field Query.all element has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
+        "@Query List<? super List<Genre>> all() { return null; }"                    | "The field Query.all element has the type ? super java.util.List<test.Genre>, which stands for any value. Declare java.util.List<test.Genre> or ? extends java.util.List<test.Genre>"
+        "@Query DataFetcherResult<? super Genre> genre() { return null; }"           | "The field Query.genre has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
+        "@Query Optional<?> first() { return null; }"                                | "The field Query.first has the type ?, which stands for any value. Declare a concrete type"
+        "@Query CompletionStage<? super Genre> later() { return null; }"             | "The field Query.later has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
+        "@Query Connection<?> page() { return null; }"                               | "The field Query.page node has the type ?, which stands for any value. Declare a concrete type"
+        "@Query Box<?> box() { return null; }"                                       | "The field Box.value has no GraphQL type: java.lang.Object stands for any value. Declare a concrete type"
+        "@Query Box<? super Genre> a() { return null; } @Query Box<Genre> b() { return null; }" | "The field Box.value has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
+        "@Query Box<Genre> a() { return null; } @Query Box<? super Genre> b() { return null; }" | "The field Query.b maps the class test.Box<? super test.Genre> to the GraphQL type Box, which the class test.Box<test.Genre> already maps to"
+        "@Query <T> List<? super T> all() { return null; }"                          | "The field Query.all element has the type ? super T, which stands for any value. Declare a concrete type"
+        "@Query int count(List<?> all) { return 0; }"                                | "The argument all of Query.count element has the type ?, which stands for any value. Declare a concrete type"
+        "@Query int count(List<? super Genre> all) { return 0; }"                    | "The argument all of Query.count element has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
+        "@Query int count(List<? super List<Genre>> all) { return 0; }"              | "The argument all of Query.count element has the type ? super java.util.List<test.Genre>, which stands for any value. Declare java.util.List<test.Genre> or ? extends java.util.List<test.Genre>"
+        "@Query int count(Optional<? super Genre> all) { return 0; }"                | "The argument all of Query.count has the type ? super test.Genre, which stands for any value. Declare test.Genre or ? extends test.Genre"
+        "@Query int count(Box<?> box) { return 0; }"                                 | "The input field BoxInput.value has the type java.lang.Object, which has no GraphQL input type"
+    }
+
     void "a dependency's fields are bound, its types extended and its explicit schema extended"() {
         when:
         String sdl = withDependency('''
@@ -3552,6 +3634,71 @@ interface Titled {
         def input = registry.getType(type, graphql.language.InputObjectTypeDefinition).orElseThrow()
         def field = input.inputValueDefinitions.find { it.name == name }
         return field.name + ": " + AstPrinter.printAst(field.type) + (field.defaultValue == null ? "" : " = " + AstPrinter.printAst(field.defaultValue))
+    }
+
+    /**
+     * @return a module with members of its API, and types to declare wildcards of
+     */
+    private static String wildcards(String members) {
+        return """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import graphql.execution.DataFetcherResult;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.InputValue;
+            import io.micronaut.graphql.pagination.Connection;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+            import org.reactivestreams.Publisher;
+            import reactor.core.publisher.Flux;
+            import reactor.core.publisher.Mono;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.Optional;
+            import java.util.Set;
+            import java.util.concurrent.CompletableFuture;
+            import java.util.concurrent.CompletionStage;
+
+            enum Genre { FICTION, HISTORY }
+
+            @Introspected
+            class Shelf {
+                private String name;
+                public String getName() { return name; }
+                public void setName(String name) { this.name = name; }
+            }
+
+            sealed interface Media permits Film, Podcast {}
+
+            @Introspected
+            record Film(String title) implements Media {}
+
+            @Introspected
+            record Podcast(int minutes) implements Media {}
+
+            @Introspected
+            record Library(List<? extends Genre> genres, List<? extends List<? extends Shelf>> shelves) {}
+
+            @Introspected
+            record Box<T>(T value) {}
+
+            @Introspected
+            record Boxes<T>(List<? extends T> values) {}
+
+            @GraphQLScalar("Point")
+            class Point {}
+
+            interface Events<M, T> extends Publisher<T> {}
+
+            class Later<M, T> extends CompletableFuture<T> {}
+
+            @GraphQLApi
+            class Api {
+                ${members}
+            }
+            """
     }
 
     private static graphql.schema.GraphQLSchema buildSchema(String sdl) {

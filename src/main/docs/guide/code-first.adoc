@@ -91,6 +91,9 @@ The file is a build output that you can diff in review, publish to a schema regi
 |`Optional<T>`, `OptionalInt`/`Long`/`Double`, `InputValue<T>`, `DataFetcherResult<T>`, `CompletionStage<T>`
 |Unwrapped `T` (nullable for `Optional*` and `InputValue`)
 
+|Wildcard with an upper bound, as in `List<? extends T>`, which kapt writes for a parameter of type `List<T>` of a Kotlin function
+|`T`
+
 |`String`, `char`, `CharSequence`
 |`String`
 
@@ -169,7 +172,7 @@ Language notes:
 * *Kotlin*: use KSP or `kapt`. `kapt` stubs drop type-argument nullability on collections, so under kapt `List<Book>` generates `[Book]!` with nullable elements. Under kapt, a `suspend` function's result nullability is also lost: its Java stub returns `Object`, so `suspend fun book(): Book` and `suspend fun book(): Book?` both give `Book`, or `Book!` under `@NullMarked`. There, annotate a `suspend` function whose result can be `null` with JSpecify `@NullUnmarked` to keep the field nullable.
 * *Python*: mark non-null types with `Annotated[..., NonNull]`. Python `int` maps to `Int`.
 
-Compilation fails if the processor encounters unmappable types (`Map`, `Object`, type variables), non-sealed abstract types or interfaces, unintrospected or field-less object/input types, duplicate GraphQL type names from distinct Java classes, a resolver method or the constructor of an input class whose parameters have no names (see <<build-time-validation, Build-time validation>>), or a module with no `@Query` method.
+Compilation fails if the processor encounters unmappable types (`Map`, `Object`, type variables, wildcards without an upper bound such as `?` or `? super Book`), non-sealed abstract types or interfaces, unintrospected or field-less object/input types, duplicate GraphQL type names from distinct Java classes, a resolver method or the constructor of an input class whose parameters have no names (see <<build-time-validation, Build-time validation>>), or a module with no `@Query` method.
 
 == Names, descriptions, defaults, and directives
 

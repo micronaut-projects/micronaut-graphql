@@ -174,6 +174,9 @@ final class JavaTypes {
             "kotlinx.coroutines.flow.Flow",
             "java.lang.Iterable");
 
+    private static final String SUPER = "? super ";
+    private static final String EXTENDS = "? extends ";
+
     private JavaTypes() {
     }
 
@@ -239,7 +242,7 @@ final class JavaTypes {
      * @return whether the type is that class, rather than an array of it, whose name is the same
      */
     static boolean isNamed(ClassElement type, String name) {
-        return !type.isArray() && type.getName().equals(name);
+        return !isArray(type) && type.getName().equals(name);
     }
 
     /**
@@ -249,7 +252,7 @@ final class JavaTypes {
      * them, such as an array of them, whose elements are unwrapped one by one
      */
     static ClassElement unwrapOptional(ClassElement type) {
-        if (type.isArray()) {
+        if (isArray(type)) {
             return type;
         }
         return switch (type.getName()) {
@@ -271,6 +274,14 @@ final class JavaTypes {
         ClassElement unwrapped = isNamed(type, OPTIONAL) || isNamed(type, INPUT_VALUE)
                 ? elementType(type) : type;
         return unwrapOptional(unwrapped);
+    }
+
+    /**
+     * @return whether the type is an array, or a wildcard that an array bounds, which has the name of
+     * its elements but does not call itself an array
+     */
+    private static boolean isArray(ClassElement type) {
+        return type.isArray() || resolved(type).isArray();
     }
 
     static boolean isMap(ClassElement type) {
@@ -333,6 +344,11 @@ final class JavaTypes {
             return variable;
         }
         try {
+            ClassElement lower = lowerBound(type);
+            if (lower != null) {
+                // the wildcard has the name of the bound, but not only its values
+                return SUPER + describe(lower, variables);
+            }
             // the name of an array class omits its dimensions, which give it a different GraphQL type
             String dimensions = "[]".repeat(type.getArrayDimensions());
             Map<String, ClassElement> arguments = type.getTypeArguments();
@@ -518,9 +534,9 @@ final class JavaTypes {
                 if (element instanceof GenericPlaceholderElement placeholder) {
                     element = placeholder.getResolved().orElse(null);
                 }
-                // the type it is given, Object included, as for a Publisher<Object>; a type variable
-                // that nothing resolves leaves the type's own type argument
-                if (element != null && !element.isTypeVariable() && !element.isGenericPlaceholder()) {
+                // the type it is given, Object or a wildcard included, as for a Publisher<Object>; a
+                // type variable that nothing resolves leaves the type's own type argument
+                if (element != null && (wildcard(element) != null || !element.isTypeVariable() && !element.isGenericPlaceholder())) {
                     return element;
                 }
             }
@@ -554,14 +570,19 @@ final class JavaTypes {
      * can be of any supertype. The type can call itself a type variable, as the wildcard does
      */
     static @Nullable ClassElement upperBound(ClassElement type) {
-        if (type instanceof WildcardElement || type instanceof GenericPlaceholderElement) {
-            boolean lower = type instanceof WildcardElement wildcard && !wildcard.getLowerBounds().isEmpty();
-            ClassElement bound = lower ? null : ((GenericElement) type).getResolved().orElse(null);
-            return bound == null || bound == type ? null : upperBound(bound);
-        }
-        ClassElement value = unwrapInput(type);
-        if (value != type) {
-            return upperBound(value);
+        ClassElement bound = bound(type);
+        ClassElement value = bound == null ? null : unwrapInput(bound);
+        return value == null || value == bound ? bound : upperBound(value);
+    }
+
+    /**
+     * @return the {@link #upperBound} of a type, which can be an optional value
+     */
+    private static @Nullable ClassElement bound(ClassElement type) {
+        // the elements of an array of a type variable, such as T[], have a bound, not the array
+        if (type instanceof WildcardElement || type instanceof GenericPlaceholderElement && !type.isArray()) {
+            ClassElement bound = lowerBound(type) != null ? null : ((GenericElement) type).getResolved().orElse(null);
+            return bound == null || bound == type ? null : bound(bound);
         }
         return type.getName().equals("java.lang.Object") ? null : type;
     }
@@ -587,6 +608,76 @@ final class JavaTypes {
         } catch (UnsupportedOperationException | IllegalStateException e) {
             return AnnotationMetadata.EMPTY_METADATA;
         }
+    }
+
+    /**
+     * @param type a type
+     * @return whether nothing tells the type of its values: for {@code Object}, for a wildcard
+     * without an upper bound, such as {@code ?} or {@code ? super Book}, and for a type variable that
+     * is given neither a type nor such a bound
+     */
+    static boolean isUnbounded(ClassElement type) {
+        return bound(type) == null;
+    }
+
+    /**
+     * @param type a type
+     * @return the type that the schema has for it: the bound of a wildcard such as
+     * {@code ? extends Book}, or of a type variable that is given one, {@code Object} for a wildcard
+     * that is {@link #isUnbounded}, or else the type itself
+     */
+    static ClassElement withoutWildcard(ClassElement type) {
+        if (wildcard(type) == null) {
+            return type;
+        }
+        ClassElement bound = bound(type);
+        return bound != null ? bound : ClassElement.of(Object.class);
+    }
+
+    /**
+     * @param type a type
+     * @return the wildcard that it is, or that it is given if it is a type variable, or {@code null}
+     */
+    static @Nullable WildcardElement wildcard(ClassElement type) {
+        if (type instanceof GenericPlaceholderElement placeholder && !type.isArray()) {
+            return placeholder.getResolved().map(JavaTypes::wildcard).orElse(null);
+        }
+        return type instanceof WildcardElement wildcard ? wildcard : null;
+    }
+
+    private static @Nullable ClassElement lowerBound(ClassElement type) {
+        WildcardElement wildcard = wildcard(type);
+        return wildcard == null || wildcard.getLowerBounds().isEmpty() ? null : wildcard.getLowerBounds().get(0);
+    }
+
+    /**
+     * @param wildcard a wildcard
+     * @return the wildcard as Java writes it, such as {@code ? super test.Book}
+     */
+    static String describeWildcard(WildcardElement wildcard) {
+        ClassElement lower = lowerBound(wildcard);
+        if (lower != null) {
+            return SUPER + describeBound(lower);
+        }
+        return wildcard.hasExplicitUpperBound() ? EXTENDS + describeBound(wildcard.getUpperBounds().get(0)) : "?";
+    }
+
+    private static String describeBound(ClassElement bound) {
+        // a type variable that nothing resolves has the name of its own bound
+        return bound instanceof GenericPlaceholderElement variable && variable.getResolved().isEmpty()
+                ? variable.getVariableName() : describe(bound);
+    }
+
+    /**
+     * @param wildcard a wildcard that can stand for any value
+     * @return what to declare instead: the bound that it has, if that is a type of the schema
+     */
+    static String insteadOf(WildcardElement wildcard) {
+        ClassElement lower = lowerBound(wildcard);
+        if (lower == null || upperBound(lower) == null) {
+            return "a concrete type";
+        }
+        return describe(lower) + " or " + EXTENDS + describe(lower);
     }
 
     /**
