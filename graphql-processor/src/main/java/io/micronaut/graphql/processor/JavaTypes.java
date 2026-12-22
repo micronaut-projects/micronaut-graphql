@@ -343,10 +343,10 @@ final class JavaTypes {
     }
 
     /**
-     * @param element a type, or a property
+     * @param element a type, a method or a property, or its annotations
      * @return whether it has an access annotation, directly or as a stereotype
      */
-    static boolean hasAccessAnnotation(Element element) {
+    static boolean hasAccessAnnotation(AnnotationMetadata element) {
         for (String annotation : ACCESS_ANNOTATIONS) {
             if (element.hasStereotype(annotation)) {
                 return true;
@@ -356,11 +356,11 @@ final class JavaTypes {
     }
 
     /**
-     * @param element an element with an access annotation
+     * @param element an element with an access annotation, or its annotations
      * @return whether its rule keeps any user out, unlike {@code @PermitAll} and
      * {@code @Secured("isAnonymous()")}
      */
-    static boolean restrictsAccess(Element element) {
+    static boolean restrictsAccess(AnnotationMetadata element) {
         if (element.hasStereotype(DENY_ALL) || element.hasStereotype(ROLES_ALLOWED)) {
             return true;
         }

@@ -91,6 +91,14 @@ record AccessRule(boolean permitAll, boolean denyAll, boolean authenticated, Set
         return of(property).or(() -> Optional.ofNullable(fromSource(type)));
     }
 
+    /**
+     * @param metadata the annotations of an element
+     * @return whether one of them is an access annotation, directly or as a stereotype
+     */
+    static boolean isPresent(AnnotationMetadata metadata) {
+        return ANNOTATIONS.stream().anyMatch(metadata::hasStereotype);
+    }
+
     private static @Nullable AccessRule fromSource(AnnotationMetadata source) {
         // stereotypes, so that an annotation of the application that carries one counts
         if (source.hasStereotype(DENY_ALL)) {

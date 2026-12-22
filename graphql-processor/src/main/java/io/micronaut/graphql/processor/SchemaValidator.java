@@ -499,10 +499,7 @@ final class SchemaValidator {
         }
         inputAccess.addOutputType(type);
         TypeIntrospection introspection = TypeIntrospection.of(type);
-        String uncheckedAccess = JavaTypes.hasAccessAnnotation(type) ? introspection.uncheckedAccess() : null;
-        if (uncheckedAccess != null) {
-            problems.fail(uncheckedAccess, type);
-        }
+        checkTypeAccess(type, introspection);
         Map<String, PropertyElement> properties = properties(type);
         for (FieldDefinition field : fields(typeName).values()) {
             String coordinate = typeName + "." + field.getName();
@@ -539,6 +536,20 @@ final class SchemaValidator {
     }
 
     /**
+     * Checks that the access annotation of a class, if it has one, is one that the default property
+     * fetcher checks when it reads the properties of the class.
+     */
+    private void checkTypeAccess(ClassElement type, TypeIntrospection introspection) {
+        if (JavaTypes.hasAccessAnnotation(type)) {
+            String unchecked = introspection.uncheckedAccess();
+            String problem = unchecked != null ? unchecked : AccessAnnotations.problem(type.getName(), type);
+            if (problem != null) {
+                problems.fail(problem, type);
+            }
+        }
+    }
+
+    /**
      * Checks that the access annotation of a property is one that the default property fetcher
      * checks when it reads the property for a field.
      */
@@ -549,6 +560,9 @@ final class SchemaValidator {
                 ? what + " has an access annotation, which has no effect, as a @Field method resolves the field " + coordinate
                         + ". Annotate the method instead"
                 : type.uncheckedAccess(what, property.getName());
+        if (problem == null) {
+            problem = AccessAnnotations.problem(what, AccessAnnotations.deciding(property));
+        }
         if (problem != null) {
             problems.fail(problem, property, field);
         }

@@ -1,0 +1,172 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor
+
+import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.annotation.processing.test.JavaParser
+import io.micronaut.graphql.annotation.GraphQLAccessChecked
+import io.micronaut.inject.BeanDefinition
+
+/**
+ * The access annotations of resolver methods and of the types they return, and those that they
+ * inherit.
+ */
+class AccessAnnotationsSpec extends AbstractTypeElementSpec {
+
+    static final String TYPES = '''
+        package test;
+
+        import io.micronaut.core.annotation.Introspected;
+        import io.micronaut.graphql.annotation.*;
+        import io.micronaut.security.annotation.Secured;
+        import jakarta.annotation.security.*;
+        import java.lang.annotation.*;
+        import org.jspecify.annotations.Nullable;
+
+        @Retention(RetentionPolicy.RUNTIME) @RolesAllowed("ADMIN")
+        @interface AdminOnly {}
+
+        @Inherited @Retention(RetentionPolicy.RUNTIME) @RolesAllowed("ADMIN")
+        @interface InheritedAdminOnly {}
+
+        @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.FIELD) @Secured("USER")
+        @interface UserField {}
+        '''
+
+    static final String RESOLVER = 'public @Query @Nullable String audit() { return null; }'
+
+    static final String EXPRESSION = " has a @Secured rule that is an expression, which the rules of a property do not support. Use roles, isAuthenticated(), isAnonymous() or denyAll()"
+    static final String MIXED = " has both @RolesAllowed and @Secured with rules of its own, which cannot be combined. Use one of them"
+
+    void "an access annotation of a method that a resolver method overrides, and does not inherit, fails the build: #description"() {
+        when:
+        build(source)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The access annotation of " + method + ", which the resolver method overrides, does not apply to it, as the annotation is not inherited."
+                + " Put an access annotation on the resolver method")
+
+        where:
+        description                              | method               | source
+        "a method of an interface"               | "test.Audited.audit" | 'interface Audited { @RolesAllowed("ADMIN") @Nullable String audit(); } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' }'
+        "a method of a superclass"               | "test.Base.audit"    | 'class Base { @DenyAll public @Nullable String audit() { return null; } } @GraphQLApi class Api extends Base { ' + RESOLVER + ' }'
+        "with an annotation of the application"  | "test.Audited.audit" | 'interface Audited { @AdminOnly @Nullable String audit(); } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' }'
+        "a method of an interface's interface"   | "test.Audited.audit" | 'interface Audited { @RolesAllowed("ADMIN") @Nullable String audit(); } interface Logged extends Audited { } @GraphQLApi class Api implements Logged { ' + RESOLVER + ' }'
+        "a method of a generic superclass"       | "test.Base.audit"    | 'abstract class Base<T> { @RolesAllowed("ADMIN") abstract @Nullable String audit(@Nullable T of); } @GraphQLApi class Api extends Base<String> { @Query @Nullable String audit(@Nullable String of) { return null; } }'
+        "for a method that the bean inherits"    | "test.Audited.audit" | 'interface Audited { @RolesAllowed("ADMIN") @Nullable String audit(); } class Base { ' + RESOLVER + ' } @GraphQLApi class Api extends Base implements Audited { }'
+        "with another one that is inherited"     | "test.Audited.audit" | 'interface Audited { @RolesAllowed("ADMIN") @Nullable String audit(); } interface Logged { @Secured("USER") @Nullable String audit(); } @GraphQLApi class Api implements Logged, Audited { ' + RESOLVER + ' }'
+        "with an annotation of the bean"         | "test.Audited.audit" | 'interface Audited { @RolesAllowed("ADMIN") @Nullable String audit(); } @GraphQLApi @RolesAllowed("USER") class Api implements Audited { ' + RESOLVER + ' }'
+    }
+
+    void "an access annotation of a superclass or an interface that a bean does not inherit fails the build: #description"() {
+        when:
+        build(source)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The access annotation of " + type + ", which test.Api extends or implements, does not apply to the resolver method, as the annotation is not inherited."
+                + " Put an access annotation on the class or on the method")
+
+        where:
+        description                              | type           | source
+        "a superclass"                           | "test.Base"    | '@RolesAllowed("ADMIN") class Base { } @GraphQLApi class Api extends Base { ' + RESOLVER + ' }'
+        "the superclass of an inherited method"  | "test.Base"    | '@RolesAllowed("ADMIN") class Base { ' + RESOLVER + ' } @GraphQLApi class Api extends Base { }'
+        "an interface"                           | "test.Audited" | '@DenyAll interface Audited { } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' }'
+        "an interface of a superclass"           | "test.Audited" | '@AdminOnly interface Audited { } class Base implements Audited { } @GraphQLApi class Api extends Base { ' + RESOLVER + ' }'
+        "with another one that is inherited"     | "test.Audited" | '@RolesAllowed("ADMIN") interface Audited { } @Secured("USER") class Base { } @GraphQLApi class Api extends Base implements Audited { ' + RESOLVER + ' }'
+    }
+
+    void "an access annotation that restricts nothing, is inherited, or has another in its place compiles: #description"() {
+        when:
+        BeanDefinition<?> definition = build(source)
+
+        then:
+        definition.executableMethods.findAll { it.methodName == "audit" }.size() == 1
+
+        where:
+        description                                     | source
+        "@PermitAll on an overridden method"            | 'interface Audited { @PermitAll @Nullable String audit(); } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' }'
+        "@PermitAll on an interface"                    | '@PermitAll interface Audited { } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' }'
+        "@Secured on an overridden method"              | 'interface Audited { @Secured("ADMIN") @Nullable String audit(); } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' }'
+        "@Secured on a superclass"                      | '@Secured("ADMIN") class Base { } @GraphQLApi class Api extends Base { ' + RESOLVER + ' }'
+        "an inherited annotation of the application"    | 'interface Audited { @InheritedAdminOnly @Nullable String audit(); } @InheritedAdminOnly class Base { } @GraphQLApi class Api extends Base implements Audited { ' + RESOLVER + ' }'
+        "one on the resolver method"                    | '@RolesAllowed("ADMIN") interface Audited { @RolesAllowed("ADMIN") @Nullable String audit(); } @GraphQLApi class Api implements Audited { @PermitAll ' + RESOLVER + ' }'
+        "one on the bean, for one of an interface"      | '@RolesAllowed("ADMIN") interface Audited { } @GraphQLApi @RolesAllowed("USER") class Api implements Audited { ' + RESOLVER + ' }'
+        "one that the resolver method inherits, for one of an interface" | '@RolesAllowed("ADMIN") interface Audited { @Secured("USER") @Nullable String audit(); } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' }'
+        "@PermitAll on the method of a restricted interface" | '@RolesAllowed("ADMIN") interface Audited { @PermitAll @Nullable String audit(); } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' }'
+        "one on a resolver method that the bean inherits" | 'class Base { @RolesAllowed("ADMIN") ' + RESOLVER + ' } @GraphQLApi class Api extends Base { }'
+        "one on another method with the same name"      | 'interface Audited { @RolesAllowed("ADMIN") @Nullable String audit(int year); } @GraphQLApi class Api implements Audited { ' + RESOLVER + ' public @Nullable String audit(int year) { return null; } }'
+    }
+
+    void "each resolver method is marked as checked"() {
+        when:
+        BeanDefinition<?> definition = build('class Base { ' + RESOLVER + ' } @GraphQLApi class Api extends Base { @Query @Nullable String own() { return null; } }')
+
+        then:
+        definition.executableMethods.size() == 2
+        definition.executableMethods.every { it.hasDeclaredAnnotation(GraphQLAccessChecked) }
+    }
+
+    void "an access annotation of an output type, or of its property, that no rule can be read from fails the build: #description"() {
+        when:
+        build('@GraphQLApi class Api { @Query @Nullable Account account() { return null; } } ' + source)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description                               | message                                                                | source
+        "an expression on a property"             | "The property id of test.Account" + EXPRESSION | '@Introspected class Account { @Secured("#{ 1 == 1 }") public String getId() { return ""; } }'
+        "an expression among roles"               | "The property id of test.Account" + EXPRESSION | '@Introspected class Account { @Secured({"ADMIN", "#{ 1 == 1 }"}) public String getId() { return ""; } }'
+        "an expression that a property inherits"  | "The property id of test.Account" + EXPRESSION | 'interface Owned { @Secured("#{ 1 == 1 }") String getId(); } @Introspected class Account implements Owned { public String getId() { return ""; } }'
+        "an expression on a type"                 | "test.Account" + EXPRESSION                    | '@Introspected @Secured("#{ 1 == 1 }") class Account { public String getId() { return ""; } }'
+        "an expression that a type inherits"      | "test.Account" + EXPRESSION                    | '@Secured("#{ 1 == 1 }") class Base { } @Introspected class Account extends Base { public String getId() { return ""; } }'
+        "@RolesAllowed and @Secured on a property" | "The property id of test.Account" + MIXED                             | '@Introspected class Account { @RolesAllowed({"ADMIN", "USER"}) @Secured("ADMIN") public String getId() { return ""; } }'
+        "@RolesAllowed on a getter, @Secured on its field" | "The property id of test.Account" + MIXED                    | '@Introspected class Account { @UserField private String id = ""; @RolesAllowed("ADMIN") public String getId() { return id; } }'
+        "@RolesAllowed and @Secured on a type"    | "test.Account" + MIXED                                                 | '@Introspected @RolesAllowed("ADMIN") @Secured("isAuthenticated()") class Account { public String getId() { return ""; } }'
+        "@RolesAllowed on a type that inherits @Secured" | "test.Account" + MIXED                                          | '@Secured("USER") class Base { } @Introspected @RolesAllowed("ADMIN") class Account extends Base { public String getId() { return ""; } }'
+    }
+
+    void "access annotations of an output type, or of its property, with one rule compile: #description"() {
+        when:
+        BeanDefinition<?> definition = build('@GraphQLApi class Api { @Query @Nullable Account account() { return null; } } ' + source)
+
+        then:
+        definition.executableMethods.size() == 1
+
+        where:
+        description                                     | source
+        "@RolesAllowed and @Secured with the same roles" | '@Introspected @RolesAllowed("ADMIN") @Secured("ADMIN") class Account { @RolesAllowed("USER") @Secured("USER") public String getId() { return ""; } }'
+        "@RolesAllowed on a property that inherits @Secured" | 'interface Owned { @Secured("USER") String getId(); } @Introspected class Account implements Owned { @RolesAllowed("ADMIN") public String getId() { return ""; } }'
+        "@RolesAllowed on a property of a type with @Secured" | '@Introspected @Secured("USER") class Account { @RolesAllowed("ADMIN") public String getId() { return ""; } }'
+    }
+
+    private BeanDefinition<?> build(String source) {
+        return buildBeanDefinition("test.Api", TYPES + source)
+    }
+
+    @Override
+    protected JavaParser newJavaParser() {
+        return new JavaParser() {
+            @Override
+            protected Set<String> getCompilerOptions() {
+                return super.getCompilerOptions() + ["-A" + SchemaFiles.MODE_OPTION + "=" + SchemaFiles.CODE_FIRST]
+            }
+        }
+    }
+}

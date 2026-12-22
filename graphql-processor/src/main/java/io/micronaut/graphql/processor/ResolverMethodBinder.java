@@ -16,8 +16,6 @@
 package io.micronaut.graphql.processor;
 
 import io.micronaut.core.annotation.AnnotationMetadata;
-import io.micronaut.core.annotation.AnnotationValue;
-import io.micronaut.core.expressions.EvaluatedExpressionReference;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.ContextValue;
@@ -36,11 +34,8 @@ import org.jspecify.annotations.Nullable;
 
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Binds a method of a {@code @GraphQLApi} class to the field it resolves, and checks the method on
@@ -152,66 +147,30 @@ final class ResolverMethodBinder {
 
     /**
      * @return whether the access annotations of the method, and those of its bean, are ones that
-     * resolver methods support
+     * resolver methods support, and no other one that their supertypes have is needed
      */
     private boolean checkAccess() {
         AnnotationMetadata declared = method.getDeclaredMetadata();
         AnnotationMetadata bean = method.getOwningType().getDeclaredMetadata();
-        if (hasSecuredExpression(declared) || hasSecuredExpression(bean)) {
+        if (AccessAnnotations.hasExpression(declared) || AccessAnnotations.hasExpression(bean)) {
             // the rules of a resolver are checked for each field, against the roles of the user
             reporter.fail("The @Secured rule of a resolver method is an expression, which resolver methods do not support."
                     + " Use roles, isAuthenticated(), isAnonymous() or denyAll()", method);
             return false;
         }
-        if (mixesAccessAnnotations(declared) || mixesAccessAnnotations(bean)) {
+        if (AccessAnnotations.isMixed(declared) || AccessAnnotations.isMixed(bean)) {
             // Micronaut Security maps @RolesAllowed to @Secured with the same values, which are not rules of their own.
             // A @Secured with other values, even only some of the roles, is declared of its own
             reporter.fail("The resolver method, or its bean, has both @RolesAllowed and @Secured with rules of its own,"
                     + " which cannot be combined. Use one of them", method);
             return false;
         }
+        String notInherited = AccessAnnotations.notInherited(method);
+        if (notInherited != null) {
+            reporter.fail(notInherited, method);
+            return false;
+        }
         return true;
-    }
-
-    private static boolean mixesAccessAnnotations(AnnotationMetadata metadata) {
-        if (!metadata.hasStereotype(JavaTypes.ROLES_ALLOWED) || !metadata.hasStereotype(JavaTypes.SECURED)) {
-            return false;
-        }
-        Set<String> rules = new LinkedHashSet<>(Arrays.asList(metadata.stringValues(JavaTypes.SECURED)));
-        Set<String> roles = new LinkedHashSet<>(Arrays.asList(metadata.stringValues(JavaTypes.ROLES_ALLOWED)));
-        return !rules.equals(roles);
-    }
-
-    private static boolean hasSecuredExpression(AnnotationMetadata metadata) {
-        AnnotationValue<Annotation> secured = metadata.getAnnotation(JavaTypes.SECURED);
-        if (secured == null) {
-            return false;
-        }
-        for (Object value : secured.getValues().values()) {
-            if (containsExpression(value)) {
-                return true;
-            }
-        }
-        for (String rule : metadata.stringValues(JavaTypes.SECURED)) {
-            if (rule.contains("#{")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean containsExpression(@Nullable Object value) {
-        if (value instanceof EvaluatedExpressionReference) {
-            return true;
-        }
-        if (value instanceof Object[] array) {
-            for (Object element : array) {
-                if (containsExpression(element)) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     /**

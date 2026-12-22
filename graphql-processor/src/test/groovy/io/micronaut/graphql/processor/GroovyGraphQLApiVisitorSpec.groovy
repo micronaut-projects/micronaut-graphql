@@ -269,6 +269,38 @@ type Shelf {
         e.message.contains("The property title of test.BookFilter has an access annotation, which has no effect on the input field BookFilter.title")
     }
 
+    void "an access annotation of a method that a Groovy resolver method overrides, and does not inherit, fails the build: #annotation"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), "type Query { audit: String }")
+
+        when:
+        buildBeanDefinition('test.GroovyApi', """
+            package test
+
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.security.annotation.Secured
+            import jakarta.annotation.security.RolesAllowed
+
+            interface Audited {
+                $annotation
+                String audit()
+            }
+
+            @GraphQLApi
+            class GroovyApi implements Audited {
+                @Query
+                String audit() { null }
+            }
+            """)
+
+        then:
+        def e = thrown(MultipleCompilationErrorsException)
+        e.message.contains("The access annotation of test.Audited.audit, which the resolver method overrides, does not apply to it, as the annotation is not inherited.")
+
+        where: "a method of a Groovy class inherits annotations only with @Override"
+        annotation << ['@RolesAllowed("ADMIN")', '@Secured("ADMIN")']
+    }
+
     void "a Kotlin input class from a library that a Groovy resolver takes is registered for reflection on its constructors"() {
         given:
         Files.writeString(schemaDir.resolve("schema.graphqls"), '''

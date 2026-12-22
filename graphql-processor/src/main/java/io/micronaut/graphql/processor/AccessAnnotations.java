@@ -1,0 +1,181 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor;
+
+import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.AnnotationValue;
+import io.micronaut.core.expressions.EvaluatedExpressionReference;
+import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.MemberElement;
+import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.inject.ast.PropertyElement;
+import org.jspecify.annotations.Nullable;
+
+import java.lang.annotation.Annotation;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Stream;
+
+/**
+ * Checks that the access annotations of resolver methods, types and properties are ones that the
+ * rules of a field can be read from, and that a resolver method is not left without one that it
+ * does not inherit.
+ *
+ * @since 6.0.0
+ */
+final class AccessAnnotations {
+
+    private AccessAnnotations() {
+    }
+
+    /**
+     * @param what   what the message calls the type or property
+     * @param access its annotations
+     * @return why no rule can be read from its access annotations, or {@code null} if one can, or
+     * it has none
+     */
+    static @Nullable String problem(String what, AnnotationMetadata access) {
+        if (hasExpression(access)) {
+            return what + " has a @Secured rule that is an expression, which the rules of a property do not support."
+                    + " Use roles, isAuthenticated(), isAnonymous() or denyAll()";
+        }
+        if (isMixed(access)) {
+            return what + " has both @RolesAllowed and @Secured with rules of its own, which cannot be combined. Use one of them";
+        }
+        return null;
+    }
+
+    /**
+     * @param property a property
+     * @return the annotations that decide its access: those of its getter, setter and field, if one
+     * of them declares an access annotation, and otherwise those that they inherit too
+     */
+    static AnnotationMetadata deciding(PropertyElement property) {
+        List<AnnotationMetadata> declared = new ArrayList<>();
+        declared.add(property.getDeclaredMetadata());
+        Stream.<Optional<? extends MemberElement>>of(property.getReadMethod(), property.getWriteMethod(), property.getField())
+                .flatMap(Optional::stream)
+                // the first call leaves out the annotations of the class, the second one those that a method inherits
+                .forEach(member -> declared.add(member.getDeclaredMetadata().getDeclaredMetadata()));
+        AnnotationMetadata own = new AnnotationMetadataHierarchy(declared.toArray(AnnotationMetadata[]::new));
+        return JavaTypes.hasAccessAnnotation(own) ? own : property;
+    }
+
+    static boolean isMixed(AnnotationMetadata metadata) {
+        if (!metadata.hasStereotype(JavaTypes.ROLES_ALLOWED) || !metadata.hasStereotype(JavaTypes.SECURED)) {
+            return false;
+        }
+        Set<String> rules = new LinkedHashSet<>(Arrays.asList(metadata.stringValues(JavaTypes.SECURED)));
+        Set<String> roles = new LinkedHashSet<>(Arrays.asList(metadata.stringValues(JavaTypes.ROLES_ALLOWED)));
+        return !rules.equals(roles);
+    }
+
+    static boolean hasExpression(AnnotationMetadata metadata) {
+        AnnotationValue<Annotation> secured = metadata.getAnnotation(JavaTypes.SECURED);
+        if (secured == null) {
+            return false;
+        }
+        for (Object value : secured.getValues().values()) {
+            if (containsExpression(value)) {
+                return true;
+            }
+        }
+        for (String rule : metadata.stringValues(JavaTypes.SECURED)) {
+            if (rule.contains("#{")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsExpression(@Nullable Object value) {
+        if (value instanceof EvaluatedExpressionReference) {
+            return true;
+        }
+        if (value instanceof Object[] array) {
+            for (Object element : array) {
+                if (containsExpression(element)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Finds an access annotation that restricts a method that a resolver method overrides, or a
+     * superclass or an interface of its bean, and does not apply to the resolver method: Micronaut
+     * gives a method and a class only the annotations of their supertypes that are
+     * {@link java.lang.annotation.Inherited}, as {@code @Secured} is, and the Jakarta annotations are
+     * not, unless Micronaut Security maps them to {@code @Secured}.
+     * <p>An access annotation of the resolver method takes the place of any other, and one of its
+     * bean, or of an overridden method, that of one of a superclass or an interface.</p>
+     *
+     * @param method a resolver method
+     * @return why the method needs an access annotation, or {@code null} if it does not
+     */
+    static @Nullable String notInherited(MethodElement method) {
+        if (JavaTypes.hasAccessAnnotation(method.getDeclaredMethodAnnotationMetadata())) {
+            return null;
+        }
+        AnnotationMetadata applied = method.getMethodAnnotationMetadata();
+        boolean decided = JavaTypes.hasAccessAnnotation(applied);
+        for (MethodElement overridden : method.getOverriddenMethods()) {
+            AnnotationMetadata access = overridden.getMethodAnnotationMetadata();
+            if (isLost(access, applied)) {
+                return "The access annotation of " + overridden.getDeclaringType().getName() + "." + overridden.getName()
+                        + ", which the resolver method overrides, does not apply to it, as the annotation is not inherited."
+                        + " Put an access annotation on the resolver method";
+            }
+            decided |= JavaTypes.hasAccessAnnotation(access);
+        }
+        ClassElement bean = method.getOwningType();
+        if (decided || JavaTypes.hasAccessAnnotation(bean.getDeclaredMetadata())) {
+            return null;
+        }
+        for (ClassElement type : JavaTypes.hierarchy(bean)) {
+            if (isLost(type, bean)) {
+                return "The access annotation of " + type.getName() + ", which " + bean.getName() + " extends or implements,"
+                        + " does not apply to the resolver method, as the annotation is not inherited."
+                        + " Put an access annotation on the class or on the method";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param access  the annotations of a supertype, or of a method of it
+     * @param applied the annotations that apply to the class or the method that could inherit them
+     * @return whether an access annotation restricts the supertype or its method, and does not apply
+     */
+    private static boolean isLost(AnnotationMetadata access, AnnotationMetadata applied) {
+        if (!JavaTypes.hasAccessAnnotation(access) || !JavaTypes.restrictsAccess(access)) {
+            return false;
+        }
+        for (String annotation : JavaTypes.ACCESS_ANNOTATIONS) {
+            if (access.hasAnnotation(annotation) && applied.hasAnnotation(annotation)
+                    || access.getAnnotationNamesByStereotype(annotation).stream().anyMatch(applied::hasAnnotation)) {
+                return false;
+            }
+        }
+        return true;
+    }
+}

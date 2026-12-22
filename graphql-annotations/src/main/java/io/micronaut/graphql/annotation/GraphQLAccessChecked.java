@@ -28,13 +28,15 @@ import java.lang.annotation.Target;
  * introspection carries every access annotation of its properties and of its type, including those
  * of the superclasses and interfaces that declare them, so the default property fetcher reads its
  * properties from the introspection alone, without looking for access annotations by reflection.
- * The processor adds it; not for use in application code.
+ * On a resolver method, the processor checked that no access annotation of a supertype of its bean
+ * restricts it without applying to it, so the startup of the application does not look for one. The
+ * processor adds it; not for use in application code.
  *
  * @since 6.0.0
  */
 @Internal
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
-@Target(ElementType.TYPE)
+@Target({ElementType.TYPE, ElementType.METHOD})
 public @interface GraphQLAccessChecked {
 }

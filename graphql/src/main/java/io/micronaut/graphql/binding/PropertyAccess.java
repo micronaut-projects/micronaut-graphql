@@ -135,7 +135,11 @@ public final class PropertyAccess {
         return declared;
     }
 
-    private static Set<Class<?>> hierarchy(Class<?> type) {
+    /**
+     * @param type a type
+     * @return the type, its superclasses and its interfaces, and theirs
+     */
+    static Set<Class<?>> hierarchy(Class<?> type) {
         Set<Class<?>> types = new LinkedHashSet<>();
         Deque<Class<?>> pending = new ArrayDeque<>();
         pending.add(type);
@@ -152,12 +156,24 @@ public final class PropertyAccess {
         return types;
     }
 
-    private static Access access(AnnotatedElement element) {
+    /**
+     * @param element a type, a method or a field
+     * @return the access that its annotations set
+     */
+    static Access access(AnnotatedElement element) {
         Access access = Access.NONE;
         for (Annotation annotation : element.getAnnotations()) {
-            access = access.and(access(annotation.annotationType(), new HashSet<>()));
+            access = access.and(access(annotation.annotationType()));
         }
         return access;
+    }
+
+    /**
+     * @param annotationType an annotation type, of any kind
+     * @return the access that an annotation of the type sets
+     */
+    static Access access(Class<? extends Annotation> annotationType) {
+        return access(annotationType, new HashSet<>());
     }
 
     /**
@@ -185,7 +201,7 @@ public final class PropertyAccess {
      * What the access annotations of an element say: none, everyone, or a restriction, which
      * wins over everyone.
      */
-    private enum Access {
+    enum Access {
         NONE, PERMITTED, RESTRICTED;
 
         Access and(Access other) {
