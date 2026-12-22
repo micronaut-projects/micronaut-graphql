@@ -180,10 +180,18 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         GraphQLRequest executing = request.mutate().build();
         ExecutionSchema executed = ExecutionSchema.of(executing);
         CompletionStage<ExecutionResult> stage = chain.proceed(executing);
+        // the check of the document runs the scalars of the application, and may take the GraphQL
+        // bean of the request, on whatever thread gives the result
+        PropagatedContext propagated = PropagatedContext.getOrEmpty();
         CompletableFuture<ExecutionResult> result = new CompletableFuture<>();
         stage.whenComplete((executionResult, error) -> {
             if (error == null) {
-                registerIfValid(documents, hash, document, executionResult, executed);
+                try {
+                    propagated.propagate(() -> registerIfValid(documents, hash, document, executionResult, executed));
+                } catch (Throwable e) {
+                    // of restoring the context
+                    notChecked(hash, e);
+                }
             }
             complete(result, executionResult, error);
         });
@@ -203,9 +211,15 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                 documents.put(hash, document);
             }
         } catch (Throwable e) {
-            // the request was answered: a document that cannot be checked is not registered
-            LOG.warn("The persisted query {} could not be checked, and is not registered: {}", hash, e.getMessage(), e);
+            notChecked(hash, e);
         }
+    }
+
+    /**
+     * The request was executed, and is answered: a document that cannot be checked is not registered.
+     */
+    private static void notChecked(String hash, Throwable e) {
+        LOG.warn("The persisted query {} could not be checked, and is not registered: {}", hash, e.getMessage(), e);
     }
 
     /**

@@ -23,8 +23,10 @@ import graphql.language.OperationDefinition;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.GraphQLRequest;
+import io.micronaut.graphql.OperationPropagatedContext;
 import io.micronaut.graphql.StreamErrors;
 import io.micronaut.graphql.security.GraphQLRolesResolver;
 import org.jspecify.annotations.Nullable;
@@ -165,13 +167,23 @@ final class SecuredDataFetcher implements DataFetcher<Object> {
         return lookupRoles(rolesResolver, environment);
     }
 
+    /**
+     * Finds the roles in the context of the operation, as its resolver methods run: the field can be
+     * fetched on the thread that gave the value of its parent, or the event of the subscription.
+     */
     private static @Nullable Collection<String> lookupRoles(@Nullable GraphQLRolesResolver resolver, DataFetchingEnvironment environment) {
         if (resolver == null) {
             return null;
         }
         GraphQLContext context = environment.getGraphQlContext();
         GraphQLRequest request = context.get(GraphQLRequest.class);
-        return request == null ? null : resolver.roles(request, context);
+        if (request == null) {
+            return null;
+        }
+        PropagatedContext operation = OperationPropagatedContext.withCurrent(context.get(PropagatedContext.class));
+        return operation == null
+                ? resolver.roles(request, context)
+                : operation.propagate(() -> resolver.roles(request, context));
     }
 
     /**

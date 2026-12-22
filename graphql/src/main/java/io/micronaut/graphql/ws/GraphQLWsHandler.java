@@ -18,6 +18,7 @@ package io.micronaut.graphql.ws;
 import graphql.ExecutionResult;
 import graphql.GraphQLContext;
 import graphql.language.OperationDefinition;
+import io.micronaut.graphql.ContextFlux;
 import io.micronaut.graphql.ExecutionResults;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
@@ -27,6 +28,7 @@ import io.micronaut.graphql.HttpStatusMessages;
 import io.micronaut.graphql.StreamErrors;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.order.OrderUtil;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.codec.CodecException;
@@ -267,23 +269,16 @@ public class GraphQLWsHandler {
     private Mono<Message> initialise(ConnectionInitMessage init, WebSocketSession session, SessionState state) {
         Map<String, Object> payload = init.getPayload() == null ? Map.of() : Collections.unmodifiableMap(init.getPayload());
         state.initPayload = payload;
+        // an interceptor that waits for a value completes on a thread that runs in no context, where
+        // the next one is called
+        PropagatedContext propagated = PropagatedContext.getOrEmpty();
         Mono<Map<String, Object>> ackPayload = Flux.fromIterable(interceptors)
-            .concatMap(interceptor -> StreamErrors.signalled(() -> interceptor.onConnectionInit(payload, session, state.context)))
+            .concatMap(interceptor -> StreamErrors.signalled(propagated,
+                () -> ContextFlux.inCurrent(interceptor.onConnectionInit(payload, session, state.context))))
             .takeUntilOther(state.whenClosed())
             .collect(LinkedHashMap<String, Object>::new, Map::putAll)
             .map(map -> (Map<String, Object>) map)
-            .onErrorResume(e -> {
-                Throwable cause = unwrap(e);
-                if (cause instanceof Error) {
-                    LOG.error("Error initialising the graphql-ws connection with session id {}: {}", session.getId(), cause.getMessage(), cause);
-                } else if (LOG.isDebugEnabled()) {
-                    LOG.debug("Rejected the graphql-ws connection with session id {}: {}", session.getId(), cause.getMessage());
-                }
-                if (state.claimInitClose() && session.isOpen()) {
-                    session.close(rejection(cause));
-                }
-                return Mono.empty();
-            });
+            .onErrorResume(e -> StreamErrors.signalled(propagated, () -> rejected(unwrap(e), session, state)));
         return ackPayload.flatMap(entries -> {
             // the initialisation timeout may have closed the connection meanwhile
             if (!state.acknowledge() || !session.isOpen()) {
@@ -291,8 +286,23 @@ public class GraphQLWsHandler {
             }
             startKeepAlive(session, state);
             armIdleTimer(session, state);
-            return Mono.from(session.send(entries.isEmpty() ? new ConnectionAckMessage() : new ConnectionAckMessage(entries)));
+            return send(session, entries.isEmpty() ? new ConnectionAckMessage() : new ConnectionAckMessage(entries), propagated);
         });
+    }
+
+    /**
+     * Closes a connection whose interceptors failed, unless the initialisation timeout did.
+     */
+    private static Mono<Map<String, Object>> rejected(Throwable cause, WebSocketSession session, SessionState state) {
+        if (cause instanceof Error) {
+            LOG.error("Error initialising the graphql-ws connection with session id {}: {}", session.getId(), cause.getMessage(), cause);
+        } else if (LOG.isDebugEnabled()) {
+            LOG.debug("Rejected the graphql-ws connection with session id {}: {}", session.getId(), cause.getMessage());
+        }
+        if (state.claimInitClose() && session.isOpen()) {
+            session.close(rejection(cause));
+        }
+        return Mono.empty();
     }
 
     /**
@@ -395,6 +405,9 @@ public class GraphQLWsHandler {
             .put(GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY, session)
             .put(GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY, initPayload)));
 
+        // the results are written on whatever thread gives them, in the context of the request
+        // that opened the connection, which its messages are handled in
+        PropagatedContext propagated = PropagatedContext.getOrEmpty();
         AtomicBoolean failed = new AtomicBoolean();
         // whether the execution has given its result: a failure after that, such as one of the
         // events of a subscription, is no refusal
@@ -408,8 +421,8 @@ public class GraphQLWsHandler {
                 executed.set(true);
                 return results(executionResult);
             })
-            .map(executionResult -> StreamErrors.signalled(() -> toMessage(id, executionResult)))
-            .onErrorResume(e -> Mono.just(failed(id, session, e, !executed.get())))
+            .map(executionResult -> StreamErrors.signalled(propagated, () -> toMessage(id, executionResult)))
+            .onErrorResume(e -> Mono.just(StreamErrors.signalled(propagated, () -> failed(id, session, e, !executed.get()))))
             // an error message ends the operation, without a complete message
             .takeUntil(ErrorMessage.class::isInstance)
             .doOnNext(m -> {
@@ -420,10 +433,10 @@ public class GraphQLWsHandler {
             .concatWith(Mono.fromSupplier(() -> failed.get() ? null : new CompleteMessage(id)));
 
         Flux<Message> sends = messages
-            .concatMap(message -> send(session, message))
+            .concatMap(message -> send(session, message, propagated))
             // the error message is part of the operation, so that its id is released only once
             // the client has been told, and a new operation with the id cannot receive it
-            .onErrorResume(e -> sendFailed(id, session, e, defaultErrorMessage))
+            .onErrorResume(e -> StreamErrors.signalled(propagated, () -> sendFailed(id, session, e, propagated)))
             .doFinally(signal -> release(id, operation, session, state))
             .contextWrite(context);
         start(id, session, operation, sends);
@@ -491,7 +504,7 @@ public class GraphQLWsHandler {
      * encoded. The operation has ended, so the client is told with an {@code error} message, or,
      * if that cannot be sent either, by closing the connection.
      */
-    private static Mono<Message> sendFailed(String id, WebSocketSession session, Throwable e, String errorMessage) {
+    private Mono<Message> sendFailed(String id, WebSocketSession session, Throwable e, PropagatedContext propagated) {
         if (!session.isOpen()) {
             if (LOG.isDebugEnabled()) {
                 LOG.debug("Could not send graphql-ws operation {} to closed session id {}: {}", id, session.getId(), e.getMessage());
@@ -499,20 +512,20 @@ public class GraphQLWsHandler {
             return Mono.empty();
         }
         LOG.error("Error sending graphql-ws operation {} for session id {}: {}", id, session.getId(), e.getMessage(), e);
-        return send(session, error(id, errorMessage))
+        return send(session, error(id, defaultErrorMessage), propagated)
             .onErrorResume(sendError -> {
                 if (session.isOpen()) {
-                    session.close(new CloseReason(4500, truncateCloseReason(errorMessage + ".")));
+                    session.close(new CloseReason(4500, truncateCloseReason(defaultErrorMessage + ".")));
                 }
                 return Mono.empty();
             });
     }
 
     /**
-     * Sends a message of an operation, which fails with whatever encoding the message throws.
+     * Sends a message, which is encoded in the context, and fails with whatever encoding it throws.
      */
-    private static Mono<Message> send(WebSocketSession session, Message message) {
-        return Mono.fromFuture(() -> StreamErrors.signalled(() -> session.sendAsync(message)));
+    private static Mono<Message> send(WebSocketSession session, Message message, PropagatedContext context) {
+        return Mono.fromFuture(() -> StreamErrors.signalled(context, () -> session.sendAsync(message)));
     }
 
     private static Flux<ExecutionResult> results(ExecutionResult executionResult) {

@@ -16,6 +16,7 @@
 package io.micronaut.graphql;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
 
 import java.util.concurrent.CompletionException;
 import java.util.function.Supplier;
@@ -48,5 +49,18 @@ public final class StreamErrors {
         } catch (Error e) {
             throw new CompletionException(e);
         }
+    }
+
+    /**
+     * Calls a function within an operator, as {@link #signalled(Supplier)} does, in the context of a
+     * request: an operator runs on whatever thread gives the stream its next element.
+     *
+     * @param context  the context of the request
+     * @param function the function
+     * @param <T>      the type of its result
+     * @return the result of the function
+     */
+    public static <T> T signalled(PropagatedContext context, Supplier<T> function) {
+        return signalled(() -> context.propagate(function));
     }
 }
