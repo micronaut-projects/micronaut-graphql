@@ -170,7 +170,7 @@ final class GraphQLApiFactory {
                                Map<String, String> rootTypes,
                                @Nullable GraphQLRolesResolver rolesResolver,
                                RuntimeWiring.Builder wiring) {
-        Map<String, ExecutableMethod<?, ?>> bound = new HashMap<>();
+        Map<String, BoundMethod> bound = new HashMap<>();
         for (BeanDefinition<Object> definition : resolverDefinitions(beanContext)) {
             Supplier<Object> bean = beanSupplier(beanContext, definition);
             for (ExecutableMethod<?, ?> executableMethod : definition.getExecutableMethods()) {
@@ -180,10 +180,11 @@ final class GraphQLApiFactory {
                 }
                 String fieldName = fieldName(executableMethod);
                 String coordinate = typeName + "." + fieldName;
-                ExecutableMethod<?, ?> previous = bound.put(coordinate, executableMethod);
+                BoundMethod boundMethod = new BoundMethod(executableMethod, definition);
+                BoundMethod previous = bound.put(coordinate, boundMethod);
                 if (previous != null) {
                     throw new ConfigurationException("The field " + coordinate + " is resolved by both "
-                            + describe(previous) + " and " + describe(executableMethod));
+                            + previous.describe() + " and " + boundMethod.describe());
                 }
                 boolean subscription = executableMethod.hasStereotype(Subscription.class);
                 @SuppressWarnings("unchecked")
@@ -263,7 +264,11 @@ final class GraphQLApiFactory {
     }
 
     private static String describe(ExecutableMethod<?, ?> method) {
-        return method.getDescription(true) + " of " + method.getDeclaringType().getName();
+        return describe(method, method.getDeclaringType());
+    }
+
+    private static String describe(ExecutableMethod<?, ?> method, Class<?> type) {
+        return method.getDescription(true) + " of " + type.getName();
     }
 
     /**
@@ -426,5 +431,20 @@ final class GraphQLApiFactory {
                 wiring.type(TypeRuntimeWiring.newTypeWiring(enumName).enumValues(name -> values.getOrDefault(name, name)));
             }
         });
+    }
+
+    /**
+     * A resolver method of a bean, which its class may inherit: the class that declares the method
+     * does not tell two such beans apart.
+     *
+     * @param method     the resolver method
+     * @param definition the definition of the bean
+     */
+    private record BoundMethod(ExecutableMethod<?, ?> method, BeanDefinition<?> definition) {
+
+        private String describe() {
+            return GraphQLApiFactory.describe(method,
+                    definition instanceof ProxyBeanDefinition<?> proxy ? proxy.getTargetType() : definition.getBeanType());
+        }
     }
 }

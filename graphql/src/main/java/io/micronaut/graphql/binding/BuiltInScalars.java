@@ -165,6 +165,10 @@ final class BuiltInScalars {
         }
     }
 
+    private static String expected(String what, Object actual) {
+        return "Expected a " + what + " but was " + describe(actual);
+    }
+
     private static String describe(Object value) {
         String text = String.valueOf(value);
         return value.getClass().getSimpleName() + " " + (text.length() > MAX_DESCRIBED ? text.substring(0, MAX_DESCRIBED) + "..." : text);
@@ -189,7 +193,7 @@ final class BuiltInScalars {
         public Object serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
             Object value = convert.apply(dataFetcherResult);
             if (value == null) {
-                throw new CoercingSerializeException("Expected a " + name + " but was " + describe(dataFetcherResult));
+                throw new CoercingSerializeException(expected(name, dataFetcherResult));
             }
             return value;
         }
@@ -198,7 +202,7 @@ final class BuiltInScalars {
         public Object parseValue(Object input, GraphQLContext context, Locale locale) {
             Object value = input instanceof Number || input instanceof String ? convert.apply(input) : null;
             if (value == null) {
-                throw new CoercingParseValueException("Expected a " + name + " but was " + describe(input));
+                throw new CoercingParseValueException(expected(name, input));
             }
             return value;
         }
@@ -213,7 +217,7 @@ final class BuiltInScalars {
             };
             Object value = literal == null ? null : convert.apply(literal);
             if (value == null) {
-                throw new CoercingParseLiteralException("Expected a " + name + " but was " + describe(input));
+                throw new CoercingParseLiteralException(expected(name, input));
             }
             return value;
         }
@@ -249,7 +253,7 @@ final class BuiltInScalars {
             if (dataFetcherResult instanceof String string) {
                 return parse(string, CoercingSerializeException::new).toString();
             }
-            throw new CoercingSerializeException("Expected a " + name + " but was " + describe(dataFetcherResult));
+            throw new CoercingSerializeException(expected(name, dataFetcherResult));
         }
 
         @Override
@@ -260,7 +264,7 @@ final class BuiltInScalars {
             if (input instanceof String string) {
                 return parse(string, CoercingParseValueException::new);
             }
-            throw new CoercingParseValueException("Expected a " + name + " string but was " + describe(input));
+            throw new CoercingParseValueException(expected(name + " string", input));
         }
 
         @Override
@@ -268,7 +272,7 @@ final class BuiltInScalars {
             if (input instanceof StringValue string) {
                 return parse(string.getValue(), CoercingParseLiteralException::new);
             }
-            throw new CoercingParseLiteralException("Expected a " + name + " string but was " + describe(input));
+            throw new CoercingParseLiteralException(expected(name + " string", input));
         }
 
         @Override

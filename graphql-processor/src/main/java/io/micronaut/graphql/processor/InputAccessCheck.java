@@ -15,11 +15,8 @@
  */
 package io.micronaut.graphql.processor;
 
-import graphql.language.ImplementingTypeDefinition;
 import graphql.language.InputValueDefinition;
 import graphql.language.Node;
-import graphql.language.TypeDefinition;
-import graphql.language.UnionTypeDefinition;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
@@ -45,12 +42,12 @@ import java.util.stream.Collectors;
  * <p>An annotation that has no effect at all fails the build. It gives a warning instead when the
  * class, or the supertype that has the annotation, is also read as output, as the rule is checked
  * there, or when the processor cannot know that: a class of another module may be an output type
- * elsewhere, and a resolver method that is declared to return any object may return the class. An
- * annotation that permits everyone gives a warning at most: it has no effect either, but what it
- * says is true of the input.</p>
+ * elsewhere, and a resolver method that is declared to return any object, a map or an interface may
+ * return the class. An annotation that permits everyone gives a warning at most: it has no effect
+ * either, but what it says is true of the input.</p>
  *
  * <p>Which classes are output types is known once every resolver method was checked, so nothing is
- * reported before {@link #report()}.</p>
+ * reported before {@link #report}.</p>
  *
  * @since 6.0.0
  */
@@ -60,7 +57,6 @@ final class InputAccessCheck {
     private final Problems problems;
     private final List<InputAccess> found = new ArrayList<>();
     private final List<OutputUse> outputs = new ArrayList<>();
-    private boolean untypedOutput;
 
     /**
      * @param context  the visitor context
@@ -84,13 +80,6 @@ final class InputAccessCheck {
      */
     void addOutputProperty(ClassElement type, PropertyElement property) {
         outputs.add(new OutputUse(type, member(property)));
-    }
-
-    /**
-     * @param type the type of the schema that a value which may have any class is returned for
-     */
-    void addUntypedOutput(@Nullable TypeDefinition<?> type) {
-        untypedOutput |= type instanceof ImplementingTypeDefinition<?> || type instanceof UnionTypeDefinition;
     }
 
     /**
@@ -137,8 +126,10 @@ final class InputAccessCheck {
 
     /**
      * Reports the annotations, once every input and output type of the module was added.
+     *
+     * @param untyped whether an output type can have values of a class that is not known
      */
-    void report() {
+    void report(boolean untyped) {
         Set<String> read = found.isEmpty() ? Set.of() : readTypes();
         for (InputAccess access : found) {
             boolean restricts = JavaTypes.restrictsAccess(access.element());
@@ -146,7 +137,7 @@ final class InputAccessCheck {
                 if (restricts) {
                     problems.warn(access.message(": it is checked only when the class is read as output"), access.element(), access.field());
                 }
-            } else if (!restricts || isUnknown(access)) {
+            } else if (!restricts || isUnknown(access, untyped)) {
                 problems.warn(access.message(""), access.element(), access.field());
             } else {
                 problems.fail(access.message(""), access.element(), access.field());
@@ -172,8 +163,8 @@ final class InputAccessCheck {
      * @return whether an annotation that applies to no output type of the module may apply to one
      * that the processor does not know
      */
-    private boolean isUnknown(InputAccess access) {
-        return untypedOutput && !access.outputs().isEmpty() || !access.annotated().stream().allMatch(this::isSource);
+    private boolean isUnknown(InputAccess access, boolean untyped) {
+        return untyped && !access.outputs().isEmpty() || !access.annotated().stream().allMatch(this::isSource);
     }
 
     /**
@@ -181,9 +172,9 @@ final class InputAccessCheck {
      */
     private boolean isSource(ClassElement type) {
         return switch (context.getLanguage()) {
-            case JAVA -> JavacComments.isSource(context, type);
-            case KOTLIN -> KspSources.file(context, type) != null;
-            case GROOVY -> GroovyClasses.isSource(type.getNativeType());
+            case JAVA -> JavacClasses.isFromSource(type.getNativeType(), context);
+            case KOTLIN -> KspSources.isFromSource(type);
+            case GROOVY -> GroovyClasses.isFromSource(type.getNativeType());
             default -> false;
         };
     }

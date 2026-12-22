@@ -162,6 +162,63 @@ class InputAccessSpec extends AbstractTypeElementSpec {
         "the type"      | '@Introspected @RolesAllowed("ADMIN") record Account(Integer balance) { }'                                     | "test.Account has an access annotation, which has no effect on the input type AccountInput"
     }
 
+    void "each use of a generic input class is checked, and an access annotation of two uses is reported once: #description"() {
+        when:
+        Compilation compilation = schemaFirst('''
+            type Query { ping: String }
+            type Mutation { open(input: PageInput!): String secret(input: PageInput!): String }
+            input PageInput { item: ItemInput cursor: String }
+            input ItemInput { code: String }
+            ''', TYPES + '''
+            @GraphQLApi
+            class Api {
+                @Query @Nullable String ping() { return null; }
+                @Mutation @Nullable String open(Page<Open> input) { return null; }
+                @Mutation @Nullable String secret(Page<Secret> input) { return null; }
+            }
+            @Introspected record Open(String code) { }
+            @Introspected record Secret(@AdminOnly String code) { }
+            ''' + page)
+
+        then:
+        compilation.errors.size() == 2
+        compilation.errors.count { it.contains(message) } == 1
+        compilation.errors.count { it.contains("The property code of test.Secret has an access annotation, which has no effect on the input field ItemInput.code") } == 1
+
+        where:
+        description                  | page                                                                                   | message
+        "on a property"              | '@Introspected record Page<T>(T item, @AdminOnly String cursor) { }'                   | "The property cursor of test.Page has an access annotation"
+        "on a constructor parameter" | '@Introspected record Page<T>(T item, @AdminParameter String cursor) { }'              | "The constructor parameter cursor of test.Page has an access annotation"
+        "on the type"                | '@Introspected @RolesAllowed("ADMIN") record Page<T>(T item, String cursor) { }'       | "test.Page has an access annotation"
+    }
+
+    void "a warning about two uses of a generic class, as an input and an output type, is reported once"() {
+        when:
+        Compilation compilation = schemaFirst('''
+            type Query { page: Page }
+            type Mutation { numbers(input: NumbersInput!): String texts(input: TextsInput!): String }
+            type Page { cursor: String }
+            input NumbersInput { item: Int page: PageInput }
+            input TextsInput { item: String page: PageInput }
+            input PageInput { cursor: String }
+            ''', TYPES + '''
+            @GraphQLApi
+            class Api {
+                @Query @Nullable Page<Integer> page() { return null; }
+                @Mutation @Nullable String numbers(Numbers input) { return null; }
+                @Mutation @Nullable String texts(Texts input) { return null; }
+            }
+            @Introspected record Numbers(Integer item, Page<Integer> page) { }
+            @Introspected record Texts(String item, Page<String> page) { }
+            @Introspected record Page<T>(@AdminOnly String cursor) { }
+            ''')
+
+        then:
+        compilation.errors.isEmpty()
+        compilation.warnings.size() == 1
+        compilation.warnings[0].contains("The property cursor of test.Page has an access annotation")
+    }
+
     void "an access annotation on a constructor parameter of a class that is also an output type fails the build"() {
         given:
         String source = TYPES + SHARED_API + '@Introspected record Account(@AdminParameter Integer balance) { }'
@@ -251,7 +308,7 @@ class InputAccessSpec extends AbstractTypeElementSpec {
             @GraphQLApi
             class LaterApi {
                 @Query @Nullable String ping() { return null; }
-                @Query @Nullable ''' + output + ''' node() { return null; }
+                @Query ''' + output + ''' node() { return null; }
             }
             sealed interface Node permits Account { }
             @Introspected record Account(@AdminOnly Integer balance) implements Node { }
@@ -264,8 +321,9 @@ class InputAccessSpec extends AbstractTypeElementSpec {
 
         where:
         description                                          | output
-        "one that returns an interface that it implements"   | "Node"
-        "one whose result may be any class"                  | "Object"
+        "one that returns an interface that it implements"   | "@Nullable Node"
+        "one whose result may be any class"                  | "@Nullable Object"
+        "one whose result is a map"                          | "java.util.@Nullable Map<String, Object>"
     }
 
     void "a resolver method that returns any object for a custom scalar does not make a class an output type"() {

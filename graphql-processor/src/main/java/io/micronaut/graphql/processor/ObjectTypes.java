@@ -27,6 +27,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,6 +50,7 @@ final class ObjectTypes {
 
     private final VisitorContext context;
     private final TypeDefinitionRegistry registry;
+    private final Map<String, Set<String>> possibleTypes = new HashMap<>();
 
     /**
      * @param context  the visitor context
@@ -68,29 +70,32 @@ final class ObjectTypes {
      */
     Collection<ClassElement> implementations(ClassElement type, Set<String> possibleTypes) {
         Map<String, ClassElement> implementations = new LinkedHashMap<>();
-        implementations(type, implementations);
+        addClasses(type, implementations);
         if (!type.isSealed() && (type.isInterface() || type.isAbstract())) {
             for (String possibleType : possibleTypes) {
                 context.getClassElement(type.getPackageName() + "." + possibleType)
                         .filter(candidate -> candidate.isAssignable(type))
-                        .ifPresent(candidate -> implementations(candidate, implementations));
+                        .ifPresent(candidate -> addClasses(candidate, implementations));
             }
         }
         return implementations.values();
     }
 
-    /**
-     * Adds a type, if it is concrete, and the permitted subtypes of a sealed type.
-     */
-    private static void implementations(ClassElement type, Map<String, ClassElement> implementations) {
+    private static void addClasses(ClassElement type, Map<String, ClassElement> implementations) {
         if (type.isSealed()) {
-            for (ClassElement subtype : type.getPermittedSubclasses()) {
-                implementations(subtype, implementations);
-            }
+            SealedHierarchy.of(type, true).concrete().forEach(subtype -> implementations.putIfAbsent(subtype.getName(), subtype));
         }
         if (!type.isInterface() && !type.isAbstract()) {
             implementations.putIfAbsent(type.getName(), type);
         }
+    }
+
+    /**
+     * @param type the Java type of a field of an interface or union type
+     * @return whether the {@link #implementations} are the only classes that a value can have
+     */
+    static boolean isClosed(ClassElement type) {
+        return type.isSealed() && SealedHierarchy.of(type, true).isClosed();
     }
 
     /**
@@ -152,6 +157,10 @@ final class ObjectTypes {
      * @return the object types that a value of it can have
      */
     Set<String> possibleTypes(TypeDefinition<?> abstractType) {
+        return possibleTypes.computeIfAbsent(abstractType.getName(), name -> findPossibleTypes(abstractType));
+    }
+
+    private Set<String> findPossibleTypes(TypeDefinition<?> abstractType) {
         Set<String> types = new HashSet<>();
         if (abstractType instanceof UnionTypeDefinition union) {
             List<Type> members = new ArrayList<>(union.getMemberTypes());
