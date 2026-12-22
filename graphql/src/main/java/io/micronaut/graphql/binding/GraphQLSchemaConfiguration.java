@@ -130,7 +130,7 @@ public class GraphQLSchemaConfiguration {
     /**
      * Sets whether startup fails when the schema applies a non-built-in directive that has no
      * {@code SchemaDirectiveWiring} registered and is not listed in
-     * {@link #getInertDirectives()}. Default {@value #DEFAULT_CHECK_UNWIRED_DIRECTIVES}.
+     * {@code inert-directives}. Default {@value #DEFAULT_CHECK_UNWIRED_DIRECTIVES}.
      *
      * @param checkUnwiredDirectives whether unwired schema directives fail startup
      * @since 6.0.0
