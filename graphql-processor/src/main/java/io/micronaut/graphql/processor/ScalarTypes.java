@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.processor;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.graphql.annotation.GraphQLScalar;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
@@ -117,14 +118,13 @@ final class ScalarTypes {
      */
     @Nullable String customScalarName(@Nullable Element at, ClassElement type, boolean id) {
         if (at != null && at.hasAnnotation(GraphQLScalar.class)) {
-            return at.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+            return annotatedName(at, type);
         }
         if (JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLScalar.class)) {
-            return JavaTypes.typeAnnotationMetadata(type).stringValue(GraphQLScalar.class)
-                    .filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+            return annotatedName(JavaTypes.typeAnnotationMetadata(type), type);
         }
         if (type.hasAnnotation(GraphQLScalar.class)) {
-            return type.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(type.getSimpleName());
+            return annotatedName(type, type);
         }
         return id ? null : configuredScalars.get(type.getName());
     }
@@ -151,6 +151,15 @@ final class ScalarTypes {
         if (declaration == null || !declaration.hasDeclaredAnnotation(GraphQLScalar.class)) {
             return null;
         }
-        return declaration.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElse(declaration.getSimpleName());
+        return annotatedName(declaration, declaration);
+    }
+
+    /**
+     * @param annotations the annotations with {@code @GraphQLScalar}
+     * @param type        the type that they map to the scalar
+     * @return the name that {@code @GraphQLScalar} gives the scalar, or else the simple name of the type
+     */
+    private static String annotatedName(AnnotationMetadata annotations, ClassElement type) {
+        return annotations.stringValue(GraphQLScalar.class).filter(s -> !s.isBlank()).orElseGet(() -> JavaTypes.simpleName(type));
     }
 }

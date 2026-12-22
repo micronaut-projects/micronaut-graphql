@@ -1845,6 +1845,58 @@ enum Genre {
 
     }
 
+    void "a nested class mapped to a scalar without a name gives it its simple name, as Class.getSimpleName() does"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import java.util.Iterator;
+            import java.util.List;
+            import test.Types.*;
+
+            class Types {
+                @GraphQLScalar
+                record Money(String amount) {}
+
+                @GraphQLScalar
+                record Route(List<String> stops) implements Iterable<String> {
+                    public Iterator<String> iterator() { return stops.iterator(); }
+                }
+
+                record Isbn(String text) {}
+
+                record Weight(double grams) {}
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Money price(Money above) { return null; }
+
+                @Query
+                Route route(Route along) { return null; }
+
+                @Query
+                @GraphQLScalar
+                Isbn isbn() { return null; }
+
+                @Query
+                List<@GraphQLScalar Weight> weights() { return null; }
+            }
+            ''')
+
+        then: "of the class, of a collection class, of the method and of the use of a type"
+        sdl.contains('  price(above: Money): Money\n')
+        sdl.contains('  route(along: Route): Route\n')
+        sdl.contains('  isbn: Isbn\n')
+        sdl.contains('  weights: [Weight]\n')
+        sdl.contains('scalar Isbn\n')
+        sdl.contains('scalar Money\n')
+        sdl.contains('scalar Route\n')
+        sdl.contains('scalar Weight\n')
+    }
+
     void "a resolver for a generated connection field replaces it rather than declaring it again"() {
         when:
         String sdl = generate('''
