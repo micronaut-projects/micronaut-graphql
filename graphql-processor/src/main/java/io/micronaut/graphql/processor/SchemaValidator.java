@@ -315,11 +315,13 @@ final class SchemaValidator {
 
     private void checkResult(ResolverBinding binding, FieldDefinition field, String coordinate) {
         MethodElement method = binding.method();
+        // the annotations of its @GraphQLApi class say nothing of its result
+        MethodElement annotated = JavaTypes.withoutClassAnnotations(method);
         ClassElement type = method.isSuspend()
                 ? JavaTypes.unwrapSuspendResult(method)
                 : method.getGenericReturnType();
         // The Java signature of a suspend function returns a nullable Object, whatever the function returns
-        boolean nullable = method.isSuspend() ? JavaTypes.isNullableSuspendResult(method, type) : JavaTypes.isNullable(method, type);
+        boolean nullable = method.isSuspend() ? JavaTypes.isNullableSuspendResult(method, type) : JavaTypes.isNullable(annotated, type);
         if (binding.kind() == ResolverBinding.Kind.SUBSCRIPTION) {
             type = JavaTypes.elementType(type);
             nullable = false;
@@ -341,7 +343,7 @@ final class SchemaValidator {
             problems.fail("The resolver of " + coordinate + " returns no value", method, field);
             return;
         }
-        checkOutput(field.getType(), type, nullable, new Usage(method, field, THE_FIELD + coordinate));
+        checkOutput(field.getType(), type, nullable, new Usage(annotated, field, THE_FIELD + coordinate));
     }
 
     /**

@@ -1754,6 +1754,46 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         return type.getAnnotation(GraphQLModule)
     }
 
+    void "an annotation of a @GraphQLApi class does not change what the results of its methods map to: #annotation"() {
+        given:
+        schema('''
+            scalar Date
+            type Query { ''' + field + ''' }
+            ''')
+
+        when:
+        Throwable failure = null
+        try {
+            buildBeanDefinition('test.Api', """
+                package test;
+
+                import io.micronaut.graphql.annotation.*;
+                import org.jspecify.annotations.Nullable;
+
+                class Page {}
+
+                ${annotation}
+                @GraphQLApi
+                class Api {
+                    @Query
+                    ${method}
+                }
+                """)
+        } catch (RuntimeException e) {
+            failure = e
+        }
+
+        then:
+        message == null ? failure == null : failure?.message?.contains(message)
+
+        where:
+        annotation              | field          | method                          | message
+        '@GraphQLScalar("Url")' | 'day: Date'    | 'int day() { return 0; }'       | 'The field Query.day has the type Date in the schema, which int does not map to'
+        '@GraphQLId'            | 'page: ID'     | 'Page page() { return null; }'  | 'The field Query.page has the type ID in the schema, which test.Page does not map to'
+        '@Nullable'             | 'count: Int!'  | 'int count() { return 0; }'     | null
+        '@Nullable'             | 'name: String!' | 'String name() { return ""; }' | null
+    }
+
     /**
      * The class that {@link #module} last defined.
      */
