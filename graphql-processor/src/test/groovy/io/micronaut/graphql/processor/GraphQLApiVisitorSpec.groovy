@@ -2449,6 +2449,53 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         first == second
     }
 
+    void "an annotation of a precompiled generic record is not one of its components: #page"() {
+        given:
+        schema('''
+            type Query { page: BookPage }
+            type BookPage { items: [Book!]! total: Int! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = build("""
+            @Query
+            io.micronaut.graphql.processor.NamedPages.${page}<Book> page() { return null; }
+            """)
+
+        then:
+        definition != null
+
+        where:
+        page << ["NamedPage", "NamedPageAndComponent", "NullablePage"]
+    }
+
+    void "a nullable annotation of a @GraphQLApi class does not make the results of its methods nullable"() {
+        given:
+        schema('type Query { count: Int! name: String! }')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import org.jspecify.annotations.Nullable;
+
+            @Nullable
+            @GraphQLApi
+            class Api {
+                @Query
+                int count() { return 0; }
+
+                @Query
+                String name() { return ""; }
+            }
+            ''')
+
+        then:
+        definition != null
+    }
+
     /**
      * @return the classes generated for the module of a compilation, by name, as hexadecimal bytes
      */

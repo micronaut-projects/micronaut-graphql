@@ -17,6 +17,7 @@ package io.micronaut.graphql.processor;
 
 import io.micronaut.core.annotation.Introspected;
 import io.micronaut.graphql.annotation.GraphQLName;
+import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 
@@ -124,5 +125,41 @@ public final class NamedPages {
      */
     @Introspected
     public record NamedTwice<T>(List<T> items, @GraphQLName("total") int count, @GraphQLName("total") int sum) {
+    }
+
+    /**
+     * A page that {@code @GraphQLName} names, rather than its components.
+     *
+     * @param items the items of the page
+     * @param total how many items there are in all
+     * @param <T>   the type of the items
+     */
+    @Introspected
+    @GraphQLName("BookPage")
+    public record NamedPage<T>(List<T> items, int total) {
+    }
+
+    /**
+     * A named page with a component that has a name of its own.
+     *
+     * @param items the items of the page
+     * @param count how many items there are in all, named {@code total}
+     * @param <T>   the type of the items
+     */
+    @Introspected
+    @GraphQLName("BookPage")
+    public record NamedPageAndComponent<T>(List<T> items, @GraphQLName("total") int count) {
+    }
+
+    /**
+     * A page whose class, rather than its components, is marked nullable.
+     *
+     * @param items the items of the page
+     * @param total how many items there are in all
+     * @param <T>   the type of the items
+     */
+    @Introspected
+    @Nullable
+    public record NullablePage<T>(List<T> items, int total) {
     }
 }
