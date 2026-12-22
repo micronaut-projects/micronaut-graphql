@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -75,6 +76,57 @@ class GraphQLMojoTest {
         MojoFailureException e = assertThrows(MojoFailureException.class, () -> validate().execute());
 
         assertTrue(e.getMessage().contains("src/main/graphql/book.graphql:3:5: Validation error (FieldUndefined@[book/isbn])"), e.getMessage());
+    }
+
+    @Test
+    void validatesTheOperationsAgainstTheClientSchema() throws Exception {
+        write("remote/weather.graphqls", "type Query { weather(city: String!): Float }");
+        write("src/main/graphql/weather.graphql", "query Weather($city: String!) { weather(city: $city) }");
+        ValidateMojo mojo = validate();
+        mojo.clientSchemaFiles = List.of(dir.resolve("remote/weather.graphqls").toFile());
+        Path report = dir.resolve("target/graphql/validation.txt");
+
+        mojo.execute();
+        assertTrue(Files.readString(report).contains("2 schema file(s), 1 operation file(s), 0 problem(s)"), Files.readString(report));
+
+        // the schema of the server is still validated
+        write("src/main/resources/graphql/schema.graphqls", "type Query { book: Missing }");
+        assertThrows(MojoFailureException.class, mojo::execute);
+
+        // an application without a schema of its own
+        Files.delete(dir.resolve("src/main/resources/graphql/schema.graphqls"));
+        mojo.execute();
+        assertTrue(Files.readString(report).contains("1 schema file(s), 1 operation file(s), 0 problem(s)"), Files.readString(report));
+        write("src/main/graphql/weather.graphql", "query Weather { book }");
+        MojoFailureException e = assertThrows(MojoFailureException.class, mojo::execute);
+        assertTrue(e.getMessage().contains("FieldUndefined@[book]"), e.getMessage());
+    }
+
+    @Test
+    void aConfiguredClientSchemaThatDoesNotExistFails() throws Exception {
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        List<File> missing = List.of(dir.resolve("remote/wether.graphqls").toFile());
+        ValidateMojo validate = validate();
+        validate.clientSchemaFiles = missing;
+        GenerateClientMojo generate = generateClient();
+        generate.clientSchemaFiles = missing;
+
+        for (AbstractGraphQLMojo mojo : List.of(validate, generate)) {
+            MojoFailureException e = assertThrows(MojoFailureException.class, mojo::execute);
+            assertTrue(e.getMessage().contains("No GraphQL schema files found in [" + missing.get(0) + "]"), e.getMessage());
+        }
+    }
+
+    @Test
+    void generatesTheClientFromTheClientSchema() throws Exception {
+        write("remote/weather.graphqls", "type Query { weather(city: String!): Float }");
+        write("src/main/graphql/weather.graphql", "query Weather($city: String!) { weather(city: $city) }");
+        GenerateClientMojo mojo = generateClient();
+        mojo.clientSchemaFiles = List.of(dir.resolve("remote").toFile());
+
+        mojo.execute();
+
+        assertTrue(Files.exists(dir.resolve("target/generated-sources/graphql/example/client/WeatherQuery.java")));
     }
 
     @Test
@@ -304,11 +356,7 @@ class GraphQLMojoTest {
 
     @Test
     void generateClientAddsTheCompileSourceRoot() throws Exception {
-        GenerateClientMojo mojo = new GenerateClientMojo();
-        configure(mojo);
-        mojo.operationsDirectory = dir.resolve("src/main/graphql").toFile();
-        mojo.outputDirectory = dir.resolve("target/generated-sources/graphql").toFile();
-        mojo.packageName = "example.client";
+        GenerateClientMojo mojo = generateClient();
         mojo.scalars = Map.of("Date", "java.time.LocalDate");
         mojo.execute();
         assertTrue(project.getCompileSourceRoots().isEmpty(), "skipped without operations");
@@ -349,6 +397,15 @@ class GraphQLMojoTest {
         configure(mojo);
         mojo.operationsDirectory = dir.resolve("src/main/graphql").toFile();
         mojo.reportFile = dir.resolve("target/graphql/validation.txt").toFile();
+        return mojo;
+    }
+
+    private GenerateClientMojo generateClient() {
+        GenerateClientMojo mojo = new GenerateClientMojo();
+        configure(mojo);
+        mojo.operationsDirectory = dir.resolve("src/main/graphql").toFile();
+        mojo.outputDirectory = dir.resolve("target/generated-sources/graphql").toFile();
+        mojo.packageName = "example.client";
         return mojo;
     }
 

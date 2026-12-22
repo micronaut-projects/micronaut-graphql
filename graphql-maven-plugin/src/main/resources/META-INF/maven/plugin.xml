@@ -65,6 +65,13 @@
           <description>Skips the GraphQL goals.</description>
         </parameter>
         <parameter>
+          <name>clientSchemaFiles</name>
+          <type>java.util.List</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>SDL files or directories of the schema the client operations call, when it is not the schema of the application.</description>
+        </parameter>
+        <parameter>
           <name>operationsDirectory</name>
           <type>java.io.File</type>
           <required>false</required>
@@ -343,6 +350,13 @@
           <required>false</required>
           <editable>true</editable>
           <description>Skips the GraphQL goals.</description>
+        </parameter>
+        <parameter>
+          <name>clientSchemaFiles</name>
+          <type>java.util.List</type>
+          <required>false</required>
+          <editable>true</editable>
+          <description>SDL files or directories of the schema the client operations call, when it is not the schema of the application.</description>
         </parameter>
         <parameter>
           <name>operationsDirectory</name>

@@ -51,6 +51,8 @@ public final class GraphQLResponses {
     public static final String REQUIREMENTS = "it needs data, an object or null, or errors, a non-empty list of errors with messages";
 
     private static final Argument<Map<String, Object>> MAP = Argument.mapOf(String.class, Object.class);
+    private static final String ERRORS = "errors";
+    private static final String EXTENSIONS = "extensions";
 
     private GraphQLResponses() {
     }
@@ -67,7 +69,7 @@ public final class GraphQLResponses {
         if (response == null || !response.isObject()) {
             return false;
         }
-        if (response.get("errors") != null) {
+        if (response.get(ERRORS) != null) {
             return isErrorResponse(response);
         }
         JsonNode data = response.get("data");
@@ -90,7 +92,7 @@ public final class GraphQLResponses {
         if (!isIncrementalResponse(response)) {
             return false;
         }
-        if (response.get("errors") != null && !isValidErrors(response.get("errors"))) {
+        if (response.get(ERRORS) != null && !isValidErrors(response.get(ERRORS))) {
             return false;
         }
         JsonNode data = response.get("data");
@@ -114,6 +116,15 @@ public final class GraphQLResponses {
     }
 
     /**
+     * @param payload a payload of incremental delivery
+     * @return whether it says that no other follows
+     */
+    static boolean isLast(JsonNode payload) {
+        JsonNode hasNext = payload.get("hasNext");
+        return hasNext != null && hasNext.isBoolean() && !hasNext.getBooleanValue();
+    }
+
+    /**
      * The body of a response with an error status is taken for a GraphQL response only if it is
      * the response to a request with errors: a non-empty list of errors, each with a message, and
      * data, if any, that is an object or null.
@@ -125,7 +136,7 @@ public final class GraphQLResponses {
         if (response == null || !response.isObject()) {
             return false;
         }
-        if (!isValidErrors(response.get("errors"))) {
+        if (!isValidErrors(response.get(ERRORS))) {
             return false;
         }
         JsonNode data = response.get("data");
@@ -164,29 +175,15 @@ public final class GraphQLResponses {
         } else if (incoming.containsKey("data") && !accumulated.containsKey("data")) {
             accumulated.put("data", initialData);
         }
-        appendErrors(accumulated, incoming.get("errors"));
-        mergeExtensions(accumulated, incoming.get("extensions"));
+        appendErrors(accumulated, incoming.get(ERRORS));
+        mergeExtensions(accumulated, incoming.get(EXTENSIONS));
 
         Object incremental = incoming.get("incremental");
         if (incremental instanceof List<?> patches) {
-            for (Object itemObj : patches) {
-                if (!(itemObj instanceof Map<?, ?> item)) {
-                    continue;
+            for (Object patch : patches) {
+                if (patch instanceof Map<?, ?> item) {
+                    mergePatch(accumulated, item);
                 }
-                List<?> path = item.get("path") instanceof List<?> p ? p : List.of();
-                // data of null is that of a deferred fragment whose non-null field failed: the fragment
-                // is the boundary of the error, so what the object at the path has already is kept
-                Object patchData = item.get("data");
-                if (patchData instanceof Map<?, ?> patchMap) {
-                    Map<String, Object> target = navigateToMap(ensureDataMap(accumulated), path);
-                    if (target != null) {
-                        deepMergeMaps(target, (Map<String, Object>) patchMap);
-                    }
-                } else if (item.get("items") instanceof List<?> items) {
-                    applyItems(ensureDataMap(accumulated), path, items);
-                }
-                appendErrors(accumulated, item.get("errors"));
-                mergeExtensions(accumulated, item.get("extensions"));
             }
         }
         try {
@@ -194,6 +191,23 @@ public final class GraphQLResponses {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void mergePatch(Map<String, Object> accumulated, Map<?, ?> item) {
+        List<?> path = item.get("path") instanceof List<?> p ? p : List.of();
+        // data of null is that of a deferred fragment whose non-null field failed: the fragment
+        // is the boundary of the error, so what the object at the path has already is kept
+        if (item.get("data") instanceof Map<?, ?> patchData) {
+            Map<String, Object> target = navigateToMap(ensureDataMap(accumulated), path);
+            if (target != null) {
+                deepMergeMaps(target, (Map<String, Object>) patchData);
+            }
+        } else if (item.get("items") instanceof List<?> items) {
+            applyItems(ensureDataMap(accumulated), path, items);
+        }
+        appendErrors(accumulated, item.get(ERRORS));
+        mergeExtensions(accumulated, item.get(EXTENSIONS));
     }
 
     private static Map<String, Object> toMap(JsonMapper jsonMapper, JsonNode node) {
@@ -329,24 +343,33 @@ public final class GraphQLResponses {
         return current instanceof List<?> list ? (List<Object>) list : null;
     }
 
-    @SuppressWarnings("unchecked")
     private static void deepMergeMaps(Map<String, Object> target, Map<String, Object> patch) {
-        for (Map.Entry<String, Object> entry : patch.entrySet()) {
-            String key = entry.getKey();
-            Object incoming = entry.getValue();
-            Object existing = target.get(key);
-            if (existing instanceof Map<?, ?> existingMap && incoming instanceof Map<?, ?> incomingMap) {
-                deepMergeMaps((Map<String, Object>) existingMap, (Map<String, Object>) incomingMap);
-            } else {
-                target.put(key, incoming);
-            }
+        patch.forEach((key, incoming) -> target.put(key, deepMerge(target.get(key), incoming)));
+    }
+
+    /**
+     * @return the value of a field that two payloads give: the fields of both of an object, also of
+     * the objects of a list, and otherwise the later one
+     */
+    @SuppressWarnings("unchecked")
+    private static @Nullable Object deepMerge(@Nullable Object existing, @Nullable Object incoming) {
+        if (existing instanceof Map<?, ?> target && incoming instanceof Map<?, ?> patch) {
+            deepMergeMaps((Map<String, Object>) target, (Map<String, Object>) patch);
+            return target;
         }
+        if (existing instanceof List<?> target && incoming instanceof List<?> patch && target.size() == patch.size()) {
+            for (int i = 0; i < patch.size(); i++) {
+                ((List<Object>) target).set(i, deepMerge(target.get(i), patch.get(i)));
+            }
+            return target;
+        }
+        return incoming;
     }
 
     @SuppressWarnings("unchecked")
     private static void appendErrors(Map<String, Object> accumulated, @Nullable Object errorsObj) {
         if (errorsObj instanceof List<?> incoming && !incoming.isEmpty()) {
-            List<Object> target = (List<Object>) accumulated.computeIfAbsent("errors", ignored -> new ArrayList<>());
+            List<Object> target = (List<Object>) accumulated.computeIfAbsent(ERRORS, ignored -> new ArrayList<>());
             target.addAll(incoming);
         }
     }
@@ -354,7 +377,7 @@ public final class GraphQLResponses {
     @SuppressWarnings("unchecked")
     private static void mergeExtensions(Map<String, Object> accumulated, @Nullable Object extensionsObj) {
         if (extensionsObj instanceof Map<?, ?> incoming && !incoming.isEmpty()) {
-            Map<String, Object> target = (Map<String, Object>) accumulated.computeIfAbsent("extensions", ignored -> new LinkedHashMap<>());
+            Map<String, Object> target = (Map<String, Object>) accumulated.computeIfAbsent(EXTENSIONS, ignored -> new LinkedHashMap<>());
             target.putAll((Map<String, Object>) incoming);
         }
     }

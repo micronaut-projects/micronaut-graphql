@@ -26,6 +26,7 @@ class GraphQLMojoHarnessTest {
         assertShared(mojo);
         assertTrue(mojo.getOperationsDirectory().toPath().endsWith("src/main/operations"));
         assertTrue(mojo.getReportFile().toPath().endsWith("target/graphql/report.txt"));
+        assertEquals(List.of("weather.graphqls"), mojo.getClientSchemaFiles().stream().map(File::getName).toList());
     }
 
     @Test
@@ -50,6 +51,7 @@ class GraphQLMojoHarnessTest {
         assertShared(mojo);
         assertTrue(mojo.getOperationsDirectory().toPath().endsWith("src/main/operations"));
         assertEquals("example.client", mojo.getPackageName());
+        assertEquals(List.of("weather.graphqls"), mojo.getClientSchemaFiles().stream().map(File::getName).toList());
         assertTrue(mojo.isSerdeable());
         assertEquals(Map.of("Date", "java.time.LocalDate", "JSON", "java.util.Map"), mojo.getScalars());
         assertTrue(mojo.getOutputDirectory().toPath().endsWith("target/generated-sources/client"));

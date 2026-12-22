@@ -643,6 +643,50 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         "String[] first" | "String[]" | "String"
     }
 
+    static final String INCLUDE = "@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include."
+
+    private BeanDefinition<?> buildBookBy(String annotation, String components) {
+        Files.writeString(clientDir.resolve("schema.graphqls"), SCHEMA + '''
+            extend type Query { bookBy(by: BookBy!): Book }
+            input BookBy @oneOf { id: ID isbn: String number: Int }
+            ''')
+        build("$annotation @io.micronaut.serde.annotation.Serdeable record BookBy($components) {}\n"
+            + '@GraphQLOperation("query ($by: BookBy!) { bookBy(by: $by) { title } }") @Nullable Title bookBy(BookBy by);')
+    }
+
+    @Unroll
+    void "a class of a @oneOf input that writes a null or several fields fails the build: #description"() {
+        when:
+        buildBookBy(annotation, components)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The property $property of test.LibraryClient\$BookBy is written even when")
+        e.message.contains("the input type BookBy is a @oneOf type, which takes exactly one field, not null")
+
+        where:
+        description                          | annotation               | components                                                                    | property
+        "no inclusion"                       | ""                       | "@Nullable String id, @Nullable String isbn"                                  | "id"
+        "one that is not left out"           | ""                       | INCLUDE + "NON_NULL) @Nullable String id, @Nullable String isbn"              | "isbn"
+        "a property that overrides the type" | INCLUDE + "NON_NULL)"    | INCLUDE + "ALWAYS) @Nullable String id, @Nullable String isbn"                | "id"
+        "an empty Optional"                  | INCLUDE + "NON_NULL)"    | "java.util.Optional<String> id, @Nullable String isbn"                        | "id"
+        "a primitive"                        | INCLUDE + "NON_NULL)"    | "@Nullable String id, int number"                                             | "number"
+        "a single nullable property"         | ""                       | "@Nullable String id"                                                         | "id"
+    }
+
+    @Unroll
+    void "a class of a @oneOf input that writes only the field that is set compiles: #description"() {
+        expect:
+        prepared(buildBookBy(annotation, components), "bookBy")
+
+        where:
+        description                   | annotation                 | components
+        "the inclusion of the type"   | INCLUDE + "NON_NULL)"      | "@Nullable String id, @Nullable String isbn"
+        "that of each property"       | ""                         | INCLUDE + "NON_NULL) @Nullable String id, " + INCLUDE + "NON_EMPTY) @Nullable String isbn"
+        "an absent Optional"          | INCLUDE + "NON_ABSENT)"    | "java.util.Optional<String> id, java.util.OptionalInt number"
+        "a single non-null property"  | ""                         | "String id"
+    }
+
     static final String TITLE_BOX = '@io.micronaut.serde.annotation.Serdeable record TitleBox<T>(T title, Integer pages, Genre genre) {}\n'
 
     @Unroll

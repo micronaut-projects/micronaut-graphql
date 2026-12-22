@@ -61,8 +61,9 @@ public final class GraphQLValidator {
 
     /**
      * Validates a schema, and operations against the schema of the API they call, which may be another one.
-     * Without client schema files, or with the same files as the schema, the operations are validated against
-     * the schema; without schema files, only the operations are validated.
+     * Without client schema sources, or with the same files as the schema, the operations are validated against
+     * the schema; without schema files, only the operations are validated. Client schema sources that have no SDL
+     * file, such as a file that does not exist, are a problem.
      *
      * @param schemaSources       the SDL files and directories of the schema
      * @param clientSchemaSources the SDL files and directories of the schema the operations target, possibly empty
@@ -74,7 +75,8 @@ public final class GraphQLValidator {
                                   Collection<Path> operationSources, @Nullable Path baseDir) {
         List<Path> schemaFiles = SourceFiles.expand(schemaSources, SourceFiles.SCHEMA_EXTENSIONS);
         List<Path> clientSchemaFiles = SourceFiles.expand(clientSchemaSources, SourceFiles.SCHEMA_EXTENSIONS);
-        if (clientSchemaFiles.isEmpty() || Set.copyOf(clientSchemaFiles).equals(Set.copyOf(schemaFiles))) {
+        if (clientSchemaSources.isEmpty()
+            || !clientSchemaFiles.isEmpty() && Set.copyOf(clientSchemaFiles).equals(Set.copyOf(schemaFiles))) {
             return validate(schemaSources, operationSources, baseDir);
         }
         Set<Path> files = new LinkedHashSet<>();

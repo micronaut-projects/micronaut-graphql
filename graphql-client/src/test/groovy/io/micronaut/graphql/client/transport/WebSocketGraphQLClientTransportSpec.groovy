@@ -27,6 +27,7 @@ import reactor.core.publisher.Sinks
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
+import spock.lang.Unroll
 import spock.util.concurrent.PollingConditions
 
 import java.time.Duration
@@ -332,6 +333,73 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
 
         cleanup:
         transport.close()
+    }
+
+    void "a service that acknowledges each connection and closes it again spends the reconnect attempts"() {
+        given:
+        def transport = new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10),
+                { Mono.empty() }, null, 2, Duration.ofMillis(10))
+        def errors = new CopyOnWriteArrayList<Throwable>()
+        subscriptions << transport.executeSubscription(request("a"), [:]).subscribe({ }, { errors << it })
+
+        when:
+        3.times { connection ->
+            new PollingConditions(timeout: 5).eventually { assert endpoints.size() == connection + 1 }
+            endpoints[connection].acknowledge()
+            endpoints[connection].listener.onClose(CloseReason.INTERNAL_ERROR)
+        }
+
+        then:
+        new PollingConditions(timeout: 5).eventually { assert errors.size() == 1 }
+        errors[0].message.startsWith("The GraphQL service closed the WebSocket connection: 1011")
+        endpoints.size() == 3
+
+        cleanup:
+        transport.close()
+    }
+
+    @Unroll
+    void "a connection that carried a message gives the reconnect attempts back: #message"() {
+        given:
+        def transport = new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10),
+                { Mono.empty() }, null, 1, Duration.ofMillis(10))
+        def errors = new CopyOnWriteArrayList<Throwable>()
+        subscriptions << transport.executeSubscription(request("a"), [:]).subscribe({ }, { errors << it })
+
+        when:
+        3.times { connection ->
+            new PollingConditions(timeout: 5).eventually { assert endpoints.size() == connection + 1 }
+            endpoints[connection].acknowledge()
+            endpoints[connection].listener.onMessage(message)
+            endpoints[connection].listener.onClose(CloseReason.INTERNAL_ERROR)
+        }
+
+        then:
+        new PollingConditions(timeout: 5).eventually { assert endpoints.size() == 4 }
+        errors.empty
+
+        cleanup:
+        transport.close()
+
+        where:
+        message << ['{"type":"next","id":"1","payload":{"data":{"a":1}}}', '{"type":"pong"}']
+    }
+
+    @Unroll
+    void "the delay of reconnect attempt #attempt from #initial grows to #longest at most"() {
+        expect:
+        WebSocketGraphQLClientTransport.reconnectDelayMillis(initial, attempt, 0) == longest.intdiv(2)
+        WebSocketGraphQLClientTransport.reconnectDelayMillis(initial, attempt, 1) == longest
+
+        where:
+        initial                 | attempt | longest
+        Duration.ofSeconds(1)   | 1       | 1000
+        Duration.ofSeconds(1)   | 2       | 2000
+        Duration.ofSeconds(1)   | 5       | 16000
+        Duration.ofSeconds(1)   | 6       | 30000
+        Duration.ofSeconds(1)   | 1000    | 30000
+        Duration.ofMinutes(1)   | 1       | 60000
+        Duration.ofMinutes(1)   | 3       | 60000
     }
 
     void "subscriptions whose headers differ once they reconnect go on connections of their own"() {

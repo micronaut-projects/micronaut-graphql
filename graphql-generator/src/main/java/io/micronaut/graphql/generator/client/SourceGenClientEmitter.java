@@ -52,10 +52,12 @@ public final class SourceGenClientEmitter implements ClientEmitter {
 
     private static final String SERDEABLE_ANNOTATION = "io.micronaut.serde.annotation.Serdeable";
     private static final String JSON_PROPERTY_ANNOTATION = "com.fasterxml.jackson.annotation.JsonProperty";
+    private static final String JSON_INCLUDE_ANNOTATION = "com.fasterxml.jackson.annotation.JsonInclude";
     private static final String NULLABLE_ANNOTATION = "org.jspecify.annotations.Nullable";
     private static final String NULL_MARKED_ANNOTATION = "org.jspecify.annotations.NullMarked";
+    private static final String STRING = "String";
     private static final Set<String> LANG_TYPES = Set.of(
-        "String", "Object", "Boolean", "Byte", "Short", "Character", "Integer", "Long", "Float", "Double"
+        STRING, "Object", "Boolean", "Byte", "Short", "Character", "Integer", "Long", "Float", "Double"
     );
     // the characters of a string literal, of up to 3 bytes each in the modified UTF-8 of a class file
     private static final int MAX_LITERAL_CHARS = 65_535 / 3;
@@ -65,6 +67,11 @@ public final class SourceGenClientEmitter implements ClientEmitter {
         AnnotationDef.builder(ClassTypeDef.of(SERDEABLE_ANNOTATION)).build();
     private static final AnnotationDef NULLABLE_DEF =
         AnnotationDef.builder(ClassTypeDef.of(NULLABLE_ANNOTATION)).build();
+    private static final ClassTypeDef INCLUDE_TYPE = ClassTypeDef.of(JSON_INCLUDE_ANNOTATION + "$Include", true);
+    private static final AnnotationDef INCLUDE_NON_NULL_DEF =
+        AnnotationDef.builder(ClassTypeDef.of(JSON_INCLUDE_ANNOTATION))
+            .addMember("value", INCLUDE_TYPE.getStaticField("NON_NULL", INCLUDE_TYPE))
+            .build();
 
     private final JavaPoetSourceGenerator generator = new JavaPoetSourceGenerator();
 
@@ -72,6 +79,7 @@ public final class SourceGenClientEmitter implements ClientEmitter {
      * Creates a new {@link SourceGenClientEmitter}.
      */
     public SourceGenClientEmitter() {
+        // for the service loader, which needs a public constructor
     }
 
     @Override
@@ -82,7 +90,7 @@ public final class SourceGenClientEmitter implements ClientEmitter {
     @Override
     public Map<String, String> emit(ClientModel model) {
         Map<String, String> files = new TreeMap<>();
-        boolean stringShadowed = model.packageTypeNames().contains("String");
+        boolean stringShadowed = model.packageTypeNames().contains(STRING);
         if (model.nullability() == NullabilityMode.JSPECIFY) {
             files.put("package-info.java", packageInfo(model.packageName()));
         }
@@ -92,23 +100,27 @@ public final class SourceGenClientEmitter implements ClientEmitter {
             String rendered = write(recordDef);
             rendered = qualifyShadowedLangTypes(rendered, operation, model);
             rendered = injectRecordConstants(rendered, operation.constants(), stringShadowed);
-            files.put(operation.name() + ".java", rendered);
+            files.put(fileName(operation.name()), rendered);
         }
         for (RecordModel input : model.inputs()) {
             String fqn = model.packageName() + "." + input.name();
             RecordDef recordDef = buildRecordDef(fqn, input, model, true);
             String rendered = write(recordDef);
             rendered = qualifyShadowedLangTypes(rendered, input, model);
-            files.put(input.name() + ".java", rendered);
+            files.put(fileName(input.name()), rendered);
         }
         for (EnumModel enumModel : model.enums()) {
             String fqn = model.packageName() + "." + enumModel.javaName();
             EnumDef enumDef = buildEnumDef(fqn, enumModel, model);
             String rendered = write(enumDef);
             rendered = injectEnumConstantJsonProperties(rendered, enumModel, model.serdeable());
-            files.put(enumModel.javaName() + ".java", rendered);
+            files.put(fileName(enumModel.javaName()), rendered);
         }
         return files;
+    }
+
+    private static String fileName(String typeName) {
+        return typeName + ".java";
     }
 
     private RecordDef buildRecordDef(String fqn, RecordModel record, ClientModel model, boolean topLevel) {
@@ -125,6 +137,9 @@ public final class SourceGenClientEmitter implements ClientEmitter {
                 propBuilder.addAnnotation(AnnotationDef.builder(ClassTypeDef.of(JSON_PROPERTY_ANNOTATION))
                     .addMember("value", component.graphQLName())
                     .build());
+            }
+            if (model.serdeable() && component.omitNull()) {
+                propBuilder.addAnnotation(INCLUDE_NON_NULL_DEF);
             }
             builder.addProperty(propBuilder.build());
         }
@@ -213,7 +228,7 @@ public final class SourceGenClientEmitter implements ClientEmitter {
         if (braceIndex < 0) {
             return rendered;
         }
-        String stringType = stringShadowed ? "java.lang.String" : "String";
+        String stringType = stringShadowed ? "java.lang.String" : STRING;
         StringBuilder block = new StringBuilder();
         for (ConstantModel constant : constants) {
             block.append('\n');
@@ -360,46 +375,47 @@ public final class SourceGenClientEmitter implements ClientEmitter {
 
     private static String replaceShadowedOutsideStringsAndComments(String text, Pattern pattern, String replacement) {
         StringBuilder out = new StringBuilder(text.length());
-        int i = 0;
-        int n = text.length();
         int codeStart = 0;
-        while (i < n) {
-            char c = text.charAt(i);
-            if (c == '"' || (c == '/' && i + 1 < n && (text.charAt(i + 1) == '/' || text.charAt(i + 1) == '*'))) {
-                if (i > codeStart) {
-                    appendQualifiedSegment(out, text, codeStart, i, pattern, replacement);
-                }
-                if (c == '"') {
-                    int start = i++;
-                    while (i < n) {
-                        char sc = text.charAt(i++);
-                        if (sc == '\\' && i < n) {
-                            i++;
-                        } else if (sc == '"') {
-                            break;
-                        }
-                    }
-                    out.append(text, start, i);
-                } else if (text.charAt(i + 1) == '/') {
-                    int start = i;
-                    int nl = text.indexOf('\n', i);
-                    i = nl < 0 ? n : nl + 1;
-                    out.append(text, start, i);
-                } else {
-                    int start = i;
-                    int end = text.indexOf("*/", i + 2);
-                    i = end < 0 ? n : end + 2;
-                    out.append(text, start, i);
-                }
-                codeStart = i;
+        int i = 0;
+        while (i < text.length()) {
+            int end = endOfStringOrComment(text, i);
+            if (end > i) {
+                appendQualifiedSegment(out, text, codeStart, i, pattern, replacement);
+                out.append(text, i, end);
+                codeStart = end;
+                i = end;
             } else {
                 i++;
             }
         }
-        if (n > codeStart) {
-            appendQualifiedSegment(out, text, codeStart, n, pattern, replacement);
-        }
+        appendQualifiedSegment(out, text, codeStart, text.length(), pattern, replacement);
         return out.toString();
+    }
+
+    /**
+     * @return the end of the string literal or the comment that starts at a position, or the position if none does
+     */
+    private static int endOfStringOrComment(String text, int start) {
+        if (text.charAt(start) == '"') {
+            return endOfString(text, start);
+        }
+        if (text.startsWith("//", start)) {
+            int newLine = text.indexOf('\n', start);
+            return newLine < 0 ? text.length() : newLine + 1;
+        }
+        if (text.startsWith("/*", start)) {
+            int end = text.indexOf("*/", start + 2);
+            return end < 0 ? text.length() : end + 2;
+        }
+        return start;
+    }
+
+    private static int endOfString(String text, int start) {
+        int i = start + 1;
+        while (i < text.length() && text.charAt(i) != '"') {
+            i += text.charAt(i) == '\\' ? 2 : 1;
+        }
+        return Math.min(i + 1, text.length());
     }
 
     private static void appendQualifiedSegment(StringBuilder out, String fullText, int start, int end,
@@ -476,22 +492,20 @@ public final class SourceGenClientEmitter implements ClientEmitter {
         if (endsWithWordAt(text, p + 1, "record")) {
             return false;
         }
-        int nullableEnd = p + 1;
-        String shortAnn = "@Nullable";
-        String longAnn = "@org.jspecify.annotations.Nullable";
-        if (nullableEnd >= shortAnn.length() && text.regionMatches(nullableEnd - shortAnn.length(), shortAnn, 0, shortAnn.length())) {
-            int beforeAnn = skipWhitespaceBack(text, nullableEnd - shortAnn.length());
-            if (beforeAnn >= 0 && text.charAt(beforeAnn) == '.') {
-                return false;
-            }
+        return !isQualifiedAnnotation(text, p + 1, "@Nullable")
+            && !isQualifiedAnnotation(text, p + 1, "@org.jspecify.annotations.Nullable");
+    }
+
+    /**
+     * @return whether the annotation ends at a position and follows a dot, as in {@code Outer.@Nullable Inner}
+     */
+    private static boolean isQualifiedAnnotation(String text, int end, String annotation) {
+        int start = end - annotation.length();
+        if (start < 0 || !text.startsWith(annotation, start)) {
+            return false;
         }
-        if (nullableEnd >= longAnn.length() && text.regionMatches(nullableEnd - longAnn.length(), longAnn, 0, longAnn.length())) {
-            int beforeAnn = skipWhitespaceBack(text, nullableEnd - longAnn.length());
-            if (beforeAnn >= 0 && text.charAt(beforeAnn) == '.') {
-                return false;
-            }
-        }
-        return true;
+        int before = skipWhitespaceBack(text, start);
+        return before >= 0 && text.charAt(before) == '.';
     }
 
     private static int skipWhitespaceBack(String text, int endExclusive) {

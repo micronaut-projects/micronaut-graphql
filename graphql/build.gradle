@@ -41,12 +41,6 @@ dependencies {
     testRuntimeOnly(mnReactor.micrometer.context.propagation)
 }
 
-micronautBuild {
-    resolutionStrategy {
-        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java.get()}"
-    }
-}
-
 // The propagation mode is a setting of the whole JVM, and the applications of the other specs
 // propagate with thread locals, with Micronaut Reactor's automatic context propagation: the specs
 // that propagate with scoped values run in a JVM of their own

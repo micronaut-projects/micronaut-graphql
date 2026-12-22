@@ -39,8 +39,9 @@ public interface ClientEmitter {
      * Emits source files for the given lowered client model.
      *
      * @param model the lowered client model
-     * @return a map of file names relative to the package directory (such as {@code "GetBookQuery.java"}
-     *         or {@code "package-info.java"}) to source file contents, without {@link ClientGenerator#GENERATED_MARKER}
+     * @return a map of the names of the files of the package directory (such as {@code "GetBookQuery.java"},
+     *         {@code "GetBookQuery.kt"} or {@code "package-info.java"}, without a directory) to source file contents,
+     *         without {@link ClientGenerator#GENERATED_MARKER}
      */
     Map<String, String> emit(ClientModel model);
 }

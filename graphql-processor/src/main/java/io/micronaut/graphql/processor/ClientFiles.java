@@ -134,16 +134,20 @@ final class ClientFiles {
             try {
                 registry.merge(parser.parse(read(file)));
             } catch (SchemaProblem e) {
-                return new Schema(null, "The GraphQL schema file " + file + " is invalid: " + messages(e.getErrors()));
+                return invalid("file " + file, messages(e.getErrors()));
             }
         }
         try {
             return new Schema(new SchemaGenerator().makeExecutableSchema(registry, RuntimeWiring.MOCKED_WIRING), null);
         } catch (SchemaProblem e) {
-            return new Schema(null, "The GraphQL schema " + path + " is invalid: " + messages(e.getErrors()));
+            return invalid(path.toString(), messages(e.getErrors()));
         } catch (InvalidSchemaException e) {
-            return new Schema(null, "The GraphQL schema " + path + " is invalid: " + e.getMessage());
+            return invalid(path.toString(), e.getMessage());
         }
+    }
+
+    private static Schema invalid(String source, @Nullable String problem) {
+        return new Schema(null, "The GraphQL schema " + source + " is invalid: " + problem);
     }
 
     private static String messages(List<GraphQLError> errors) {

@@ -31,9 +31,3 @@ dependencies {
     testRuntimeOnly(mn.snakeyaml)
 }
 
-micronautBuild {
-    resolutionStrategy {
-        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java.get()}"
-    }
-}
-

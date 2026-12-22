@@ -61,6 +61,27 @@ class GraphQLResponsesSpec extends Specification {
     }
 
     @Unroll
+    void "a deferred fragment adds its fields to the elements of a list that arrived before: #description"() {
+        given:
+        Map<String, Object> accumulated = [:]
+        GraphQLResponses.mergeIncremental(jsonMapper, accumulated, node('{"data":{"books":' + initial + '},"hasNext":true}'))
+
+        when:
+        JsonNode merged = GraphQLResponses.mergeIncremental(jsonMapper, accumulated,
+            node('{"incremental":[{"data":{"books":' + deferred + '},"path":[]}],"hasNext":false}'))
+
+        then:
+        map(merged).data.books == books
+
+        where:
+        description         | initial                      | deferred                          | books
+        "objects"           | '[{"id":1},{"id":2}]'        | '[{"title":"A"},{"title":"B"}]'   | [[id: 1, title: "A"], [id: 2, title: "B"]]
+        "a list of lists"   | '[[{"id":1}],[{"id":2}]]'    | '[[{"title":"A"}],[{"title":"B"}]]' | [[[id: 1, title: "A"]], [[id: 2, title: "B"]]]
+        "a null element"    | '[{"id":1},null]'            | '[{"title":"A"},null]'            | [[id: 1, title: "A"], null]
+        "scalars"           | '["a","b"]'                  | '["a","b"]'                       | ["a", "b"]
+    }
+
+    @Unroll
     void "a @stream payload puts its items at the index its path ends with: #description"() {
         given:
         Map<String, Object> accumulated = [:]
