@@ -79,6 +79,11 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         @Introspected
         @io.micronaut.graphql.annotation.GraphQLName("BookInput")
+        @org.jspecify.annotations.NullMarked
+        record TitleInput(String title, Genre genre) {}
+
+        @Introspected
+        @io.micronaut.graphql.annotation.GraphQLName("BookInput")
         class NoteInput {
             private String title;
             private Genre genre;
@@ -176,6 +181,17 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "an ignored primitive input parameter" | SCHEMA                                              | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(LimitedInput input)") | "The constructor parameter limit of test.LimitedInput is ignored with @GraphQLIgnore, but the input type cannot be built without it"
         "an input field of an ignored property" | SCHEMA                                             | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(NoteInput input)") | "The input type BookInput has the field genre, but test.NoteInput has no constructor parameter or writable property named genre"
         "a plain Future"                   | SCHEMA.replace("book(id: ID!): Book", "book(id: ID!): Book\n name: String") | RESOLVERS + '@Query java.util.concurrent.Future<String> name() { return null; }' | "A resolver method cannot return a Future that is not a CompletionStage"
+        "a class for a String" | SCHEMA | RESOLVERS.replace('String author(@Source Book book) { return "x"; }', 'BookInput author(@Source Book book) { return null; }') | "The field Book.author has the type String in the schema, which test.BookInput does not map to. Use a String, or map the class to the scalar with @GraphQLScalar(\"String\")"
+        "an interface for a String" | SCHEMA | RESOLVERS.replace('String author(@Source Book book) { return "x"; }', 'Comparable<String> author(@Source Book book) { return null; }') | "The field Book.author has the type String in the schema, which java.lang.Comparable does not map to"
+        "a class for an ID argument" | SCHEMA | RESOLVERS.replace("String id", "BookInput id") | "The argument Query.book(id) has the type ID in the schema, which test.BookInput does not map to"
+        "a boolean for a Date" | SCHEMA.replace("author: String!", "author: Date!") + "scalar Date" | RESOLVERS.replace('String author(@Source Book book) { return "x"; }', 'boolean author(@Source Book book) { return true; }') | "The field Book.author has the type Date in the schema, which boolean does not map to"
+        "a date for a Long" | SCHEMA.replace("author: String!", "author: Long!") + "scalar Long" | RESOLVERS.replace('String author(@Source Book book) { return "x"; }', 'java.time.LocalDate author(@Source Book book) { return null; }') | "The field Book.author has the type Long in the schema, which java.time.LocalDate does not map to"
+        "an argument no parameter takes" | SCHEMA.replace("books(first: Int)", "books(first: Int, genre: Genre)") | RESOLVERS | "The field Query.books has the argument genre, which no parameter of Api.books takes. Add a parameter for it, or a DataFetchingEnvironment to read it from"
+        "an argument of a batched field" | SCHEMA.replace("author: String!", "author(upper: Boolean): String!") | RESOLVERS.replace('String author(@Source Book book) { return "x"; }', '@Batched java.util.List<String> author(@Source java.util.List<Book> books) { return null; }') | "The field Book.author has the argument upper, which the @Batched method Api.author cannot take. Resolve the field with a @Field method that is not @Batched"
+        "an argument of a property's field" | SCHEMA.replace("title: String!\n            genre", "title(upper: Boolean): String!\n            genre") | RESOLVERS | "The field Book.title has the argument upper, but is read from the property title of test.Book, which takes no argument. Resolve the field with a @Field method that has a parameter for it"
+        "a non-null nullable argument" | SCHEMA | RESOLVERS.replace("@Nullable Integer first", "@org.jspecify.annotations.NonNull Integer first") | "The argument Query.books(first) is nullable in the schema, but bound to a java.lang.Integer that cannot be null. Make it nullable, or make the schema type non-null or give it a default value"
+        "a non-null nullable list element" | SCHEMA.replace("books(first: Int)", "books(first: [Int])") | RESOLVERS.replace("@Nullable Integer first", "java.util.@Nullable List<@org.jspecify.annotations.NonNull Integer> first") | "The argument Query.books(first) element is nullable in the schema, but bound to a java.lang.Integer that cannot be null"
+        "a non-null nullable input field" | SCHEMA.replace("title: String! genre: Genre! }", "title: String genre: Genre! }") | RESOLVERS.replace("Book addBook(BookInput input)", "Book addBook(TitleInput input)") | "The input field BookInput.title is nullable in the schema, but bound to a java.lang.String that cannot be null"
     }
 
     void "a field that the resolver methods of two dependencies resolve fails the compilation that supplies its SDL, naming both"() {
@@ -1084,6 +1100,121 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
      */
     private <T> T withEnumValues(List<String> lines, Closure<T> build) {
         return withEnumLibraries([lines], build)
+    }
+
+    void "the types that have a text form bind to String and ID, and those mapped to a scalar to any scalar"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "java.lang.StringBuilder=String"
+        schema('''
+            type Query {
+                genre(like: String): String
+                site(like: String): String
+                number(like: ID): ID
+                key: ID
+                published: String
+                email(like: String): String
+                handle: ID
+                text: String
+                created: DateTime
+                updated: DateTime
+                day: Date
+                flag: Date
+                total: Long
+            }
+            scalar DateTime
+            scalar Date
+            scalar Long
+            ''')
+
+        when:
+        build('''
+            @Query Genre genre(Genre like) { return like; }
+            @Query java.net.URI site(java.net.URI like) { return like; }
+            @Query long number(Long like) { return 1; }
+            @Query java.util.UUID key() { return null; }
+            @Query java.time.LocalDate published() { return null; }
+            @Query Email email(Email like) { return like; }
+            @Query @io.micronaut.graphql.annotation.GraphQLScalar("ID") Handle handle() { return null; }
+            @Query StringBuilder text() { return null; }
+            @Query java.util.Date created() { return null; }
+            @Query java.time.LocalDateTime updated() { return null; }
+            @Query String day() { return null; }
+            @Query @io.micronaut.graphql.annotation.GraphQLScalar("Date") boolean flag() { return true; }
+            @Query int total() { return 1; }
+        }
+
+        @io.micronaut.graphql.annotation.GraphQLScalar("String")
+        record Email(String value) {}
+
+        record Handle(String value) {
+            ''')
+
+        then:
+        noExceptionThrown()
+    }
+
+    void "a method that takes the environment of the field need not have a parameter for each argument"() {
+        given:
+        schema(SCHEMA.replace("books(first: Int)", "books(first: Int, genre: Genre)"))
+
+        when:
+        build(RESOLVERS.replace("@Nullable Integer first", "@Nullable Integer first, graphql.schema.DataFetchingEnvironment environment"))
+
+        then:
+        noExceptionThrown()
+    }
+
+    void "a nullable argument or input field binds to #description"() {
+        given:
+        schema("""
+            type Query { find(filter: FilterInput, text: String$argumentDefault): String }
+            input FilterInput { text: String$fieldDefault }
+            """)
+
+        when:
+        buildBeanDefinition('test.Api', """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.binding.InputValue;
+            import org.jspecify.annotations.*;
+
+            $annotation
+            @Introspected
+            record FilterInput($type text) {}
+
+            $annotation
+            @GraphQLApi
+            class Api {
+                @Query
+                @Nullable String find(@Nullable FilterInput filter, $type text) { return null; }
+            }
+            """)
+
+        then:
+        noExceptionThrown()
+
+        where:
+        description                                    | annotation    | type                         | argumentDefault | fieldDefault
+        "a type that says nothing of null"             | ""            | "String"                     | ""              | ""
+        "a nullable type"                              | "@NullMarked" | "@Nullable String"           | ""              | ""
+        "an optional value"                            | "@NullMarked" | "java.util.Optional<String>" | ""              | ""
+        "an input value"                               | "@NullMarked" | "InputValue<String>"         | ""              | ""
+        "a non-null type, with a default value"        | "@NullMarked" | "String"                     | ' = "a"'        | ' = "b"'
+        "a type whose null a constraint rejects"       | ""            | "@jakarta.validation.constraints.NotNull String" | "" | ""
+    }
+
+    void "a nullable argument with a default value of null does not bind to a non-null type"() {
+        given:
+        schema("type Query { find(text: String = null): String }")
+
+        when:
+        build("@Query @Nullable String find(@org.jspecify.annotations.NonNull String text) { return null; }")
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("The argument Query.find(text) is nullable in the schema, but bound to a java.lang.String that cannot be null")
     }
 
     /**

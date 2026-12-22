@@ -37,9 +37,9 @@ final class ScalarTypes {
     static final String STRING = "String";
     static final String BOOLEAN = "Boolean";
     static final String ID = "ID";
+    static final String INT = "Int";
+    static final String FLOAT = "Float";
 
-    private static final String INT = "Int";
-    private static final String FLOAT = "Float";
     private static final String LONG = "Long";
     private static final String DATE_TIME = "DateTime";
 

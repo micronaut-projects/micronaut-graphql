@@ -315,6 +315,55 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, a nullable argument or input field does not bind to a Kotlin type that is not nullable, unless it has a default"() {
+        given:
+        sample(tool)
+        file("src/main/resources/graphql/schema.graphqls", """
+            type Query { books(title: String): [Book!]! count(filter: FilterInput): Int! }
+            type Book { title: String! }
+            input FilterInput { text: String label: String }
+            """)
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            open class BookApi {
+                @Query
+                open fun books(title: String): List<Book> = listOf()
+            }
+            """)
+        file("src/main/kotlin/app/CountApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @io.micronaut.core.annotation.Introspected
+            data class FilterInput(val text: String = "any", val label: String)
+
+            @GraphQLApi
+            open class CountApi {
+                @Query
+                open fun count(filter: FilterInput?): Int = 1
+            }
+            """)
+
+        when:
+        def result = fail("compileKotlin")
+        report(result)
+
+        then:
+        result.output.contains("The argument Query.books(title) is nullable in the schema, but bound to a java.lang.String that cannot be null")
+        !result.output.contains("The input field FilterInput.text is nullable")
+
+        and: "the stubs of kapt do not tell whether a parameter has a default argument"
+        result.output.contains("The input field FilterInput.label is nullable") == (tool == "ksp")
+
+        where:
+        tool << ["ksp", "kapt"]
+    }
+
     void "with #tool, a code-first module generates its schema from every resolver, also when only a file that is no resolver changes"() {
         given: "no SDL files, in a module that says it is code first, as its schema directory is set"
         sample(tool)

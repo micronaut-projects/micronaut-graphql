@@ -945,6 +945,81 @@ enum Genre {
         sdl.contains('subtitle: String')
         sdl.contains('tags: [String!]!')
         sdl.contains('notes: [String]!')
+    void "NullMarked covers the classes nested in the one that has it, up to one with NullUnmarked"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.NullUnmarked;
+
+            @NullMarked
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book(BookInput input) { return null; }
+
+                @Introspected
+                record Book(String title, Author author) {}
+
+                @Introspected
+                static class Author {
+                    public String getName() { return ""; }
+                }
+
+                @Introspected
+                record BookInput(String title) {}
+
+                @Query
+                Legacy.Shelf shelf() { return null; }
+
+                @NullUnmarked
+                static class Legacy {
+                    @Introspected
+                    record Shelf(String label) {}
+                }
+            }
+            ''')
+
+        then:
+        sdl.contains("  book(input: BookInput!): Book!\n")
+        sdl.contains("type Book {\n  title: String!\n  author: Author!\n}")
+        sdl.contains("type Author {\n  name: String!\n}")
+        sdl.contains("input BookInput {\n  title: String!\n}")
+        sdl.contains("type Shelf {\n  label: String\n}")
+    }
+
+    void "an inherited member is under the NullMarked of the class that declares it, not of the class that inherits it"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import org.jspecify.annotations.NullMarked;
+
+            class Plain {
+                @Query
+                public String maybe(String text) { return null; }
+            }
+
+            @NullMarked
+            class Marked extends Plain {
+                @Query
+                public String always(String text) { return ""; }
+            }
+
+            @GraphQLApi
+            public class Api extends Marked {
+            }
+            ''')
+
+        then:
+        sdl.contains("  always(text: String!): String!\n")
+        sdl.contains("  maybe(text: String): String\n")
+    }
+
     }
 
     void "supports TYPE_USE GraphQLId, rejects @GraphQLId on Map or Object, and maps OptionalInt/Long/Double"() {

@@ -63,8 +63,9 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     public static final String SCHEMA_DIR_OPTION = "micronaut.graphql.schema.dir";
 
     /**
-     * The annotation processor option that maps Java type names to GraphQL scalar names for
-     * code-first schemas, as comma-separated {@code fully.qualified.Type=ScalarName} entries.
+     * The annotation processor option that maps Java type names to GraphQL scalar names, as
+     * comma-separated {@code fully.qualified.Type=ScalarName} entries: a generated schema has the
+     * scalar for the type, and the type binds to a {@code String} or an {@code ID} of an SDL file.
      */
     public static final String SCALARS_OPTION = "micronaut.graphql.schema.scalars";
 
@@ -199,9 +200,10 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         List<ResolverBinding> bindings = bindings(classes, context);
         String id = ModuleWriter.id(context, apis);
         SchemaFiles schema = SchemaFiles.load(context, ModuleWriter.className(id));
+        ScalarTypes scalars = new ScalarTypes(context, configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, classes.get(0)));
         String generated = null;
         if (schema.mode() == SchemaFiles.Mode.CODE_FIRST) {
-            generated = generateSchema(schema, bindings, classes, context);
+            generated = generateSchema(schema, bindings, classes, scalars, context);
             if (generated == null) {
                 return null;
             }
@@ -211,7 +213,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         Problems problems = new Problems();
         TypeDefinitionRegistry registry = schema.isEmpty() ? null : new SchemaMerger(schema, problems).parse();
-        SchemaValidator validator = registry == null ? null : new SchemaValidator(context, schema, bindings, registry, problems);
+        SchemaValidator validator = registry == null ? null : new SchemaValidator(context, schema, bindings, registry, scalars, problems);
         if (validator != null) {
             validator.validate();
         }
@@ -241,9 +243,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      * or {@code null} if it could not be generated, which was reported
      */
     private static @Nullable String generateSchema(SchemaFiles schema, List<ResolverBinding> bindings, List<ClassElement> classes,
-                                                   VisitorContext context) {
+                                                   ScalarTypes scalars, VisitorContext context) {
         ClassElement fallback = classes.get(0);
-        Map<String, String> scalars = configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, fallback);
         String descriptionsOption = ProcessorOptions.get(context, Descriptions.OPTION);
         Descriptions descriptions = Descriptions.of(context, descriptionsOption);
         if (descriptions == null) {

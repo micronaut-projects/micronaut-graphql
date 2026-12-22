@@ -22,6 +22,7 @@ import graphql.language.InputValueDefinition;
 import graphql.language.InterfaceTypeDefinition;
 import graphql.language.ListType;
 import graphql.language.NonNullType;
+import graphql.language.NullValue;
 import graphql.language.ObjectTypeDefinition;
 import graphql.language.OperationTypeDefinition;
 import graphql.language.ScalarTypeDefinition;
@@ -32,7 +33,9 @@ import graphql.language.UnionTypeDefinition;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ConstructorElement;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.KotlinParameterElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
@@ -58,24 +61,19 @@ final class SchemaValidator {
 
     static final Set<String> BUILT_IN_SCALARS = Set.of("String", "Int", "Float", "Boolean", "ID");
 
-    private static final Set<String> INTEGRAL = Set.of(
-            "int", "long", "short", "byte",
-            "java.lang.Integer", "java.lang.Long", "java.lang.Short", "java.lang.Byte",
-            "java.math.BigInteger", "java.util.OptionalInt", "java.util.OptionalLong");
-    private static final Set<String> FLOATING = Set.of(
-            "float", "double", "java.lang.Float", "java.lang.Double", "java.math.BigDecimal", "java.lang.Number",
-            "java.util.OptionalDouble");
-    private static final Set<String> BOOLEAN = Set.of("boolean", "java.lang.Boolean");
     /**
      * How the messages about a field start, followed by its coordinate.
      */
     private static final String THE_FIELD = "The field ";
+    private static final String THE_ARGUMENT = " has the argument ";
+    private static final String DATA_FETCHING_ENVIRONMENT = "graphql.schema.DataFetchingEnvironment";
 
     private final VisitorContext context;
     private final SchemaFiles files;
     private final List<ResolverBinding> bindings;
     private final TypeDefinitionRegistry registry;
     private final Problems problems;
+    private final ScalarChecks scalars;
     private final Map<String, String> rootTypes;
     private final EnumBindings enums;
     private final ObjectTypes objectTypes;
@@ -93,14 +91,16 @@ final class SchemaValidator {
      * @param files    the SDL files
      * @param bindings the resolver methods of the compilation
      * @param registry the types of the schema, which the SDL files define
+     * @param scalars  the scalars that annotations and build options map Java types to
      * @param problems where the mismatches are recorded
      */
     SchemaValidator(VisitorContext context, SchemaFiles files, List<ResolverBinding> bindings, TypeDefinitionRegistry registry,
-                    Problems problems) {
+                    ScalarTypes scalars, Problems problems) {
         this.context = context;
         this.files = files;
         this.bindings = bindings;
         this.registry = registry;
+        this.scalars = new ScalarChecks(scalars);
         this.problems = problems;
         this.rootTypes = rootTypes(registry);
         this.enums = new EnumBindings(registry, files.externalEnumValues(), problems);
@@ -250,9 +250,11 @@ final class SchemaValidator {
         for (InputValueDefinition argument : field.getInputValueDefinitions()) {
             arguments.put(argument.getName(), argument);
         }
+        Map<String, InputValueDefinition> unbound = new LinkedHashMap<>(arguments);
         for (ResolverBinding.ArgumentBinding argument : binding.arguments()) {
             InputValueDefinition definition = arguments.get(argument.name());
             ParameterElement parameter = argument.parameter();
+            unbound.remove(argument.name());
             if (definition == null) {
                 problems.fail(THE_FIELD + coordinate + " has no argument " + argument.name()
                         + (arguments.isEmpty() ? "" : ". Its arguments are " + String.join(", ", arguments.keySet())), parameter, field);
@@ -261,7 +263,28 @@ final class SchemaValidator {
             checkInput(definition.getType(), parameter.getGenericType(),
                     new Usage(parameter, definition, "The argument " + coordinate + "(" + argument.name() + ")"));
         }
+        checkUnbound(binding, coordinate, unbound);
         checkResult(binding, field, coordinate);
+    }
+
+    /**
+     * Fails for the arguments that a client can give and the resolver method would not see.
+     *
+     * @param arguments the arguments of the field that no parameter of the method is bound to
+     */
+    private void checkUnbound(ResolverBinding binding, String coordinate, Map<String, InputValueDefinition> arguments) {
+        MethodElement method = binding.method();
+        for (ParameterElement parameter : method.getParameters()) {
+            if (JavaTypes.isNamed(parameter.getGenericType(), DATA_FETCHING_ENVIRONMENT)) {
+                return;
+            }
+        }
+        for (InputValueDefinition argument : arguments.values()) {
+            problems.fail(THE_FIELD + coordinate + THE_ARGUMENT + argument.getName() + (binding.batched()
+                    ? ", which the @Batched method " + describe(method) + " cannot take. Resolve the field with a @Field method that is not @Batched"
+                    : ", which no parameter of " + describe(method) + " takes. Add a parameter for it, or a DataFetchingEnvironment to read it from"),
+                    method, argument);
+        }
     }
 
     private void checkResult(ResolverBinding binding, FieldDefinition field, String coordinate) {
@@ -409,6 +432,11 @@ final class SchemaValidator {
                         + " has no property " + field.getName() + ", and no @Field method resolves it", type, field);
                 continue;
             }
+            for (InputValueDefinition argument : field.getInputValueDefinitions()) {
+                problems.fail(THE_FIELD + coordinate + THE_ARGUMENT + argument.getName() + ", but is read from the property "
+                        + property.getName() + " of " + type.getName() + ", which takes no argument. Resolve the field with a @Field"
+                        + " method that has a parameter for it", property, argument);
+            }
             ClassElement propertyType = property.getGenericType();
             boolean nullable = JavaTypes.isNullable(property, propertyType);
             ClassElement value = JavaTypes.unwrapOptional(propertyType);
@@ -458,7 +486,31 @@ final class SchemaValidator {
                     + ". Use " + boxed(javaType.getName()) + ", or make the argument non-null");
             return;
         }
+        if (javaType == type && JavaTypes.excludesNull(usage.at(), type, usage.nested()) && !hasDefault(usage)) {
+            problems.fail(usage, " is nullable in the schema, but bound to a " + type.getName() + " that cannot be null. Make it nullable,"
+                    + " or make the schema type non-null" + (usage.nested() ? "" : " or give it a default value"));
+            return;
+        }
         checkInputValue(schemaType, javaType, usage);
+    }
+
+    /**
+     * @return whether an argument or input field that a client omits has a value that is not null:
+     * that of the schema, or that of a Kotlin constructor, which the runtime calls with its default
+     * arguments, unlike a resolver method
+     */
+    private boolean hasDefault(Usage usage) {
+        if (usage.nested()) {
+            return false;
+        }
+        if (usage.definition() instanceof InputValueDefinition definition && definition.getDefaultValue() != null) {
+            return !(definition.getDefaultValue() instanceof NullValue);
+        }
+        if (!(usage.at() instanceof ParameterElement parameter) || !(parameter.getMethodElement() instanceof ConstructorElement constructor)) {
+            return false;
+        }
+        // only KSP tells which parameters have a default argument
+        return parameter instanceof KotlinParameterElement kotlin ? kotlin.hasDefault() : isKotlin(constructor.getDeclaringType());
     }
 
     private void checkInputValue(Type<?> schemaType, ClassElement javaType, Usage usage) {
@@ -573,16 +625,11 @@ final class SchemaValidator {
     }
 
     private void checkScalar(String scalar, ClassElement type, Usage usage) {
-        String name = type.getName();
-        boolean compatible = switch (scalar) {
-            case "Int" -> INTEGRAL.contains(name);
-            case "Float" -> INTEGRAL.contains(name) || FLOATING.contains(name);
-            case "Boolean" -> BOOLEAN.contains(name);
-            case "String", "ID" -> !JavaTypes.isMap(type) && !BOOLEAN.contains(name);
-            default -> true;
-        };
-        if (!compatible) {
-            problems.fail(usage, " has the type " + scalar + " in the schema, which " + name + " does not map to");
+        if (!scalars.accepts(scalar, type, usage.at())) {
+            boolean text = scalar.equals(ScalarTypes.STRING) || scalar.equals(ScalarTypes.ID);
+            problems.fail(usage, " has the type " + scalar + " in the schema, which " + type.getName() + " does not map to"
+                    + (text && ScalarTypes.scalarName(type) == null
+                    ? ". Use a String, or map the class to the scalar with @GraphQLScalar(\"" + scalar + "\")" : ""));
         }
     }
 

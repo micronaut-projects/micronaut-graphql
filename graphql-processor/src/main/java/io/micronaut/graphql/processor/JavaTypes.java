@@ -426,39 +426,66 @@ final class JavaTypes {
         return hasNonNullAnnotation(type.getTypeAnnotationMetadata());
     }
 
+    /**
+     * @param element an element
+     * @return whether the element is in the scope of a {@code @NullMarked}: of the element itself
+     * and what encloses it, up to its package, the nearest that has a {@code @NullMarked} or a
+     * {@code @NullUnmarked} decides
+     */
     static boolean isNullMarked(Element element) {
-        if (hasNullUnmarked(element.getAnnotationMetadata())) {
-            return false;
-        }
-        if (hasNullMarked(element.getAnnotationMetadata())) {
-            return true;
-        }
-        ClassElement owner = null;
-        if (element instanceof ClassElement ce) {
-            owner = ce;
-        } else if (element instanceof MemberElement me) {
-            owner = me.getOwningType();
-        } else if (element instanceof ParameterElement pe) {
-            MethodElement method = pe.getMethodElement();
-            if (hasNullUnmarked(method.getAnnotationMetadata())) {
+        for (Element scope = element; scope != null; scope = enclosing(scope)) {
+            // the annotations of a method include those of the class it is read from
+            AnnotationMetadata annotationMetadata = scope instanceof MethodElement method
+                    ? method.getMethodAnnotationMetadata() : scope.getAnnotationMetadata();
+            if (hasNullUnmarked(annotationMetadata)) {
                 return false;
             }
-            if (hasNullMarked(method.getAnnotationMetadata())) {
+            if (hasNullMarked(annotationMetadata)) {
                 return true;
             }
-            owner = method.getOwningType();
-        }
-        if (owner != null) {
-            if (hasNullUnmarked(owner.getAnnotationMetadata())) {
-                return false;
-            }
-            if (hasNullMarked(owner.getAnnotationMetadata())) {
-                return true;
-            }
-            AnnotationMetadata pkgMeta = owner.getPackage().getAnnotationMetadata();
-            return !hasNullUnmarked(pkgMeta) && hasNullMarked(pkgMeta);
         }
         return false;
+    }
+
+    /**
+     * @return what declares the element in its source: an inherited member is declared by the class
+     * it is inherited from, whatever the class it is read from
+     */
+    private static @Nullable Element enclosing(Element element) {
+        if (element instanceof ParameterElement parameter) {
+            return parameter.getMethodElement();
+        }
+        if (element instanceof ClassElement type) {
+            ClassElement outer = type.getEnclosingType().orElse(null);
+            return outer != null ? outer : type.getPackage();
+        }
+        return element instanceof MemberElement member ? member.getDeclaringType() : null;
+    }
+
+    /**
+     * @param at     the element that declares the type
+     * @param type   its type, or that of the elements of the list that it is
+     * @param nested whether the type is that of the elements of the list
+     * @return whether the type is declared non-null, by an annotation or as it is in the scope of a
+     * {@code @NullMarked}. A validation constraint does not declare it: it rejects a null that the
+     * type allows
+     */
+    static boolean excludesNull(Element at, ClassElement type, boolean nested) {
+        if (isNullableType(type) || !nested && isNullable(at.getAnnotationMetadata())) {
+            return false;
+        }
+        return hasNonNullAnnotation(type.getTypeAnnotationMetadata(), false)
+                || !nested && hasNonNullAnnotation(at.getAnnotationMetadata(), false)
+                // whether the value of a type variable is nullable depends on its type argument
+                || !(type instanceof GenericPlaceholderElement) && isNullMarked(at);
+    }
+
+    /**
+     * @param type a type
+     * @return the type itself, or the type argument that a type variable is given
+     */
+    static ClassElement resolved(ClassElement type) {
+        return type instanceof GenericPlaceholderElement placeholder ? placeholder.getResolved().orElse(type) : type;
     }
 
     private static boolean hasNullMarked(AnnotationMetadata annotationMetadata) {
@@ -470,11 +497,19 @@ final class JavaTypes {
     }
 
     private static boolean hasNonNullAnnotation(AnnotationMetadata annotationMetadata) {
+        return hasNonNullAnnotation(annotationMetadata, true);
+    }
+
+    /**
+     * @param constraints whether the {@code @NotNull} of Bean Validation is one
+     */
+    private static boolean hasNonNullAnnotation(AnnotationMetadata annotationMetadata, boolean constraints) {
         if (annotationMetadata.hasStereotype(AnnotationUtil.NON_NULL)) {
             return true;
         }
         for (String name : annotationMetadata.getAnnotationNames()) {
-            if (name.endsWith(".NonNull") || name.endsWith(".NotNull") || name.endsWith(".Nonnull")) {
+            boolean nonNull = name.endsWith(".NonNull") || name.endsWith(".NotNull") || name.endsWith(".Nonnull");
+            if (nonNull && (constraints || !name.contains(".validation.constraints."))) {
                 return true;
             }
         }
