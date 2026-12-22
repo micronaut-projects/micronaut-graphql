@@ -6,5 +6,7 @@
     {"pattern":"graphql/.*\\.json"},
     {"pattern":"META-INF/graphql/.*\\.json"}
   ]},
-  "bundles":[]
+  "bundles":[
+    {"name":"i18n.Execution"}
+  ]
 }

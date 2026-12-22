@@ -31,6 +31,7 @@ import io.micronaut.http.multipart.FormFieldMetadata
 import io.micronaut.http.server.multipart.MultipartBody
 import io.micronaut.json.JsonMapper
 import org.reactivestreams.Subscriber
+import reactor.core.publisher.Flux
 import reactor.core.publisher.Sinks
 import spock.lang.Specification
 
@@ -38,9 +39,11 @@ import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.nio.charset.StandardCharsets
+import java.time.Duration
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
@@ -49,6 +52,8 @@ import java.util.concurrent.TimeUnit
  * when it is cancelled.
  */
 class GraphQLControllerCancellationSpec extends Specification {
+
+    static final String SUBSCRIPTION = '{"query":"subscription { slow }"}'
 
     List<CompletableFuture<ExecutionResult>> executions = []
     GraphQLExecutor executor = { GraphQLRequest request ->
@@ -208,6 +213,98 @@ class GraphQLControllerCancellationSpec extends Specification {
         executions[0].cancelled
     }
 
+    void "the events of a subscription are cancelled when its response is cancelled before the result reaches it"() {
+        given:
+        boolean cancelled = false
+        Flux<ExecutionResult> events = Flux.<ExecutionResult> never().doOnCancel { cancelled = true }
+        CompletableFuture<?> response = subscribe(request)
+
+        when: "the response is cancelled once the execution has completed: the last action registered runs first"
+        executions[0].whenComplete { result, error -> response.cancel(false) }
+        executions[0].complete(ExecutionResult.newExecutionResult().data(events).build())
+
+        then:
+        response.cancelled
+        cancelled
+
+        where:
+        request << [eventStream(SUBSCRIPTION), eventStreamOrJson(SUBSCRIPTION)]
+    }
+
+    void "the events of a subscription are cancelled when its response is cancelled as it is made"() {
+        given:
+        boolean cancelled = false
+        Flux<ExecutionResult> events = Flux.<ExecutionResult> never().doOnCancel { cancelled = true }
+        CompletableFuture<?> response = subscribe(request)
+
+        when:
+        executions[0].complete(resultReadBy(events) { response.cancel(false) })
+
+        then:
+        response.cancelled
+        cancelled
+
+        where:
+        request << [eventStream(SUBSCRIPTION), eventStreamOrJson(SUBSCRIPTION)]
+    }
+
+    void "the events of a subscription are cancelled when the client abandons the request as its response is made"() {
+        given:
+        boolean cancelled = false
+        Flux<ExecutionResult> events = Flux.<ExecutionResult> never().doOnCancel { cancelled = true }
+        CloseableAvailableByteBody body = Stub(CloseableAvailableByteBody) {
+            toByteArray() >> SUBSCRIPTION.getBytes(StandardCharsets.UTF_8)
+        }
+        ByteBody byteBody = Stub(CloseableByteBody) {
+            buffer() >> CompletableFuture.completedFuture(body)
+        }
+        Runnable abandon = null
+        CompletableFuture<?> response = subscribe(serverRequest(eventStream(SUBSCRIPTION), byteBody) { abandon = it })
+
+        when:
+        executions[0].complete(resultReadBy(events) { abandon.run() })
+
+        then:
+        response.completedExceptionally
+        cancelled
+    }
+
+    void "the events of a subscription whose response is delivered are left to it"() {
+        given:
+        boolean cancelled = false
+        Flux<ExecutionResult> events = Flux.<ExecutionResult> never().doOnCancel { cancelled = true }
+        CompletableFuture<?> response = subscribe(eventStream(SUBSCRIPTION))
+
+        when:
+        executions[0].complete(ExecutionResult.newExecutionResult().data(events).build())
+
+        then:
+        response.get(5, TimeUnit.SECONDS).status() == HttpStatus.OK
+
+        when: "it is too late to cancel the response"
+        response.cancel(false)
+
+        then:
+        !cancelled
+    }
+
+    private CompletableFuture<?> subscribe(HttpRequest<?> request) {
+        httpConfiguration.sse.enabled = true
+        httpConfiguration.sse.keepAlive = Duration.ofMinutes(1)
+        controller.post(null, null, null, null, request).toCompletableFuture()
+    }
+
+    /**
+     * The result of a subscription that calls an action when its events are read from it.
+     */
+    private ExecutionResult resultReadBy(Flux<ExecutionResult> events, Closure<?> action) {
+        Stub(ExecutionResult) {
+            isDataPresent() >> true
+            getErrors() >> []
+            getData() >> { action(); events }
+        }
+    }
+
     void "a POST body that is buffered is read and executed"() {
         given:
         CloseableAvailableByteBody body = Mock(CloseableAvailableByteBody)
@@ -222,6 +319,46 @@ class GraphQLControllerCancellationSpec extends Specification {
         1 * body.toByteArray() >> '{"query":"{ slow }"}'.getBytes(StandardCharsets.UTF_8)
         0 * body.close()
         executions.size() == 1
+    }
+
+    void "the response of a POST request fails when its body cannot be copied"() {
+        given:
+        CompletableFuture<CloseableAvailableByteBody> buffered = new CompletableFuture<>()
+        CloseableAvailableByteBody body = Stub(CloseableAvailableByteBody) {
+            toByteArray() >> { throw new OutOfMemoryError("Java heap space") }
+        }
+        ByteBody byteBody = Stub(CloseableByteBody) {
+            buffer() >> buffered
+        }
+
+        when:
+        CompletionStage<?> response = controller.post(null, null, null, null, serverRequest(json('{"query":"{ slow }"}'), byteBody))
+        buffered.complete(body)
+        response.toCompletableFuture().get(1, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        e.cause instanceof OutOfMemoryError
+        executions.empty
+    }
+
+    void "a request for #accept is answered with an error when the executor throws an Error"() {
+        given:
+        httpConfiguration.sse.enabled = true
+        def failing = new GraphQLController({ GraphQLRequest executed -> throw new NoClassDefFoundError("example/Executor") } as GraphQLExecutor,
+                new JacksonGraphQLJsonSerializer(JsonMapper.createDefault()), httpConfiguration, new GraphQLExecutionConfiguration(), blocking)
+
+        when:
+        CompletionStage<HttpResponse<?>> response = failing.post(null, null, null, null, request)
+
+        then:
+        response.toCompletableFuture().get(1, TimeUnit.SECONDS).status() == HttpStatus.INTERNAL_SERVER_ERROR
+
+        where:
+        accept              | request
+        "JSON"              | json('{"query":"{ slow }"}')
+        "an event stream"   | eventStream('{"query":"{ slow }"}')
+        "one or the other"  | eventStreamOrJson('{"query":"{ slow }"}')
     }
 
     void "a multipart request whose operation the blocking executor rejects is answered with an error"() {
@@ -248,9 +385,13 @@ class GraphQLControllerCancellationSpec extends Specification {
     /**
      * A server request with the given body, which the controller buffers, delegating the rest to a request.
      */
-    private static ServerHttpRequest<?> serverRequest(HttpRequest<?> request, ByteBody byteBody) {
+    private static ServerHttpRequest<?> serverRequest(HttpRequest<?> request, ByteBody byteBody, Closure<?> whenAbandoned = null) {
         (ServerHttpRequest<?>) Proxy.newProxyInstance(GraphQLControllerCancellationSpec.classLoader, [ServerHttpRequest] as Class[],
                 { Object proxy, Method method, Object[] args ->
+                    if (method.name == "whenAbandoned" && whenAbandoned != null) {
+                        whenAbandoned(args[0])
+                        return ({ } as Runnable)
+                    }
                     if (method.declaringClass == ServerHttpRequest) {
                         return method.name == "byteBody" ? byteBody : InvocationHandler.invokeDefault(proxy, method, args)
                     }
@@ -268,6 +409,10 @@ class GraphQLControllerCancellationSpec extends Specification {
 
     private static HttpRequest<?> eventStream(String body) {
         json(body).accept(MediaType.TEXT_EVENT_STREAM_TYPE)
+    }
+
+    private static HttpRequest<?> eventStreamOrJson(String body) {
+        json(body).accept(MediaType.APPLICATION_JSON_TYPE, MediaType.TEXT_EVENT_STREAM_TYPE)
     }
 
     private HttpRequest<?> multipartRequest() {

@@ -102,6 +102,7 @@ final class SchemaValidator {
      * undone, so it is always read from this field.
      */
     private Outputs outputs;
+    private final ScalarTypes scalarTypes;
     /**
      * The fields that the resolver methods of the module and of its dependencies resolve.
      */
@@ -126,14 +127,16 @@ final class SchemaValidator {
      * @param files    the SDL files
      * @param bindings the resolver methods of the compilation
      * @param registry the types of the schema, which the SDL files define
+     * @param scalars  the scalars that annotations and build options map Java types to
      * @param problems where the mismatches are recorded
      */
     SchemaValidator(VisitorContext context, SchemaFiles files, List<ResolverBinding> bindings, TypeDefinitionRegistry registry,
-                    Problems problems) {
+                    ScalarTypes scalars, Problems problems) {
         this.context = context;
         this.files = files;
         this.bindings = bindings;
         this.registry = registry;
+        this.scalarTypes = scalars;
         this.problems = problems;
         this.rootTypes = rootTypes(registry);
         this.outputs = new Outputs(new HashSet<>(), new LinkedHashMap<>(), new HashSet<>(), new ArrayList<>(),
@@ -969,6 +972,10 @@ final class SchemaValidator {
     }
 
     private void checkScalar(String scalar, ClassElement type, Usage usage) {
+        if (scalar.equals(ScalarTypes.UPLOAD)) {
+            checkUpload(type, usage);
+            return;
+        }
         String name = type.getName();
         boolean compatible = switch (scalar) {
             case "Int" -> INTEGRAL.contains(name);
@@ -979,6 +986,24 @@ final class SchemaValidator {
         };
         if (!compatible) {
             problems.fail(usage, " has the type " + scalar + " in the schema, which " + name + " does not map to");
+        }
+    }
+
+    /**
+     * Fails for a use of the {@code Upload} scalar that the one the module provides does not
+     * support, which is only an argument or an input field that takes the file, unless the
+     * application maps the type to a scalar of its own with that name.
+     */
+    private void checkUpload(ClassElement type, Usage usage) {
+        if (ScalarTypes.UPLOAD.equals(scalarTypes.customScalarName(usage.at(), type, false))) {
+            return;
+        }
+        String upload = " has the type Upload in the schema, a file of a multipart request, which ";
+        String mapping = "map the type to a scalar of the application with @GraphQLScalar(\"Upload\")";
+        if (usage.definition() instanceof FieldDefinition) {
+            problems.fail(usage, upload + "a field cannot return. Return another type, or " + mapping);
+        } else if (type.isArray() || !ScalarTypes.UPLOAD.equals(ScalarTypes.scalarName(type))) {
+            problems.fail(usage, upload + JavaTypes.describe(type) + " does not map to. Use " + ScalarTypes.FILE_UPLOAD + ", or " + mapping);
         }
     }
 

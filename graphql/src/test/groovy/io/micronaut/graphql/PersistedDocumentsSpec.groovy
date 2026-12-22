@@ -173,6 +173,62 @@ class PersistedDocumentsSpec extends Specification {
         post([extensions: apq(echo)]).body.data == [echo: 1]
     }
 
+    void "registered documents are kept up to a total length"() {
+        given: "room for two of three documents, which are longer than their number allows for"
+        String padded = "{ hello } #" + "x" * 80
+        String other = "{ nested { hello } } #" + "x" * 80
+        String last = "{ echo(n: 1) } #" + "x" * 80
+        start(["graphql.persisted-documents.automatic.max-weight": 250])
+
+        when:
+        def answers = [padded, other, last].collect { post([query: it, extensions: apq(it)]) }
+
+        then: "each is executed, and the least recently used one is dropped"
+        answers*.status == [200, 200, 200]
+        get([extensions: apq(padded)]).body.errors*.message == ["PersistedQueryNotFound"]
+        get([extensions: apq(other)]).body.data == [nested: [hello: "world"]]
+        get([extensions: apq(last)]).body.data == [echo: 1]
+    }
+
+    void "a GET request for a document the server does not have is answered with a response that is not cached: #problem, legacy status codes #legacy"() {
+        given:
+        start(properties + ["graphql.http.legacy-status-codes": legacy], enabled)
+        String accept = legacy ? "application/json" : "application/graphql-response+json"
+
+        when:
+        def answer = get(parameters, accept)
+
+        then:
+        answer.status == (legacy ? 200 : 422)
+        answer.body.errors*.extensions.classification == [classification]
+        answer.cacheControl == "no-store"
+
+        and: "no cache stores the response to a POST request without being told to"
+        post(parameters, accept).cacheControl == null
+
+        where:
+        [problem, enabled, properties, parameters, classification, legacy] << [
+                ["a hash", true, [:], [extensions: apq(HELLO)], "PERSISTED_DOCUMENT_NOT_FOUND"],
+                ["an identifier", true, [:], [documentId: "nope"], "PERSISTED_DOCUMENT_NOT_FOUND"],
+                ["a hash, with registration off", true, ["graphql.persisted-documents.automatic.enabled": false],
+                 [extensions: apq(HELLO)], "PERSISTED_DOCUMENT_NOT_SUPPORTED"],
+                ["a hash, without persisted documents", false, [:], [extensions: apq(HELLO)], "PERSISTED_DOCUMENT_NOT_SUPPORTED"]
+        ].collectMany { [it + true, it + false] }
+    }
+
+    void "the response of a GET request that executes a persisted document says nothing about caching"() {
+        given:
+        start([:])
+        post([query: HELLO, extensions: apq(HELLO)])
+
+        when:
+        def answer = get([extensions: apq(HELLO)])
+
+        then:
+        answer.body.data == [hello: "world"]
+        answer.cacheControl == null
+    }
+
     void "a request names a document of the manifest by its identifier: #documentId"() {
         given:
         start(["graphql.persisted-documents.manifests": [manifest([(sha256(HELLO)): HELLO, "echo-v1": "{ echo(n: 2) }"])]])
@@ -534,30 +590,32 @@ class PersistedDocumentsSpec extends Specification {
         httpClient = embeddedServer.applicationContext.createBean(HttpClient, embeddedServer.URL)
     }
 
-    private Answer get(Map<String, Object> parameters) {
+    private Answer get(Map<String, Object> parameters, String accept = "application/graphql-response+json") {
         UriBuilder uri = UriBuilder.of("/graphql")
         parameters.each { name, value -> uri.queryParam(name, value instanceof String ? value : JSON.writeValueAsString(value)) }
-        return exchange(HttpRequest.GET(uri.toString()))
+        return exchange(HttpRequest.GET(uri.toString()), accept)
     }
 
-    private Answer post(Map<String, Object> body) {
-        return exchange(HttpRequest.POST("/graphql", body))
+    private Answer post(Map<String, Object> body, String accept = "application/graphql-response+json") {
+        return exchange(HttpRequest.POST("/graphql", body), accept)
     }
 
-    private Answer exchange(MutableHttpRequest<?> request) {
-        request.header("Accept", "application/graphql-response+json")
+    private Answer exchange(MutableHttpRequest<?> request, String accept = "application/graphql-response+json") {
+        request.header("Accept", accept)
         HttpResponse<Map> response
         try {
             response = httpClient.toBlocking().exchange(request, Map)
         } catch (HttpClientResponseException e) {
-            return new Answer(status: e.status.code, body: e.response.getBody(Map).orElse(null))
+            return new Answer(status: e.status.code, body: e.response.getBody(Map).orElse(null),
+                    cacheControl: e.response.header("Cache-Control"))
         }
-        return new Answer(status: response.status.code, body: response.body())
+        return new Answer(status: response.status.code, body: response.body(), cacheControl: response.header("Cache-Control"))
     }
 
     static class Answer {
         int status
         Map body
+        String cacheControl
     }
 
     @Factory

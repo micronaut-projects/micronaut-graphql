@@ -160,6 +160,8 @@ final class GraphQLApiFactory {
         resolverBinder.bind(modules);
         wireRenamedEnumValues(modules, registry, wiring);
         wireAbstractTypes(registry, typeResolver, wiring);
+        // a configurer can replace what is wired above, which the builder refuses in its strict mode
+        wiring.strictMode(false);
         for (RuntimeWiringConfigurer configurer : ordered(configurers)) {
             configurer.configure(wiring);
         }

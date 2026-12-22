@@ -33,6 +33,8 @@ Exceptions thrown by data fetchers are hidden from clients by default to prevent
 . Exception types matching `graphql.execution.errors.show-messages-for` (and not excluded by `hide-messages-for`) keep their message.
 . All other exceptions are logged and reported with `graphql.execution.errors.default-message` (`Internal server error`), classification `INTERNAL_ERROR`, and an `errorId` extension holding the id the exception was logged with.
 
+An exception that waiting for a future wraps, in an `ExecutionException` or a `CompletionException`, is handled as the exception it wraps.
+
 The errors reported in the last three cases keep the path and locations of the field that failed. The error a resolver returns is reported as it is, so a resolver must copy the path and locations of the `error` it is given to keep them, as the example below does. A data fetcher can still return a `DataFetcherResult` with errors of its own, which are reported unchanged.
 
 snippet::io.micronaut.graphql.docs.NotFoundResolver[project-base="docs-examples/guide", tags="clazz"]

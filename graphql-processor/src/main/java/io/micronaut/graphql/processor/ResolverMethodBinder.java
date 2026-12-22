@@ -49,16 +49,6 @@ import java.util.Set;
  */
 final class ResolverMethodBinder {
 
-    /**
-     * The access annotation of Micronaut Security, whose rules are checked for each field.
-     */
-    private static final String SECURED = "io.micronaut.security.annotation.Secured";
-
-    /**
-     * The Jakarta access annotation that grants roles.
-     */
-    private static final String ROLES_ALLOWED = "jakarta.annotation.security.RolesAllowed";
-
     private static final Map<Class<? extends Annotation>, ResolverBinding.Kind> KINDS = Map.of(
             Query.class, ResolverBinding.Kind.QUERY,
             Mutation.class, ResolverBinding.Kind.MUTATION,
@@ -355,16 +345,16 @@ final class ResolverMethodBinder {
     }
 
     private static boolean mixesAccessAnnotations(AnnotationMetadata metadata) {
-        if (!metadata.hasStereotype(ROLES_ALLOWED) || !metadata.hasStereotype(SECURED)) {
+        if (!metadata.hasStereotype(JavaTypes.ROLES_ALLOWED) || !metadata.hasStereotype(JavaTypes.SECURED)) {
             return false;
         }
-        Set<String> rules = new HashSet<>(Arrays.asList(metadata.stringValues(SECURED)));
-        Set<String> roles = new HashSet<>(Arrays.asList(metadata.stringValues(ROLES_ALLOWED)));
+        Set<String> rules = new HashSet<>(Arrays.asList(metadata.stringValues(JavaTypes.SECURED)));
+        Set<String> roles = new HashSet<>(Arrays.asList(metadata.stringValues(JavaTypes.ROLES_ALLOWED)));
         return !rules.equals(roles);
     }
 
     private static boolean hasSecuredExpression(AnnotationMetadata metadata) {
-        AnnotationValue<Annotation> secured = metadata.getAnnotation(SECURED);
+        AnnotationValue<Annotation> secured = metadata.getAnnotation(JavaTypes.SECURED);
         if (secured == null) {
             return false;
         }
@@ -373,7 +363,7 @@ final class ResolverMethodBinder {
                 return true;
             }
         }
-        for (String rule : metadata.stringValues(SECURED)) {
+        for (String rule : metadata.stringValues(JavaTypes.SECURED)) {
             if (rule.contains("#{")) {
                 return true;
             }

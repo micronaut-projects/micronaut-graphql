@@ -135,21 +135,21 @@ final class SchemaGenerator {
      * @param context           the visitor context
      * @param bindings          the resolver methods of the module
      * @param files             the SDL files of the classpath, which the generated schema extends
-     * @param configuredScalars custom scalar mappings from build options
+     * @param scalars           the scalars that annotations and build options map Java types to
      * @param apis              the {@link io.micronaut.graphql.annotation.GraphQLApi} classes of the module,
      *                          whose {@link GraphQLDirectiveDefinition} annotations define directives
      * @param descriptions      the descriptions of the types, fields, arguments and enum values
      * @param fallback          the element to report errors on that no Java element causes
      */
     SchemaGenerator(VisitorContext context, List<ResolverBinding> bindings, SchemaFiles files,
-                    Map<String, String> configuredScalars, List<ClassElement> apis, Descriptions descriptions, Element fallback) {
+                    ScalarTypes scalars, List<ClassElement> apis, Descriptions descriptions, Element fallback) {
         this.context = context;
         this.descriptions = descriptions;
         this.bindings = bindings;
         this.apis = apis;
         this.fallback = fallback;
         this.external = new ExternalSchema(files);
-        this.scalars = new ScalarTypes(context, configuredScalars);
+        this.scalars = scalars;
         this.invalidDirectives = new InvalidDirectives(context);
         for (String root : external.rootTypes().values()) {
             owners.put(root, "the root type " + root);

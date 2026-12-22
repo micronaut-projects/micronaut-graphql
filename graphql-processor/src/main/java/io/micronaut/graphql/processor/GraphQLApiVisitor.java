@@ -252,9 +252,10 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (scalarNames == null) {
             return null;
         }
+        ScalarTypes scalars = scalarTypes(scalarNames, context, classes.get(0));
         GeneratedSchema generated = null;
         if (schema.mode() == SchemaFiles.Mode.CODE_FIRST) {
-            generated = generateSchema(schema, bindings, scalarNames, classes, context);
+            generated = generateSchema(schema, bindings, classes, scalars, context);
             if (generated == null) {
                 return null;
             }
@@ -264,7 +265,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         Problems problems = new Problems();
         TypeDefinitionRegistry registry = schema.isEmpty() ? null : new SchemaMerger(schema, problems).parse();
-        SchemaValidator validator = registry == null ? null : new SchemaValidator(context, schema, bindings, registry, problems);
+        SchemaValidator validator = registry == null ? null
+                : new SchemaValidator(context, schema, bindings, registry, scalars, problems);
         if (validator != null) {
             validator.validate();
         }
@@ -291,14 +293,9 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      *
      * @return the schema, or {@code null} if it could not be generated, which was reported
      */
-    private static @Nullable GeneratedSchema generateSchema(SchemaFiles schema, List<ResolverBinding> bindings, ScalarNames scalarNames,
-                                                            List<ClassElement> classes, VisitorContext context) {
+    private static @Nullable GeneratedSchema generateSchema(SchemaFiles schema, List<ResolverBinding> bindings, List<ClassElement> classes,
+                                                            ScalarTypes scalars, VisitorContext context) {
         ClassElement fallback = classes.get(0);
-        Map<String, String> scalars = new LinkedHashMap<>(ScalarDescriptors.load(context, fallback));
-        if (scalarNames == ScalarNames.MICROPROFILE) {
-            MICROPROFILE_SCALARS.forEach(scalars::putIfAbsent);
-        }
-        scalars.putAll(configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, fallback));
         String descriptionsOption = ProcessorOptions.get(context, Descriptions.OPTION);
         Descriptions descriptions = Descriptions.of(context, descriptionsOption);
         if (descriptions == null) {
@@ -309,6 +306,19 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         SchemaGenerator generator = new SchemaGenerator(context, bindings, schema, scalars, classes, descriptions, fallback);
         String sdl = generator.generate();
         return sdl == null ? null : new GeneratedSchema(sdl, generator.typeNames());
+    }
+
+    /**
+     * @return the scalars that the scalar descriptors, the scalars of MicroProfile GraphQL if they
+     * are picked, and {@link #SCALARS_OPTION} map Java types to, of which the last takes precedence
+     */
+    private static ScalarTypes scalarTypes(ScalarNames names, VisitorContext context, ClassElement fallback) {
+        Map<String, String> scalars = new LinkedHashMap<>(ScalarDescriptors.load(context, fallback));
+        if (names == ScalarNames.MICROPROFILE) {
+            MICROPROFILE_SCALARS.forEach(scalars::putIfAbsent);
+        }
+        scalars.putAll(configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, fallback));
+        return new ScalarTypes(context, scalars);
     }
 
     /**

@@ -108,7 +108,7 @@ class GraphQLApiFactorySpec extends Specification {
 
         where:
         aliases         | message
-        [None: "Alias"] | "Unknown built-in GraphQL scalar 'None' in graphql.schema.scalars.aliases. Known built-in scalars are: BigDecimal, BigInteger, Date, DateTime, LocalDateTime, Long, Time"
+        [None: "Alias"] | "Unknown built-in GraphQL scalar 'None' in graphql.schema.scalars.aliases. Known built-in scalars are: BigDecimal, BigInteger, Date, DateTime, LocalDateTime, Long, Time, Upload"
         [Date: " "]     | "Alias for built-in GraphQL scalar 'Date' in graphql.schema.scalars.aliases must not be blank"
         [Date: "Time"]  | "Multiple built-in GraphQL scalars are mapped to 'Time' in graphql.schema.scalars.aliases"
     }

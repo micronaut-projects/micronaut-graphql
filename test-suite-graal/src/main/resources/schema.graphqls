@@ -1,6 +1,12 @@
 type Query {
     bookById(id: ID): Book
     bookPage(first: Int, after: String): BookConnection!
+    findBook(by: BookBy!): Book
+}
+
+input BookBy @oneOf {
+    id: ID
+    name: String
 }
 
 type Book {

@@ -38,6 +38,15 @@ final class ScalarTypes {
     static final String STRING = "String";
     static final String BOOLEAN = "Boolean";
     static final String ID = "ID";
+    /**
+     * The scalar of a file of a multipart request, {@code GraphQLUploadScalar}.
+     */
+    static final String UPLOAD = "Upload";
+    /**
+     * The class of the values of {@link #UPLOAD}, known by name: only a module that uses it needs
+     * Micronaut HTTP on its classpath.
+     */
+    static final String FILE_UPLOAD = "io.micronaut.http.multipart.CompletedFileUpload";
 
     private static final String INT = "Int";
     private static final String FLOAT = "Float";
@@ -73,6 +82,7 @@ final class ScalarTypes {
             entry("java.time.OffsetDateTime", DATE_TIME),
             entry("java.time.ZonedDateTime", DATE_TIME),
             entry("java.time.Instant", DATE_TIME),
+            entry(FILE_UPLOAD, UPLOAD),
             entry(JavaTypes.OPTIONAL_INT, INT),
             entry(JavaTypes.OPTIONAL_LONG, LONG),
             entry(JavaTypes.OPTIONAL_DOUBLE, FLOAT));

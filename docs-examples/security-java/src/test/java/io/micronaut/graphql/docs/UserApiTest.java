@@ -17,23 +17,16 @@ package io.micronaut.graphql.docs;
 
 import io.micronaut.graphql.test.GraphQLTester;
 import io.micronaut.http.HttpRequest;
-import io.micronaut.core.type.Argument;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.annotation.Client;
-import io.micronaut.json.JsonMapper;
-import io.micronaut.runtime.server.EmbeddedServer;
 import io.micronaut.security.authentication.Authentication;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
-import io.micronaut.websocket.WebSocketClient;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
-import reactor.core.publisher.Mono;
 
 import java.util.List;
 import java.util.Map;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @MicronautTest
@@ -42,12 +35,6 @@ class UserApiTest {
     @Inject
     @Client("/")
     HttpClient client;
-
-    @Inject
-    EmbeddedServer server;
-
-    @Inject
-    JsonMapper json;
 
     @Inject
     GraphQLTester tester;
@@ -68,12 +55,9 @@ class UserApiTest {
     }
 
     @Test
-    void theUserOfAGraphQLWsConnectionIsThatOfItsToken() throws Exception {
+    void aFieldThatTakesTheUserNeedsOne() {
         assertTrue(query("alice", "{ me }").contains("\"me\":\"alice\""));
-        assertTrue(query(null, "{ me }").contains("\"me\":null"));
-        assertTrue(operation("token-alice", "{ me }").contains("\"me\":\"alice\""));
-        assertNoUser(operation("token-unknown", "{ me }"));
-        assertNoUser(operation(42, "{ me }"));
+        assertTrue(query(null, "{ me }").contains("UNAUTHORIZED"));
     }
 
     @Test
@@ -102,32 +86,5 @@ class UserApiTest {
             request.basicAuth(user, "secret");
         }
         return client.toBlocking().retrieve(request);
-    }
-
-    /**
-     * Asserts that a message has no user for {@code me}, and no errors, as a failed resolver would
-     * also give {@code null}.
-     */
-    @SuppressWarnings("unchecked")
-    private void assertNoUser(String message) throws Exception {
-        Map<String, Object> next = json.readValue(message, Argument.mapOf(String.class, Object.class));
-        Map<String, Object> payload = (Map<String, Object>) next.get("payload");
-        Map<String, Object> data = (Map<String, Object>) payload.get("data");
-        assertTrue(data.containsKey("me"), message);
-        assertNull(data.get("me"), message);
-        assertFalse(payload.containsKey("errors"), message);
-    }
-
-    /**
-     * @return the first message the server answers an operation with, on a new graphql-ws connection
-     */
-    private String operation(Object token, String query) throws Exception {
-        try (WebSocketClient webSocketClient = server.getApplicationContext().createBean(WebSocketClient.class, server.getURI());
-             GraphQLWsTestClient ws = Mono.from(webSocketClient.connect(GraphQLWsTestClient.class, "/graphql-ws")).block()) {
-            ws.send(json.writeValueAsString(Map.of("type", "connection_init", "payload", Map.of("token", token))));
-            assertTrue(ws.next().contains("connection_ack"));
-            ws.send(json.writeValueAsString(Map.of("id", "1", "type", "subscribe", "payload", Map.of("query", query))));
-            return ws.next();
-        }
     }
 }

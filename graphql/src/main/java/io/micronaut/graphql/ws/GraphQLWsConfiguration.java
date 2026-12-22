@@ -63,6 +63,13 @@ public class GraphQLWsConfiguration implements Toggleable {
     public static final Duration DEFAULT_CONNECTION_TIMEOUT = Duration.ofSeconds(15L);
 
     /**
+     * The default interval at which the server pings an acknowledged connection.
+     *
+     * @since 6.0.0
+     */
+    public static final Duration DEFAULT_KEEP_ALIVE = Duration.ofSeconds(30L);
+
+    /**
      * The default maximum number of operations a connection may run at once.
      *
      * @since 6.0.0
@@ -89,7 +96,7 @@ public class GraphQLWsConfiguration implements Toggleable {
 
     protected Duration connectionInitWaitTimeout = DEFAULT_CONNECTION_TIMEOUT;
 
-    private @Nullable Duration keepAlive;
+    private @Nullable Duration keepAlive = DEFAULT_KEEP_ALIVE;
 
     private int maxOperations = DEFAULT_MAX_OPERATIONS;
 
@@ -158,8 +165,8 @@ public class GraphQLWsConfiguration implements Toggleable {
     }
 
     /**
-     * Returns the interval at which the server pings an acknowledged connection, or {@code null}
-     * to send no pings.
+     * Returns the interval at which the server pings an acknowledged connection, or {@code null},
+     * or zero, to send no pings.
      *
      * @return the keep-alive interval
      * @since 6.0.0
@@ -169,8 +176,8 @@ public class GraphQLWsConfiguration implements Toggleable {
     }
 
     /**
-     * Sets the interval at which the server pings an acknowledged connection, so that proxies
-     * keep it open. Default none.
+     * Sets the interval at which the server pings an acknowledged connection, so that proxies,
+     * and the idle timeouts of the server itself, keep it open. Zero sends no pings. Default 30s.
      *
      * @param keepAlive the keep-alive interval
      * @since 6.0.0

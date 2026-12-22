@@ -12,7 +12,7 @@ graphql:
     enabled: false
     path: /graphql-ws
     connection-init-wait-timeout: 15s
-    keep-alive: 15s
+    keep-alive: 30s
     max-operations: 100
     idle-timeout: 5m
     allowed-origins:
@@ -22,9 +22,18 @@ graphql:
 
 include::{includedir}configurationProperties/io.micronaut.graphql.ws.GraphQLWsConfiguration.adoc[]
 
-NOTE: `graphql.graphql-ws.path` can share the same path as `graphql.path` (`/graphql`): HTTP upgrade requests are routed separately from standard HTTP requests.
+NOTE: `graphql.graphql-ws.path` can share the same path as `graphql.path` (`/graphql`): HTTP upgrade requests are routed separately from standard HTTP requests. A path with URI template variables, such as `/graphql-ws/{tenant}`, requires `allowed-origins` to be `*`, since the origin of a connection is checked on a fixed path only: otherwise the application fails to start.
 
 `connection-init-wait-timeout` lasts until the connection is acknowledged, so it includes the time the connection interceptors take; a connection not acknowledged by then is closed with `4408`. `allowed-origins` and `mutations-enabled` are described in <<graphql-ws-origins, Origins and mutations>>.
+
+[[graphql-ws-keep-alive]]
+== Idle timeouts
+
+The server sends a `ping` message on each acknowledged connection every `keep-alive`, 30 seconds by default, so that proxies, and the server itself, keep it open. `0s` sends none.
+
+The HTTP server closes a WebSocket, with code `1001`, when nothing was read from it for `micronaut.server.read-idle-timeout`, or neither read nor written for `micronaut.server.idle-timeout`, both five minutes by default. A client that listens to a subscription sends nothing of its own, so without pings its connection would be closed after five minutes, however many events it receives. The client answers each `ping` with a `pong`, which counts as read, and so keeps the connection open. Keep `keep-alive` well below both timeouts, and below the idle timeout of any proxy in between. With `0s`, raise the timeouts of the server, or have the clients send pings.
+
+Pings keep a connection open for as long as its client answers them. To close the connections of clients that run no operation, set `idle-timeout`, which pings do not extend.
 
 [[graphql-ws-origins]]
 == Origins and mutations
@@ -40,13 +49,23 @@ Mutations are executed over graphql-ws by default (`graphql.graphql-ws.mutations
 
 The `connection_init` message is passed to every api:graphql.ws.GraphQLWsConnectionInterceptor[] bean in order before the connection is acknowledged. Interceptors can authenticate the client from the `connection_init` payload. Entries returned in the publisher become the `connection_ack` payload. If an interceptor's publisher fails, the socket is rejected and closed with WebSocket code `4403`. An interceptor chooses the close code by failing with an `HttpStatusException`: a `4xx` status closes the connection with `4000` plus the status, such as `4401` for `401 Unauthorized` and `4403` for `403 Forbidden`, any other status with `4500`, and the exception's message is the reason. Like a status code, the reason reaches the client, so it should not say more than the client may know.
 
-snippet::io.micronaut.graphql.docs.TokenInterceptor[project-base="docs-examples/guide", tags="clazz"]
+snippet::io.micronaut.graphql.docs.TokenInterceptor[project-base="docs-examples/security", tags="clazz"]
+<1> A publisher of the `Authentication` of the token, empty for an unknown token.
+<2> Closes the connection with `4401`.
+<3> The user of the operations of this connection.
+<4> The connection is acknowledged.
 
-The interceptor keeps nothing in the `WebSocketSession`: with Micronaut Session, its attributes are those of the HTTP session, which every connection of a browser shares (see <<graphql-ws-operations, Operations>>), so a user put there by one connection would be seen by the others. What identifies the client of a connection is in the connection's own `connection_init` payload instead. The payload map is in the `GraphQLContext` of every operation of the connection, under the key `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY` (an empty map when the client sent none), so that a resolver parameter can take it with `@ContextValue`, read the token from it and resolve the user. A request over HTTP has no `connection_init` payload, so the parameter is `null` for it, and the user of an HTTP request is its principal instead:
+Each connection has a context of its own, which its interceptors are given. The entries it has when an operation starts are in the `GraphQLContext` of the operation, and of no other connection's. A resolver parameter takes one with `@ContextValue`.
+
+The user goes there under the key `GraphQLWsConnectionInterceptor.PRINCIPAL_CONTEXT_KEY`, as the `Authentication` of Micronaut Security, or another `java.security.Principal`. It takes the place of the user of the HTTP request that opened the connection for the operations of the connection: the <<security, access annotations>> are checked against its roles, and an `Authentication` or `Principal` parameter of a resolver method takes it, as it takes the user of a request over HTTP:
 
 snippet::io.micronaut.graphql.docs.UserApi[project-base="docs-examples/security", tags="me"]
 
-The `GraphQLContext` is built by the executor, after the api:graphql.GraphQLInterceptor[] beans have run, so `@ContextValue` is for resolver parameters, not for interceptors. The `WebSocketSession` is in the `GraphQLContext` too, under `GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY`.
+If no interceptor puts a user there, the user is that of the request that opened the connection. The `SecurityService` of Micronaut Security, and the `getUserPrincipal` method of the HTTP request, always give that one.
+
+Do not put the user, or anything else that belongs to one connection, in the `WebSocketSession`: with Micronaut Session, its attributes are those of the HTTP session, which every connection of a browser shares (see <<graphql-ws-operations, Operations>>), so the other connections would see it.
+
+The payload of the `connection_init` message is in the `GraphQLContext` of every operation of the connection too, under `GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY` (an empty map when the client sent none), and the `WebSocketSession` under `GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY`. The `GraphQLContext` is built by the executor, after the api:graphql.GraphQLInterceptor[] beans have run, so `@ContextValue` is for resolver parameters, not for interceptors.
 
 A client must negotiate the `graphql-transport-ws` subprotocol: a connection that did not is closed with `4406`. A message larger than 64 KiB closes the connection with `1009`.
 
@@ -55,7 +74,7 @@ A `subscribe` message sent before any `connection_init` message closes the socke
 [[graphql-ws-operations]]
 == Operations
 
-Each WebSocket connection tracks its own active operations, so operation IDs only need to be unique per connection. Multiple operations (queries, mutations, and subscriptions) can run concurrently up to `graphql.graphql-ws.max-operations` (excess subscriptions receive an `error` message while keeping the connection open). Sending `complete` cancels an operation immediately, and closing the connection cancels all active operations. The handler keeps this state itself, not in the attributes of the `WebSocketSession`: with Micronaut Session, those are the attributes of the HTTP session, which every connection of a browser shares, for example two tabs with one session cookie. For the same reason, an interceptor that puts what it learns of a connection in the session shares it with the HTTP session's other connections.
+Each WebSocket connection tracks its own active operations, so operation IDs only need to be unique per connection. Multiple operations (queries, mutations, and subscriptions) can run concurrently up to `graphql.graphql-ws.max-operations` (excess subscriptions receive an `error` message while keeping the connection open). Sending `complete` cancels an operation immediately, and closing the connection cancels all active operations. The handler keeps this state itself, not in the attributes of the `WebSocketSession`: with Micronaut Session, those are the attributes of the HTTP session, which every connection of a browser shares, for example two tabs with one session cookie. For the same reason, an interceptor keeps what it learns of a connection in the context of the connection, not in the session.
 
 Field errors that occur while producing data are emitted inside a `next` message alongside partial data. An `error` message ends an operation that fails as a whole: before it produces data (such as document validation failure), or, for a subscription, when its source fails, which may be after it has sent `next` messages. The `error` message of a failed source carries the default error message, `graphql.execution.errors.default-message`. An operation that a api:graphql.GraphQLInterceptor[] refuses with an `HttpStatusException`, thrown or failing its stage, is answered with an `error` message holding the message an HTTP request is answered with: the exception's message, or else its body when that is text, or else the reason phrase of its status. It is not logged as an error. Any other operation failure, including one of the events of a subscription, is logged, and the client is told the default error message.
 

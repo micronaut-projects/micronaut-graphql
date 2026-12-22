@@ -105,6 +105,9 @@ The file is a build output that you can diff in review, publish to a schema regi
 |`OffsetDateTime`, `ZonedDateTime`, `Instant`
 |`DateTime` (ISO-8601 offset/timestamp string)
 
+|`CompletedFileUpload`
+|`Upload`, a file of a <<multipart, multipart request>>, only in arguments and input fields
+
 |`@GraphQLScalar` or configured `micronaut.graphql.schema.scalars` type
 |Custom GraphQL scalar
 |===
