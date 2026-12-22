@@ -608,23 +608,13 @@ final class SchemaValidator {
             // the value of each parent, as in Map<Book, @Nullable Author> or List<@Nullable Author>
             nullable = nullable || JavaTypes.isNullableType(type);
         }
-        if (type.getName().equals(JavaTypes.DATA_FETCHER_RESULT)) {
+        if (JavaTypes.isNamed(type, JavaTypes.DATA_FETCHER_RESULT)) {
             type = JavaTypes.elementType(type);
             nullable = nullable || JavaTypes.isNullableType(type);
         }
-        if (type.getName().equals(JavaTypes.OPTIONAL)) {
-            type = JavaTypes.elementType(type);
-            nullable = true;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
-            type = ClassElement.of(int.class);
-            nullable = true;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
-            type = ClassElement.of(long.class);
-            nullable = true;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
-            type = ClassElement.of(double.class);
-            nullable = true;
-        }
+        ClassElement value = JavaTypes.unwrapOptional(type);
+        nullable = nullable || value != type;
+        type = value;
         if (type.getName().equals("void") || type.getName().equals("java.lang.Void") || type.getName().equals("kotlin.Unit")) {
             fail("The resolver of " + coordinate + " returns no value", method, field);
             return;
@@ -672,11 +662,13 @@ final class SchemaValidator {
             }
             ClassElement element = JavaTypes.elementType(type);
             boolean elementNullable = JavaTypes.isNullableType(element);
-            if (element.getName().equals(JavaTypes.DATA_FETCHER_RESULT)) {
+            if (JavaTypes.isNamed(element, JavaTypes.DATA_FETCHER_RESULT)) {
                 element = JavaTypes.elementType(element);
                 elementNullable = elementNullable || JavaTypes.isNullableType(element);
             }
-            checkOutput(list.getType(), element, elementNullable, at, definition, what + " element");
+            // an element that can be empty is nullable, and its type is the wrapped one
+            ClassElement value = JavaTypes.unwrapOptional(element);
+            checkOutput(list.getType(), value, elementNullable || value != element, at, definition, what + " element");
             return;
         }
         String name = ((TypeName) schemaType).getName();
@@ -1003,23 +995,13 @@ final class SchemaValidator {
     private void checkValue(FieldDefinition field, ClassElement valueType, Element element, String coordinate) {
         ClassElement type = valueType;
         boolean nullable = JavaTypes.isNullable(element, type);
-        if (type.getName().equals(JavaTypes.DATA_FETCHER_RESULT)) {
+        if (JavaTypes.isNamed(type, JavaTypes.DATA_FETCHER_RESULT)) {
             type = JavaTypes.elementType(type);
             nullable = nullable || JavaTypes.isNullableType(type);
         }
-        if (type.getName().equals(JavaTypes.OPTIONAL)) {
-            type = JavaTypes.elementType(type);
-            nullable = true;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
-            type = ClassElement.of(int.class);
-            nullable = true;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
-            type = ClassElement.of(long.class);
-            nullable = true;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
-            type = ClassElement.of(double.class);
-            nullable = true;
-        }
+        ClassElement value = JavaTypes.unwrapOptional(type);
+        nullable = nullable || value != type;
+        type = value;
         checkOutput(field.getType(), type, nullable, element, field, "The field " + coordinate);
     }
 
@@ -1320,24 +1302,13 @@ final class SchemaValidator {
      * @param definition the SDL definition of the argument or input field, for messages
      */
     private void checkInput(Type<?> schemaType, ClassElement type, Element at, Node<?> definition, String what) {
-        ClassElement javaType = type;
-        if (javaType.getName().equals(JavaTypes.OPTIONAL) || javaType.getName().equals(JavaTypes.INPUT_VALUE)) {
-            javaType = JavaTypes.elementType(javaType);
-        } else if (javaType.getName().equals(JavaTypes.OPTIONAL_INT)) {
-            javaType = ClassElement.of(int.class);
-        } else if (javaType.getName().equals(JavaTypes.OPTIONAL_LONG)) {
-            javaType = ClassElement.of(long.class);
-        } else if (javaType.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
-            javaType = ClassElement.of(double.class);
-        }
+        ClassElement javaType = JavaTypes.isNamed(type, JavaTypes.INPUT_VALUE)
+                ? JavaTypes.elementType(type) : JavaTypes.unwrapOptional(type);
         if (schemaType instanceof NonNullType nonNull) {
             checkInputValue(nonNull.getType(), javaType, at, definition, what);
             return;
         }
-        if (javaType.isPrimitive() && !javaType.isArray()
-                && !type.getName().equals(JavaTypes.OPTIONAL_INT)
-                && !type.getName().equals(JavaTypes.OPTIONAL_LONG)
-                && !type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
+        if (type.isPrimitive() && !type.isArray()) {
             fail(what + " is nullable in the schema, but bound to the primitive type " + javaType.getName()
                     + ". Use " + boxed(javaType.getName()) + ", or make the argument non-null", at, definition);
             return;
@@ -1397,7 +1368,7 @@ final class SchemaValidator {
                 if (JavaTypes.isIgnored(type, parameter.getName())) {
                     // not an input field: the runtime passes null, or InputValue.omitted()
                     // InputValue.omitted() is not null
-                    boolean inputValue = parameter.getType().getName().equals(JavaTypes.INPUT_VALUE);
+                    boolean inputValue = JavaTypes.isNamed(parameter.getType(), JavaTypes.INPUT_VALUE);
                     if (parameter.getType().isPrimitive() || !inputValue && JavaTypes.isNonNull(parameter, parameter.getGenericType())) {
                         fail("The constructor parameter " + parameter.getName() + " of " + type.getName() + " is ignored"
                                 + " with @GraphQLIgnore, but the input type cannot be built without it. Make it nullable, or do"

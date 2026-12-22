@@ -35,6 +35,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -252,6 +253,13 @@ class CodeFirstTest {
         assertEquals(new BookSearch("Dune", 2, Genre.SCIFI, LocalDate.of(1900, 1, 1)), jsonMapper.readValue("{}", Argument.of(BookSearch.class)));
         assertEquals(new BookSearch("Emma", 2, Genre.SCIFI, LocalDate.of(1900, 1, 1)),
                 jsonMapper.readValue("{\"title\":\"Emma\"}", Argument.of(BookSearch.class)));
+    }
+
+    @Test
+    void anEmptyElementOfAListOfOptionalsIsNull() {
+        List<?> tags = (List<?>) data("{ firstTags }").get("firstTags");
+
+        assertEquals(Arrays.asList("classic", "rome", null, "pilgrimage"), tags.subList(0, 4));
     }
 
     @Test

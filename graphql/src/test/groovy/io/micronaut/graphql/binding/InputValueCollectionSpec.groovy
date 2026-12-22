@@ -54,6 +54,14 @@ class InputValueCollectionSpec extends Specification {
         converter.convert(true, null, target) == null
     }
 
+    void "each element of an array of optional ints in a list is a value or empty"() {
+        when:
+        List<OptionalInt[]> rows = (List<OptionalInt[]>) converter.convert(true, [[1, null], []], Argument.listOf(OptionalInt[]))
+
+        then:
+        rows*.toList() == [[OptionalInt.of(1), OptionalInt.empty()], []]
+    }
+
     void "an InputValue<List<T>> tells an omitted list from null and from a value"() {
         given:
         def target = Argument.of(InputValue, Argument.listOf(Integer))

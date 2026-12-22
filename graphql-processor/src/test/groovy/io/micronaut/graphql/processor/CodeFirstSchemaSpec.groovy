@@ -1364,6 +1364,112 @@ enum Genre {
         sdl.contains('input FilterInput {\n  words: [String]!\n}')
     }
 
+    void "an array of optional values keeps its list dimension, as an input and as an output"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.InputValue;
+            import java.util.List;
+            import java.util.Optional;
+            import java.util.OptionalDouble;
+            import java.util.OptionalInt;
+            import java.util.OptionalLong;
+
+            @Introspected
+            record Filter(List<OptionalInt[]> rows) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String nested(List<OptionalInt[]> values) { return ""; }
+
+                @Query
+                String array(OptionalLong[] values) { return ""; }
+
+                @Query
+                String deep(OptionalDouble[][] values) { return ""; }
+
+                @Query
+                String wrapped(InputValue<OptionalInt[]> values) { return ""; }
+
+                @Query
+                String optionals(Optional<String>[] values) { return ""; }
+
+                @Query
+                String filter(Filter filter) { return ""; }
+
+                @Query
+                OptionalInt[] counts() { return new OptionalInt[0]; }
+            }
+            ''')
+
+        then:
+        sdl.contains('nested(values: [[Int]]): String')
+        sdl.contains('array(values: [Long]): String')
+        sdl.contains('deep(values: [[Float]]): String')
+        sdl.contains('wrapped(values: [Int]): String')
+        sdl.contains('optionals(values: [String]): String')
+        sdl.contains('input FilterInput {\n  rows: [[Int]]\n}')
+        sdl.contains('counts: [Int]')
+    }
+
+    void "the elements of an output list can be optional, and are then nullable, at each level"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import org.jspecify.annotations.NullMarked;
+            import java.util.List;
+            import java.util.Optional;
+            import java.util.OptionalInt;
+
+            @NullMarked
+            @Introspected
+            record Book(String title, List<Optional<String>> notes) {}
+
+            @NullMarked
+            @GraphQLApi
+            class Api {
+                @Query
+                @SuppressWarnings("unchecked")
+                Optional<String>[] names() { return new Optional[0]; }
+
+                @Query
+                List<Optional<Book>> books() { return List.of(); }
+
+                @Query
+                List<OptionalInt> counts() { return List.of(); }
+
+                @Query
+                List<List<Optional<String>>> nested() { return List.of(); }
+
+                @Query
+                List<Optional<@GraphQLId String>> ids() { return List.of(); }
+
+                @Query
+                Optional<List<Optional<String>>> wrapped() { return Optional.empty(); }
+
+                @Query
+                List<graphql.execution.DataFetcherResult<Optional<String>>> results() { return List.of(); }
+            }
+            ''')
+
+        then:
+        sdl.contains('names: [String]!')
+        sdl.contains('books: [Book]!')
+        sdl.contains('counts: [Int]!')
+        sdl.contains('nested: [[String]!]!')
+        sdl.contains('ids: [ID]!')
+        sdl.contains('wrapped: [String]\n')
+        sdl.contains('results: [String]!')
+        sdl.contains('notes: [String]!')
+    }
+
     void "an ignored InputValue component need not be nullable"() {
         when:
         String sdl = generate('''
