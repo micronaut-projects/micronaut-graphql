@@ -318,13 +318,13 @@ The handler methods of `GraphQLController` changed:
 | `GraphQLController(GraphQLExecutor, GraphQLJsonSerializer, GraphQLHttpConfiguration, GraphQLExecutionConfiguration, @Named(TaskExecutors.BLOCKING) ExecutorService)`
 
 | `Publisher<MutableHttpResponse<String>> get(String query, String operationName, String variables, HttpRequest httpRequest)`
-| `CompletionStage<MutableHttpResponse<byte[]>> get(String query, String operationName, String variables, String extensions, String documentId, HttpRequest<?> httpRequest)`. `query` may be `null` when `documentId` is given
+| `CompletionStage<MutableHttpResponse<?>> get(String query, String operationName, String variables, String extensions, String documentId, HttpRequest<?> httpRequest)`. `query` may be `null` when `documentId` is given, and the response body is a `byte[]` or, for an operation that defers fragments, a `Publisher` of the parts of a `multipart/mixed` response
 
 | `Publisher<MutableHttpResponse<String>> post(String query, String operationName, String variables, String body, HttpRequest httpRequest)`
-| `CompletionStage<MutableHttpResponse<?>> post(String query, String operationName, String variables, String extensions, HttpRequest<?> httpRequest)`. The body is read from the request rather than bound to a parameter, and the response body is a `byte[]` or, for a client that asks for `text/event-stream`, a stream of server-sent events
+| `CompletionStage<MutableHttpResponse<?>> post(String query, String operationName, String variables, String extensions, HttpRequest<?> httpRequest)`. The body is read from the request rather than bound to a parameter, and the response body is a `byte[]`, a stream of server-sent events for a client that asks for `text/event-stream`, or, for an operation that defers fragments, a `Publisher` of the parts of a `multipart/mixed` response
 
 | `Publisher<MutableHttpResponse<String>> postMultipart(MultipartBody body, HttpRequest httpRequest)`
-| `CompletionStage<MutableHttpResponse<byte[]>> postMultipart(MultipartBody body, HttpRequest<?> httpRequest)`
+| `CompletionStage<MutableHttpResponse<?>> postMultipart(MultipartBody body, HttpRequest<?> httpRequest)`. The response body is a `byte[]` or, for an operation that defers fragments, a `Publisher` of the parts of a `multipart/mixed` response
 |===
 
 A subclass passes the new arguments to the constructor:

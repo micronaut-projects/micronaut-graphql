@@ -389,6 +389,45 @@ class TimeoutSweeperSpec extends Specification {
         !slow.result.done
     }
 
+    void "the entry of a finished operation that is still held does not hold the ones after it: #position"() {
+        given: "an operation in flight keeps the entries after it from becoming the first of the list"
+        Operation first = new Operation()
+        if (position == "in the middle") {
+            first.register(sweeper, Duration.ofSeconds(30))
+        }
+        Operation held = new Operation()
+        held.register(sweeper, Duration.ofSeconds(30))
+        TimeoutSweeper.Entry entry = held.entry
+
+        when: "it finishes, and other operations register after it"
+        entry.complete()
+        entry.done()
+        List<Operation> later = (1..5).collect {
+            Operation operation = new Operation()
+            operation.register(sweeper, Duration.ofSeconds(30))
+            operation
+        }
+
+        then:
+        entry.isLinked()
+
+        when: "those finish too, and another is the last of the list"
+        later.each {
+            it.entry.complete()
+            it.entry.done()
+        }
+        new Operation().register(sweeper, Duration.ofSeconds(30))
+
+        then:
+        new PollingConditions(timeout: 5, delay: 0.01).eventually {
+            assert !entry.isLinked()
+            assert later.every { !it.entry.isLinked() || it.is(later.last()) }
+        }
+
+        where:
+        position << ["at the start", "in the middle"]
+    }
+
     void "a timeout too long or too negative for nanoseconds is clamped: #timeout"() {
         given:
         Operation operation = new Operation()

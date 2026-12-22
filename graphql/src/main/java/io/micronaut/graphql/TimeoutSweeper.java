@@ -304,9 +304,24 @@ final class TimeoutSweeper implements AutoCloseable {
      */
     Entry register(CompletableFuture<ExecutionResult> result, @Nullable ExecutionInput input, Duration timeout,
                    @Nullable Runnable stop) {
-        long nanos = nanos(timeout);
-        long needed = tick(nanos);
-        Entry entry = new Entry(System.nanoTime() + nanos, needed, timeout, result, input);
+        return register(result, input, timeout, deadlineNanos(timeout), stop);
+    }
+
+    /**
+     * Times out an operation unless it completes before a deadline that was set already, which
+     * another part of the same request may share.
+     *
+     * @param result        the result of the operation
+     * @param input         the input of the operation, if it is known
+     * @param timeout       the timeout that the deadline was set with
+     * @param deadlineNanos when the deadline passes, as {@link #deadlineNanos(Duration)} gives it
+     * @param stop          what stops the operation when it times out, if anything
+     * @return the entry of the operation
+     */
+    Entry register(CompletableFuture<ExecutionResult> result, @Nullable ExecutionInput input, Duration timeout,
+                   long deadlineNanos, @Nullable Runnable stop) {
+        long needed = tick(nanos(timeout));
+        Entry entry = new Entry(deadlineNanos, needed, timeout, result, input);
         entry.stop = stop;
         Entry previous = tail.getAndSet(entry);
         // links the entry for the sweeper, which may see the tail before the link; a release
@@ -415,6 +430,14 @@ final class TimeoutSweeper implements AutoCloseable {
      */
     static long tick(long timeoutNanos) {
         return Math.max(MIN_TICK, Math.min(timeoutNanos / 10, MAX_TICK));
+    }
+
+    /**
+     * @param timeout a timeout that starts now, of any length
+     * @return when it passes, as {@link System#nanoTime()}
+     */
+    static long deadlineNanos(Duration timeout) {
+        return System.nanoTime() + nanos(timeout);
     }
 
     private static long nanos(Duration timeout) {
@@ -576,12 +599,17 @@ final class TimeoutSweeper implements AutoCloseable {
                 keptTick = Math.min(keptTick, entry.tick);
                 previous = entry;
             } else if (previous == head) {
-                // the first entry becomes the head, as a queue's poll does
+                // the first entry becomes the head, as a queue's poll does. The old one lets go of
+                // it: whoever still holds the entry of a finished operation, such as the caller of
+                // one that defers fragments, would hold every later entry through its link
                 head = entry;
+                previous.next = null;
                 previous = entry;
             } else if (next != null) {
-                // only the sweeper reads the links of entries that have a next one
+                // only the sweeper reads the links of entries that have a next one, and their
+                // operations no longer write them
                 previous.next = next;
+                entry.next = null;
             } else {
                 // the last entry, which an operation that is being added may link to, goes later
                 previous = entry;
@@ -637,6 +665,8 @@ final class TimeoutSweeper implements AutoCloseable {
                     undispatched.add(shutDown);
                 }
             }
+            // as the walk does, so that an entry that is held does not hold the ones after it
+            entry.next = null;
             entry = next;
         }
         head = last;
@@ -855,6 +885,13 @@ final class TimeoutSweeper implements AutoCloseable {
             result = null;
             input = null;
             stop = null;
+        }
+
+        /**
+         * @return whether the entry links to one after it, for tests
+         */
+        boolean isLinked() {
+            return next() != null;
         }
 
         /**

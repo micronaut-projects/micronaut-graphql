@@ -933,6 +933,54 @@ class IncrementalDeliverySpec extends Specification {
         state?.release?.countDown()
     }
 
+    void "an operation whose payloads no one subscribes to is cancelled at its deadline, and its registry released"() {
+        given:
+        start(true, ["graphql.execution.timeout": "300ms"])
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+
+        when: "the caller holds the initial result"
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+
+        then: "the request is still in progress"
+        !state.inputs[0].isCancelled()
+        !state.registries[0].closed
+
+        and: "its deadline ends it, though the caller never subscribes"
+        eventually { state.inputs[0].isCancelled() && state.registries[0].closed && executor.inFlight.isEmpty() }
+
+        when: "the caller subscribes after all"
+        List<Map> payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(5))*.toSpecification()
+
+        then: "it gets the timeout, at the path of the fragment"
+        payloads.size() == 1
+        payloads[0].hasNext == false
+        payloads[0].incremental[0].path == ["book"]
+        payloads[0].incremental[0].errors[0].message == "The operation did not complete within PT0.3S"
+    }
+
+    void "payloads delivered before the deadline are not affected by it"() {
+        given:
+        start(true, ["graphql.execution.timeout": "300ms"])
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+
+        when:
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        List<Map> payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(5))*.toSpecification()
+
+        then:
+        payloads.size() == 1
+        payloads[0].incremental[0].data == [slow: "slow 1", author: [name: "Author a1"]]
+        executor.inFlight.isEmpty()
+
+        when: "the deadline passes"
+        Thread.sleep(500)
+
+        then:
+        !state.inputs[0].isCancelled()
+    }
+
     void "a payload ready when the payloads are subscribed after the deadline is not delivered"() {
         given:
         start(true, ["graphql.execution.timeout": "300ms"])
@@ -987,19 +1035,114 @@ class IncrementalDeliverySpec extends Specification {
                 GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
                 .toCompletableFuture().join()
         def received = new CopyOnWriteArrayList<DelayedIncrementalPartialResult>()
-        def subscription = Flux.from(result.getIncrementalItemPublisher()).subscribe(received::add)
+        CountDownLatch completed = new CountDownLatch(1)
+        Flux.from(result.getIncrementalItemPublisher()).subscribe(received::add, {}, completed::countDown)
 
         when:
         assert eventually { state.slowCalls.get() == 1 }
         ((DefaultGraphQLExecutor) executor).close()
 
-        then:
+        then: "the subscriber, which does not cancel, is told why the payloads end"
         state.inputs.size() == 1
         state.inputs[0].isCancelled()
+        state.registries[0].closed
+        executor.inFlight.isEmpty()
+        completed.await(5, TimeUnit.SECONDS)
+        received.size() == 1
+        !received[0].hasNext()
+        received[0].incremental[0].errors*.errorType == [GraphQLErrorType.UNAVAILABLE]
 
         cleanup:
-        subscription?.dispose()
         state?.release?.countDown()
+    }
+
+    void "closing the executor cancels a subscription's source and releases its registry, though the caller does not cancel: demand #demand"() {
+        given:
+        start()
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        CompletableFuture<ExecutionResult> stage = executor.execute(GraphQLRequest.builder("subscription { ticks }").build()).toCompletableFuture()
+        state.ticks.complete(Flux.<Integer>never().doOnCancel { state.ticksCancelled = true })
+        def received = new CopyOnWriteArrayList<ExecutionResult>()
+        CountDownLatch completed = new CountDownLatch(1)
+        int requested = demand
+        def subscriber = new BaseSubscriber<ExecutionResult>() {
+            @Override
+            protected void hookOnSubscribe(Subscription subscription) {
+                if (requested > 0) {
+                    request(requested)
+                }
+            }
+
+            @Override
+            protected void hookOnNext(ExecutionResult event) {
+                received.add(event)
+            }
+
+            @Override
+            protected void hookOnComplete() {
+                completed.countDown()
+            }
+        }
+        (stage.get(10, TimeUnit.SECONDS).data as Publisher<ExecutionResult>).subscribe(subscriber)
+
+        when:
+        executor.close()
+
+        then:
+        state.ticksCancelled
+        state.inputs[0].isCancelled()
+        state.registries[0].closed
+        executor.inFlight.isEmpty()
+
+        when: "the subscriber asks for more, if it had not"
+        subscriber.request(1)
+
+        then: "it is told why the events end"
+        completed.await(5, TimeUnit.SECONDS)
+        received.size() == 1
+        received[0].errors*.errorType == [GraphQLErrorType.UNAVAILABLE]
+
+        where:
+        demand << [0, 1]
+    }
+
+    void "closing the executor ends events and payloads that no one has subscribed to, and tells one who subscribes later: #document"() {
+        given:
+        start(true, timeout ? ["graphql.execution.timeout": timeout] : [:])
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        AtomicInteger subscriptions = new AtomicInteger()
+        state.ticks.complete(Flux.defer {
+            subscriptions.incrementAndGet()
+            Flux.<Integer>never().doOnCancel { state.ticksCancelled = true }
+        })
+        ExecutionResult result = executor.execute(GraphQLRequest.builder(document).incrementalDelivery(true).build())
+                .toCompletableFuture().get(10, TimeUnit.SECONDS)
+
+        when:
+        executor.close()
+
+        then:
+        state.inputs[0].isCancelled()
+        state.registries[0].closed
+        executor.inFlight.isEmpty()
+
+        when:
+        Publisher<?> publisher = result instanceof IncrementalExecutionResult ? result.incrementalItemPublisher : result.data as Publisher<?>
+        List<Object> received = Flux.from(publisher).collectList().block(Duration.ofSeconds(5))
+        def errors = received[0] instanceof DelayedIncrementalPartialResult ? received[0].incremental[0].errors : received[0].errors
+
+        then:
+        received.size() == 1
+        errors*.errorType == [GraphQLErrorType.UNAVAILABLE]
+        state.ticksCancelled == (subscriptions.get() == 1)
+        subscriptions.get() <= 1
+
+        where:
+        document                 | timeout
+        DEFERRED                 | null
+        DEFERRED                 | "30s"
+        "subscription { ticks }" | null
+        "subscription { ticks }" | "30s"
     }
 
     void "IncrementalResults.stream handles a null incremental publisher"() {
@@ -1039,6 +1182,48 @@ class IncrementalDeliverySpec extends Specification {
         mapped.incremental[1] instanceof StreamPayload
         mapped.incremental[0].errors[0].message == "Internal server error"
         mapped.incremental[1].errors[0].message == "Internal server error"
+    }
+
+    void "code-extension fills the missing codes of the errors of deferred and streamed payloads, and keeps those of a resolver"() {
+        given:
+        def errors = new GraphQLExecutionConfiguration.ErrorsConfiguration()
+        errors.codeExtension = true
+        GraphQLExceptionResolver resolver = { Throwable exception, graphql.GraphQLError error ->
+            exception instanceof IllegalArgumentException
+                    ? graphql.GraphqlErrorBuilder.newError().message("coded").extensions([code: "MY_DOMAIN_CODE"]).build()
+                    : null
+        }
+        def errorMapper = new GraphQLErrorMapper([], null, [resolver], errors, null)
+        def failures = [new IllegalStateException("secret"), new IllegalArgumentException("coded")].collect {
+            new ExceptionWhileDataFetching(ResultPath.parse("/books/0"), it, new SourceLocation(1, 1))
+        }
+        def partial = DelayedIncrementalPartialResultImpl.newIncrementalExecutionResult()
+                .incrementalItems([
+                        DeferPayload.newDeferredItem().path(["book"]).errors(failures).build(),
+                        StreamPayload.newStreamedItem().path(["books", 0]).errors(failures).build(),
+                ])
+                .hasNext(false)
+                .build()
+
+        when:
+        DelayedIncrementalPartialResult mapped = errorMapper.mapErrors(partial, null)
+
+        then:
+        mapped.incremental[0] instanceof DeferPayload
+        mapped.incremental[0].errors*.extensions*.code == ["INTERNAL_ERROR", "MY_DOMAIN_CODE"]
+        mapped.incremental[1] instanceof StreamPayload
+        mapped.incremental[1].errors*.extensions*.code == ["INTERNAL_ERROR", "MY_DOMAIN_CODE"]
+    }
+
+    void "the error of a deferred fragment has a code in the response with code-extension"() {
+        given:
+        start(true, ["graphql.execution.errors.code-extension": "true"])
+
+        when:
+        List<Map> parts = parts(new String(post([query: '{ book(id: "1") { title ... @defer { failing } } }'], DEFER_ACCEPT).body(), StandardCharsets.UTF_8))
+
+        then:
+        parts[1].incremental[0].errors[0].extensions.code == "INTERNAL_ERROR"
     }
 
     void "the request timer and the operation span of an operation that defers fragments end once its last payload is delivered"() {

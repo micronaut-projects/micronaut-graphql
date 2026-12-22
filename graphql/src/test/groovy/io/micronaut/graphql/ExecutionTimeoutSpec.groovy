@@ -121,6 +121,26 @@ class ExecutionTimeoutSpec extends Specification {
         }
     }
 
+    void "a timeout longer than nanoseconds can hold does not fail the operation"() {
+        given:
+        start("146000d", [:])
+        CompletableFuture<String> fetched = new CompletableFuture<>()
+        CONTROLLED.set(fetched)
+
+        when:
+        CompletableFuture<ExecutionResult> stage = executor().execute(GraphQLRequest.builder("{ controlled }").build()).toCompletableFuture()
+        Thread.sleep(200)
+
+        then:
+        !stage.done
+
+        when:
+        fetched.complete("fetched")
+
+        then:
+        stage.get(5, TimeUnit.SECONDS).data == [controlled: "fetched"]
+    }
+
     void "an operation whose exception resolver is still running at its deadline is timed out"() {
         given:
         start("200ms", [("spec.resolver"): "blocking"])
