@@ -20,6 +20,7 @@ import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import graphql.ExecutionResult
+import graphql.GraphQLContext
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Value
 import io.micronaut.graphql.GraphQLInterceptor
@@ -88,6 +89,34 @@ class GraphQLWsConnectionSpec extends Specification {
         then:
         next instanceof NextMessage
         ((NextMessage) next).payload == [data: [connection: "secret/alice"]]
+    }
+
+    void "what an interceptor puts in the context of a connection is seen by the operations of that connection only"() {
+        given: "two connections that are open at once"
+        GraphQLWsClient first = start(["spec.interceptor": "token"])
+        GraphQLWsClient second = Flux.from(wsClient.connect(GraphQLWsClient, "/graphql-ws")).blockFirst()
+        first.send(new ConnectionInitMessage([token: "one"]))
+        assert first.nextResponse() instanceof ConnectionAckMessage
+
+        when: "the second has not initialised with a token"
+        second.send(new ConnectionInitMessage())
+        assert second.nextResponse() instanceof ConnectionAckMessage
+
+        then:
+        connection(second, "1") == "null/null"
+        connection(first, "1") == "one/user of one"
+        connection(first, "2") == "one/user of one"
+        connection(second, "2") == "null/null"
+
+        cleanup:
+        second?.close()
+    }
+
+    private static String connection(GraphQLWsClient client, String id) {
+        client.send(new SubscribeMessage(id, new SubscribeMessage.SubscribePayload("{ connection }")))
+        NextMessage next = client.nextResponse() as NextMessage
+        assert client.nextResponse() instanceof CompleteMessage
+        return next.payload.data.connection
     }
 
     void "a subscribe message sent while an interceptor runs waits for the acknowledgement"() {
@@ -417,9 +446,21 @@ class GraphQLWsConnectionSpec extends Specification {
     @Requires(property = "spec.interceptor", value = "accept")
     static class AcceptingInterceptor implements GraphQLWsConnectionInterceptor {
         @Override
-        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
-            session.put("user", "alice")
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session, GraphQLContext context) {
+            context.put("user", "alice")
             return Mono.just([user: "alice"] as Map<String, Object>)
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.interceptor", value = "token")
+    static class TokenInterceptor implements GraphQLWsConnectionInterceptor {
+        @Override
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session, GraphQLContext context) {
+            if (payload.token) {
+                context.put("user", "user of " + payload.token)
+            }
+            return Mono.empty()
         }
     }
 
@@ -427,9 +468,9 @@ class GraphQLWsConnectionSpec extends Specification {
     @Requires(property = "spec.interceptor", value = "slow")
     static class SlowInterceptor implements GraphQLWsConnectionInterceptor {
         @Override
-        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session, GraphQLContext context) {
             return Mono.delay(Duration.ofMillis(300)).then(Mono.fromCallable {
-                session.put("user", "alice")
+                context.put("user", "alice")
                 return [user: "alice"] as Map<String, Object>
             })
         }
@@ -445,7 +486,7 @@ class GraphQLWsConnectionSpec extends Specification {
         String message
 
         @Override
-        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session, GraphQLContext context) {
             return Mono.error(new HttpStatusException(HttpStatus.valueOf(status), message))
         }
     }
@@ -456,7 +497,7 @@ class GraphQLWsConnectionSpec extends Specification {
         static final AtomicBoolean CANCELLED = new AtomicBoolean()
 
         @Override
-        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session, GraphQLContext context) {
             return Mono.<Map<String, Object>> never().doOnCancel { CANCELLED.set(true) }
         }
     }
@@ -487,7 +528,7 @@ class GraphQLWsConnectionSpec extends Specification {
     @Requires(property = "spec.interceptor", value = "reject")
     static class RejectingInterceptor implements GraphQLWsConnectionInterceptor {
         @Override
-        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
+        Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session, GraphQLContext context) {
             return Mono.error(new IllegalArgumentException("Invalid token"))
         }
     }

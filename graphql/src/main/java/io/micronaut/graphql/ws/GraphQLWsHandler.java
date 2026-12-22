@@ -16,6 +16,7 @@
 package io.micronaut.graphql.ws;
 
 import graphql.ExecutionResult;
+import graphql.GraphQLContext;
 import graphql.language.OperationDefinition;
 import io.micronaut.graphql.ExecutionResults;
 import io.micronaut.graphql.GraphQLConfiguration;
@@ -263,7 +264,7 @@ public class GraphQLWsHandler {
         Map<String, Object> payload = init.getPayload() == null ? Map.of() : Collections.unmodifiableMap(init.getPayload());
         state.initPayload = payload;
         Mono<Map<String, Object>> ackPayload = Flux.fromIterable(interceptors)
-            .concatMap(interceptor -> interceptor.onConnectionInit(payload, session))
+            .concatMap(interceptor -> interceptor.onConnectionInit(payload, session, state.context))
             .takeUntilOther(state.whenClosed())
             .collect(LinkedHashMap<String, Object>::new, Map::putAll)
             .map(map -> (Map<String, Object>) map)
@@ -390,9 +391,10 @@ public class GraphQLWsHandler {
             .allowedOperations(allowedOperations)
             .build();
         Map<String, Object> initPayload = state.initPayload;
-        graphQLRequest.configureExecutionInput(input -> input.graphQLContext(Map.of(
-            GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY, session,
-            GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY, initPayload)));
+        graphQLRequest.configureExecutionInput(input -> input.graphQLContext(entries -> entries
+            .of(state.context)
+            .put(GraphQLWsConnectionInterceptor.SESSION_CONTEXT_KEY, session)
+            .put(GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY, initPayload)));
 
         AtomicBoolean failed = new AtomicBoolean();
         // whether the execution has given its result: a failure after that, such as one of the
@@ -660,6 +662,11 @@ public class GraphQLWsHandler {
         private volatile boolean closed;
 
         private volatile Map<String, Object> initPayload = Map.of();
+
+        /**
+         * What the interceptors keep of the connection, for its operations.
+         */
+        private final GraphQLContext context = GraphQLContext.newContext().build();
 
         private final Sinks.Empty<Void> closedSignal = Sinks.empty();
 
