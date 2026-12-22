@@ -17,7 +17,9 @@ package io.micronaut.graphql.client.it
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.core.type.Argument
+import io.micronaut.core.order.Ordered
 import io.micronaut.graphql.client.GraphQLClientException
+import io.micronaut.graphql.client.GraphQLClientHeaderProvider
 import io.micronaut.graphql.client.GraphQLResponse
 import io.micronaut.graphql.client.transport.GraphQLClientRequest
 import io.micronaut.graphql.client.transport.HttpGraphQLClientTransport
@@ -29,6 +31,7 @@ import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.RawHttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.client.exceptions.ReadTimeoutException
+import io.micronaut.inject.qualifiers.Qualifiers
 import io.micronaut.json.JsonMapper
 import io.micronaut.runtime.server.EmbeddedServer
 import reactor.core.publisher.Flux
@@ -48,6 +51,8 @@ import java.time.Duration
 import java.util.OptionalInt
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
 class GraphQLClientSpec extends Specification {
@@ -841,6 +846,133 @@ class GraphQLClientSpec extends Specification {
         cleanup:
         s?.dispose()
         wsServer?.close()
+    }
+
+    @Unroll
+    void "a call fails when the type of its value throws an error as it is read: #description"() {
+        given:
+        def context = server.applicationContext
+
+        when:
+        async { call(context) }.get(5, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        causes(e).any { it instanceof NoClassDefFoundError }
+
+        where:
+        description                             | call
+        "a value"                               | { it.getBean(FailingClient).blocking("secret") }
+        "a stage"                               | { it.getBean(FailingClient).stage("secret").toCompletableFuture().get(4, TimeUnit.SECONDS) }
+        "a Mono"                                | { it.getBean(FailingClient).mono("secret").block(Duration.ofSeconds(4)) }
+        "a Flux"                                | { it.getBean(FailingClient).flux("secret").blockLast(Duration.ofSeconds(4)) }
+        "a value deferred in server-sent events" | { it.getBean(FailingClient).deferred("defer-sse").blockLast(Duration.ofSeconds(4)) }
+        "a value deferred in multipart/mixed"   | { it.getBean(FailingClient).deferred("defer-multipart").blockLast(Duration.ofSeconds(4)) }
+        "an event over a WebSocket"             | { it.getBean(FailingClient).events("multiplex-a").blockLast(Duration.ofSeconds(4)) }
+        "a server-sent event"                   | { it.getBean(FailingClient.Sse).events("endless-events").blockLast(Duration.ofSeconds(4)) }
+    }
+
+    @Unroll
+    void "a call whose headers are given later fails when a variable throws an error as it is written: #description"() {
+        given:
+        EmbeddedServer later = serverWithHeaders { Mono.delay(Duration.ofMillis(10)).thenReturn([:]) }
+
+        when:
+        async { call(later.applicationContext) }.get(5, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        causes(e).any { it instanceof NoClassDefFoundError }
+
+        cleanup:
+        later?.close()
+
+        where:
+        description          | call
+        "POST"               | { it.getBean(FailingClient).post("secret", new FailingClient.Unwritable()).block(Duration.ofSeconds(4)) }
+        "GET"                | { it.getBean(FailingClient).get("secret", new FailingClient.Unwritable()).block(Duration.ofSeconds(4)) }
+        "deferred fragments" | { it.getBean(FailingClient).defer("defer-sse", new FailingClient.Unwritable()).blockLast(Duration.ofSeconds(4)) }
+        "server-sent events" | { it.getBean(FailingClient.Sse).subscribe("endless-events", new FailingClient.Unwritable()).blockLast(Duration.ofSeconds(4)) }
+    }
+
+    @Unroll
+    void "a call fails when a header provider that is asked after another #description"() {
+        given:
+        EmbeddedServer failing = serverWithHeaders({ Mono.delay(Duration.ofMillis(10)).thenReturn([:]) }, headers)
+
+        when:
+        async { call(failing.applicationContext) }.get(5, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        causes(e).any { it instanceof NoClassDefFoundError }
+
+        cleanup:
+        failing?.close()
+
+        where:
+        [[description, headers], call] << [
+                [["throws an error", { throw new NoClassDefFoundError("example/Missing") }],
+                 ["signals an error", { Mono.error(new NoClassDefFoundError("example/Missing")) }]],
+                [{ it.getBean(CannedClient).value("method") },
+                 { it.getBean(CannedClient.WebSocket).values("multiplex-a").blockLast(Duration.ofSeconds(4)) }]
+        ].combinations()
+    }
+
+    @Unroll
+    void "a call fails when a filter of the HTTP client throws an error on its #filtered: #description"() {
+        given:
+        EmbeddedServer failing = serverWithHeaders("spec.failing-filter": filtered, { Mono.delay(Duration.ofMillis(10)).thenReturn([:]) })
+
+        when:
+        async { call(failing.applicationContext) }.get(5, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        causes(e).any { it instanceof NoClassDefFoundError }
+
+        cleanup:
+        failing?.close()
+
+        where:
+        [filtered, [description, call]] << [
+                ["request", "response"],
+                [["a value", { it.getBean(CannedClient).value("method") }],
+                 ["deferred fragments", { it.getBean(CannedClient).deferred("defer-sse").blockLast(Duration.ofSeconds(4)) }],
+                 ["server-sent events", { it.getBean(CannedClient.Sse).values("endless-events").blockLast(Duration.ofSeconds(4)) }]]
+        ].combinations()
+    }
+
+    private static EmbeddedServer serverWithHeaders(Map<String, Object> properties = [:], Closure<Publisher<Map<String, String>>>... providers) {
+        EmbeddedServer headerServer = ApplicationContext.run(EmbeddedServer, properties)
+        providers.eachWithIndex { provider, index ->
+            headerServer.applicationContext.registerSingleton(GraphQLClientHeaderProvider,
+                new OrderedHeaderProvider(provider, index), Qualifiers.byName("provider" + index))
+        }
+        headerServer
+    }
+
+    static class OrderedHeaderProvider implements GraphQLClientHeaderProvider, Ordered {
+
+        final Closure<Publisher<Map<String, String>>> provider
+        final int order
+
+        OrderedHeaderProvider(Closure<Publisher<Map<String, String>>> provider, int order) {
+            this.provider = provider
+            this.order = order
+        }
+
+        @Override
+        Publisher<Map<String, String>> headers(String clientId) {
+            provider.call()
+        }
+    }
+
+    /**
+     * Runs a call on a thread of its own, which a call that never ends holds.
+     */
+    private static CompletableFuture<Object> async(Closure<Object> call) {
+        CompletableFuture.supplyAsync({ call() }, { Thread.startVirtualThread(it) } as Executor)
     }
 
     /**
