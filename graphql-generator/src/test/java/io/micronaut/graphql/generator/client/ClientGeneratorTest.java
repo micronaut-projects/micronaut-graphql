@@ -9,11 +9,15 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.lang.reflect.RecordComponent;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1075,7 +1079,100 @@ class ClientGeneratorTest {
         assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
     }
 
+    @Test
+    void generatingAgainWritesOnlyTheFilesThatChange() throws Exception {
+        generate(true, Map.of());
+        Path pkg = dir.resolve("out/example/client");
+        FileTime old = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
+        List<Path> files;
+        try (Stream<Path> list = Files.list(pkg)) {
+            files = list.toList();
+        }
+        for (Path file : files) {
+            Files.setLastModifiedTime(file, old);
+        }
+        Files.writeString(pkg.resolve("Genre.java"), ClientGenerator.GENERATED_MARKER + "\nenum Genre {}\n");
+
+        ClientGenerator.Result result = generate(true, Map.of());
+
+        assertEquals(files.size(), result.files().size());
+        for (Path file : files) {
+            assertEquals(file.endsWith("Genre.java"), !old.equals(Files.getLastModifiedTime(file)), file.toString());
+        }
+        assertTrue(Fixtures.read(pkg.resolve("Genre.java")).contains("FICTION"));
+    }
+
+    @Test
+    void aTypeRenamedInCaseOnlyIsWritten() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", "type Query { ping: String! }");
+        Fixtures.write(dir, "ops/ops.graphql", "query GetPing { ping }");
+        ClientGenerator.generate(config(false, Map.of()));
+        Fixtures.write(dir, "ops/ops.graphql", "query Getping { ping }");
+
+        ClientGenerator.Result result = ClientGenerator.generate(config(false, Map.of()));
+
+        Path pkg = dir.resolve("out/example/client");
+        assertEquals(List.of("GetpingQuery.java", "package-info.java"), fileNames(pkg));
+        // the same file as the one of before on a case-insensitive file system
+        ClientGenerator.clean(List.of(pkg.resolve("GetPingQuery.java")), result.files());
+        assertEquals(List.of("GetpingQuery.java", "package-info.java"), fileNames(pkg));
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
+    }
+
+    @Test
+    void staleFilesOfAnyExtensionAreDeleted() throws Exception {
+        Path stale = Fixtures.write(dir, "out/example/client/OldQuery.kt", ClientGenerator.GENERATED_MARKER + "\nclass OldQuery\n");
+        Path handWritten = Fixtures.write(dir, "out/example/client/Helper.kt", "class Helper\n");
+        Path binary = Files.write(dir.resolve("out/example/client/data.bin"), new byte[] {(byte) 0xff, (byte) 0xfe, 0});
+
+        generate(true, Map.of());
+
+        assertFalse(Files.exists(stale));
+        assertTrue(Files.exists(handWritten));
+        assertTrue(Files.exists(binary));
+
+        Path other = Fixtures.write(dir, "out/other/OldQuery.kt", ClientGenerator.GENERATED_MARKER + "\nclass OldQuery\n");
+        assertEquals(List.of(other), ClientGenerator.clean(dir.resolve("out/other")));
+    }
+
+    @Test
+    void anEmitterWritesOnlyToThePackageDirectory() throws Exception {
+        for (String name : List.of("../Escaped.java", dir.resolve("Absolute.java").toString(), "nested/Inner.java", "")) {
+            GraphQLSourceException e = assertThrows(GraphQLSourceException.class,
+                () -> generateWithStub(Map.of(name, "class Escaped {}\n")), name);
+            assertTrue(e.getMessage().contains("is not the name of a file of the package"), e.getMessage());
+        }
+        assertFalse(Files.exists(dir.resolve("out")));
+        assertFalse(Files.exists(dir.resolve("Absolute.java")));
+    }
+
+    @Test
+    void inputsLeaveOutTheNullsThatTheServiceWouldNotTakeAsOmitted() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            type Query { book(by: BookBy!, page: Page): String }
+            input BookBy @oneOf { id: ID, isbn: String, class: String }
+            input Page { limit: Int = 10, size: Int! = 20, after: String }
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", "query GetBook($by: BookBy!, $page: Page) { book(by: $by, page: $page) }");
+
+        ClientGenerator.generate(config(true, Map.of()));
+
+        Path pkg = dir.resolve("out/example/client");
+        String include = "@JsonInclude(JsonInclude.Include.NON_NULL)";
+        String bookBy = Fixtures.read(pkg.resolve("BookBy.java"));
+        assertEquals(3, bookBy.split(Pattern.quote(include), -1).length - 1, bookBy);
+        String page = Fixtures.read(pkg.resolve("Page.java"));
+        assertTrue(page.contains("public record Page(\n    " + include + " @Nullable Integer limit,\n    Integer size,\n    @Nullable String after\n)"), page);
+        assertFalse(Fixtures.read(pkg.resolve("GetBookQuery.java")).contains("JsonInclude"));
+        assertEquals(List.of(), Fixtures.compile(dir.resolve("out"), dir.resolve("classes")));
+
+        ClientGenerator.generate(config(false, Map.of()));
+        assertFalse(Fixtures.read(pkg.resolve("BookBy.java")).contains("JsonInclude"));
+    }
+
     public static final class StubEmitter implements ClientEmitter {
+        private static Map<String, String> files = Map.of();
+
         @Override
         public String name() {
             return "stub";
@@ -1083,7 +1180,36 @@ class ClientGeneratorTest {
 
         @Override
         public Map<String, String> emit(ClientModel model) {
+            if (!files.isEmpty()) {
+                return files;
+            }
             return Map.of("Stub.java", "package " + model.packageName() + ";\n// stub for " + model.packageName() + "\npublic final class Stub {}\n");
+        }
+    }
+
+    private static List<String> fileNames(Path directory) throws Exception {
+        try (Stream<Path> list = Files.list(directory)) {
+            return list.map(file -> file.getFileName().toString()).sorted().toList();
+        }
+    }
+
+    private void generateWithStub(Map<String, String> files) throws Exception {
+        Fixtures.write(dir, "schema.graphqls", "type Query { ping: String! }");
+        Fixtures.write(dir, "ops/ops.graphql", "query Ping { ping }");
+        Path spiDir = dir.resolve("spi");
+        Fixtures.write(spiDir, "META-INF/services/" + ClientEmitter.class.getName(), StubEmitter.class.getName() + "\n");
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        StubEmitter.files = files;
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {spiDir.toUri().toURL()}, previous)) {
+            Thread.currentThread().setContextClassLoader(loader);
+            ClientGenerator.generate(new ClientGeneratorConfig(
+                List.of(dir.resolve("schema.graphqls")), List.of(dir.resolve("ops")),
+                dir.resolve("out"), "example.client", false, Map.of(), dir,
+                NullabilityMode.JSPECIFY, false, "stub"
+            ));
+        } finally {
+            StubEmitter.files = Map.of();
+            Thread.currentThread().setContextClassLoader(previous);
         }
     }
 

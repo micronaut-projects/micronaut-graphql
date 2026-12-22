@@ -52,6 +52,7 @@ public final class SourceGenClientEmitter implements ClientEmitter {
 
     private static final String SERDEABLE_ANNOTATION = "io.micronaut.serde.annotation.Serdeable";
     private static final String JSON_PROPERTY_ANNOTATION = "com.fasterxml.jackson.annotation.JsonProperty";
+    private static final String JSON_INCLUDE_ANNOTATION = "com.fasterxml.jackson.annotation.JsonInclude";
     private static final String NULLABLE_ANNOTATION = "org.jspecify.annotations.Nullable";
     private static final String NULL_MARKED_ANNOTATION = "org.jspecify.annotations.NullMarked";
     private static final Set<String> LANG_TYPES = Set.of(
@@ -65,6 +66,11 @@ public final class SourceGenClientEmitter implements ClientEmitter {
         AnnotationDef.builder(ClassTypeDef.of(SERDEABLE_ANNOTATION)).build();
     private static final AnnotationDef NULLABLE_DEF =
         AnnotationDef.builder(ClassTypeDef.of(NULLABLE_ANNOTATION)).build();
+    private static final ClassTypeDef INCLUDE_TYPE = ClassTypeDef.of(JSON_INCLUDE_ANNOTATION + "$Include", true);
+    private static final AnnotationDef INCLUDE_NON_NULL_DEF =
+        AnnotationDef.builder(ClassTypeDef.of(JSON_INCLUDE_ANNOTATION))
+            .addMember("value", INCLUDE_TYPE.getStaticField("NON_NULL", INCLUDE_TYPE))
+            .build();
 
     private final JavaPoetSourceGenerator generator = new JavaPoetSourceGenerator();
 
@@ -125,6 +131,9 @@ public final class SourceGenClientEmitter implements ClientEmitter {
                 propBuilder.addAnnotation(AnnotationDef.builder(ClassTypeDef.of(JSON_PROPERTY_ANNOTATION))
                     .addMember("value", component.graphQLName())
                     .build());
+            }
+            if (model.serdeable() && component.omitNull()) {
+                propBuilder.addAnnotation(INCLUDE_NON_NULL_DEF);
             }
             builder.addProperty(propBuilder.build());
         }

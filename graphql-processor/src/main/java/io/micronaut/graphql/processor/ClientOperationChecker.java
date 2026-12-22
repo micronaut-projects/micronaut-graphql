@@ -76,6 +76,8 @@ final class ClientOperationChecker {
     private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
     private static final String JSON_IGNORE = "com.fasterxml.jackson.annotation.JsonIgnore";
     private static final String JSON_VALUE = "com.fasterxml.jackson.annotation.JsonValue";
+    private static final String JSON_INCLUDE = "com.fasterxml.jackson.annotation.JsonInclude";
+    private static final Set<String> INCLUSIONS_WITHOUT_ABSENT = Set.of("NON_ABSENT", "NON_EMPTY", "NON_DEFAULT");
     private static final Set<String> BUILT_IN_SCALARS = Set.of("Int", "Float", "String", "Boolean", "ID");
     private static final String JSON_NODE = "io.micronaut.json.tree.JsonNode";
     private static final int MAX_GENERIC_DEPTH = 2;
@@ -373,6 +375,8 @@ final class ClientOperationChecker {
                 + " the client writes with Micronaut Serialization, but it is not annotated with @Serdeable");
         }
         Set<String> written = new HashSet<>();
+        // the properties that are written without a value too, and whether they may have none
+        Map<String, Boolean> alwaysWritten = new LinkedHashMap<>();
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
             if (property.isWriteOnly() || isIgnored(property)) {
                 continue;
@@ -389,6 +393,20 @@ final class ClientOperationChecker {
             boolean nullable = JavaTypes.isNullable(property, propertyType);
             checkInput(field.getType(), propertyType, nullable, "The input field " + inputType.getName() + "." + name,
                 "the property " + property.getName() + " of " + type.getSimpleName());
+            if (!isLeftOutWithoutValue(property, propertyType, type)) {
+                alwaysWritten.put(property.getName(), nullable || presentType(propertyType) != null);
+            }
+        }
+        if (inputType.isOneOf() && serde) {
+            alwaysWritten.forEach((property, mayHaveNoValue) -> {
+                // the only property of a class is the one field, unless it may have no value
+                if (written.size() > 1 || mayHaveNoValue) {
+                    fail("The property " + property + " of " + type.getName() + " is written even when it has no value,"
+                        + " but the input type " + inputType.getName() + " is a @oneOf type, which takes exactly one field, not null."
+                        + " Leave out the properties without a value with @JsonInclude(JsonInclude.Include.NON_NULL), or with NON_ABSENT"
+                        + " for an Optional, and use no primitive type");
+                }
+            });
         }
         for (GraphQLInputObjectField field : inputType.getFieldDefinitions()) {
             if (GraphQLTypeUtil.isNonNull(field.getType()) && !field.hasSetDefaultValue() && !written.contains(field.getName())) {
@@ -396,6 +414,17 @@ final class ClientOperationChecker {
                     + type.getName() + " has no property for");
             }
         }
+    }
+
+    /**
+     * @return whether Micronaut Serialization leaves out a property that has no value, by its own
+     * inclusion or that of its class, rather than write a null
+     */
+    private static boolean isLeftOutWithoutValue(PropertyElement property, ClassElement propertyType, ClassElement owner) {
+        String inclusion = property.stringValue(JSON_INCLUDE).or(() -> owner.stringValue(JSON_INCLUDE)).orElse("ALWAYS");
+        return !propertyType.isPrimitive()
+            // NON_NULL writes an empty Optional, which is not null, as null
+            && (INCLUSIONS_WITHOUT_ABSENT.contains(inclusion) || "NON_NULL".equals(inclusion) && presentType(propertyType) == null);
     }
 
     /**

@@ -86,12 +86,16 @@ public record ClientModel(
      * @param graphQLName the original GraphQL field or variable name
      * @param type        the lowered type reference, including nullability
      * @param description the optional raw GraphQL description text
+     * @param omitNull    whether a {@code null} is left out of the JSON of the record rather than written: for the
+     *                    fields of a {@code @oneOf} input, which takes one field, and the nullable input fields that
+     *                    have a default value, which an explicit {@code null} would replace
      */
     public record ComponentModel(
         String javaName,
         String graphQLName,
         TypeRef type,
-        @Nullable String description
+        @Nullable String description,
+        boolean omitNull
     ) {
     }
 
