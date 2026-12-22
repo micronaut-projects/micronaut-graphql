@@ -22,7 +22,9 @@ import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
+import io.micronaut.core.annotation.AnnotationMetadata
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.convert.format.Format
 import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutor
@@ -203,6 +205,50 @@ class FormattedValuesSpec extends Specification {
         "a small decimal"    | 'query($v: String) { pay(amount: $v) }'     | "1E-5000"       | "Invalid value for amount: '1E-5000' has more than 1000 digits"
     }
 
+    void "a number of more digits than the limit is not formatted: #description"() {
+        when:
+        FormattedValues.format(value, new FormattedValues.Formatting(AnnotationMetadata.EMPTY_METADATA, "0.00", Locale.ENGLISH), ConversionService.SHARED)
+
+        then:
+        def e = thrown(IllegalStateException)
+        e.message == "Cannot format a number of more than 1000 digits"
+
+        where:
+        description                | value
+        "a large decimal"          | new BigDecimal("1E5000")
+        "a large negative decimal" | new BigDecimal("-1.5E5000")
+        "a small decimal"          | new BigDecimal("1E-5000")
+        "a decimal of many digits" | 10.0G.pow(1000) + 0.5G
+        "a large integer"          | 10G ** 1000
+        "an element of a list"     | [1G, new BigDecimal("1E5000")]
+        "an element of an array"   | [new BigDecimal("1E5000")] as BigDecimal[]
+        "an optional number"       | Optional.of(new BigDecimal("1E5000"))
+    }
+
+    void "a number of as many digits as the limit is formatted: #description"() {
+        expect:
+        FormattedValues.format(value, new FormattedValues.Formatting(AnnotationMetadata.EMPTY_METADATA, "0.0", Locale.ENGLISH), ConversionService.SHARED) == expected
+
+        where:
+        description         | value                     | expected
+        "a decimal"         | new BigDecimal("1E1000")  | "1" + "0" * 1000 + ".0"
+        "a small decimal"   | new BigDecimal("1E-1000") | "0.0"
+        "an integer"        | 10G ** 999                | "1" + "0" * 999 + ".0"
+        "a double"          | Double.MAX_VALUE          | "17976931348623157" + "0" * 292 + ".0"
+        "an infinite value" | Double.POSITIVE_INFINITY  | "\u221E"
+        "a long"            | Long.MIN_VALUE            | "-9223372036854775808.0"
+    }
+
+    void "a number of more digits than the limit is an error of its field"() {
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor)
+            .execute(GraphQLRequest.builder('{ today exact(v: "1E5000") }').build()).toCompletableFuture().join()
+
+        then:
+        result.getData() == [today: "16/08/2016", exact: null]
+        result.errors*.path == [["exact"]]
+    }
+
     void "a formatted number that its Java type can hold is parsed"() {
         when:
         ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder('''
@@ -244,6 +290,7 @@ class FormattedValuesSpec extends Specification {
                     whole(v: String): String
                     integers(v: [String]): String
                     decimal(v: String): String
+                    exact(v: String): String
                     days: [String]
                     numbers: [String]
                     found: String
@@ -452,6 +499,12 @@ class FormattedValuesSpec extends Specification {
         @Query
         String integers(@Format("0.0") @GraphQLFormatLocale("en") List<BigInteger> v) {
             return v as String
+        }
+
+        @Query
+        @Format("0.00")
+        BigDecimal exact(BigDecimal v) {
+            return v
         }
 
         @Query

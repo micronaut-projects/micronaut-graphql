@@ -26,6 +26,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.text.NumberFormat;
@@ -109,7 +110,7 @@ public final class FormattedValues {
             return formatted;
         }
         if (value instanceof Number number) {
-            return numberFormat(formatting.pattern(), formatting.locale()).format(number);
+            return formatNumber(number, formatting);
         }
         Argument<String> target = Argument.of(String.class, "value", formatting.annotationMetadata());
         return conversionService.convert(value, ConversionContext.of(target, formatting.locale(), null))
@@ -193,6 +194,14 @@ public final class FormattedValues {
             return element;
         }
         return Argument.of(element.getType(), element.getName(), container.getAnnotationMetadata(), element.getTypeParameters());
+    }
+
+    private static String formatNumber(Number number, Formatting formatting) {
+        // a decimal format writes out every digit of a number such as 1E999999999
+        if ((number instanceof BigDecimal || number instanceof BigInteger) && BuiltInScalars.toBigDecimal(number) == null) {
+            throw new IllegalStateException("Cannot format a number of more than " + BuiltInScalars.MAX_DIGITS + " digits");
+        }
+        return numberFormat(formatting.pattern(), formatting.locale()).format(number);
     }
 
     private static NumberFormat numberFormat(String pattern, Locale locale) {
