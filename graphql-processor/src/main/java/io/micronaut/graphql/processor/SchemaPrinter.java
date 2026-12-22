@@ -88,31 +88,49 @@ final class SchemaPrinter {
         Node<?> withPlaceholders = new AstTransformer().transform(document, new NodeVisitorStub() {
             @Override
             protected TraversalControl visitNode(Node node, TraverserContext<Node> context) {
-                if (node instanceof DescribedNode<?> described && described.getDescription() != null
-                        && described.getDescription().isMultiLine()) {
-                    String content = described.getDescription().getContent();
-                    if (!survivesBlockString(content)) {
-                        // reading a block string drops its leading and trailing blank lines and the
-                        // indentation its lines share, and blanks a line of spaces: an escaped string
-                        // keeps such a description as it is
-                        Node<?> escaped = describe(node, new Description(content, null, false));
-                        return escaped != node ? TreeTransformerUtil.changeNode(context, escaped) : TraversalControl.CONTINUE;
-                    }
-                    String placeholder = descriptionPrefix + blocks.size();
-                    Node<?> replaced = describe(node, new Description(placeholder, null, false));
-                    if (replaced != node) {
-                        blocks.put('"' + placeholder + '"', described.getDescription().getContent());
-                        return TreeTransformerUtil.changeNode(context, replaced);
-                    }
-                }
-                return TraversalControl.CONTINUE;
+                Node<?> replaced = replaceDescription(node, descriptionPrefix, blocks);
+                return replaced != node ? TreeTransformerUtil.changeNode(context, replaced) : TraversalControl.CONTINUE;
             }
         });
         String sdl = printFields((Document) withPlaceholders);
-        if (blocks.isEmpty()) {
-            return sdl;
+        return blocks.isEmpty() ? sdl : expand(sdl, '"' + descriptionPrefix, blocks);
+    }
+
+    /**
+     * Replaces a description of several lines by a placeholder, or by an escaped string if a block
+     * string would not keep it as it is.
+     *
+     * @param prefix the prefix of the placeholders
+     * @param blocks the descriptions to print as block strings, by their quoted placeholders, to
+     *               which this one is added
+     * @return the definition with the new description, or the definition itself if nothing is
+     * replaced
+     */
+    private static Node<?> replaceDescription(Node<?> node, String prefix, Map<String, String> blocks) {
+        if (!(node instanceof DescribedNode<?> described) || described.getDescription() == null
+                || !described.getDescription().isMultiLine()) {
+            return node;
         }
-        String quotedPrefix = '"' + descriptionPrefix;
+        String content = described.getDescription().getContent();
+        if (!survivesBlockString(content)) {
+            // reading a block string drops its leading and trailing blank lines and the
+            // indentation its lines share, and blanks a line of spaces: an escaped string
+            // keeps such a description as it is
+            return describe(node, new Description(content, null, false));
+        }
+        String placeholder = prefix + blocks.size();
+        Node<?> replaced = describe(node, new Description(placeholder, null, false));
+        if (replaced != node) {
+            blocks.put('"' + placeholder + '"', content);
+        }
+        return replaced;
+    }
+
+    /**
+     * @param quotedPrefix the prefix of the placeholders, after a quote
+     * @return the SDL with the descriptions in the place of their placeholders
+     */
+    private static String expand(String sdl, String quotedPrefix, Map<String, String> blocks) {
         StringBuilder expanded = new StringBuilder();
         for (String line : sdl.split("\n", -1)) {
             String block = blocks.get(line.strip());

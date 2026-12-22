@@ -133,6 +133,32 @@ final class ModuleWriter {
                       Collection<String> dependencies, Collection<String> bindings, Collection<String> enumValues,
                       Element... originating) {
         String className = className(id);
+        ClassDef.ClassDefBuilder builder = ClassDef.builder(className)
+                .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
+                .addAnnotation(annotation(name, files, bindings, enumValues));
+        // A field of the type of each module that the module compiled against: Gradle then knows that
+        // the class depends on them, and compiles the module again when one changes, which no
+        // source of the module refers to
+        int index = 0;
+        for (String dependency : dependencies) {
+            builder.addField(FieldDef.builder(DEPENDENCY_FIELD + index++, ClassTypeDef.of(dependency))
+                    .addModifiers(Modifier.PRIVATE, Modifier.STATIC)
+                    .build());
+        }
+        ClassDef classDef = builder.build();
+        try (OutputStream output = context.visitClass(className, originating)) {
+            output.write(ByteCodeWriterUtils.writeByteCode(classDef, context));
+        } catch (IOException e) {
+            context.fail("Unable to write the class " + className + ": " + e.getMessage(), originating.length > 0 ? originating[0] : null);
+        }
+    }
+
+    /**
+     * @return the annotation that describes the module to the compilations of the modules that
+     * depend on it
+     */
+    private static AnnotationDef annotation(String name, Map<String, String> files, Collection<String> bindings,
+                                            Collection<String> enumValues) {
         List<Object> chunks = new ArrayList<>();
         List<Object> counts = new ArrayList<>();
         for (String content : files.values()) {
@@ -153,24 +179,7 @@ final class ModuleWriter {
         if (!enumValues.isEmpty()) {
             annotation.addMember("enumValues", new ArrayList<>(enumValues));
         }
-        ClassDef.ClassDefBuilder builder = ClassDef.builder(className)
-                .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
-                .addAnnotation(annotation.build());
-        // A field of the type of each module that the module compiled against: Gradle then knows that
-        // the class depends on them, and compiles the module again when one changes, which no
-        // source of the module refers to
-        int index = 0;
-        for (String dependency : dependencies) {
-            builder.addField(FieldDef.builder(DEPENDENCY_FIELD + index++, ClassTypeDef.of(dependency))
-                    .addModifiers(Modifier.PRIVATE, Modifier.STATIC)
-                    .build());
-        }
-        ClassDef classDef = builder.build();
-        try (OutputStream output = context.visitClass(className, originating)) {
-            output.write(ByteCodeWriterUtils.writeByteCode(classDef, context));
-        } catch (IOException e) {
-            context.fail("Unable to write the class " + className + ": " + e.getMessage(), originating.length > 0 ? originating[0] : null);
-        }
+        return annotation.build();
     }
 
     /**
