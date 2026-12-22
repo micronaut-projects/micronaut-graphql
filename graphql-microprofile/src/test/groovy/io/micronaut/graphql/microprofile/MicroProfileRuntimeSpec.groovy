@@ -193,6 +193,39 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         context.close()
     }
 
+    void "every file of MicroProfile Config is read, and the highest config_ordinal wins: #first and #second"() {
+        given:
+        Path application = configFile("mp.graphql.exceptionsBlackList=test.SecretException\nshared=application\n" + first)
+        Path dependency = configFile("mp.graphql.defaultErrorMessage=From the dependency\nshared=dependency\n" + second)
+        ApplicationContext context = start([:], api, application, dependency)
+
+        expect: "the properties that only one of them has"
+        message(context, "unchecked") == "From the dependency"
+        message(context, "hidden") == "From the dependency"
+
+        and:
+        context.getProperty("shared", String).get() == winner
+        !context.containsProperty("config_ordinal")
+
+        cleanup:
+        context.close()
+
+        where:
+        first                  | second                 | winner
+        ""                     | ""                     | "application"
+        ""                     | "config_ordinal=101\n" | "dependency"
+        "config_ordinal=200\n" | "config_ordinal=150\n" | "application"
+        "config_ordinal=50\n"  | ""                     | "dependency"
+        "config_ordinal=x\n"   | "config_ordinal=99\n"  | "application"
+    }
+
+    private static Path configFile(String content) {
+        Path root = Files.createTempDirectory("config")
+        Files.createDirectories(root.resolve("META-INF"))
+        Files.writeString(root.resolve("META-INF/microprofile-config.properties"), content)
+        return root
+    }
+
     void "the partial results of a GraphQLException are the value of its field, with its error"() {
         given:
         ApplicationContext context = start([:], api)

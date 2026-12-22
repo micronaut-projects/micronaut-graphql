@@ -36,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -165,6 +166,19 @@ final class LegacyValidationErrorsInstrumentation implements Instrumentation {
         LegacyValidationResult(List<GraphQLError> errors, @Nullable Map<String, Object> data) {
             super(errors);
             this.data = data;
+        }
+
+        private LegacyValidationResult(ExecutionResultImpl result, @Nullable Map<String, Object> data) {
+            super(result);
+            this.data = data;
+        }
+
+        @Override
+        public ExecutionResult transform(Consumer<ExecutionResult.Builder<?>> builderConsumer) {
+            // mapping the errors, for example to add their codes, keeps the data entry
+            ExecutionResult transformed = super.transform(builderConsumer);
+            return transformed instanceof ExecutionResultImpl result && !result.isDataPresent()
+                ? new LegacyValidationResult(result, data) : transformed;
         }
 
         @Override

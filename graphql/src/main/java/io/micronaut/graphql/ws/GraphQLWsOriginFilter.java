@@ -36,6 +36,7 @@ import java.net.URISyntaxException;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Refuses a WebSocket upgrade request of the graphql-ws endpoint from an origin that
@@ -56,6 +57,8 @@ final class GraphQLWsOriginFilter implements Ordered {
     private static final int HTTPS_PORT = 443;
 
     private static final String X_FORWARDED_PROTO = "X-Forwarded-Proto";
+
+    private static final Pattern LOOPBACK_IPV4 = Pattern.compile("127(\\.\\d{1,3}){3}");
 
     private final boolean anyOrigin;
 
@@ -143,9 +146,10 @@ final class GraphQLWsOriginFilter implements Ordered {
 
     /**
      * Whether an origin is that of the server: its host and port are those of the {@code Host}
-     * header, and, for a request sent over TLS, its scheme is secure. A {@code Host} header
-     * without a port names the default port of the origin's scheme, as a request through a proxy
-     * that ends TLS does.
+     * header, and its scheme is secure, unless its host is a loopback one, such as
+     * {@code localhost}, and the request is not known to have been sent over TLS. A {@code Host}
+     * header without a port names the default port of the origin's scheme, as a request through a
+     * proxy that ends TLS does.
      *
      * @param origin the {@code Origin} header
      * @param host   the {@code Host} header
@@ -167,8 +171,10 @@ final class GraphQLWsOriginFilter implements Ordered {
                 case "https", "wss" -> HTTPS_PORT;
                 default -> -1;
             };
-            // a page that was not sent over TLS is not of the origin of a server that is
-            if (defaultPort < 0 || secure && defaultPort != HTTPS_PORT) {
+            // a proxy that ends TLS need not say so, so the scheme of the server is not known for
+            // sure: a page that was not sent over TLS is taken for one of the server only in
+            // development, on this machine. Any other such origin has to be allowed by name
+            if (defaultPort < 0 || defaultPort != HTTPS_PORT && (secure || !isLoopback(originUri.getHost()))) {
                 return false;
             }
             URI hostUri = new URI(scheme, host.trim(), null, null, null);
@@ -181,6 +187,12 @@ final class GraphQLWsOriginFilter implements Ordered {
         } catch (URISyntaxException | IllegalArgumentException e) {
             return false;
         }
+    }
+
+    private static boolean isLoopback(String host) {
+        String name = host.toLowerCase(Locale.ROOT);
+        return name.equals("localhost") || name.endsWith(".localhost") || name.equals("[::1]")
+                || LOOPBACK_IPV4.matcher(name).matches();
     }
 
     private static String normalize(String origin) {

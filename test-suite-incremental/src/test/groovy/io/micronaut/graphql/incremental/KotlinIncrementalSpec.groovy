@@ -313,6 +313,48 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, a resolver class added in another package of a #mode module is bound with those that did not change"() {
+        given:
+        sample(tool)
+        if (mode == "code-first") {
+            Files.delete(projectDir.resolve("src/main/resources/graphql/schema.graphqls"))
+            Path buildFile = projectDir.resolve("build.gradle")
+            Files.writeString(buildFile, Files.readString(buildFile) + (tool == "ksp"
+                    ? "\nksp { arg('micronaut.graphql.schema.mode', 'code-first') }\n"
+                    : "\nkapt { arguments { arg('micronaut.graphql.schema.mode', 'code-first') } }\n"))
+        }
+        build("compileKotlin")
+
+        when: "the class resolves a field that the schema has, or adds one to a generated schema"
+        file("src/main/kotlin/other/ExtraApi.kt", """
+            package other
+
+            import app.Book
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            open class ExtraApi {
+                ${resolver}
+            }
+            """)
+        def result = build("compileKotlin", "--info")
+        report(result)
+        printLogs()
+
+        then:
+        !result.output.contains("require a full rebuild for incremental task ':" + tool + "Kotlin'")
+        schemaClass().contains("other.ExtraApi")
+        schemaClass().contains("app.BookApi")
+        schemaClass().contains("app.CountApi")
+        moduleClass().contains("@query.count")
+        moduleClass().contains("@query.books")
+
+        where:
+        [tool, [mode, resolver]] << [["ksp", "kapt"], [
+                ["schema-first", '@Field(type = "Book") open fun title(@Source book: Book): String = book.title'],
+                ["code-first", '@Query open fun extra(): Int = 3']]].combinations()
+    }
+
     void "with #tool, a change of the compile classpath alone runs the processor again, and the module still binds both resolvers"() {
         given:
         sample(tool, true)
@@ -335,7 +377,7 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         and: "the module is generated again, and binds every resolver"
         moduleClass().contains("@query.count")
         moduleClass().contains("@query.books")
-        moduleResources() == ["index", "io.micronaut.graphql.annotation.GraphQLModule"]
+        moduleServices() == ["io.micronaut.graphql.binding.GeneratedGraphQLModule"]
 
         where:
         tool << ["ksp", "kapt"]
@@ -568,16 +610,14 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
     }
 
     /**
-     * @return the names of the index of the module and of its service descriptor, that the
-     * processor generated
+     * @return the services whose entries the processor generated for the module
      */
-    List<String> moduleResources() {
+    List<String> moduleServices() {
         return Files.walk(projectDir.resolve("build"))
                 .filter { !it.toString().contains("kspCaches") && Files.isRegularFile(it) }
-                .filter { it.toString().replace('\\', '/').contains("/META-INF/micronaut/graphql/modules/") && it.fileName.toString() == "index"
-                        || it.parent.fileName.toString() == "io.micronaut.graphql.annotation.GraphQLModule" }
+                .filter { it.parent.fileName.toString().startsWith("io.micronaut.graphql.") }
                 .toList()
-                .collect { it.parent.fileName.toString() == "io.micronaut.graphql.annotation.GraphQLModule" ? it.parent.fileName.toString() : it.fileName.toString() }
+                .collect { it.parent.fileName.toString() }
                 .unique()
                 .sort()
     }

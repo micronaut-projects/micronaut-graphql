@@ -56,7 +56,6 @@ import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
-import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.ast.WildcardElement;
 import io.micronaut.inject.visitor.VisitorContext;
@@ -449,7 +448,7 @@ final class SchemaGenerator {
             type = JavaTypes.isMap(type) ? arguments.size() > 1 ? arguments.get(1) : ClassElement.of(Object.class) : JavaTypes.elementType(type);
             nonNull = !JavaTypes.isNullableType(type) && (JavaTypes.isNonNullType(type) || nullMarked);
         }
-        if (type.getName().equals(JavaTypes.DATA_FETCHER_RESULT)) {
+        if (JavaTypes.isNamed(type, JavaTypes.DATA_FETCHER_RESULT)) {
             type = JavaTypes.elementType(type);
             nonNull = !JavaTypes.isNullableType(type) && (JavaTypes.isNonNullType(type) || nullMarked);
         }
@@ -516,24 +515,14 @@ final class SchemaGenerator {
                                         @Nullable String scalarOverride, Element at, String what) {
         ClassElement type = declared;
         boolean required = nonNull;
-        if (type.getName().equals(JavaTypes.OPTIONAL)) {
-            type = JavaTypes.elementType(type);
+        ClassElement unwrapped = JavaTypes.unwrapOptional(type);
+        if (unwrapped != type) {
+            type = unwrapped;
             required = false;
             id = id || JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLId.class);
             if (scalarOverride == null) {
                 scalarOverride = customScalarName(null, type, id);
             }
-        }
-        // also inside an Optional or an InputValue
-        if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
-            type = PrimitiveElement.INT;
-            required = false;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
-            type = PrimitiveElement.LONG;
-            required = false;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
-            type = PrimitiveElement.DOUBLE;
-            required = false;
         }
         Type<?> named = outputType(type, id, scalarOverride, at, what);
         return named == null ? null : required ? new NonNullType(named) : named;
@@ -545,17 +534,26 @@ final class SchemaGenerator {
             return named(customScalar(wholeScalar, type, at, what));
         }
         if (JavaTypes.isCollection(type) || JavaTypes.isMulti(type)) {
-            ClassElement element = JavaTypes.elementType(type);
-            if (element.getName().equals(JavaTypes.DATA_FETCHER_RESULT)) {
-                element = JavaTypes.elementType(element);
+            ClassElement declaredElement = JavaTypes.elementType(type);
+            if (JavaTypes.isNamed(declaredElement, JavaTypes.DATA_FETCHER_RESULT)) {
+                declaredElement = JavaTypes.elementType(declaredElement);
             }
-            boolean elementId = id || JavaTypes.typeAnnotationMetadata(element).hasAnnotation(GraphQLId.class);
-            String elementScalar = customScalarName(null, element, elementId);
+            boolean elementId = id || JavaTypes.typeAnnotationMetadata(declaredElement).hasAnnotation(GraphQLId.class);
+            String elementScalar = customScalarName(null, declaredElement, elementId);
+            // an element that can be empty is nullable, and its type is the wrapped one
+            ClassElement element = JavaTypes.unwrapOptional(declaredElement);
+            if (element != declaredElement) {
+                elementId = elementId || JavaTypes.typeAnnotationMetadata(element).hasAnnotation(GraphQLId.class);
+                if (elementScalar == null) {
+                    elementScalar = customScalarName(null, element, elementId);
+                }
+            }
             if (elementScalar == null) {
                 elementScalar = scalarOverride;
             }
+            boolean requiredElement = element == declaredElement && isRequired(element, at);
             Type<?> inner = outputType(element, elementId, elementScalar, at, what + " element");
-            return inner == null ? null : new ListType(isRequired(element, at) ? new NonNullType(inner) : inner);
+            return inner == null ? null : new ListType(requiredElement ? new NonNullType(inner) : inner);
         }
         if (scalarOverride != null) {
             return named(customScalar(scalarOverride, type, at, what));
@@ -935,27 +933,29 @@ final class SchemaGenerator {
         boolean id = isId(element, type);
         String scalarOverride = customScalarName(element, type, id);
         boolean required = !JavaTypes.isNullable(element, type) && (type.isPrimitive() && !type.isArray() || JavaTypes.isNonNull(element, type));
-        if (type.getName().equals(JavaTypes.OPTIONAL) || type.getName().equals(JavaTypes.INPUT_VALUE)) {
-            type = JavaTypes.elementType(type);
+        ClassElement unwrapped = unwrapInput(type);
+        if (unwrapped != type) {
+            type = unwrapped;
             required = false;
             id = id || JavaTypes.typeAnnotationMetadata(type).hasAnnotation(GraphQLId.class);
             if (scalarOverride == null) {
                 scalarOverride = customScalarName(null, type, id);
             }
         }
-        // also inside an Optional or an InputValue
-        if (type.getName().equals(JavaTypes.OPTIONAL_INT)) {
-            type = PrimitiveElement.INT;
-            required = false;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_LONG)) {
-            type = PrimitiveElement.LONG;
-            required = false;
-        } else if (type.getName().equals(JavaTypes.OPTIONAL_DOUBLE)) {
-            type = PrimitiveElement.DOUBLE;
-            required = false;
-        }
         Type<?> named = inputType(type, id, scalarOverride, element, what);
         return named == null ? null : required ? new NonNullType(named) : named;
+    }
+
+    /**
+     * @param type the type of an argument, an input field, or an element of a list of either
+     * @return the type that an {@code Optional}, an {@code InputValue} or an {@code OptionalInt},
+     * {@code OptionalLong} or {@code OptionalDouble} wraps, whose value is nullable, or the type
+     * itself if it is none of them
+     */
+    private static ClassElement unwrapInput(ClassElement type) {
+        ClassElement unwrapped = JavaTypes.isNamed(type, JavaTypes.OPTIONAL) || JavaTypes.isNamed(type, JavaTypes.INPUT_VALUE)
+                ? JavaTypes.elementType(type) : type;
+        return JavaTypes.unwrapOptional(unwrapped);
     }
 
     private @Nullable Type<?> inputType(ClassElement type, boolean id, @Nullable String scalarOverride, Element at, String what) {
@@ -964,14 +964,24 @@ final class SchemaGenerator {
             return named(customScalar(wholeScalar, type, at, what));
         }
         if (JavaTypes.isCollection(type)) {
-            ClassElement element = JavaTypes.elementType(type);
-            boolean elementId = id || JavaTypes.typeAnnotationMetadata(element).hasAnnotation(GraphQLId.class);
-            String elementScalar = customScalarName(null, element, elementId);
+            ClassElement declaredElement = JavaTypes.elementType(type);
+            boolean elementId = id || JavaTypes.typeAnnotationMetadata(declaredElement).hasAnnotation(GraphQLId.class);
+            String elementScalar = customScalarName(null, declaredElement, elementId);
+            // an element can be wrapped as an argument can, such as in a List<InputValue<Integer>>:
+            // it is then nullable, and its type is the wrapped one
+            ClassElement element = unwrapInput(declaredElement);
+            if (element != declaredElement) {
+                elementId = elementId || JavaTypes.typeAnnotationMetadata(element).hasAnnotation(GraphQLId.class);
+                if (elementScalar == null) {
+                    elementScalar = customScalarName(null, element, elementId);
+                }
+            }
             if (elementScalar == null) {
                 elementScalar = scalarOverride;
             }
+            boolean requiredElement = element == declaredElement && isRequired(element, at);
             Type<?> inner = inputType(element, elementId, elementScalar, at, what + " element");
-            return inner == null ? null : new ListType(isRequired(element, at) ? new NonNullType(inner) : inner);
+            return inner == null ? null : new ListType(requiredElement ? new NonNullType(inner) : inner);
         }
         if (scalarOverride != null) {
             return named(customScalar(scalarOverride, type, at, what));

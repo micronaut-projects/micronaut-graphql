@@ -980,6 +980,55 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         module.typeNames().every { !it.startsWith("test.Author=") && !it.startsWith("test.Page=") }
     }
 
+    void "the optional elements of an output list are checked by the type they wrap, and are nullable"() {
+        given:
+        schema("type Query { names: [String] counts: [$counts] }")
+
+        when:
+        String message = null
+        try {
+            build('''
+                @Query java.util.List<java.util.Optional<String>> names() { return java.util.List.of(); }
+                @Query java.util.List<java.util.OptionalInt> counts() { return java.util.List.of(); }
+                ''')
+        } catch (RuntimeException e) {
+            message = e.message
+        }
+
+        then:
+        error == null ? message == null : message.contains(error)
+
+        where:
+        counts   | error
+        "Int"    | null
+        "Int!"   | "is non-null in the schema, but int is declared nullable"
+        "[Int]"  | "is a list in the schema, but int is not a collection"
+    }
+
+    void "arrays of optional values are checked as lists"() {
+        given:
+        schema('''
+            type Query {
+                rows(values: [[Int]]): String
+                counts: [Int]
+            }
+            ''')
+        String counts = '@Query java.util.OptionalInt[] counts() { return new java.util.OptionalInt[0]; }'
+
+        when:
+        build('@Query @Nullable String rows(java.util.List<java.util.OptionalInt[]> values) { return ""; }\n' + counts)
+
+        then:
+        noExceptionThrown()
+
+        when:
+        build('@Query @Nullable String rows(java.util.List<java.util.OptionalInt> values) { return ""; }\n' + counts)
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("is a list in the schema, but int is not a collection")
+    }
+
     void "a schema directory set as a system property, as by another compilation in the same JVM, is not read"() {
         given: "a schema that the resolvers do not match, in a directory that only a system property names"
         Path other = Files.createDirectory(libraryDir.resolve("other"))

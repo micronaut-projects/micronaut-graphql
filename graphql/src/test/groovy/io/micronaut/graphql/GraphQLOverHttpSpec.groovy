@@ -106,16 +106,36 @@ class GraphQLOverHttpSpec extends Specification {
         "*/*"                                                                 | GRAPHQL_RESPONSE
         "text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8" | GRAPHQL_RESPONSE
         "application/json, */*;q=0.1"                                         | "application/json"
+        // a range with parameters matches only a response that has them, and every response is UTF-8
+        "${GRAPHQL_RESPONSE};charset=iso-8859-1, application/json;q=0.5"      | "application/json"
+        "${GRAPHQL_RESPONSE};charset=UTF-8, application/json;q=0.5"           | GRAPHQL_RESPONSE
+        "${GRAPHQL_RESPONSE};charset=\"utf-8\", application/json;q=0.5"       | GRAPHQL_RESPONSE
+        "${GRAPHQL_RESPONSE};version=2, application/json;q=0.5"               | "application/json"
+        "${GRAPHQL_RESPONSE};charset=utf-8;q=0.1, ${GRAPHQL_RESPONSE}, application/json;q=0.5" | "application/json"
+        // the parameters of a wildcard rank it above the same wildcard without them, but not above a name
+        "application/*;charset=utf-8;q=0.1, application/*, application/json;q=0.5" | "application/json"
+        "*/*;charset=utf-8;q=0.1, */*, application/json;q=0.5"                | "application/json"
+        "application/*;charset=utf-8, application/json;q=0.5, ${GRAPHQL_RESPONSE};q=0.1" | "application/json"
+        "*/*;charset=utf-8;q=0, application/*"                                | GRAPHQL_RESPONSE
     }
 
-    void "a client that accepts neither media type gets 406"() {
+    void "a client that accepts neither media type gets 406: #accept"() {
         when:
-        Answer answer = get([query: "{ hello }"], "text/html")
+        Answer answer = get([query: "{ hello }"], accept)
 
         then:
         answer.status == 406
         answer.body.errors[0].message.contains(GRAPHQL_RESPONSE)
         EXECUTIONS.get() == 0
+
+        where:
+        accept << [
+                "text/html",
+                // every response is UTF-8, which the more specific range excludes, in either order
+                "application/*;charset=utf-8;q=0, application/*;q=1",
+                "application/*;q=1, application/*;charset=utf-8;q=0",
+                "*/*;charset=utf-8;q=0, */*;q=1",
+        ]
     }
 
     void "a document that does not parse gets 400 and is not executed"() {
@@ -272,6 +292,20 @@ class GraphQLOverHttpSpec extends Specification {
 
         where:
         status << [204, 205]
+    }
+
+    void "the status of #property must allow a body: #status"() {
+        when:
+        ApplicationContext context = ApplicationContext.run(["spec.name": GraphQLOverHttpSpec.simpleName,
+                ("graphql.http." + property): status])
+        context.getBean(GraphQLHttpConfiguration)
+
+        then:
+        Exception e = thrown()
+        rootCause(e).message.contains("must allow a response body")
+
+        where:
+        [property, status] << [["execution-timeout-status", "execution-rejected-status"], [204, 205, 304]].combinations()
     }
 
     void "a response declares that it varies by Accept, keeping other Vary values"() {

@@ -18,6 +18,8 @@ package io.micronaut.graphql
 import graphql.ErrorType
 import graphql.ExecutionResult
 import graphql.GraphqlErrorBuilder
+import io.micronaut.http.HttpStatus
+import io.micronaut.http.exceptions.HttpStatusException
 import spock.lang.Specification
 
 import java.util.concurrent.CancellationException
@@ -42,6 +44,9 @@ class GraphQLRequestOutcomeSpec extends Specification {
         "a cancellation"                  | null                                                   | new CancellationException()                           | GraphQLRequestOutcome.CANCELLED
         "a wrapped cancellation"          | null                                                   | new CompletionException(new CancellationException())  | GraphQLRequestOutcome.CANCELLED
         "an exception"                    | null                                                   | new IllegalStateException()                           | GraphQLRequestOutcome.INTERNAL_ERROR
+        "a 4xx refusal"                   | null                                                   | new HttpStatusException(HttpStatus.FORBIDDEN, "no")           | GraphQLRequestOutcome.REJECTED
+        "a wrapped 4xx refusal"           | null                                                   | new CompletionException(new HttpStatusException(HttpStatus.UNAUTHORIZED, "no")) | GraphQLRequestOutcome.REJECTED
+        "a 5xx status exception"          | null                                                   | new HttpStatusException(HttpStatus.SERVICE_UNAVAILABLE, "down") | GraphQLRequestOutcome.INTERNAL_ERROR
     }
 
     private static graphql.GraphQLError error(graphql.ErrorClassification type) {

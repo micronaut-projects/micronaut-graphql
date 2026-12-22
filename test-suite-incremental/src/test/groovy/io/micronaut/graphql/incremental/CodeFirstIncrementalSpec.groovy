@@ -194,7 +194,7 @@ class CodeFirstIncrementalSpec extends AbstractSampleSpec {
         isIncremental(changed)
         afterChange.contains(QUERY + '''
 
-"""A book on the shelf."""
+"A book on the shelf."
 type Book {
   title: String
 }
@@ -224,31 +224,41 @@ type Book {
     static final String COMMENTS = "build/generated/sources/annotationProcessor/java/main/META-INF/micronaut/graphql/comments/"
 
     static final String QUERY = '''type Query {
-  """Lists the books."""
-  books("the number of books" first: Int): [Book]
-  """Finds the shelves."""
-  shelves("the filter of the shelves" filter: ShelfFilter): [Shelf]
-  """Lists the shelves of genres."""
-  shelvesOf("the genres" genres: [Genre]): [Shelf]
+  "Lists the books."
+  books(
+    "the number of books"
+    first: Int
+  ): [Book]
+  "Finds the shelves."
+  shelves(
+    "the filter of the shelves"
+    filter: ShelfFilterInput
+  ): [Shelf]
+  "Lists the shelves of genres."
+  shelvesOf(
+    "the genres"
+    genres: [Genre]
+  ): [Shelf]
 }'''
 
-    static final String OTHER_TYPES = '''"""The genre of a book."""
+    static final String OTHER_TYPES = '''"The genre of a book."
 enum Genre {
-  """Made up."""
+  "Made up."
   FICTION
-  """True."""
+  "True."
   FACT
 }
 
-"""A shelf of the library."""
+"A shelf of the library."
 type Shelf {
-  """the name of the shelf"""
+  "the name of the shelf"
   name: String
 }
 
-"""A filter of shelves."""
-input ShelfFilter {
-  "the names of the shelves" names: [String]
+"A filter of shelves."
+input ShelfFilterInput {
+  "the names of the shelves"
+  names: [String]
 }'''
 
     /**
@@ -256,9 +266,9 @@ input ShelfFilter {
      */
     static final String DESCRIBED = QUERY + '''
 
-"""A published book."""
+"A published book."
 type Book {
-  """the title of the book"""
+  "the title of the book"
   title: String
 }
 

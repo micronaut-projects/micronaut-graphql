@@ -27,6 +27,7 @@ import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Source;
 import io.micronaut.graphql.annotation.Subscription;
+import io.micronaut.graphql.InputValue;
 import io.micronaut.graphql.pagination.Connection;
 import io.micronaut.graphql.pagination.DataConnections;
 import io.micronaut.graphql.pagination.PageInfo;
@@ -41,6 +42,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 /**
  * A code-first API: the schema is generated from these methods and the types they reach.
@@ -129,6 +131,17 @@ public class CatalogApi {
     @Query
     public @NonNull Span longest(@NonNull List<@NonNull Span> spans) {
         return spans.stream().max(Comparator.comparingDouble(Span::length)).orElseThrow();
+    }
+
+    @Query
+    public @NonNull String ratings(@NonNull List<InputValue<Integer>> values) {
+        return values.stream().map(value -> value.isNull() ? "none" : String.valueOf(value.get())).collect(Collectors.joining(","));
+    }
+
+    @Query
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public @NonNull Optional<String> @NonNull [] firstTags() {
+        return books.stream().map(book -> book.tags().stream().findFirst()).toArray(Optional[]::new);
     }
 
     @Field(type = "BookConnection", value = "pageInfo")

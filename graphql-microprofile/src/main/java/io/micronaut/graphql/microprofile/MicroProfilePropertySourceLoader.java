@@ -26,18 +26,24 @@ import io.micronaut.core.io.ResourceLoader;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URL;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.stream.Stream;
 
 /**
  * The configuration that a MicroProfile GraphQL application runs with, as defaults that the
  * configuration of the application overrides:
  *
  * <ul>
- *     <li>the properties of {@value #CONFIG_FILE}, the file of MicroProfile Config, such as
- *     {@code mp.graphql.defaultErrorMessage}, which {@link MicroProfileErrorsConfigurer} maps;</li>
+ *     <li>the properties of every {@value #CONFIG_FILE} of the classpath, the file of MicroProfile
+ *     Config, such as {@code mp.graphql.defaultErrorMessage}, which
+ *     {@link MicroProfileErrorsConfigurer} maps. A property that several files set has the value of
+ *     the one with the highest {@value #CONFIG_ORDINAL};</li>
  *     <li>{@code graphql.http.legacy-status-codes}: responses have status 200, as MicroProfile
  *     GraphQL clients expect;</li>
  *     <li>{@code graphql.schema.printer.enabled}: the schema is served at the GraphQL path followed
@@ -60,10 +66,21 @@ public final class MicroProfilePropertySourceLoader implements PropertySourceLoa
     public static final String CONFIG_FILE = "META-INF/microprofile-config.properties";
 
     /**
+     * The property that a file of MicroProfile Config declares its ordinal with.
+     */
+    public static final String CONFIG_ORDINAL = "config_ordinal";
+
+    /**
      * The position of the property source: before that of the configuration files of the
      * application, which override it.
      */
     public static final int POSITION = AbstractPropertySourceLoader.DEFAULT_POSITION - 100;
+
+    /**
+     * The ordinal of a file that declares none, or one that is not a number, as MicroProfile
+     * Config defines it.
+     */
+    private static final int DEFAULT_ORDINAL = 100;
 
     @Override
     public Optional<PropertySource> load(String resourceName, ResourceLoader resourceLoader) {
@@ -71,11 +88,42 @@ public final class MicroProfilePropertySourceLoader implements PropertySourceLoa
             return Optional.empty();
         }
         Map<String, Object> values = new LinkedHashMap<>();
-        resourceLoader.getResourceAsStream(CONFIG_FILE).ifPresent(input -> values.putAll(read(CONFIG_FILE, input)));
+        // of the files with the same ordinal, the first of the classpath wins
+        files(resourceLoader).stream()
+            .sorted(Comparator.comparingInt(MicroProfilePropertySourceLoader::ordinal).reversed())
+            .forEach(file -> file.forEach(values::putIfAbsent));
+        // about a file, not a property of the application
+        values.remove(CONFIG_ORDINAL);
         // defaults that the file of MicroProfile Config may set otherwise
         values.putIfAbsent("graphql.http.legacy-status-codes", true);
         values.putIfAbsent("graphql.schema.printer.enabled", true);
         return Optional.of(PropertySource.of(NAME, values, POSITION));
+    }
+
+    private List<Map<String, Object>> files(ResourceLoader resourceLoader) {
+        try (Stream<URL> resources = resourceLoader.getResources(CONFIG_FILE)) {
+            return resources.distinct().map(this::read).toList();
+        }
+    }
+
+    private Map<String, Object> read(URL file) {
+        try {
+            return read(file.toString(), file.openStream());
+        } catch (IOException e) {
+            throw new ConfigurationException("Unable to read " + file + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static int ordinal(Map<String, Object> file) {
+        Object ordinal = file.get(CONFIG_ORDINAL);
+        if (ordinal == null) {
+            return DEFAULT_ORDINAL;
+        }
+        try {
+            return Integer.parseInt(ordinal.toString().trim());
+        } catch (NumberFormatException e) {
+            return DEFAULT_ORDINAL;
+        }
     }
 
     @Override

@@ -110,7 +110,6 @@ final class GraphQLApiFactory {
      * @param configuration     the schema configuration
      * @param configurers       the runtime wiring configurers
      * @param conversionService converts arguments
-     * @param rolesResolver     finds the roles of a request's user, for access annotations
      * @return the GraphQL instance
      */
     GraphQL graphQL(BeanContext beanContext,

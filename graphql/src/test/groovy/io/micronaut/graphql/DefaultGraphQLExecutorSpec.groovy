@@ -412,6 +412,19 @@ class DefaultGraphQLExecutorSpec extends Specification {
         value << [0, -1, null]
     }
 
+    void "an observer that fails to start does not fail the request, and the observations of the others are completed"() {
+        given:
+        start("none", ["spec.observers": true])
+        def observers = context.getBeansOfType(RecordingObserver).sort { it.order }
+
+        when:
+        ExecutionResult result = execute(GraphQLRequest.builder("{ hello }").build())
+
+        then:
+        result.data == [hello: "world"]
+        observers*.outcomes == [[GraphQLRequestOutcome.SUCCESS], [GraphQLRequestOutcome.SUCCESS]]
+    }
+
     private void start(String customizer, Map<String, Object> properties = [:]) {
         context = ApplicationContext.run(["spec.name": DefaultGraphQLExecutorSpec.simpleName, "spec.customizer": customizer] + properties)
     }
@@ -422,6 +435,38 @@ class DefaultGraphQLExecutorSpec extends Specification {
 
     private ExecutionResult execute(GraphQLRequest request) {
         return executor().execute(request).toCompletableFuture().get(5, TimeUnit.SECONDS)
+    }
+
+    static abstract class RecordingObserver implements GraphQLRequestObserver {
+        final List<GraphQLRequestOutcome> outcomes = new java.util.concurrent.CopyOnWriteArrayList<>()
+
+        @Override
+        GraphQLRequestObserver.Observation observe(GraphQLRequest request) {
+            return { outcome, result, error -> outcomes.add(outcome) } as GraphQLRequestObserver.Observation
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.observers")
+    static class FirstObserver extends RecordingObserver {
+        final int order = 1
+    }
+
+    @Singleton
+    @Requires(property = "spec.observers")
+    static class FailingObserver implements GraphQLRequestObserver {
+        final int order = 2
+
+        @Override
+        GraphQLRequestObserver.Observation observe(GraphQLRequest request) {
+            throw new IllegalStateException("cannot observe")
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.observers")
+    static class LastObserver extends RecordingObserver {
+        final int order = 3
     }
 
     @Factory
