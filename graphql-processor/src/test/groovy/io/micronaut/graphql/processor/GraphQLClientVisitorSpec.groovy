@@ -833,6 +833,81 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         prepared(definition, "host").stringValues(PreparedOperation, "variables") == ["address", "zone", "at"] as String[]
     }
 
+    @Unroll
+    void "an upload fails the build, as the client does not support it: #description"() {
+        given:
+        Files.writeString(clientDir.resolve("uploads.graphqls"), UPLOADS)
+
+        when:
+        buildBeanDefinition('test.UploadClient$Intercepted', uploadClient(method, schema))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(what + " takes an Upload, but a @GraphQLClient does not support uploads: it sends its requests as JSON."
+            + " Send the file in a multipart request with an HTTP client")
+
+        where:
+        description                  | schema             | what                                        | method
+        "bytes"                      | "uploads.graphqls" | 'The variable $file'                        | 'mutation ($file: Upload!) { send(file: $file) }") String send(byte[] file);'
+        "a file"                     | "uploads.graphqls" | 'The variable $file'                        | 'mutation ($file: Upload!) { send(file: $file) }") String send(java.io.File file);'
+        "an object"                  | "uploads.graphqls" | 'The variable $file'                        | 'mutation ($file: Upload!) { send(file: $file) }") String send(Object file);'
+        "a list"                     | "uploads.graphqls" | 'The variable $files'                       | 'mutation ($files: [Upload!]) { sendAll(files: $files) }") String send(java.util.List<Object> files);'
+        "a list as an object"        | "uploads.graphqls" | 'The variable $files'                       | 'mutation ($files: [Upload!]) { sendAll(files: $files) }") String send(Object files);'
+        "a field of an input object" | "uploads.graphqls" | 'The input field AttachmentInput.file'      | 'mutation ($input: AttachmentInput) { attach(input: $input) }") String send(Attachment input);'
+        "one in a nested object"     | "uploads.graphqls" | 'The input field AttachmentInput.file'      | 'mutation ($input: MessageInput) { post(input: $input) }") String send(Message input);'
+        "one without a schema"       | ""                 | 'The variable $file'                        | 'mutation ($file: Upload!) { send(file: $file) }") String send(byte[] file);'
+        "a list without a schema"    | ""                 | 'The variable $files'                       | 'mutation ($files: [Upload!]!) { sendAll(files: $files) }") String send(Object files);'
+    }
+
+    void "an optional upload that a client does not give compiles"() {
+        given:
+        Files.writeString(clientDir.resolve("uploads.graphqls"), UPLOADS)
+
+        when:
+        def definition = buildBeanDefinition('test.UploadClient$Intercepted',
+            uploadClient('mutation ($input: AttachmentInput, $file: Upload) { attach(input: $input) sendAll(files: [$file]) }")'
+                + ' @GraphQLPath("attach") String send(Named input);', "uploads.graphqls"))
+
+        then:
+        prepared(definition, "send").stringValues(PreparedOperation, "variables") == ["input"] as String[]
+    }
+
+    static final String UPLOADS = """
+        scalar Upload
+        type Query { a: String }
+        type Mutation {
+            send(file: Upload!): String!
+            sendAll(files: [Upload]): String!
+            attach(input: AttachmentInput): String!
+            post(input: MessageInput): String!
+        }
+        input AttachmentInput { name: String! file: Upload }
+        input MessageInput { attachments: [AttachmentInput!]! }
+        """
+
+    static String uploadClient(String method, String schema) {
+        """
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+
+            @Serdeable
+            record Attachment(String name, Object file) {}
+
+            @Serdeable
+            record Named(String name) {}
+
+            @Serdeable
+            record Message(java.util.List<Attachment> attachments) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "$schema")
+            interface UploadClient {
+                @GraphQLOperation("$method
+            }
+            """
+    }
+
     void "a missing schema fails the build"() {
         when:
         build(METHODS, 'schema = "other.graphqls"')

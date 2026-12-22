@@ -970,6 +970,45 @@ class ClientGeneratorTest {
     }
 
     @Test
+    void uploadsAreRefusedInVariablesAndInputObjects() {
+        Fixtures.write(dir, "schema.graphqls", """
+            scalar Upload
+            type Query { a: String }
+            type Mutation { send(files: [Upload!]!, message: MessageInput): String }
+            input MessageInput { text: String! attachments: [AttachmentInput!] }
+            input AttachmentInput { name: String! file: Upload }
+            """);
+        Fixtures.write(dir, "ops/ops.graphql",
+            "mutation Send($files: [Upload!]!, $message: MessageInput) { send(files: $files, message: $message) }");
+
+        // a mapping does not make the client upload files
+        for (Map<String, String> scalars : List.of(Map.<String, String>of(), Map.of("Upload", "java.lang.String"))) {
+            ClientGeneratorConfig config = config(true, scalars);
+            GraphQLSourceException e = assertThrows(GraphQLSourceException.class, () -> ClientGenerator.generate(config));
+
+            assertTrue(e.getMessage().contains("ops.graphql:1:15: The variable $files of the operation Send takes an Upload, but the"
+                + " generated client does not support uploads"), e.getMessage());
+            assertTrue(e.getMessage().contains("schema.graphqls:5:39: The input field AttachmentInput.file takes an Upload, but the"
+                + " generated client does not support uploads"), e.getMessage());
+            assertFalse(Files.exists(dir.resolve("out")));
+        }
+    }
+
+    @Test
+    void uploadsThatNoOperationUsesAreNotRefused() throws Exception {
+        Fixtures.write(dir, "schema.graphqls", """
+            scalar Upload
+            type Query { a: String }
+            type Mutation { send(file: Upload!): String }
+            """);
+        Fixtures.write(dir, "ops/ops.graphql", "query A { a }");
+
+        ClientGenerator.Result result = ClientGenerator.generate(config(true, Map.of()));
+
+        assertEquals(List.of(), List.copyOf(result.warnings()));
+    }
+
+    @Test
     void failOnUnmappedScalarsThrowsWithoutWritingFiles() {
         Fixtures.write(dir, "schema.graphqls", Fixtures.SCHEMA);
         Fixtures.write(dir, "ops/ops.graphql", "query GetBook { book(id: \"1\") { id published } }");

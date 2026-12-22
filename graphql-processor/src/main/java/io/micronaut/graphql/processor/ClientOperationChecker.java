@@ -35,6 +35,7 @@ import graphql.schema.GraphQLScalarType;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLType;
 import graphql.schema.GraphQLTypeUtil;
+import graphql.schema.idl.TypeInfo;
 import graphql.schema.idl.ScalarInfo;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
@@ -213,7 +214,9 @@ final class ClientOperationChecker {
         // a null argument of a variable with a default value is left out, so that the default applies
         boolean defaulted = definition.getDefaultValue() != null;
         if (schema == null) {
-            if (definition.getType() instanceof NonNullType && nullable && !defaulted) {
+            if (ScalarTypes.UPLOAD.equals(TypeInfo.typeInfo(definition.getType()).getName())) {
+                failUpload(what);
+            } else if (definition.getType() instanceof NonNullType && nullable && !defaulted) {
                 fail(what + " is non-null, but the parameter " + parameter.getName() + " of " + describe() + " is declared nullable");
             }
             return;
@@ -238,6 +241,10 @@ final class ClientOperationChecker {
     }
 
     private void checkInput(GraphQLInputType schemaType, ClassElement type, boolean nullable, String what, String javaWhat) {
+        if (GraphQLTypeUtil.unwrapAll(schemaType) instanceof GraphQLScalarType scalar && ScalarTypes.UPLOAD.equals(scalar.getName())) {
+            failUpload(what);
+            return;
+        }
         Written written = written(type, nullable, javaWhat);
         if (!(schemaType instanceof GraphQLNonNull nonNull)) {
             checkInputValue(schemaType, written.type(), what, written.what());
@@ -246,6 +253,11 @@ final class ClientOperationChecker {
         } else {
             checkInput((GraphQLInputType) nonNull.getWrappedType(), written.type(), false, what, written.what());
         }
+    }
+
+    private void failUpload(String what) {
+        fail(what + " takes an Upload, but a @GraphQLClient does not support uploads: it sends its requests as JSON. Send the file in a"
+            + " multipart request with an HTTP client");
     }
 
     /**

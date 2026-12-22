@@ -27,6 +27,7 @@ import graphql.language.FragmentDefinition;
 import graphql.language.FragmentSpread;
 import graphql.language.InlineFragment;
 import graphql.language.ListType;
+import graphql.language.Node;
 import graphql.language.NonNullType;
 import graphql.language.OperationDefinition;
 import graphql.language.Selection;
@@ -52,6 +53,7 @@ import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLType;
 import graphql.schema.GraphQLTypeUtil;
 import graphql.schema.GraphQLUnionType;
+import graphql.schema.idl.TypeInfo;
 import io.micronaut.graphql.generator.GraphQLSourceException;
 import io.micronaut.graphql.generator.OperationLoader;
 import io.micronaut.graphql.generator.Problem;
@@ -146,6 +148,8 @@ public final class ClientGenerator {
     );
     private static final Set<String> OPERATION_CONSTANTS = Set.of("OPERATION_NAME", "DOCUMENT");
     private static final String VARIABLES = "Variables";
+    // the scalar of the files of a multipart request
+    private static final String UPLOAD = "Upload";
     // the parameter slots of a method are at most 255 (JVMS 4.3.3), one of them this for a constructor
     private static final int MAX_CONSTRUCTOR_SLOTS = 254;
     // the first identifier of a qualified name, which a type of the same simple name obscures (JLS 6.4.2)
@@ -163,6 +167,7 @@ public final class ClientGenerator {
     private final Set<String> warnings = new TreeSet<>();
     private final List<Problem> unmappedScalars = new ArrayList<>();
     private final Set<String> reportedUnmappedScalars = new HashSet<>();
+    private final List<Problem> uploads = new ArrayList<>();
     // the records whose canonical constructor would take more parameter slots than the JVM allows
     private final List<Problem> oversized = new ArrayList<>();
 
@@ -327,6 +332,7 @@ public final class ClientGenerator {
             EnumModel enumModel = lowerEnum((GraphQLEnumType) schema.getType(enumName));
             enumModels.put(enumModel.javaName(), enumModel);
         }
+        failOnProblems(uploads);
         failOnProblems(unmappedScalars);
         failOnProblems(oversized);
 
@@ -565,6 +571,8 @@ public final class ClientGenerator {
             variables.javadoc = "The variables of the {@code " + operation.getName() + "} " + kind + ".";
             Set<String> used = new HashSet<>();
             for (VariableDefinition variable : operation.getVariableDefinitions()) {
+                checkNoUpload(schema.getType(TypeInfo.typeInfo(variable.getType()).getName()),
+                    "The variable $" + variable.getName() + " of the operation " + operation.getName(), variable);
                 variables.components.add(new ComponentModel(
                     componentName(variable.getName(), used, Set.of()),
                     variable.getName(),
@@ -759,6 +767,8 @@ public final class ClientGenerator {
         model.javadoc = input.getDescription() == null ? "The {@code " + input.getName() + "} input." : input.getDescription();
         Set<String> used = new HashSet<>();
         for (GraphQLInputObjectField field : input.getFieldDefinitions()) {
+            checkNoUpload(GraphQLTypeUtil.unwrapAll(field.getType()), "The input field " + input.getName() + "." + field.getName(),
+                field.getDefinition());
             TypeRef typeRef = schemaTypeRef(field.getType(), null, input.getName(), field.getName(), false, false);
             model.components.add(new ComponentModel(
                 componentName(field.getName(), used, Set.of()),
@@ -769,6 +779,19 @@ public final class ClientGenerator {
         }
         checkConstructorSize(model, model.name);
         return model.freeze();
+    }
+
+    /**
+     * @param type       the type of a variable or of a field of an input object, without its lists
+     * @param what       the variable or field, for the message
+     * @param definition its definition, if the schema has it
+     */
+    private void checkNoUpload(@Nullable GraphQLType type, String what, @Nullable Node<?> definition) {
+        if (type instanceof GraphQLScalarType scalar && UPLOAD.equals(scalar.getName())) {
+            uploads.add(Problem.of(definition == null ? null : definition.getSourceLocation(), null, what + " takes an Upload, but the"
+                + " generated client does not support uploads: its records are the JSON of a request. Send the file in a multipart request"
+                + " with an HTTP client"));
+        }
     }
 
     private EnumModel lowerEnum(GraphQLEnumType enumType) {
