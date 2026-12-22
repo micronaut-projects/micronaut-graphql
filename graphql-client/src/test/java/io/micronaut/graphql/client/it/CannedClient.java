@@ -45,6 +45,15 @@ public interface CannedClient {
     @GraphQLOperation("query ($kind: String!) { value }")
     @Nullable String value(String kind);
 
+    @GraphQLOperation("query ($kind: String!, $content: Base64, $input: BinaryInput) { value }")
+    Map<String, Object> binary(String kind, byte[] content, BinaryInput input);
+
+    @GraphQLOperation(value = "query ($kind: String!, $content: Base64, $input: BinaryInput) { value }", useGet = true)
+    Map<String, Object> binaryViaGet(String kind, byte[] content, BinaryInput input);
+
+    @GraphQLOperation("query ($kind: String!) { value }")
+    byte[] content(String kind);
+
     @GraphQLOperation("mutation ($kind: String!) { value }")
     GraphQLResponse<String> mutate(String kind);
 
@@ -113,6 +122,13 @@ public interface CannedClient {
      */
     @Serdeable
     record Page(@JsonInclude(JsonInclude.Include.NON_NULL) @Nullable Integer limit, @Nullable String after) {
+    }
+
+    /**
+     * An input with bytes.
+     */
+    @Serdeable
+    record BinaryInput(byte[] content, List<byte[]> parts, List<Byte> numbers) {
     }
 
     /**

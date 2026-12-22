@@ -148,6 +148,8 @@ public class CannedApi {
             case "error-without-message" -> json("{\"errors\":[{\"path\":[\"value\"]}]}");
             case "data-not-an-object" -> json("{\"data\":1}");
             case "partial" -> json("{\"data\":{\"value\":\"v\"},\"errors\":[{\"message\":\"m\",\"path\":[\"value\"]}]}");
+            case "base64" -> json("{\"data\":{\"value\":\"Af4D\"}}");
+            case "byte-numbers" -> json("{\"data\":{\"value\":[1,-2,3]}}");
             case "null-value" -> json("{\"data\":{\"value\":null}}");
             // the variables as they were sent, as JSON, so that their types are kept
             case "variables" -> json("{\"data\":{\"value\":" + write(body.get("variables")) + "}}");

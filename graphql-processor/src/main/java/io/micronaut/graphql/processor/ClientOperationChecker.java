@@ -295,12 +295,15 @@ final class ClientOperationChecker {
             return;
         }
         boolean collection = JavaTypes.isCollection(type);
-        if (collection && !(schemaType instanceof GraphQLList)) {
+        boolean bytes = isBytes(type);
+        if (collection && !(schemaType instanceof GraphQLList) && !(bytes && isCustomScalar(schemaType))) {
             fail(what + " is not a list in the schema, but " + javaWhat + " of " + describe() + " is a collection, "
-                + type.getName());
+                + (type.isArray() ? JavaTypes.describe(type) : type.getName()));
             return;
         }
         switch (schemaType) {
+            case GraphQLList ignored when bytes -> fail(what + " is a list in the schema, but " + javaWhat + " of " + describe()
+                + " is a byte[], which the client writes as one Base64 text. Use a List of its elements");
             case GraphQLList list when collection -> {
                 ClassElement element = JavaTypes.elementType(type);
                 checkInput((GraphQLInputType) list.getWrappedType(), element, JavaTypes.isNullableType(element), what + " element",
@@ -742,6 +745,14 @@ final class ClientOperationChecker {
             }
         }
         return null;
+    }
+
+    static boolean isBytes(ClassElement type) {
+        return type.isArray() && type.getArrayDimensions() == 1 && type.getName().equals("byte");
+    }
+
+    static boolean isCustomScalar(GraphQLType type) {
+        return type instanceof GraphQLScalarType scalar && !ScalarInfo.isGraphqlSpecifiedScalar(scalar);
     }
 
     static boolean isUntyped(ClassElement type) {

@@ -620,6 +620,32 @@ class GraphQLClientSpec extends Specification {
     }
 
     @Unroll
+    void "a byte[] is sent as Base64, #description"() {
+        given:
+        EmbeddedServer binaryServer = ApplicationContext.run(EmbeddedServer, properties)
+        CannedClient canned = binaryServer.applicationContext.getBean(CannedClient)
+        byte[] bytes = [1, -2, 3]
+        def input = new CannedClient.BinaryInput(bytes, [bytes, new byte[0]], [bytes[0]])
+        def sent = [content: "Af4D", parts: ["Af4D", ""], numbers: [1]]
+
+        expect:
+        canned.binary("variables", bytes, input) == [kind: "variables", content: "Af4D", input: sent]
+        canned.binaryViaGet("variables", bytes, input) == [kind: "variables", content: "Af4D", input: sent]
+
+        and: "read as one, or as the numbers of its bytes"
+        canned.content("base64") == bytes
+        canned.content("byte-numbers") == bytes
+
+        cleanup:
+        binaryServer?.close()
+
+        where:
+        description                                       | properties
+        "whatever the default of the application's JSON"  | [:]
+        "as the application's JSON is configured to"      | ["micronaut.serde.write-binary-as-array": false]
+    }
+
+    @Unroll
     void "a service without persisted queries is sent documents alone: #transport, #description"() {
         given:
         EmbeddedServer apqServer = ApplicationContext.run(EmbeddedServer, [

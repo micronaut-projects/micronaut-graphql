@@ -18,10 +18,17 @@ package io.micronaut.graphql.client.interceptor;
 import io.micronaut.context.BeanContext;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.serde.ObjectMapper;
+import io.micronaut.serde.config.SerdeConfiguration;
 import io.micronaut.serde.config.SerializationConfiguration;
 import io.micronaut.serde.config.annotation.SerdeConfig;
+import io.micronaut.serde.config.naming.PropertyNamingStrategy;
+import org.jspecify.annotations.Nullable;
 
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
+import java.util.TimeZone;
 
 /**
  * Writes the requests with Micronaut Serialization, in a class of its own, which is only loaded
@@ -29,7 +36,8 @@ import java.util.Set;
  * the properties that are null, empty strings or empty collections, so that an input meant to
  * clear a list, or set a field to null, would send nothing: the requests are written with a
  * mapper that includes every property, as the application gave it. A property's own inclusion,
- * such as {@code @JsonInclude(NON_NULL)}, still applies.
+ * such as {@code @JsonInclude(NON_NULL)}, still applies. By default, it also writes the bytes of a
+ * {@code byte[]} as numbers, which a scalar of a service hardly takes: they are sent as Base64.
  *
  * @since 6.0.0
  */
@@ -41,15 +49,105 @@ final class SerdeVariables {
     /**
      * @param jsonMapper  the application's mapper
      * @param beanContext gives the serialization configuration of the application
-     * @return a mapper that writes every property, or the mapper if it is not Micronaut Serialization's
+     * @return a mapper that writes every property, and a {@code byte[]} as Base64, or the mapper if
+     * it is not Micronaut Serialization's
      */
-    static JsonMapper includingEveryProperty(JsonMapper jsonMapper, BeanContext beanContext) {
+    static JsonMapper requestMapper(JsonMapper jsonMapper, BeanContext beanContext) {
         if (!(jsonMapper instanceof ObjectMapper objectMapper)) {
             return jsonMapper;
         }
         return beanContext.findBean(SerializationConfiguration.class)
-            .<JsonMapper>map(configuration -> objectMapper.cloneWithConfiguration(null, new IncludeAlways(configuration), null))
+            .<JsonMapper>map(configuration -> objectMapper.cloneWithConfiguration(
+                beanContext.findBean(SerdeConfiguration.class).map(BinaryAsText::new).orElse(null), new IncludeAlways(configuration), null))
             .orElse(jsonMapper);
+    }
+
+    /**
+     * The application's configuration of Micronaut Serialization, with bytes written as Base64.
+     *
+     * @param delegate the application's configuration
+     */
+    private record BinaryAsText(SerdeConfiguration delegate) implements SerdeConfiguration {
+
+        @Override
+        public boolean isWriteBinaryAsArray() {
+            return false;
+        }
+
+        @Override
+        public Optional<String> getDateFormat() {
+            return delegate.getDateFormat();
+        }
+
+        @Override
+        public boolean isInetAddressAsNumeric() {
+            return delegate.isInetAddressAsNumeric();
+        }
+
+        @Override
+        public TimeShape getTimeWriteShape() {
+            return delegate.getTimeWriteShape();
+        }
+
+        @Override
+        public NumericTimeUnit getNumericTimeUnit() {
+            return delegate.getNumericTimeUnit();
+        }
+
+        @Override
+        public boolean isWriteDurationsAsStrings() {
+            return delegate.isWriteDurationsAsStrings();
+        }
+
+        @Override
+        public boolean isWriteJavaUtilDatesWithZoneId() {
+            return delegate.isWriteJavaUtilDatesWithZoneId();
+        }
+
+        @Override
+        public boolean isRejectDeprecatedThreeLetterTimeZoneIds() {
+            return delegate.isRejectDeprecatedThreeLetterTimeZoneIds();
+        }
+
+        @Override
+        public boolean isWriteDateTimesAsStrictIJson() {
+            return delegate.isWriteDateTimesAsStrictIJson();
+        }
+
+        @Override
+        public Optional<Locale> getLocale() {
+            return delegate.getLocale();
+        }
+
+        @Override
+        public Optional<TimeZone> getTimeZone() {
+            return delegate.getTimeZone();
+        }
+
+        @Override
+        public List<String> getIncludedIntrospectionPackages() {
+            return delegate.getIncludedIntrospectionPackages();
+        }
+
+        @Override
+        public int getMaximumNestingDepth() {
+            return delegate.getMaximumNestingDepth();
+        }
+
+        @Override
+        public @Nullable String getPropertyNamingStrategyName() {
+            return delegate.getPropertyNamingStrategyName();
+        }
+
+        @Override
+        public @Nullable PropertyNamingStrategy getPropertyNamingStrategy() {
+            return delegate.getPropertyNamingStrategy();
+        }
+
+        @Override
+        public boolean isJsonViewEnabled() {
+            return delegate.isJsonViewEnabled();
+        }
     }
 
     /**

@@ -122,7 +122,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         this.jsonMapper = jsonMapper;
         // variables are sent as they were given: a null, an empty string or an empty list is a value
         this.requestMapper = ClassUtils.isPresent(SERDE_OBJECT_MAPPER, getClass().getClassLoader())
-            ? SerdeVariables.includingEveryProperty(jsonMapper, beanContext)
+            ? SerdeVariables.requestMapper(jsonMapper, beanContext)
             : jsonMapper;
         this.conversionService = conversionService;
         this.configuration = configuration;

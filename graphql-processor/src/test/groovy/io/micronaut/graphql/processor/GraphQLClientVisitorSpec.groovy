@@ -908,6 +908,69 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
             """
     }
 
+    void "a byte[] is a custom scalar, which the client writes as Base64"() {
+        given:
+        Files.writeString(clientDir.resolve("files.graphqls"), FILES)
+
+        when:
+        def definition = buildBeanDefinition('test.FileClient$Intercepted', fileClient(
+            'mutation ($content: Base64!, $parts: [Base64!], $input: FileInput) { write(content: $content, parts: $parts, input: $input) { content parts } }',
+            'FileData write(byte[] content, java.util.List<byte[]> parts, FileData input);'))
+
+        then:
+        prepared(definition, "write").stringValues(PreparedOperation, "variables") == ["content", "parts", "input"] as String[]
+    }
+
+    @Unroll
+    void "a byte[] for #description fails the build"() {
+        given:
+        Files.writeString(clientDir.resolve("files.graphqls"), FILES)
+
+        when:
+        buildBeanDefinition('test.FileClient$Intercepted', fileClient(document, method))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+
+        where:
+        description           | document                                                                        | method                          | message
+        "a String"            | 'mutation ($name: String) { rename(name: $name) }'                              | 'String write(byte[] name);'    | 'The variable $name is not a list in the schema, but the parameter name of FileClient.write is a collection, byte[]'
+        "a list of integers"  | 'mutation ($bytes: [Int!]) { writeBytes(bytes: $bytes) }'                       | 'String write(byte[] bytes);'   | 'The variable $bytes is a list in the schema, but the parameter bytes of FileClient.write is a byte[], which the client writes as one Base64 text. Use a List of its elements'
+        "a list of the scalar" | 'mutation ($parts: [Base64!]) { writeAll(parts: $parts) }'                     | 'String write(byte[] parts);'   | 'The variable $parts is a list in the schema, but the parameter parts of FileClient.write is a byte[], which the client writes as one Base64 text. Use a List of its elements'
+    }
+
+    static final String FILES = """
+        scalar Base64
+        type Query { a: String }
+        type Mutation {
+            write(content: Base64!, parts: [Base64!], input: FileInput): File!
+            rename(name: String): String!
+            writeBytes(bytes: [Int!]): String!
+            writeAll(parts: [Base64!]): String!
+        }
+        type File { content: Base64! parts: [Base64!]! }
+        input FileInput { content: Base64! parts: [Base64!]! }
+        """
+
+    static String fileClient(String document, String method) {
+        """
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+
+            @Serdeable
+            record FileData(byte[] content, java.util.List<byte[]> parts) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "files.graphqls")
+            interface FileClient {
+                @GraphQLOperation("$document")
+                $method
+            }
+            """
+    }
+
     void "a missing schema fails the build"() {
         when:
         build(METHODS, 'schema = "other.graphqls"')

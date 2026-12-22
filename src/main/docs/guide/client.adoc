@@ -54,6 +54,7 @@ With a schema, the processor additionally verifies that:
 * input DTO properties exist on the schema input type and all required fields are provided;
 * scalar, list, enum, and nullability types match Java parameter and return types;
 * the Java types of results hold every value of their scalar: an `Int` read into a `short`, a `Float` into an `int` or `long`, or an `ID` (which a service writes as a string) into an `int` or `Integer` fails the build, and a type that holds only some of its values, such as a `float` for a `Float`, a `long` for an `ID`, or a number for a `String`, is reported as a warning;
+* a `byte[]` maps to a custom scalar, such as a `Base64`, and in a variable or an input object to nothing else: the client sends it as Base64 text, even when `micronaut.serde.write-binary-as-array`, which is on by default, has the application write bytes as an array of numbers. For a scalar with another text, such as hexadecimal digits, use a `String`, or a class with a `@JsonValue`;
 * fields under `@skip`, `@include`, or `@defer` map to nullable types unless guaranteed by all branches.
 
 The client does not support uploads, as it sends its requests as JSON: with or without a schema, a parameter bound to a variable of the type `Upload` fails the build, and with one, so does a property for an `Upload` field of an input object. Send files in a <<multipart, multipart request>> with an HTTP client.
