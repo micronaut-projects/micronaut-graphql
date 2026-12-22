@@ -106,12 +106,7 @@ class BatchedDataFetcherSpec extends Specification {
         ExecutionResult result = execute("subscription { changes { id value: failed } }")
         List<ExecutionResult> events = Flux.from((Publisher<ExecutionResult>) result.getData()).collectList().block()
 
-<<<<<<< HEAD
         then: "in any order, as the batch of each event is loaded on its own"
-=======
-        then:
-        // GraphQL Java gives the events in the order in which their batches end
->>>>>>> 6ecc9787
         events*.getData() as Set == [[changes: [id: "1", value: null]], [changes: [id: "2", value: null]]] as Set
         events*.errors*.path == [[["changes", "value"]], [["changes", "value"]]]
     }
