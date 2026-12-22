@@ -18,10 +18,11 @@ package io.micronaut.graphql;
 import io.micronaut.core.annotation.Internal;
 
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Supplier;
 
 /**
- * Ends a stream with whatever the functions of its operators throw.
+ * The errors of streams and of the stages of futures.
  *
  * @since 6.0.0
  */
@@ -48,5 +49,17 @@ public final class StreamErrors {
         } catch (Error e) {
             throw new CompletionException(e);
         }
+    }
+
+    /**
+     * @param e the exception that a stage completed with, or that waiting for a future threw
+     * @return the exception that it wraps, or the exception itself
+     */
+    public static Throwable unwrap(Throwable e) {
+        Throwable cause = e;
+        while ((cause instanceof CompletionException || cause instanceof ExecutionException) && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        return cause;
     }
 }

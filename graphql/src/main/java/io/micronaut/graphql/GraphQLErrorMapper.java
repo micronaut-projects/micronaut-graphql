@@ -36,7 +36,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutionException;
 
 /**
  * Maps data-fetching exceptions and execution failures into GraphQL errors according to
@@ -88,18 +87,6 @@ final class GraphQLErrorMapper {
      */
     ExecutionResult notExecutedResult(GraphQLErrorType errorType, String message) {
         return withCodeExtension(notExecuted(errorType, message));
-    }
-
-    /**
-     * @param e the exception that a stage completed with, or that waiting for a future threw
-     * @return the exception that it wraps, or the exception itself
-     */
-    static Throwable unwrap(Throwable e) {
-        Throwable cause = e;
-        while ((cause instanceof CompletionException || cause instanceof ExecutionException) && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        return cause;
     }
 
     ExecutionResult failed(Throwable e) {
@@ -175,7 +162,7 @@ final class GraphQLErrorMapper {
         List<GraphQLError> mapped = new ArrayList<>(kept.size() + 1);
         for (GraphQLError error : kept) {
             if (error instanceof ExceptionWhileDataFetching fetchError) {
-                mapped.addAll(resolve(unwrap(fetchError.getException()), fetchError,
+                mapped.addAll(resolve(StreamErrors.unwrap(fetchError.getException()), fetchError,
                         environments == null ? null : environments.remove(fetchError)));
             } else {
                 mapped.add(error);

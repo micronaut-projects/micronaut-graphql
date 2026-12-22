@@ -161,7 +161,7 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
 
         when:
         long startNanos = System.nanoTime()
-        long complexity = ExecutionLimitsInstrumentation.unweightedComplexity(op.selectionSet, frags, { true }, true, new HashMap<>(), new HashSet<>())
+        int complexity = UnweightedMeasure.complexity(frags, { true }, true).of(op.selectionSet)
         long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
 
         then:

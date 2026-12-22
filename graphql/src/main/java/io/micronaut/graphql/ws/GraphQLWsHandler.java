@@ -64,7 +64,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledFuture;
@@ -273,7 +272,7 @@ public class GraphQLWsHandler {
             .collect(LinkedHashMap<String, Object>::new, Map::putAll)
             .map(map -> (Map<String, Object>) map)
             .onErrorResume(e -> {
-                Throwable cause = unwrap(e);
+                Throwable cause = StreamErrors.unwrap(e);
                 if (cause instanceof Error) {
                     LOG.error("Error initialising the graphql-ws connection with session id {}: {}", session.getId(), cause.getMessage(), cause);
                 } else if (LOG.isDebugEnabled()) {
@@ -462,7 +461,7 @@ public class GraphQLWsHandler {
      * @param refusable whether the failure happened before the execution gave its result
      */
     private ErrorMessage failed(String id, WebSocketSession session, Throwable e, boolean refusable) {
-        Throwable cause = unwrap(e);
+        Throwable cause = StreamErrors.unwrap(e);
         if (refusable && cause instanceof HttpStatusException refusal) {
             String message = HttpStatusMessages.message(refusal);
             if (LOG.isDebugEnabled()) {
@@ -476,14 +475,6 @@ public class GraphQLWsHandler {
 
     private static ErrorMessage error(String id, String message) {
         return new ErrorMessage(id, List.of(Map.of("message", message)));
-    }
-
-    private static Throwable unwrap(Throwable e) {
-        Throwable cause = e;
-        while (cause instanceof CompletionException && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        return cause;
     }
 
     /**

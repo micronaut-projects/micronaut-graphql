@@ -457,7 +457,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         CustomizedExecution execution = new CustomizedExecution(result);
         customized.whenComplete((input, error) -> {
             if (error != null) {
-                result.completeExceptionally(GraphQLErrorMapper.unwrap(error));
+                result.completeExceptionally(StreamErrors.unwrap(error));
             } else if (input == null) {
                 // a customizer that completes empty stops the request, as it did before 6.0
                 result.complete(errorMapper.notExecutedResult(GraphQLErrorType.BAD_REQUEST, "The request was not executed"));
@@ -636,7 +636,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         }
         try {
             ExecutionResult mapped = error != null
-                    ? errorMapper.failed(GraphQLErrorMapper.unwrap(error))
+                    ? errorMapper.failed(StreamErrors.unwrap(error))
                     : errorMapper.mapErrors(executionResult, executionInput.getGraphQLContext().get(FetchEnvironments.KEY));
             if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
                 // cancelling a pending fetch completes it, and GraphQL Java may then give

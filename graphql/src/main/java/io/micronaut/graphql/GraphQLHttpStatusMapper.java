@@ -179,7 +179,7 @@ final class GraphQLHttpStatusMapper {
     }
 
     MutableHttpResponse<byte[]> failed(MutableHttpResponse<byte[]> httpResponse, Throwable e) {
-        Throwable cause = GraphQLErrorMapper.unwrap(e);
+        Throwable cause = StreamErrors.unwrap(e);
         if (cause instanceof GraphQLRequestException requestException) {
             return requestError(httpResponse, requestException.getStatus(), requestException.getMessage());
         }
@@ -206,7 +206,7 @@ final class GraphQLHttpStatusMapper {
      * @return the result
      */
     Map<String, Object> failedItem(Throwable e) {
-        Throwable cause = GraphQLErrorMapper.unwrap(e);
+        Throwable cause = StreamErrors.unwrap(e);
         String defaultMessage = executionConfiguration.getErrors().getDefaultMessage();
         if (cause instanceof HttpStatusException statusException) {
             return errors(message(statusException));
