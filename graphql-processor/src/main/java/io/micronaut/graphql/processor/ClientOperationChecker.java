@@ -537,9 +537,23 @@ final class ClientOperationChecker {
     }
 
     void checkScalar(GraphQLScalarType scalar, ClassElement type, String what, String javaWhat) {
-        if (!ScalarChecks.accepts(scalar.getName(), type)) {
+        if (!mapsTo(scalar.getName(), type)) {
             fail(scalarMismatch(what, scalar, javaWhat) + " is " + type.getName() + ", which it does not map to");
         }
+    }
+
+    /**
+     * The JSON mapper of the client reads and writes its values, where a service takes the
+     * {@code toString()} of an object for a {@code String}. Which classes the mapper reads and
+     * writes as a text is not known here, nor is the JSON of a scalar that a service defines,
+     * whatever its name: a {@code DateTime} may be a number.
+     */
+    private static boolean mapsTo(String scalar, ClassElement type) {
+        return switch (scalar) {
+            case ScalarTypes.INT, ScalarTypes.FLOAT, ScalarTypes.BOOLEAN -> ScalarChecks.accepts(scalar, type);
+            case ScalarTypes.STRING, ScalarTypes.ID -> !JavaTypes.isMap(type) && !ScalarChecks.accepts(ScalarTypes.BOOLEAN, type);
+            default -> true;
+        };
     }
 
     /**

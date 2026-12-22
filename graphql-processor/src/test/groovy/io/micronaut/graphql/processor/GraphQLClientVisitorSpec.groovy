@@ -790,6 +790,49 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         ]
     }
 
+    void "a client takes the classes that its JSON mapper reads and writes as a scalar, whatever a coercer makes of them"() {
+        given: "a service whose scalars are its own, such as a DateTime in milliseconds"
+        Files.writeString(clientDir.resolve("hosts.graphqls"), """
+            scalar DateTime
+            type Query { host(address: String, zone: ID, at: DateTime): Host }
+            type Host { id: ID! address: String! zone: String! seenAt: DateTime! startedAt: String! }
+            """)
+
+        when:
+        def definition = buildBeanDefinition('test.HostClient$Intercepted', '''
+            package test;
+
+            import com.fasterxml.jackson.annotation.JsonCreator;
+            import com.fasterxml.jackson.annotation.JsonValue;
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+            import org.jspecify.annotations.Nullable;
+            import java.net.InetAddress;
+            import java.util.Date;
+            import java.util.TimeZone;
+
+            @Serdeable
+            record HostId(@JsonValue String value) {
+                @JsonCreator
+                static HostId of(String value) {
+                    return new HostId(value);
+                }
+            }
+
+            @Serdeable
+            record Host(HostId id, InetAddress address, TimeZone zone, long seenAt, Date startedAt) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "hosts.graphqls")
+            interface HostClient {
+                @GraphQLOperation("query ($address: String, $zone: ID, $at: DateTime) { host(address: $address, zone: $zone, at: $at) { id address zone seenAt startedAt } }")
+                @Nullable Host host(InetAddress address, TimeZone zone, long at);
+            }
+            ''')
+
+        then:
+        prepared(definition, "host").stringValues(PreparedOperation, "variables") == ["address", "zone", "at"] as String[]
+    }
+
     void "a missing schema fails the build"() {
         when:
         build(METHODS, 'schema = "other.graphqls"')
