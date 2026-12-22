@@ -365,7 +365,8 @@ final class SchemaGenerator {
     }
 
     private @Nullable String bindingField(String typeName, ResolverBinding binding) {
-        MethodElement method = binding.method();
+        // the annotations of the @GraphQLApi class are not those of the fields of its methods
+        MethodElement method = JavaTypes.withoutClassAnnotations(binding.method());
         String what = "The field " + typeName + "." + binding.fieldName();
         ResultType result = resultType(binding);
         ClassElement type = result.type();
@@ -394,7 +395,8 @@ final class SchemaGenerator {
             result = new ResultType(type, !JavaTypes.isNullableSuspendResult(method, type) && (JavaTypes.isNonNullType(type) || nullMarked));
         } else {
             ClassElement type = method.getGenericReturnType();
-            result = new ResultType(type, isNonNull(method, type));
+            // the annotations of its @GraphQLApi class say nothing of its result
+            result = new ResultType(type, isNonNull(JavaTypes.withoutClassAnnotations(method), type));
         }
         if (binding.kind() == ResolverBinding.Kind.SUBSCRIPTION) {
             result = ResultType.ofWrapped(JavaTypes.elementType(result.type()), nullMarked);
@@ -493,7 +495,7 @@ final class SchemaGenerator {
      * @return the enum, object, interface or union type that the schema defines for a class
      */
     private @Nullable String definedType(ClassElement type, Element at, String what) {
-        if (type.isEnum()) {
+        if (isEnum(type)) {
             return enumType(type, at, what);
         }
         if (type.getName().equals(CONNECTION)) {
@@ -702,7 +704,9 @@ final class SchemaGenerator {
         Set<String> properties = new HashSet<>();
         type.getBeanProperties().forEach(property -> properties.add(property.getName()));
         List<String> fields = new ArrayList<>();
-        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyAbstract().onlyInstance())) {
+        for (MethodElement declared : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyAbstract().onlyInstance())) {
+            // the annotations of the interface are those of its GraphQL type, not of each field
+            MethodElement method = JavaTypes.withoutClassAnnotations(declared);
             String accessor = method.getName();
             if (method.getParameters().length > 0 || method.getReturnType().isVoid() || properties.contains(accessor)
                     || method.hasAnnotation(GraphQLIgnore.class)) {
@@ -733,6 +737,13 @@ final class SchemaGenerator {
         return null;
     }
 
+    /**
+     * @return whether the type is an enum, or a type variable that stands for one, which does not tell it itself
+     */
+    private static boolean isEnum(ClassElement type) {
+        return JavaTypes.resolved(type).isEnum();
+    }
+
     private @Nullable String enumType(ClassElement type, Element at, String what) {
         String name = JavaTypes.graphQLName(type);
         Claim claim = claim(name, "the enum " + type.getName(), at, what);
@@ -741,7 +752,8 @@ final class SchemaGenerator {
         }
         StringBuilder sdl = new StringBuilder(SchemaFormatting.description(descriptions.of(type), ""))
                 .append("enum ").append(name).append(SchemaFormatting.directives(type)).append(" {\n");
-        if (type instanceof EnumElement enumElement) {
+        // KSP gives an enum that is a type argument, such as that of a list, as an element without the constants
+        if (JavaTypes.resolved(type) instanceof EnumElement enumElement) {
             for (EnumConstantElement constant : enumElement.elements()) {
                 sdl.append(SchemaFormatting.description(descriptions.of(constant), "  ")).append("  ")
                         .append(constant.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(constant.getName()))
@@ -825,7 +837,7 @@ final class SchemaGenerator {
         if (binding == null) {
             return "  " + name + ": " + type;
         }
-        MethodElement method = binding.method();
+        MethodElement method = JavaTypes.withoutClassAnnotations(binding.method());
         return field(name + arguments(typeName, binding), type, descriptions.of(method), method);
     }
 
@@ -875,7 +887,7 @@ final class SchemaGenerator {
         if (scalar != null) {
             return scalar(scalar, at, what);
         }
-        return type.isEnum() ? enumType(type, at, what) : inputObject(type, at, what);
+        return isEnum(type) ? enumType(type, at, what) : inputObject(type, at, what);
     }
 
     /**
