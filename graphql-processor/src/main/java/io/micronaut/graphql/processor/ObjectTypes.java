@@ -91,6 +91,14 @@ final class ObjectTypes {
     }
 
     /**
+     * @param type the Java type of a field of an interface or union type
+     * @return whether the {@link #implementations} are the only classes that a value can have
+     */
+    static boolean isClosed(ClassElement type) {
+        return type.isSealed() && SealedHierarchy.of(type, true).isClosed();
+    }
+
+    /**
      * @param type a class or interface
      * @return the object type that the runtime resolves a value of the type to: the first object
      * type that the type, its superclasses or their interfaces are named after, skipping, as the

@@ -140,6 +140,10 @@ final class JavaTypes {
      * implements the Reactive Streams or the JDK {@code Publisher}, and is not single-valued
      */
     static boolean isMulti(ClassElement type) {
+        if (type.isArray()) {
+            // the name of an array is that of its elements
+            return false;
+        }
         return MULTI.contains(type.getName())
                 || (type.isAssignable(REACTIVE_PUBLISHER) || type.isAssignable(FLOW_PUBLISHER)
                         || type.isAssignable(FLOW_PUBLISHER_BINARY))
@@ -163,6 +167,9 @@ final class JavaTypes {
     }
 
     private static @Nullable String singleType(ClassElement type) {
+        if (type.isArray()) {
+            return null;
+        }
         if (SINGLE.contains(type.getName())) {
             return type.getName();
         }

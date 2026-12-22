@@ -899,6 +899,11 @@ final class SchemaGenerator {
                     + " but it is not annotated with @Introspected or @Serdeable", at);
             return null;
         }
+        String nameless = ParameterNames.problem(type, context);
+        if (nameless != null) {
+            fail(nameless, at);
+            return null;
+        }
         InputFields fields = new InputFields(name, type);
         type.getPrimaryConstructor().ifPresent(fields::addParameters);
         fields.addProperties();

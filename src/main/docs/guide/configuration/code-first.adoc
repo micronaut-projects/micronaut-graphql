@@ -142,6 +142,7 @@ Each of these fails the build, reported on the element that reaches the type:
 * an interface or abstract class that is not sealed, whose implementations the processor cannot know;
 * an object or input class that is not introspected, or that has no fields;
 * two Java types that map to the same GraphQL name;
+* a method, or the constructor of an input class, whose parameters have no names, as its class was compiled without the `-parameters` option of `javac`, since the names of its arguments or input fields are not known. Compile it with the option, or name each parameter with `@GraphQLName`;
 * a module with no `@Query` method, since a schema needs a query type.
 
 ==== Names, descriptions and deprecation

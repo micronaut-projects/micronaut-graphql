@@ -22,8 +22,9 @@ import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The mismatches found between a module and its schema, reported once the whole module is
@@ -38,7 +39,10 @@ import java.util.List;
  */
 final class Problems {
 
-    private final List<Problem> found = new ArrayList<>();
+    /**
+     * Without repetitions, as when two uses of a generic class have the same problem.
+     */
+    private final Set<Problem> found = new LinkedHashSet<>();
 
     /**
      * Records a mismatch.

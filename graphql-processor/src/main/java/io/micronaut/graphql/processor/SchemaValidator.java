@@ -67,6 +67,15 @@ final class SchemaValidator {
     private static final String THE_FIELD = "The field ";
     private static final String THE_ARGUMENT = " has the argument ";
     private static final String DATA_FETCHING_ENVIRONMENT = "graphql.schema.DataFetchingEnvironment";
+    /**
+     * How many uses of a class with different type arguments are checked for a type of the schema.
+     * A class with a property such as {@code Node<List<T>>} in {@code Node<T>} has no end of them.
+     */
+    private static final int MAX_USES = 16;
+    /**
+     * The kinds of operations, in the order in which the problems of their fields are reported.
+     */
+    private static final List<String> OPERATIONS = List.of("query", "mutation", "subscription");
 
     private final VisitorContext context;
     private final SchemaFiles files;
@@ -81,8 +90,8 @@ final class SchemaValidator {
      * The fields that the resolver methods of the module and of its dependencies resolve.
      */
     private final Set<String> resolvedFields = new HashSet<>();
-    private final Set<String> checkedOutputs = new HashSet<>();
-    private final Set<String> checkedInputs = new HashSet<>();
+    private final Map<String, Set<String>> checkedOutputs = new HashMap<>();
+    private final Map<String, Set<String>> checkedInputs = new HashMap<>();
     private final Set<String> constructedInputs = new TreeSet<>();
     private final Map<String, Map<String, FieldDefinition>> fieldsByType = new HashMap<>();
 
@@ -184,9 +193,10 @@ final class SchemaValidator {
                 roots.put(operation.getName(), operation.getTypeName().getName());
             }
         } else {
-            for (Map.Entry<String, String> root : Map.of("query", "Query", "mutation", "Mutation", "subscription", "Subscription").entrySet()) {
-                if (registry.getTypeOrNull(root.getValue()) != null) {
-                    roots.put(root.getKey(), root.getValue());
+            for (String operation : OPERATIONS) {
+                String typeName = capitalized(operation);
+                if (registry.getTypeOrNull(typeName) != null) {
+                    roots.put(operation, typeName);
                 }
             }
         }
@@ -336,7 +346,7 @@ final class SchemaValidator {
             if (!(registry.getTypeOrNull(typeName) instanceof ObjectTypeDefinition)) {
                 continue;
             }
-            String annotation = "@" + Character.toUpperCase(root.getKey().charAt(0)) + root.getKey().substring(1);
+            String annotation = "@" + capitalized(root.getKey());
             for (FieldDefinition field : fields(typeName).values()) {
                 String fieldName = field.getName();
                 if (!resolvedFields.contains(typeName + "." + fieldName)) {
@@ -392,7 +402,7 @@ final class SchemaValidator {
         if (typeDefinition instanceof ScalarTypeDefinition scalar) {
             checkScalar(scalar.getName(), type, usage);
         } else if (typeDefinition instanceof EnumTypeDefinition enumType) {
-            enums.checkEnum(enumType, type, usage);
+            enums.checkEnum(enumType, JavaTypes.resolved(type), usage);
         } else if (typeDefinition instanceof ObjectTypeDefinition object) {
             checkObject(object.getName(), type);
         } else if (typeDefinition instanceof UnionTypeDefinition || typeDefinition instanceof InterfaceTypeDefinition) {
@@ -417,7 +427,7 @@ final class SchemaValidator {
     }
 
     private void checkObject(String typeName, ClassElement type) {
-        if (JavaTypes.isMap(type) || !checkedOutputs.add(typeName + "|" + type.getName())) {
+        if (JavaTypes.isMap(type) || !isNewUse(checkedOutputs, typeName, type)) {
             return;
         }
         Map<String, PropertyElement> properties = properties(type);
@@ -447,32 +457,74 @@ final class SchemaValidator {
     }
 
     /**
+     * @param checked  the uses that were checked, by the type of the schema and the class
+     * @param typeName the type of the schema
+     * @param type     a class that is used for it, whose type arguments can differ between uses
+     * @return whether the use is still to be checked
+     */
+    private static boolean isNewUse(Map<String, Set<String>> checked, String typeName, ClassElement type) {
+        Set<String> uses = checked.computeIfAbsent(typeName + "|" + type.getName(), use -> new HashSet<>());
+        return uses.size() < MAX_USES && uses.add(JavaTypes.describe(type));
+    }
+
+    /**
      * Checks the Java types that the values of a field of an interface or union type can have:
      * each maps to an object type of the schema, as the runtime resolves it, which is a possible
      * type of the field's type, and resolves the fields of that object type.
      */
     private void checkAbstract(TypeDefinition<?> abstractType, ClassElement type, Usage usage) {
-        if (JavaTypes.isMap(type) || !checkedOutputs.add(abstractType.getName() + "|" + type.getName())) {
+        String typeName = abstractType.getName();
+        if (JavaTypes.isMap(type) || !isNewUse(checkedOutputs, typeName, type)) {
             return;
         }
         Set<String> possibleTypes = objectTypes.possibleTypes(abstractType);
-        boolean union = abstractType instanceof UnionTypeDefinition;
-        String kind = union ? "union" : "interface";
+        Set<String> unmapped = new TreeSet<>(possibleTypes);
+        boolean valid = true;
         for (ClassElement implementation : objectTypes.implementations(type, possibleTypes)) {
-            String objectType = objectTypes.objectType(implementation);
-            String mapping = " has the " + kind + " type " + abstractType.getName() + ", but "
-                    + implementation.getName() + ", which its values can be, maps to ";
-            if (objectType == null) {
-                problems.fail(usage, mapping + "no object type of the schema, so GraphQL cannot tell the type of"
-                        + " such a value. Name it after one of " + String.join(", ", new TreeSet<>(possibleTypes))
-                        + ", or with @GraphQLName");
-            } else if (!possibleTypes.contains(objectType)) {
-                problems.fail(usage, mapping + "the type " + objectType + ", which "
-                        + (union ? "is not a member of the union " : "does not implement the interface ") + abstractType.getName());
-            } else {
+            String objectType = checkImplementation(abstractType, implementation, possibleTypes, usage);
+            valid &= objectType != null;
+            if (objectType != null) {
+                unmapped.remove(objectType);
                 checkObject(objectType, implementation);
             }
         }
+        if (valid && !unmapped.isEmpty() && ObjectTypes.isClosed(type) && JavaTypes.graphQLName(type).equals(typeName)) {
+            // a sealed type with another name can stand for some of the values of the field's type
+            problems.fail(usage, ofAbstract(abstractType) + ", but no permitted subtype of " + type.getName() + " maps to "
+                    + String.join(" or ", unmapped) + ", which its values can be. Permit a class for each, or remove it from the "
+                    + kind(abstractType));
+        }
+    }
+
+    /**
+     * @return the object type that a Java type maps to, or {@code null} if it is not a possible type
+     * of the interface or union, which is recorded
+     */
+    private @Nullable String checkImplementation(TypeDefinition<?> abstractType, ClassElement implementation, Set<String> possibleTypes,
+                                                 Usage usage) {
+        String objectType = objectTypes.objectType(implementation);
+        if (objectType != null && possibleTypes.contains(objectType)) {
+            return objectType;
+        }
+        String mapping = ofAbstract(abstractType) + ", but " + implementation.getName() + ", which its values can be, maps to ";
+        if (objectType == null) {
+            problems.fail(usage, mapping + "no object type of the schema, so GraphQL cannot tell the type of"
+                    + " such a value. Name it after one of " + String.join(", ", new TreeSet<>(possibleTypes))
+                    + ", or with @GraphQLName");
+        } else {
+            problems.fail(usage, mapping + "the type " + objectType + ", which "
+                    + (abstractType instanceof UnionTypeDefinition ? "is not a member of the union " : "does not implement the interface ")
+                    + abstractType.getName());
+        }
+        return null;
+    }
+
+    private static String ofAbstract(TypeDefinition<?> abstractType) {
+        return " has the " + kind(abstractType) + " type " + abstractType.getName();
+    }
+
+    private static String kind(TypeDefinition<?> abstractType) {
+        return abstractType instanceof UnionTypeDefinition ? "union" : "interface";
     }
 
     private void checkInput(Type<?> schemaType, ClassElement type, Usage usage) {
@@ -532,19 +584,24 @@ final class SchemaValidator {
         if (typeDefinition instanceof ScalarTypeDefinition scalar) {
             checkScalar(scalar.getName(), javaType, usage);
         } else if (typeDefinition instanceof EnumTypeDefinition enumType) {
-            enums.checkEnum(enumType, javaType, usage);
+            enums.checkEnum(enumType, JavaTypes.resolved(javaType), usage);
         } else if (typeDefinition instanceof InputObjectTypeDefinition input) {
             checkInputObject(input.getName(), javaType, usage);
         }
     }
 
     private void checkInputObject(String typeName, ClassElement type, Usage usage) {
-        if (JavaTypes.isMap(type) || !checkedInputs.add(typeName + "|" + type.getName())) {
+        if (JavaTypes.isMap(type) || !isNewUse(checkedInputs, typeName, type)) {
             return;
         }
         if (!type.hasStereotype(JavaTypes.INTROSPECTED)) {
             problems.fail(usage, " has the input type " + typeName + ", which is built through bean introspection, but "
                     + type.getName() + " is not annotated with @Introspected or @Serdeable");
+            return;
+        }
+        String nameless = ParameterNames.problem(type, context);
+        if (nameless != null) {
+            problems.fail(nameless, usage.at());
             return;
         }
         Map<String, InputValueDefinition> fields = inputFields(typeName);
@@ -679,8 +736,12 @@ final class SchemaValidator {
         return switch (primitive) {
             case "int" -> "Integer";
             case "char" -> "Character";
-            default -> Character.toUpperCase(primitive.charAt(0)) + primitive.substring(1);
+            default -> capitalized(primitive);
         };
+    }
+
+    private static String capitalized(String name) {
+        return Character.toUpperCase(name.charAt(0)) + name.substring(1);
     }
 
     private static String describe(MethodElement method) {
