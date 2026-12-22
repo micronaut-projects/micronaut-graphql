@@ -1,8 +1,12 @@
 package io.micronaut.graphql.ws
 
 import io.micronaut.graphql.GraphQLJsonSerializer
+import io.micronaut.context.ApplicationContext
 import io.micronaut.context.BeanContext
 import io.micronaut.core.type.Argument
+import io.micronaut.jackson.databind.JacksonDatabindMapper
+import io.micronaut.json.JsonMapper
+import io.micronaut.serde.ObjectMapper as SerdeObjectMapper
 import io.micronaut.serde.SerdeIntrospections
 import io.micronaut.test.extensions.spock.annotation.MicronautTest
 import jakarta.inject.Inject
@@ -15,6 +19,22 @@ class MessageSpec extends Specification {
 
     @Inject
     GraphQLJsonSerializer graphQLJsonSerializer
+
+    void "a message without a payload is written without one when every property is included: #mapper, #message.messageType"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(["micronaut.serde.serialization.inclusion": "ALWAYS"])
+        JsonMapper jsonMapper = mapper == "serde" ? context.getBean(SerdeObjectMapper) : new JacksonDatabindMapper()
+
+        expect: "clients may take a payload that is null for an invalid message"
+        jsonMapper.readValue(jsonMapper.writeValueAsBytes(message), Argument.mapOf(String, Object)) == [type: message.messageType]
+
+        cleanup:
+        context.close()
+
+        where:
+        [mapper, message] << [["serde", "databind"],
+                              [new ConnectionInitMessage(), new ConnectionAckMessage(), new PingMessage(), new PongMessage()]].combinations()
+    }
 
     void "ConnectionInitMessage is annotated with @Serdeable.Deserializable"() {
         given:

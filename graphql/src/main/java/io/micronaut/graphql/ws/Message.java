@@ -17,6 +17,7 @@ package io.micronaut.graphql.ws;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonSubTypes.Type;
@@ -116,11 +117,13 @@ abstract sealed class PayloadMessage<T> extends Message {
     }
 
     /**
-     * Get the message payload.
+     * Get the message payload. It is left out of the message if there is none, whatever the inclusion
+     * configured for the application, since some clients reject a payload that is {@code null}.
      *
      * @return The message payload.
      */
     @Nullable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public T getPayload() {
         return payload;
     }
