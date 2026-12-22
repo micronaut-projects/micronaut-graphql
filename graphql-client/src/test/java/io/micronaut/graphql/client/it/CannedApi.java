@@ -35,8 +35,10 @@ import java.io.UncheckedIOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -51,6 +53,7 @@ public class CannedApi {
     private final AtomicInteger apqRequests = new AtomicInteger();
     private final List<String> apqLog = new CopyOnWriteArrayList<>();
     private final AtomicInteger cancelledStreams = new AtomicInteger();
+    private final Queue<String> persistedQueryAnswers = new ConcurrentLinkedQueue<>();
 
     CannedApi(JsonMapper jsonMapper) {
         this.jsonMapper = jsonMapper;
@@ -95,6 +98,13 @@ public class CannedApi {
     }
 
     /**
+     * Answers the requests with a persisted query with the given responses, in turn, and with the last one from then on.
+     */
+    void answerPersistedQueries(String... answers) {
+        persistedQueryAnswers.addAll(List.of(answers));
+    }
+
+    /**
      * @return the event streams whose client closed the connection
      */
     int getCancelledStreams() {
@@ -108,6 +118,9 @@ public class CannedApi {
             String hash = String.valueOf(pq.get("sha256Hash"));
             Object query = body.get("query");
             apqLog.add(httpMethod + (query != null ? " with document" : " hash only"));
+            if (!persistedQueryAnswers.isEmpty()) {
+                return json(persistedQueryAnswers.size() > 1 ? persistedQueryAnswers.remove() : persistedQueryAnswers.element());
+            }
             if (query != null) {
                 registeredHashes.add(hash);
             } else if (!registeredHashes.contains(hash) && isKind(body, "apq-code-only")) {

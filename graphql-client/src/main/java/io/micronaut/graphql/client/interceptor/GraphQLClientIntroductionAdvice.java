@@ -69,6 +69,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -89,9 +90,6 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         .orElse(null);
     private static final Argument<Map<String, Object>> MAP = Argument.mapOf(String.class, Object.class);
     private static final String EXTENSIONS = "extensions";
-    private static final String PERSISTED_QUERY_NOT_FOUND = "PersistedQueryNotFound";
-    // the codes of a document that the service does not have: that of this repository's server, and Apollo's
-    private static final Set<String> PERSISTED_QUERY_NOT_FOUND_CODES = Set.of("PERSISTED_QUERY_NOT_FOUND", PERSISTED_QUERY_NOT_FOUND);
 
     private final HttpClientRegistry<?> clientRegistry;
     private final JsonMapper jsonMapper;
@@ -205,95 +203,45 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
                 }
                 boolean useGet = "query".equals(operation.type())
                     && (operation.useGet() || configuration.isUseGetForQueries());
-                if (operation.defer()) {
-                    return executeWithApqFallbackIncremental(operation, request, customizer, useGet);
-                }
-                return executeWithApqFallback(operation, request, customizer, useGet);
+                Transports transports = operation.transports();
+                Function<GraphQLClientRequest, Flux<JsonNode>> send = operation.defer()
+                    ? sent -> transports.executeIncremental(sent, customizer, useGet)
+                    : sent -> transports.execute(sent, customizer, useGet).flux();
+                boolean persisted = configuration.isAutomaticPersistedQueries() && !operation.sha256().isEmpty()
+                    && transports.takesPersistedQueries();
+                return persisted ? sendPersisted(operation, request, null, send) : send.apply(request);
             });
     }
 
-    private Flux<JsonNode> executeWithApqFallback(Operation operation,
-                                                GraphQLClientRequest request,
-                                                Consumer<MutableHttpRequest<?>> customizer,
-                                                boolean useGet) {
-        if (!configuration.isAutomaticPersistedQueries() || operation.sha256().isEmpty()) {
-            return Flux.from(operation.transports().execute(request, customizer, useGet));
-        }
-        Map<String, @Nullable Object> apqExtensions = apqExtensions(request.extensions(), operation.sha256());
-        GraphQLClientRequest hashOnly = new GraphQLClientRequest(null, request.operationName(), request.variables(), apqExtensions);
-        return Flux.from(operation.transports().execute(hashOnly, customizer, useGet))
-            .flatMap(response -> {
-                if (isPersistedQueryNotFound(response)) {
-                    GraphQLClientRequest register = new GraphQLClientRequest(
-                        operation.document(), request.operationName(), request.variables(), apqExtensions);
-                    return operation.transports().execute(register, customizer, useGet);
-                }
-                return Mono.just(response);
-            });
-    }
-
-    private Flux<JsonNode> executeWithApqFallbackIncremental(Operation operation,
-                                                           GraphQLClientRequest request,
-                                                           Consumer<MutableHttpRequest<?>> customizer,
-                                                           boolean useGet) {
-        if (!configuration.isAutomaticPersistedQueries() || operation.sha256().isEmpty()) {
-            return operation.transports().executeIncremental(request, customizer, useGet);
-        }
-        Map<String, @Nullable Object> apqExtensions = apqExtensions(request.extensions(), operation.sha256());
-        GraphQLClientRequest hashOnly = new GraphQLClientRequest(null, request.operationName(), request.variables(), apqExtensions);
-        return operation.transports().executeIncremental(hashOnly, customizer, useGet)
-            .switchOnFirst((signal, flux) -> {
-                if (signal.hasValue() && isPersistedQueryNotFound(signal.get())) {
-                    GraphQLClientRequest register = new GraphQLClientRequest(
-                        operation.document(), request.operationName(), request.variables(), apqExtensions);
-                    return operation.transports().executeIncremental(register, customizer, useGet);
-                }
-                return flux;
-            });
+    /**
+     * Sends the hash of the document in its place, and then what the service asks for if it did not
+     * run the operation: the document with its hash, which registers it, or, of a service that does
+     * not support persisted queries, the document alone.
+     *
+     * @param document the document to send with its hash, or null to send the hash only
+     * @param send     sends a request
+     */
+    private static Flux<JsonNode> sendPersisted(Operation operation, GraphQLClientRequest request, @Nullable String document,
+                                                Function<GraphQLClientRequest, Flux<JsonNode>> send) {
+        GraphQLClientRequest persisted = new GraphQLClientRequest(document, request.operationName(), request.variables(),
+            apqExtensions(request.extensions(), operation.sha256()));
+        return send.apply(persisted).switchOnFirst((signal, responses) -> {
+            PersistedQueryRefusal refusal = PersistedQueryRefusal.of(signal.get());
+            if (refusal == PersistedQueryRefusal.NOT_SUPPORTED) {
+                operation.transports().stopPersistedQueries();
+                return send.apply(request);
+            }
+            if (refusal == PersistedQueryRefusal.NOT_FOUND && document == null) {
+                return sendPersisted(operation, request, operation.document(), send);
+            }
+            return responses;
+        });
     }
 
     private static Map<String, @Nullable Object> apqExtensions(Map<String, @Nullable Object> existing, String sha256) {
         Map<String, @Nullable Object> extensions = new LinkedHashMap<>(existing);
         extensions.put("persistedQuery", Map.of("version", 1, "sha256Hash", sha256));
         return extensions;
-    }
-
-    private static boolean isPersistedQueryNotFound(@Nullable JsonNode response) {
-        if (response == null || !response.isObject()) {
-            return false;
-        }
-        if (response.get("data") != null) {
-            // the operation ran, at least in part, even with a data of null, which a failed non-null
-            // field may leave after a mutation's side effect: a field error of that name is the
-            // operation's own, and sending it again could run a mutation twice. A document the
-            // server does not have fails before execution, without data
-            return false;
-        }
-        JsonNode errors = response.get("errors");
-        if (errors == null || !errors.isArray()) {
-            return false;
-        }
-        for (JsonNode error : errors.values()) {
-            if (isPersistedQueryNotFoundError(error)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isPersistedQueryNotFoundError(JsonNode error) {
-        if (!error.isObject() || error.get("path") != null) {
-            // the error of a field, which only an execution has
-            return false;
-        }
-        JsonNode message = error.get("message");
-        if (message != null && message.isString() && PERSISTED_QUERY_NOT_FOUND.equals(message.getStringValue())) {
-            return true;
-        }
-        JsonNode extensions = error.get(EXTENSIONS);
-        JsonNode code = extensions != null && extensions.isObject() ? extensions.get("code") : null;
-        // the code decides, whatever the message says
-        return code != null && code.isString() && PERSISTED_QUERY_NOT_FOUND_CODES.contains(code.getStringValue());
     }
 
     private Mono<Map<String, String>> resolveAllHeaders(String clientId, Map<String, String> staticHeaders) {
@@ -680,6 +628,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         private final HttpGraphQLClientTransport http;
         private final Object webSocketLock = new Object();
         private volatile @Nullable Object webSocket;
+        private volatile boolean persistedQueries = true;
         private boolean closed;
 
         Transports(Endpoint endpoint, HttpClient client, HttpGraphQLClientTransport http) {
@@ -698,6 +647,21 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
          */
         boolean givesEventsAsSent() {
             return endpoint.subscriptionTransport() == GraphQLClient.SubscriptionTransport.WEBSOCKET;
+        }
+
+        /**
+         * Records that the service answered that it does not support persisted queries, so that no
+         * operation is sent to it by its hash any more.
+         */
+        void stopPersistedQueries() {
+            persistedQueries = false;
+        }
+
+        /**
+         * @return whether the service may support persisted queries, as it has not answered that it does not
+         */
+        boolean takesPersistedQueries() {
+            return persistedQueries;
         }
 
         Mono<JsonNode> execute(GraphQLClientRequest request, Consumer<MutableHttpRequest<?>> customize, boolean useGet) {

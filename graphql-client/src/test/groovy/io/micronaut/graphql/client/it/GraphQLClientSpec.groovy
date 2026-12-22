@@ -619,6 +619,122 @@ class GraphQLClientSpec extends Specification {
         "with a data of null, as a failed non-null field leaves" | "apq-null" | null
     }
 
+    @Unroll
+    void "a service without persisted queries is sent documents alone: #transport, #description"() {
+        given:
+        EmbeddedServer apqServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.automatic-persisted-queries": true
+        ])
+        CannedApi api = apqServer.applicationContext.getBean(CannedApi)
+        CannedClient canned = apqServer.applicationContext.getBean(CannedClient)
+        api.answerPersistedQueries('{"errors":[' + error + ']}')
+
+        expect: "the document that the service did not run is sent without its hash"
+        send(canned) == result
+        api.apqLog == [log]
+
+        and: "no other operation tries its hash"
+        send(canned) == result
+        canned.value("method") == "POST"
+        api.apqLog == [log]
+
+        cleanup:
+        apqServer?.close()
+
+        where:
+        [request, refusal] << [
+            [
+                ["a query", "POST hash only", { CannedClient c -> c.value("method") }, "POST"],
+                ["a query over GET", "GET hash only", { CannedClient c -> c.valueViaGet("method") }, "GET"],
+                ["a mutation", "POST hash only", { CannedClient c -> c.mutate("method").data() }, "POST"],
+                ["a deferred query", "POST hash only", { CannedClient c -> c.deferredBlocking("defer-sse").detail() }, "Deferred"]
+            ],
+            [
+                ["by the message", '{"message":"PersistedQueryNotSupported"}'],
+                ["by the code of this module's server", '{"message":"No","extensions":{"code":"PERSISTED_QUERY_NOT_SUPPORTED"}}'],
+                ["by the classification as a code", '{"message":"No","extensions":{"code":"PERSISTED_DOCUMENT_NOT_SUPPORTED"}}']
+            ]
+        ].combinations()
+        transport = request[0]
+        log = request[1]
+        send = request[2]
+        result = request[3]
+        description = refusal[0]
+        error = refusal[1]
+    }
+
+    @Unroll
+    void "an operation that ran, with an error named PersistedQueryNotSupported, is sent once: #description"() {
+        given:
+        EmbeddedServer apqServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.automatic-persisted-queries": true
+        ])
+        CannedApi api = apqServer.applicationContext.getBean(CannedApi)
+        CannedClient canned = apqServer.applicationContext.getBean(CannedClient)
+        api.answerPersistedQueries(answer)
+
+        when:
+        GraphQLResponse<String> response = canned.mutate("method")
+
+        then:
+        response.data() == data
+        response.errors()*.message() == ["PersistedQueryNotSupported"]
+        api.apqLog == ["POST hash only"]
+
+        when: "the service has not refused persisted queries"
+        canned.mutate("method")
+
+        then:
+        api.apqLog == ["POST hash only", "POST hash only"]
+
+        cleanup:
+        apqServer?.close()
+
+        where:
+        description           | data | answer
+        "with its data"       | "v"  | '{"data":{"value":"v"},"errors":[{"message":"PersistedQueryNotSupported"}]}'
+        "with a data of null" | null | '{"data":null,"errors":[{"message":"PersistedQueryNotSupported","path":["value"]}]}'
+        "with a field error"  | null | '{"errors":[{"message":"PersistedQueryNotSupported","path":["value"]}]}'
+    }
+
+    void "a service that refuses the hash of a document sent for registration too is sent the document alone"() {
+        given:
+        EmbeddedServer apqServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.automatic-persisted-queries": true
+        ])
+        CannedApi api = apqServer.applicationContext.getBean(CannedApi)
+        api.answerPersistedQueries('{"errors":[{"message":"PersistedQueryNotFound"}]}',
+            '{"errors":[{"message":"PersistedQueryNotSupported"}]}')
+
+        expect:
+        apqServer.applicationContext.getBean(CannedClient).value("method") == "POST"
+        api.apqLog == ["POST hash only", "POST with document"]
+
+        cleanup:
+        apqServer?.close()
+    }
+
+    @Unroll
+    void "a client with automatic persisted queries runs its operations on this module's server without persisted documents, GET #useGet"() {
+        given: "a server whose persisted documents are off, as they are by default"
+        EmbeddedServer apqServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.client.automatic-persisted-queries": true,
+            "graphql.client.use-get-for-queries": useGet
+        ])
+        LibraryClient library = apqServer.applicationContext.getBean(LibraryClient)
+
+        expect:
+        library.books()*.title() == ["Excession", "SPQR"]
+        library.addBook(new BookInput("Matter", 593, Genre.FICTION)).title() == "Matter"
+        library.books()*.title() == ["Excession", "SPQR", "Matter"]
+
+        cleanup:
+        apqServer?.close()
+
+        where:
+        useGet << [false, true]
+    }
+
     void "client @defer consumes both SSE and multipart/mixed incremental responses progressively"() {
         given:
         CannedClient canned = server.applicationContext.getBean(CannedClient)
