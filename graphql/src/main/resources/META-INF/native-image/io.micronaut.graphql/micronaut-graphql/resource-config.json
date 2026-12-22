@@ -5,5 +5,7 @@
     {"pattern":"\\QMETA-INF/micronaut/graphql/modules/\\E.*"},
     {"pattern":"graphql/.*\\.(graphqls|gqls|graphql)"}
   ]},
-  "bundles":[]
+  "bundles":[
+    {"name":"i18n.Execution"}
+  ]
 }
