@@ -39,6 +39,7 @@ class GraphQLWsHandlerSendSpec extends Specification {
         getId() >> "session"
         getSubprotocol() >> Optional.of("graphql-transport-ws")
         send(_) >> { args -> send(args[0] as Message) }
+        sendAsync(_) >> { args -> send(args[0] as Message).toFuture() }
         close(_) >> { args -> closeReasons << (args[0] as CloseReason) }
     }
 
