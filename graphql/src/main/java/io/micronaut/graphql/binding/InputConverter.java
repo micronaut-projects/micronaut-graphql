@@ -387,7 +387,7 @@ final class InputConverter {
 
     private Object convertRequired(Object value, Argument<?> target) {
         try {
-            return conversionService.convertRequired(value, target);
+            return NumberConversion.convertRequired(value, target, conversionService);
         } catch (RuntimeException e) {
             throw new InvalidInputException(target, e);
         }
