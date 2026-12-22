@@ -1,0 +1,355 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.binding
+
+import graphql.GraphqlErrorException
+import graphql.Scalars
+import graphql.schema.GraphQLInputType
+import graphql.schema.GraphQLList
+import graphql.schema.GraphQLNonNull
+import io.micronaut.core.annotation.Creator
+import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.convert.ConversionService
+import io.micronaut.core.type.Argument
+import io.micronaut.graphql.GraphQLErrorType
+import io.micronaut.graphql.annotation.GraphQLIgnore
+import io.micronaut.graphql.annotation.GraphQLName
+import org.jspecify.annotations.Nullable
+import spock.lang.Shared
+import spock.lang.Specification
+
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZonedDateTime
+
+class InputConverterSpec extends Specification {
+
+    static final OffsetDateTime DATE_TIME = OffsetDateTime.parse("2026-12-11T10:15:30+01:00")
+
+    @Shared
+    InputConverter converter = new InputConverter(ConversionService.SHARED)
+
+    void "#value converts to #expected for a #target.typeName"() {
+        expect:
+        converter.convert(true, value, target) == expected
+        converter.convert(value, target) == expected
+
+        where:
+        target                                                        | value | expected
+        Argument.of(Optional, Integer)                                | "7"   | Optional.of(7)
+        Argument.of(Optional, Integer)                                | null  | Optional.empty()
+        Argument.of(Optional, Argument.listOf(Integer))               | ["7"] | Optional.of([7])
+        Argument.of(OptionalInt)                                      | "7"   | OptionalInt.of(7)
+        Argument.of(OptionalInt)                                      | null  | OptionalInt.empty()
+        Argument.of(OptionalLong)                                     | 7     | OptionalLong.of(7L)
+        Argument.of(OptionalLong)                                     | null  | OptionalLong.empty()
+        Argument.of(OptionalDouble)                                   | 7     | OptionalDouble.of(7d)
+        Argument.of(OptionalDouble)                                   | null  | OptionalDouble.empty()
+        Argument.of(InputValue, Argument.of(Optional, Integer))       | "7"   | InputValue.of(Optional.of(7))
+        Argument.of(InputValue, Argument.of(Optional, Integer))       | null  | InputValue.of(Optional.empty())
+        Argument.of(Shade)                                            | "DARK" | Shade.DARK
+        Argument.of(Object)                                           | "any" | "any"
+        Argument.of(Object)                                           | null  | null
+        Argument.of(Map, String, Object)                              | [a: 1] | [a: 1]
+        Argument.of(Instant)                                          | DATE_TIME | DATE_TIME.toInstant()
+        Argument.of(ZonedDateTime)                                    | DATE_TIME | DATE_TIME.toZonedDateTime()
+        Argument.of(OffsetDateTime)                                   | DATE_TIME | DATE_TIME
+    }
+
+    void "a value that was omitted is told from null only by an InputValue: #target.typeName"() {
+        expect:
+        converter.convert(false, null, target) == expected
+
+        where:
+        target                          | expected
+        Argument.of(InputValue, String) | InputValue.omitted()
+        Argument.of(Optional, String)   | Optional.empty()
+        Argument.of(OptionalInt)        | OptionalInt.empty()
+        Argument.of(String)             | null
+    }
+
+    void "a list converts its elements into an array of #component.simpleName"() {
+        when:
+        Object converted = converter.convert(true, values, Argument.of(component.arrayType()))
+
+        then:
+        converted.class.componentType == component
+        converted as List == expected
+
+        where:
+        component | values       | expected
+        int       | ["1", 2]     | [1, 2]
+        Integer   | ["1", null]  | [1, null]
+        Shade     | ["LIGHT"]    | [Shade.LIGHT]
+        String    | []           | []
+        long[]    | [[1], ["2"]] | [[1L] as long[], [2L] as long[]]
+    }
+
+    void "a list converts its elements into a #collection.simpleName"() {
+        when:
+        Object converted = converter.convert(true, ["3", 1, "3"], Argument.of(collection, Integer))
+
+        then:
+        collection.isInstance(converted)
+        converted as List == expected
+
+        where:
+        collection    | expected
+        Iterable      | [3, 1, 3]
+        Collection    | [3, 1, 3]
+        List          | [3, 1, 3]
+        ArrayList     | [3, 1, 3]
+        Set           | [3, 1]
+        LinkedHashSet | [3, 1]
+        HashSet       | [3, 1]
+        SequencedSet  | [3, 1]
+        TreeSet       | [1, 3]
+        LinkedList    | [3, 1, 3]
+        Queue         | [3, 1, 3]
+    }
+
+    void "a collection is one value for a scalar, and a list of elements to convert otherwise: #description"() {
+        given:
+        List<Object> value = ["1", "2"]
+
+        when:
+        Object converted = converter.convert(true, value, Argument.listOf(Integer), graphQLType)
+
+        then:
+        converted == expected
+        converted.is(value) == (expected == value)
+
+        where:
+        description              | graphQLType                                                           | expected
+        "a scalar"               | Scalars.GraphQLString                                                 | ["1", "2"]
+        "a non-null scalar"      | GraphQLNonNull.nonNull(Scalars.GraphQLString)                         | ["1", "2"]
+        "a list"                 | GraphQLList.list(Scalars.GraphQLString)                               | [1, 2]
+        "a non-null list"        | GraphQLNonNull.nonNull(GraphQLList.list(Scalars.GraphQLString))       | [1, 2]
+        "a type that is unknown" | (GraphQLInputType) null                                               | [1, 2]
+    }
+
+    void "an input object is built by its constructor: #values"() {
+        when:
+        Primitives primitives = (Primitives) converter.convert(values, Argument.of(Primitives))
+
+        then: "a primitive whose field is omitted or null has the default value of its type"
+        primitives == expected
+
+        where:
+        values                                                                                       | expected
+        [:]                                                                                          | new Primitives(false, 0, 0L, 0d, 0f, (short) 0, (byte) 0, (char) 0)
+        [b: null, i: null, l: null, d: null, f: null, s: null, y: null, c: null]                     | new Primitives(false, 0, 0L, 0d, 0f, (short) 0, (byte) 0, (char) 0)
+        [b: true, i: "1", l: 2, d: 3, f: 4d, s: 5, y: 6, c: "x"]                                     | new Primitives(true, 1, 2L, 3d, 4f, (short) 5, (byte) 6, "x" as char)
+    }
+
+    void "the wrappers of a constructor's parameters tell what was sent: #values"() {
+        when:
+        Wrappers wrappers = (Wrappers) converter.convert(values, Argument.of(Wrappers))
+
+        then:
+        wrappers == expected
+
+        where:
+        values                   | expected
+        [:]                      | new Wrappers(InputValue.omitted(), Optional.empty(), null)
+        [value: null, optional: null, plain: null] | new Wrappers(InputValue.of(null), Optional.empty(), null)
+        [value: "1", optional: "2", plain: "3"]    | new Wrappers(InputValue.of(1), Optional.of(2), 3)
+    }
+
+    void "an input object is built by the setters of its properties, and keeps the values of those omitted"() {
+        when:
+        Settings settings = (Settings) converter.convert(values, Argument.of(Settings))
+
+        then:
+        settings.size == size
+        settings.colour == colour
+        settings.note == note
+        settings.internal == "internal"
+
+        where:
+        values                                                        || size | colour      | note
+        [:]                                                           || 10   | Shade.LIGHT | InputValue.omitted()
+        [size: "3", color: "DARK", note: "n", internal: "from input"] || 3    | Shade.DARK  | InputValue.of("n")
+        [color: null, note: null]                                     || 10   | null        | InputValue.of(null)
+        [colour: "DARK"]                                              || 10   | Shade.LIGHT | InputValue.omitted()
+    }
+
+    void "an input object is built by the static method that creates it, or by its builder: #type.simpleName"() {
+        expect:
+        converter.convert([name: "a"], Argument.of(type)).name == expected
+
+        where:
+        type    | expected
+        Created | "created a"
+        Built   | "built a"
+    }
+
+    void "the fields of a generic input object convert to the types it is bound with"() {
+        expect:
+        converter.convert([first: "1", rest: ["2", null], names: ["3"]], Argument.of(Page, Integer)) == new Page(1, [InputValue.of(2), InputValue.of(null)], ["3"])
+    }
+
+    void "a component of an input object that is ignored is not set from the input"() {
+        expect:
+        converter.convert([name: "a", owner: "b"], Argument.of(Ignoring)) == new Ignoring("a", null)
+    }
+
+    void "a value that cannot be converted gives the client the place and the expected type: #location"() {
+        when:
+        converter.convertArgument("input", true, value, target, null)
+
+        then:
+        def e = thrown(GraphqlErrorException)
+        e.message == "Invalid value for " + location + ": expected " + expected
+        e.errorType == GraphQLErrorType.BAD_REQUEST
+        e.extensions == [argument: location, expectedType: expected]
+
+        where:
+        target                                              | value                    | location        | expected
+        Argument.of(Shade)                                  | "PURPLE"                 | "input"         | "Shade"
+        Argument.of(int[])                                  | [1, "x"]                 | "input[1]"      | "int"
+        Argument.setOf(Shade)                               | ["PURPLE"]               | "input[0]"      | "Shade"
+        Argument.of(Optional, Argument.listOf(Integer))     | [1, 2, "x"]              | "input[2]"      | "Integer"
+        Argument.of(OptionalInt)                            | "x"                      | "input"         | "int"
+        Argument.of(Settings)                               | [size: "x"]              | "input.size"    | "int"
+        Argument.of(Settings)                               | [color: "PURPLE"]        | "input.color"   | "Shade"
+        Argument.of(Wrappers)                               | [value: "x"]             | "input.value"   | "Integer"
+    }
+
+    void "a value converted outside an argument fails with the error of the conversion"() {
+        when:
+        convert.call(converter)
+
+        then:
+        def e = thrown(RuntimeException)
+        !(e instanceof GraphqlErrorException)
+        e.message.contains("PURPLE")
+
+        where:
+        convert << [
+                { InputConverter it -> it.convert("PURPLE", Argument.of(Shade)) },
+                { InputConverter it -> it.convert(true, "PURPLE", Argument.of(Shade)) },
+                { InputConverter it -> it.convert(true, "PURPLE", Argument.of(Shade), Scalars.GraphQLString) }
+        ]
+    }
+
+    void "a list nested deeper than the limit is refused"() {
+        given:
+        Object value = "leaf"
+        Argument<?> target = Argument.of(String)
+        (InputConverter.MAX_DEPTH + 1).times {
+            value = [value]
+            target = Argument.listOf(target)
+        }
+
+        when:
+        converter.convert(value, target)
+
+        then:
+        def e = thrown(GraphqlErrorException)
+        e.message == "Input nesting exceeds the maximum depth of 64"
+        e.errorType == GraphQLErrorType.BAD_REQUEST
+
+        when: "a list nested as deep as the limit is converted"
+        Object converted = converter.convert(((List<?>) value).first, target.firstTypeVariable.get())
+
+        then:
+        converted.toString() == "[" * 64 + "leaf" + "]" * 64
+    }
+
+    void "an input class without an introspection fails, and names the class"() {
+        when:
+        converter.convert([name: "a"], Argument.of(NotIntrospected))
+
+        then:
+        def e = thrown(IllegalStateException)
+        e.message == "The input type " + NotIntrospected.name + " has no bean introspection. Annotate it with @Introspected or @Serdeable"
+    }
+
+    static enum Shade {
+        LIGHT, DARK
+    }
+
+    @Introspected
+    static record Primitives(boolean b, int i, long l, double d, float f, short s, byte y, char c) {
+    }
+
+    @Introspected
+    static record Wrappers(InputValue<Integer> value, Optional<Integer> optional, @Nullable Integer plain) {
+    }
+
+    @Introspected
+    static record Ignoring(String name, @GraphQLIgnore @Nullable String owner) {
+    }
+
+    @Introspected
+    static record Page<T>(T first, List<InputValue<T>> rest, List<String> names) {
+    }
+
+    @Introspected
+    static class Settings {
+        int size = 10
+        @GraphQLName("color")
+        @Nullable Shade colour = Shade.LIGHT
+        InputValue<String> note
+        @GraphQLIgnore
+        String internal = "internal"
+    }
+
+    @Introspected
+    static class Created {
+        final String name
+
+        private Created(String name) {
+            this.name = name
+        }
+
+        @Creator
+        static Created of(String name) {
+            return new Created("created " + name)
+        }
+    }
+
+    @Introspected(builder = @Introspected.IntrospectionBuilder(builderMethod = "builder", creatorMethod = "build"))
+    static class Built {
+        final String name
+
+        private Built(String name) {
+            this.name = name
+        }
+
+        static Builder builder() {
+            return new Builder()
+        }
+
+        static class Builder {
+            private String name
+
+            Builder name(String name) {
+                this.name = name
+                return this
+            }
+
+            Built build() {
+                return new Built("built " + name)
+            }
+        }
+    }
+
+    static class NotIntrospected {
+        String name
+    }
+}
