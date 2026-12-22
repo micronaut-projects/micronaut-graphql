@@ -151,6 +151,20 @@ class SecurityTest {
     }
 
     @Test
+    void theAccessAnnotationsThatAPropertyInheritsAndOfABatchedFieldAreChecked() {
+        String query = "{ ledgers { auditor total } }";
+
+        Map<String, Object> alice = execute("alice", query);
+        assertEquals(Map.of("ledgers", List.of(map("auditor", null, "total", null), map("auditor", null, "total", null))), data(alice));
+        assertEquals(Map.of("ledgers.0.auditor", "FORBIDDEN", "ledgers.0.total", "FORBIDDEN",
+                "ledgers.1.auditor", "FORBIDDEN", "ledgers.1.total", "FORBIDDEN"), errorsByPath(alice));
+
+        Map<String, Object> root = execute("root", query);
+        assertEquals(Map.of("ledgers", List.of(map("auditor", "eve", "total", 5), map("auditor", "mallory", "total", 5))), data(root));
+        assertEquals(Map.of(), errorsByPath(root));
+    }
+
+    @Test
     void anAuthenticationParameterIsBoundFromTheRequest() {
         String query = "{ whoami maybe optional principal }";
 

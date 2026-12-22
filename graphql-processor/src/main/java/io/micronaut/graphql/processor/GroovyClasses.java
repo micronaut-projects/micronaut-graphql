@@ -50,11 +50,14 @@ final class GroovyClasses {
     }
 
     /**
-     * @param nativeType the native type of a parameter element
-     * @return whether the class that has the parameter is known to be compiled from its source
+     * @param nativeType the native type of a class element or of a parameter element
+     * @return whether the class, or the one that has the parameter, is known to be compiled from its source
      */
     static boolean isFromSource(Object nativeType) {
-        return nativeType instanceof GroovyNativeElement.Parameter parameter
-                && parameter.methodNode().getDeclaringClass().isPrimaryClassNode();
+        if (nativeType instanceof GroovyNativeElement.Parameter parameter) {
+            return parameter.methodNode().getDeclaringClass().isPrimaryClassNode();
+        }
+        return nativeType instanceof GroovyNativeElement element && element.annotatedNode() instanceof ClassNode node
+                && node.redirect().isPrimaryClassNode();
     }
 }

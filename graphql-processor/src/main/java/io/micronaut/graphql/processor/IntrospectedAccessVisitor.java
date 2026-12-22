@@ -27,11 +27,8 @@ import io.micronaut.inject.visitor.TypeElementQuery;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 
-import java.util.ArrayDeque;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 
@@ -39,10 +36,10 @@ import java.util.Set;
  * Marks with {@link GraphQLAccessChecked} each introspected class whose introspection carries every
  * access annotation that the default property fetcher would otherwise look for by reflection: those
  * of the getters, record accessors and fields of each property, in the class, its superclasses and
- * its interfaces, and those of the class and its superclasses. The fetcher then reads the
- * properties of the class from its introspection alone, which a native image needs no reflection
- * for. A class whose introspection misses one, such as one that a getter of an interface carries,
- * is not marked, and the fetcher keeps looking for it by reflection.
+ * its interfaces, and those of these types. The fetcher then reads the properties of the class from
+ * its introspection alone, which a native image needs no reflection for. A class whose introspection
+ * misses one, such as {@code @RolesAllowed} on an interface or on a getter of it, which a class does
+ * not inherit, is not marked, and the fetcher keeps looking for it by reflection.
  *
  * <p>It runs before the visitor that writes the introspection, which carries the annotation.</p>
  *
@@ -68,17 +65,17 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
                 || !element.booleanValue(JavaTypes.INTROSPECTED, "annotationMetadata").orElse(true)) {
             return;
         }
+        Set<ClassElement> hierarchy = JavaTypes.hierarchy(element);
         Set<String> typeAccess = new HashSet<>();
-        for (ClassElement current = element; current != null && !current.getName().equals("java.lang.Object");
-             current = current.getSuperType().orElse(null)) {
-            typeAccess.addAll(access(current.getDeclaredMetadata()));
+        for (ClassElement current : hierarchy) {
+            typeAccess.addAll(access(current.getAnnotationMetadata()));
         }
         if (!access(element.getAnnotationMetadata()).containsAll(typeAccess)) {
             return;
         }
         Map<String, Set<String>> methodAccess = new HashMap<>();
         Map<String, Set<String>> fieldAccess = new HashMap<>();
-        index(hierarchy(element), methodAccess, fieldAccess);
+        index(hierarchy, methodAccess, fieldAccess);
         for (PropertyElement property : element.getBeanProperties()) {
             if (!access(property.getAnnotationMetadata()).containsAll(declaredAccess(methodAccess, fieldAccess, property.getName()))) {
                 return;
@@ -121,23 +118,6 @@ public final class IntrospectedAccessVisitor implements TypeElementVisitor<Objec
         }
         found.addAll(fieldAccess.getOrDefault(propertyName, Set.of()));
         return found;
-    }
-
-    private static Set<ClassElement> hierarchy(ClassElement type) {
-        Set<ClassElement> types = new LinkedHashSet<>();
-        Set<String> seen = new HashSet<>();
-        Deque<ClassElement> pending = new ArrayDeque<>();
-        pending.add(type);
-        while (!pending.isEmpty()) {
-            ClassElement current = pending.poll();
-            if (current.getName().equals("java.lang.Object") || !seen.add(current.getName())) {
-                continue;
-            }
-            types.add(current);
-            current.getSuperType().ifPresent(pending::add);
-            pending.addAll(current.getInterfaces());
-        }
-        return types;
     }
 
     private static Set<String> access(AnnotationMetadata metadata) {
