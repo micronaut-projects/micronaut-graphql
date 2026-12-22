@@ -29,6 +29,8 @@ import io.micronaut.graphql.binding.BatchPartialResults;
 import jakarta.inject.Singleton;
 import org.eclipse.microprofile.graphql.GraphQLException;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -46,6 +48,8 @@ import java.util.concurrent.CompletionStage;
 @Requires(classes = {GraphQLException.class, Instrumentation.class})
 final class PartialResultsInstrumentation implements Instrumentation, BatchPartialResults {
 
+    private static final Logger LOG = LoggerFactory.getLogger(PartialResultsInstrumentation.class);
+
     @Override
     public DataFetcher<?> instrumentDataFetcher(DataFetcher<?> dataFetcher, InstrumentationFieldFetchParameters parameters,
                                                 @Nullable InstrumentationState state) {
@@ -57,10 +61,11 @@ final class PartialResultsInstrumentation implements Instrumentation, BatchParti
             try {
                 result = dataFetcher.get(environment);
             } catch (GraphQLException e) {
-                if (e.getPartialResults() == null) {
+                DataFetcherResult<Object> partial = partialResults(e, environment);
+                if (partial == null) {
                     throw e;
                 }
-                return partialResults(e, environment);
+                return partial;
             }
             if (result instanceof CompletionStage<?> stage) {
                 return withPartialResults(stage, environment);
@@ -69,15 +74,23 @@ final class PartialResultsInstrumentation implements Instrumentation, BatchParti
         };
     }
 
-    private static CompletableFuture<Object> withPartialResults(CompletionStage<?> stage, DataFetchingEnvironment environment) {
+    private CompletableFuture<Object> withPartialResults(CompletionStage<?> stage, DataFetchingEnvironment environment) {
         CompletableFuture<Object> future = new CompletableFuture<>();
         stage.whenComplete((value, error) -> {
-            if (error != null && StreamErrors.unwrap(error) instanceof GraphQLException exception && exception.getPartialResults() != null) {
-                future.complete(partialResults(exception, environment));
-            } else if (error != null) {
-                future.completeExceptionally(error);
-            } else {
+            if (error == null) {
                 future.complete(value);
+                return;
+            }
+            try {
+                DataFetcherResult<Object> partial = partialResults(error, environment);
+                if (partial != null) {
+                    future.complete(partial);
+                } else {
+                    future.completeExceptionally(error);
+                }
+            } catch (Throwable e) {
+                // what this throws reaches no one, and the field would wait for its value
+                future.completeExceptionally(e);
             }
         });
         future.whenComplete((value, error) -> {
@@ -88,16 +101,35 @@ final class PartialResultsInstrumentation implements Instrumentation, BatchParti
         return future;
     }
 
-    private static DataFetcherResult<Object> partialResults(GraphQLException exception, DataFetchingEnvironment environment) {
+    /**
+     * @return the partial results of an exception, with its error, or {@code null} if it has none
+     */
+    private @Nullable DataFetcherResult<Object> partialResults(Throwable exception, DataFetchingEnvironment environment) {
+        Object partialResults = read(exception);
+        if (partialResults == null) {
+            return null;
+        }
         return DataFetcherResult.newResult()
-            .data(exception.getPartialResults())
-            .error(new ExceptionWhileDataFetching(environment.getExecutionStepInfo().getPath(), exception,
+            .data(partialResults)
+            .error(new ExceptionWhileDataFetching(environment.getExecutionStepInfo().getPath(), StreamErrors.unwrap(exception),
                 environment.getField().getSourceLocation()))
             .build();
     }
 
+    /**
+     * Reads the partial results of an exception. A subclass of {@link GraphQLException} may fail to
+     * give them: its field then fails with the exception itself, as one without partial results does.
+     */
     @Override
     public @Nullable Object read(Throwable exception) {
-        return StreamErrors.unwrap(exception) instanceof GraphQLException graphQLException ? graphQLException.getPartialResults() : null;
+        if (!(StreamErrors.unwrap(exception) instanceof GraphQLException graphQLException)) {
+            return null;
+        }
+        try {
+            return graphQLException.getPartialResults();
+        } catch (Throwable e) {
+            LOG.warn("The partial results of a {} could not be read", graphQLException.getClass().getName(), e);
+            return null;
+        }
     }
 }
