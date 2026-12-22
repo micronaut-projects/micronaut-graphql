@@ -25,6 +25,7 @@ import graphql.schema.DataFetcher;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLScalarType;
 import graphql.schema.idl.RuntimeWiring;
+import graphql.schema.idl.ScalarInfo;
 import graphql.schema.idl.SchemaGenerator;
 import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
@@ -88,22 +89,6 @@ final class GraphQLApiFactory {
     private static final String CLASSPATH = "classpath:";
 
     /**
-     * @param beanContext       the bean context
-     * @param resourceResolver  resolves the SDL files
-     * @param configuration     the schema configuration
-     * @param configurers       the runtime wiring configurers
-     * @param conversionService converts arguments
-     * @return the GraphQL instance
-     */
-    GraphQL graphQL(BeanContext beanContext,
-                    ResourceResolver resourceResolver,
-                    GraphQLSchemaConfiguration configuration,
-                    List<RuntimeWiringConfigurer> configurers,
-                    ConversionService conversionService) {
-        return graphQL(beanContext, resourceResolver, configuration, List.of(), configurers, null, conversionService);
-    }
-
-    /**
      * @param beanContext        the bean context
      * @param resourceResolver   resolves the SDL files
      * @param configuration      the schema configuration
@@ -131,9 +116,8 @@ final class GraphQLApiFactory {
                 configurer.configure(registry);
             }
         }
-        if (registry.types().isEmpty() && registry.scalars().isEmpty() && registry.schemaDefinition().isEmpty()) {
-            throw new ConfigurationException("No GraphQL schema was found for the @GraphQLApi beans. Add SDL files under"
-                    + " src/main/resources/graphql, or set " + GraphQLSchemaConfiguration.PREFIX + ".locations");
+        if (isEmpty(registry)) {
+            throw noSchema();
         }
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring();
         bindResolvers(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), wiring);
@@ -194,7 +178,7 @@ final class GraphQLApiFactory {
                 ExecutableMethod<?, ?> previous = bound.put(coordinate, executableMethod);
                 if (previous != null) {
                     throw new ConfigurationException("The field " + coordinate + " is resolved by both "
-                            + previous.getDescription(true) + " and " + executableMethod.getDescription(true));
+                            + describe(previous) + " and " + describe(executableMethod));
                 }
                 boolean subscription = executableMethod.hasStereotype(Subscription.class);
                 @SuppressWarnings("unchecked")
@@ -250,9 +234,29 @@ final class GraphQLApiFactory {
     private static String rootType(ExecutableMethod<?, ?> method, Map<String, String> rootTypes, String operation) {
         String typeName = rootTypes.get(operation);
         if (typeName == null) {
-            throw new ConfigurationException("The schema has no " + operation + " type for " + method.getDescription(true) + " to resolve a field of");
+            throw new ConfigurationException("The schema has no " + operation + " type for " + describe(method) + " to resolve a field of");
         }
         return typeName;
+    }
+
+    private static String describe(ExecutableMethod<?, ?> method) {
+        return method.getDescription(true) + " of " + method.getDeclaringType().getName();
+    }
+
+    /**
+     * @return whether no type is defined, nor a scalar other than those of the GraphQL
+     * specification, which every registry has
+     */
+    private static boolean isEmpty(TypeDefinitionRegistry registry) {
+        return registry.types().isEmpty()
+                && registry.objectTypeExtensions().isEmpty()
+                && registry.schemaDefinition().isEmpty()
+                && registry.scalars().keySet().stream().allMatch(ScalarInfo::isGraphqlSpecifiedScalar);
+    }
+
+    private static ConfigurationException noSchema() {
+        return new ConfigurationException("No GraphQL schema was found for the @GraphQLApi beans. Add SDL files under"
+                + " src/main/resources/graphql, or set " + GraphQLSchemaConfiguration.PREFIX + ".locations");
     }
 
     private static String sourceTypeName(ExecutableMethod<?, ?> method) {
@@ -265,7 +269,7 @@ final class GraphQLApiFactory {
                 return ClassNameTypeResolver.typeName(type);
             }
         }
-        throw new ConfigurationException("The @Field method " + method.getDescription(true) + " has no @Source parameter");
+        throw new ConfigurationException("The @Field method " + describe(method) + " has no @Source parameter");
     }
 
     private static String fieldName(ExecutableMethod<?, ?> method) {
@@ -332,8 +336,7 @@ final class GraphQLApiFactory {
             locations = List.of(CLASSPATH + DEFAULT_SCHEMA);
         }
         if (locations.isEmpty() && !hasConfigurers) {
-            throw new ConfigurationException("No GraphQL schema was found for the @GraphQLApi beans. Add SDL files under"
-                    + " src/main/resources/graphql, or set " + GraphQLSchemaConfiguration.PREFIX + ".locations");
+            throw noSchema();
         }
         TypeDefinitionRegistry registry = new TypeDefinitionRegistry();
         SchemaParser parser = new SchemaParser();
