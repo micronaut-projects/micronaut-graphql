@@ -55,6 +55,8 @@ An exception thrown by a data fetcher is not reported to the client as it is, si
 . otherwise an exception whose type is listed in `graphql.execution.errors.show-messages-for`, and not in `hide-messages-for`, is reported with its message;
 . otherwise the error is logged and reported with the default message, classified `INTERNAL_ERROR`, and with an `errorId` extension that holds the id the exception was logged with.
 
+An exception that waiting for a future wraps, in an `ExecutionException` or a `CompletionException`, is handled as the exception it wraps.
+
 The errors reported in the last three cases keep the path and locations of the field that failed. The error a resolver returns is reported as it is, so a resolver must copy the path and locations of the `error` it is given to keep them, as the example below does. A data fetcher can still return a `DataFetcherResult` with errors of its own, which are reported unchanged.
 
 [source,java]

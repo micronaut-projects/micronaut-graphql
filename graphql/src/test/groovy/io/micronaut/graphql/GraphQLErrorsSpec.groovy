@@ -21,6 +21,7 @@ import org.slf4j.LoggerFactory
 import spock.lang.AutoCleanup
 import spock.lang.Specification
 
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
@@ -81,6 +82,7 @@ class GraphQLErrorsSpec extends Specification {
         "bookError"    | "Book error: broken"                   // BookException
         "failing"      | "Runtime: secret detail"               // RuntimeException, ahead of the resolver
         "unsupported"  | "Unsupported, first"                   // two handlers of one type, in order
+        "waited"       | "No such book: 2"                      // the cause of the ExecutionException of Future.get()
     }
 
     void "a resolver handles what no exception handler does"() {
@@ -92,6 +94,19 @@ class GraphQLErrorsSpec extends Specification {
 
         then:
         result.errors*.message == ["Resolved: checked"]
+    }
+
+    void "the message of an exception that Future.get() wraps is shown or hidden by its own type"() {
+        given:
+        start(["graphql.execution.errors.show-messages-for": [shown.name]])
+
+        expect:
+        execute("{ waited }").errors*.message == [message]
+
+        where:
+        shown                 | message
+        BookNotFoundException | "2"
+        ExecutionException    | "Internal server error"
     }
 
     void "a @GraphQLError method handles the exceptions of its parameter's type: #field"() {
@@ -204,7 +219,7 @@ class GraphQLErrorsSpec extends Specification {
         @Singleton
         GraphQL graphQL() {
             def registry = new SchemaParser().parse("""
-                type Query { failing: String, notFound: String, skipped: String, bookError: String, unsupported: String, checked: String, argument(id: ID): String }
+                type Query { failing: String, notFound: String, skipped: String, bookError: String, unsupported: String, checked: String, waited: String, argument(id: ID): String }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
@@ -214,7 +229,8 @@ class GraphQLErrorsSpec extends Specification {
                             .dataFetcher("skipped", { throw new BookNotFoundException("skip") } as DataFetcher)
                             .dataFetcher("bookError", { throw new BookException("broken") } as DataFetcher)
                             .dataFetcher("unsupported", { throw new UnsupportedOperationException() } as DataFetcher)
-                            .dataFetcher("checked", { throw new IOException("checked") } as DataFetcher))
+                            .dataFetcher("checked", { throw new IOException("checked") } as DataFetcher)
+                            .dataFetcher("waited", { CompletableFuture.failedFuture(new BookNotFoundException("2")).get() } as DataFetcher))
                     .build()
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         }
