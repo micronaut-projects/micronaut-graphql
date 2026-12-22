@@ -31,7 +31,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -252,27 +251,6 @@ final class JavaTypes {
      */
     static boolean isList(ClassElement type) {
         return !type.isArray() && type.isAssignable("java.util.List");
-    }
-
-    /**
-     * @param type a sealed type
-     * @return its concrete permitted subtypes, found through any sealed interfaces and abstract
-     * classes between them
-     */
-    static List<ClassElement> concreteSubtypes(ClassElement type) {
-        Map<String, ClassElement> subtypes = new LinkedHashMap<>();
-        concreteSubtypes(type, subtypes);
-        return new ArrayList<>(subtypes.values());
-    }
-
-    private static void concreteSubtypes(ClassElement type, Map<String, ClassElement> subtypes) {
-        for (ClassElement subtype : type.getPermittedSubclasses()) {
-            if (subtype.isInterface() || subtype.isAbstract()) {
-                concreteSubtypes(subtype, subtypes);
-            } else {
-                subtypes.putIfAbsent(subtype.getName(), subtype);
-            }
-        }
     }
 
     /**

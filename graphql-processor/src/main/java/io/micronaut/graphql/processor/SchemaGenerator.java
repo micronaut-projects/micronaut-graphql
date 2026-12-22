@@ -77,8 +77,6 @@ final class SchemaGenerator {
     static final String CONNECTION = "io.micronaut.graphql.pagination.Connection";
     static final String PAGE_INFO = "io.micronaut.graphql.pagination.PageInfo";
 
-    private static final String CONTINUATION = "kotlin.coroutines.Continuation";
-
     private static final String PAGE_INFO_TYPE = "PageInfo";
 
     /**
@@ -113,10 +111,6 @@ final class SchemaGenerator {
     private final Map<String, String> customScalars = new TreeMap<>();
     private final Descriptions descriptions;
     private boolean failed;
-
-    SchemaGenerator(VisitorContext context, List<ResolverBinding> bindings, SchemaFiles files, Element fallback) {
-        this(context, bindings, files, Map.of(), List.of(), new Descriptions(context, true), fallback);
-    }
 
     /**
      * @param context           the visitor context
@@ -431,7 +425,7 @@ final class SchemaGenerator {
      */
     private static ClassElement suspendResult(MethodElement method) {
         ParameterElement[] parameters = method.getParameters();
-        if (parameters.length > 0 && parameters[parameters.length - 1].getType().getName().equals(CONTINUATION)) {
+        if (parameters.length > 0 && parameters[parameters.length - 1].getType().getName().equals(JavaTypes.CONTINUATION)) {
             ClassElement argument = parameters[parameters.length - 1].getGenericType().getFirstTypeArgument().orElse(null);
             if (argument instanceof WildcardElement wildcard && !wildcard.getLowerBounds().isEmpty()) {
                 return wildcard.getLowerBounds().get(0);
@@ -729,30 +723,13 @@ final class SchemaGenerator {
     }
 
     private @Nullable List<ClassElement> collectConcreteSubtypes(ClassElement root, String what) {
-        Map<String, ClassElement> subtypes = new LinkedHashMap<>();
-        if (!collectConcreteSubtypes(root, root, what, subtypes)) {
-            return null;
+        SealedHierarchy hierarchy = SealedHierarchy.of(root, false);
+        if (hierarchy.open().isEmpty()) {
+            return hierarchy.concrete();
         }
-        return new ArrayList<>(subtypes.values());
-    }
-
-    private boolean collectConcreteSubtypes(ClassElement root, ClassElement current, String what,
-                                            Map<String, ClassElement> subtypes) {
-        for (ClassElement subtype : current.getPermittedSubclasses()) {
-            if (subtype.isInterface() || subtype.isAbstract()) {
-                if (!subtype.isSealed()) {
-                    fail(what + " permits " + subtype.getName() + ", which is not sealed, so the classes that implement it"
-                            + " cannot be known when the application compiles. Make it sealed", root);
-                    return false;
-                }
-                if (!collectConcreteSubtypes(root, subtype, what, subtypes)) {
-                    return false;
-                }
-            } else {
-                subtypes.putIfAbsent(subtype.getName(), subtype);
-            }
-        }
-        return true;
+        fail(what + " permits " + hierarchy.open().get(0).getName() + ", which is not sealed, so the classes that implement it"
+                + " cannot be known when the application compiles. Make it sealed", root);
+        return null;
     }
 
     private @Nullable String enumType(ClassElement type, Element at, String what) {

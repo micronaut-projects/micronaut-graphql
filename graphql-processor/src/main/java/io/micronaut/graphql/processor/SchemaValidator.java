@@ -86,6 +86,7 @@ final class SchemaValidator {
     private final Set<String> checkedOutputs = new HashSet<>();
     private final Set<String> checkedInputs = new HashSet<>();
     private final Set<String> constructedInputs = new TreeSet<>();
+    private final Map<String, Map<String, FieldDefinition>> fieldsByType = new HashMap<>();
 
     /**
      * @param context  the visitor context
@@ -585,7 +586,15 @@ final class SchemaValidator {
         }
     }
 
+    /**
+     * @return the fields of an object or interface type, those of its extensions included, by name.
+     * They are collected once, as they are read for each resolver method and each class checked
+     */
     private Map<String, FieldDefinition> fields(String typeName) {
+        return fieldsByType.computeIfAbsent(typeName, this::collectFields);
+    }
+
+    private Map<String, FieldDefinition> collectFields(String typeName) {
         Map<String, FieldDefinition> fields = new LinkedHashMap<>();
         TypeDefinition<?> definition = registry.getTypeOrNull(typeName);
         if (definition instanceof ObjectTypeDefinition object) {

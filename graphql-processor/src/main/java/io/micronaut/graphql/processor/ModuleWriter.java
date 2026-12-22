@@ -226,10 +226,6 @@ final class ModuleWriter {
 
     /**
      * @param id the module's id
-     * @return the path of the module's resources, relative to {@code META-INF}
-     */
-    /**
-     * @param id the module's id
      * @return the classpath path of the schema that the processor generates for a code-first
      * module, which the index lists as the module's SDL file
      */
@@ -249,6 +245,10 @@ final class ModuleWriter {
         write(context, path.substring("META-INF/".length()), content, originating);
     }
 
+    /**
+     * @param id the module's id
+     * @return the path of the module's resources, relative to {@code META-INF}
+     */
     static String resources(String id) {
         return GraphQLModule.RESOURCES.substring("META-INF/".length()) + id + "/";
     }
