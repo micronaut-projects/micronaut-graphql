@@ -620,6 +620,43 @@ enum Genre {
         sdl == null
     }
 
+    void "an enum given to a generic class as its type argument is an enum of the schema: #description"() {
+        when:
+        String sdl = generate("""
+            package test;
+
+            import java.util.List;
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            enum Genre { @GraphQLName("FICTION") NOVEL, HISTORY }
+
+            @Introspected
+            record Box<T>(T value, List<T> all) {}
+
+            class Genres<T> {
+                @Query
+                T first() { return null; }
+
+                @Query
+                int count(T genre) { return 0; }
+            }
+
+            @GraphQLApi
+            class Api ${api}
+            """)
+
+        then:
+        sdl.contains("enum Genre {\n  FICTION\n  HISTORY\n}")
+        fields.every { sdl.contains(it) }
+
+        where:
+        description                                      | api                                                     | fields
+        "a property"                                     | "{ @Query Box<Genre> box() { return null; } }"          | ["value: Genre", "all: [Genre]"]
+        "an input field"                                 | "{ @Query int count(Box<Genre> box) { return 0; } }"    | ["value: Genre", "all: [Genre]"]
+        "the result and an argument of inherited methods" | "extends Genres<Genre> {}"                             | ["first: Genre", "count(genre: Genre): Int!"]
+    }
+
     void "two uses of a generic class with different type arguments fail the build"() {
         when:
         generate('''

@@ -290,10 +290,18 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
 
             enum class Genre { @GraphQLName("FICTION") NOVEL, HISTORY }
 
+            enum class Format { PAPER, AUDIO }
+
+            @io.micronaut.core.annotation.Introspected
+            data class Box<T>(val value: T?)
+
             @GraphQLApi
             open class BookApi {
                 @Query
                 open fun genres(): List<Genre> = listOf()
+
+                @Query
+                open fun format(): Box<Format> = Box(Format.PAPER)
             }
             """)
 
@@ -303,6 +311,7 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         then:
         result.task(":compileKotlin").outcome == TaskOutcome.SUCCESS
         generatedSchema().contains("enum Genre {\n  FICTION\n  HISTORY\n}")
+        generatedSchema().contains("enum Format {\n  PAPER\n  AUDIO\n}")
 
         where:
         tool << ["ksp", "kapt"]

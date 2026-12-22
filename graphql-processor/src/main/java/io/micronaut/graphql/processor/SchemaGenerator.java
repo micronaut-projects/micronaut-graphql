@@ -493,7 +493,7 @@ final class SchemaGenerator {
      * @return the enum, object, interface or union type that the schema defines for a class
      */
     private @Nullable String definedType(ClassElement type, Element at, String what) {
-        if (type.isEnum()) {
+        if (isEnum(type)) {
             return enumType(type, at, what);
         }
         if (type.getName().equals(CONNECTION)) {
@@ -733,6 +733,13 @@ final class SchemaGenerator {
         return null;
     }
 
+    /**
+     * @return whether the type is an enum, or a type variable that stands for one, which does not tell it itself
+     */
+    private static boolean isEnum(ClassElement type) {
+        return JavaTypes.resolved(type).isEnum();
+    }
+
     private @Nullable String enumType(ClassElement type, Element at, String what) {
         String name = JavaTypes.graphQLName(type);
         Claim claim = claim(name, "the enum " + type.getName(), at, what);
@@ -876,7 +883,7 @@ final class SchemaGenerator {
         if (scalar != null) {
             return scalar(scalar, at, what);
         }
-        return type.isEnum() ? enumType(type, at, what) : inputObject(type, at, what);
+        return isEnum(type) ? enumType(type, at, what) : inputObject(type, at, what);
     }
 
     /**
