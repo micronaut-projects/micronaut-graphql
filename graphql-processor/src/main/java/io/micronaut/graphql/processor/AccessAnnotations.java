@@ -70,10 +70,10 @@ final class AccessAnnotations {
      */
     static AnnotationMetadata deciding(PropertyElement property) {
         List<AnnotationMetadata> declared = new ArrayList<>();
-        declared.add(property.getDeclaredMetadata());
+        // the first call leaves out the annotations of the class, the second one those that a method inherits
+        declared.add(property.getDeclaredMetadata().getDeclaredMetadata());
         Stream.<Optional<? extends MemberElement>>of(property.getReadMethod(), property.getWriteMethod(), property.getField())
                 .flatMap(Optional::stream)
-                // the first call leaves out the annotations of the class, the second one those that a method inherits
                 .forEach(member -> declared.add(member.getDeclaredMetadata().getDeclaredMetadata()));
         AnnotationMetadata own = new AnnotationMetadataHierarchy(declared.toArray(AnnotationMetadata[]::new));
         return JavaTypes.hasAccessAnnotation(own) ? own : property;

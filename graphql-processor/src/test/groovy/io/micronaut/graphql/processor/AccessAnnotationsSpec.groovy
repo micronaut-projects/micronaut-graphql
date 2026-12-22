@@ -153,6 +153,7 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
         description                                     | source
         "@RolesAllowed and @Secured with the same roles" | '@Introspected @RolesAllowed("ADMIN") @Secured("ADMIN") class Account { @RolesAllowed("USER") @Secured("USER") public String getId() { return ""; } }'
         "@RolesAllowed on a property that inherits @Secured" | 'interface Owned { @Secured("USER") String getId(); } @Introspected class Account implements Owned { @RolesAllowed("ADMIN") public String getId() { return ""; } }'
+        "@RolesAllowed on a record's accessor that inherits @Secured" | 'interface Owned { @Secured("USER") String id(); } @Introspected record Account(String id) implements Owned { @RolesAllowed("ADMIN") public String id() { return id; } }'
         "@RolesAllowed on a property of a type with @Secured" | '@Introspected @Secured("USER") class Account { @RolesAllowed("ADMIN") public String getId() { return ""; } }'
     }
 
