@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.expressions.EvaluatedExpressionReference;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
@@ -34,6 +35,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -229,6 +231,31 @@ final class AccessAnnotations {
             }
         }
         return null;
+    }
+
+    /**
+     * Whether {@link #notInherited} can tell. In a stub of kapt, javac takes a method of a Kotlin
+     * class for no override of one that Kotlin overrides through a bridge method, such as one with a
+     * type variable for a primitive. The startup of the application finds the bridge method.
+     *
+     * @param method  a resolver method
+     * @param context the visitor context
+     * @return whether no supertype of the bean has a restricted method that the resolver method may
+     * override
+     */
+    static boolean isDecided(MethodElement method, VisitorContext context) {
+        ClassElement bean = method.getOwningType();
+        if (context.getLanguage() != VisitorContext.Language.JAVA || !KaptStubs.isKotlin(bean.getNativeType())
+                || JavaTypes.hasAccessAnnotation(method.getDeclaredMethodAnnotationMetadata())) {
+            return true;
+        }
+        Set<Object> overridden = method.getOverriddenMethods().stream().map(Element::getNativeType).collect(Collectors.toSet());
+        ElementQuery<MethodElement> sameName = ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance().named(method.getName());
+        return JavaTypes.hierarchy(bean).stream()
+                .filter(type -> !type.getName().equals(bean.getName()))
+                .flatMap(type -> type.getEnclosedElements(sameName).stream())
+                .filter(candidate -> candidate.getParameters().length == method.getParameters().length)
+                .noneMatch(candidate -> isRestricted(candidate.getMethodAnnotationMetadata()) && !overridden.contains(candidate.getNativeType()));
     }
 
     /**

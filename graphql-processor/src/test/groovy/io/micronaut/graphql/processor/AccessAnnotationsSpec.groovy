@@ -274,6 +274,23 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
         "in Java"                   | "@Nullable Account"                                               | '@Introspected class Account { private final String id; Account(@AdminOnly String id) { this.id = id; } public String getId() { return id; } }'
     }
 
+    void "a resolver method of a Kotlin class is marked as checked only if the stub tells what it overrides: #description"() {
+        when:
+        BeanDefinition<?> definition = build(source)
+
+        then:
+        definition.executableMethods.find { it.methodName == "audit" }.hasDeclaredAnnotation(GraphQLAccessChecked) == marked
+
+        where: "javac takes a method with a primitive parameter for no override of one whose parameter is a type variable, which Kotlin overrides through a bridge method"
+        description                               | marked | source
+        "a type argument that is a primitive"     | false  | 'class Base<T> { @RolesAllowed("ADMIN") public @Nullable String audit(T of) { return null; } } @GraphQLApi @kotlin.Metadata class Api extends Base<Integer> { public @Query @Nullable String audit(int of) { return null; } }'
+        "with an annotation of its own"           | true   | 'class Base<T> { @RolesAllowed("ADMIN") public @Nullable String audit(T of) { return null; } } @GraphQLApi @kotlin.Metadata class Api extends Base<Integer> { @RolesAllowed("USER") public @Query @Nullable String audit(int of) { return null; } }'
+        "one that restricts nothing"              | true   | 'class Base<T> { @PermitAll public @Nullable String audit(T of) { return null; } } @GraphQLApi @kotlin.Metadata class Api extends Base<Integer> { public @Query @Nullable String audit(int of) { return null; } }'
+        "an inherited annotation"                 | true   | 'class Base<T> { @Secured("ADMIN") public @Nullable String audit(T of) { return null; } } @GraphQLApi @kotlin.Metadata class Api extends Base<String> { public @Query @Nullable String audit(String of) { return null; } }'
+        "another number of parameters"            | true   | 'class Base { @RolesAllowed("ADMIN") public @Nullable String audit(int of, int to) { return null; } } @GraphQLApi @kotlin.Metadata class Api extends Base { public @Query @Nullable String audit(int of) { return null; } }'
+        "an overload in Java"                     | true   | 'class Base<T> { @RolesAllowed("ADMIN") public @Nullable String audit(T of) { return null; } } @GraphQLApi class Api extends Base<Integer> { public @Query @Nullable String audit(int of) { return null; } }'
+    }
+
     private BeanDefinition<?> build(String source) {
         return buildBeanDefinition("test.Api", TYPES + source)
     }

@@ -135,7 +135,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         // the checks of the method on its own, reported once, and the type of a @Field method recorded
         // in its metadata before the bean definition is written
-        if (new ResolverMethodBinder(method, context, context::fail).binding() != null) {
+        if (new ResolverMethodBinder(method, context, context::fail).binding() != null && AccessAnnotations.isDecided(method, context)) {
             method.annotate(GraphQLAccessChecked.class);
         }
     }
