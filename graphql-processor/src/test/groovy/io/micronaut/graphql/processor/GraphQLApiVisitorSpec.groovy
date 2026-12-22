@@ -1538,6 +1538,92 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         e.message.contains("The enum Genre has the value HISTORY, which test.Genre has no constant for")
     }
 
+    void "a wildcard is checked and bound as its upper bound: #description"() {
+        given:
+        schema(sdl + " enum Genre { FICTION HISTORY }")
+
+        when:
+        def files = newJavaParser().generate('test.Api', wildcards(method))
+
+        then:
+        module(files).enumValues() as Set == ["Genre.FICTION=NOVEL", "Genre.HISTORY=HISTORY"] as Set
+
+        where:
+        description                                | sdl                                                                     | method
+        "the elements of a result"                 | "type Query { all: [Genre] }"                                           | "List<? extends Genre> all() { return null; }"
+        "the elements of an argument"              | "type Query { count(all: [Genre]): Int }"                               | "int count(List<? extends Genre> all) { return 0; }"
+        "the elements of lists"                    | "type Query { all(of: [[Genre]]): [[Genre]] }"                          | "List<? extends List<? extends Genre>> all(List<? extends List<? extends Genre>> of) { return null; }"
+        "an optional value"                        | "type Query { first: Genre }"                                           | "Optional<? extends Genre> first() { return null; }"
+        "a type argument of a generic class"       | "type Query { box: Box } type Box { value: Genre }"                     | "Box<? extends Genre> box() { return null; }"
+        "a type argument that bounds a wildcard"   | "type Query { box: Box } type Box { values: [Genre] }"                  | "Wildcards<Genre> box() { return null; }"
+        "a class that is not final, and fits"      | "type Query { all: [Titled] } type Titled { genre: Genre }"             | "List<? extends Titled> all() { return null; }"
+        "an interface that fits"                   | "type Query { all: [Titled] } type Titled { genre: Genre }"             | "List<? extends HasGenre> all() { return null; }"
+        "an input class that is not final"         | "type Query { count(all: [TitledInput]): Int } input TitledInput { genre: Genre }" | "int count(List<? extends TitledInput> all) { return 0; }"
+    }
+
+    void "a type of the schema that no value of a wildcard can have fails the build: #description"() {
+        given:
+        schema(sdl + " enum Genre { FICTION HISTORY }")
+
+        when:
+        newJavaParser().generate('test.Api', wildcards(method))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(error)
+
+        where:
+        description                          | sdl                                                                               | method                                                    | error
+        "a final class for an enum"          | "type Query { all: [Genre] }"                                                     | "List<? extends Integer> all() { return null; }"          | "is the enum Genre in the schema, but java.lang.Integer is not an enum"
+        "a record without the property"      | "type Query { all: [Label] } type Label { title: String }"                        | "List<? extends Label> all() { return null; }"            | "test.Label has no property title"
+        "an input class without the field"   | "type Query { count(all: [LabelInput]): Int } input LabelInput { title: String }" | "int count(List<? extends Label> all) { return 0; }"      | "test.Label has no constructor parameter or writable property named title"
+    }
+
+    void "a wildcard whose values can fit where its bound does not is not checked: #description"() {
+        given:
+        schema(sdl + " enum Genre { FICTION HISTORY }")
+
+        when:
+        def files = newJavaParser().generate('test.Api', wildcards(method))
+
+        then: "nothing that the bound has is bound"
+        module(files).enumValues().length == 0
+
+        where:
+        description                                    | sdl                                                                         | method
+        "a class whose subclass can have the property" | "type Query { all: [Titled] } type Titled { genre: Genre title: String }"   | "List<? extends Titled> all() { return null; }"
+        "an interface that an enum can implement"      | "type Query { all: [Genre] }"                                               | "List<? extends HasGenre> all() { return null; }"
+        "a class of numbers"                           | "type Query { all(of: [Int]): [Int] }"                                      | "List<? extends Number> all(List<? extends Number> of) { return null; }"
+        "an interface of texts"                        | "type Query { all(of: [String]): [String] }"                                | "List<? extends CharSequence> all(List<? extends CharSequence> of) { return null; }"
+        "a class whose subclass can be a list"         | "type Query { all: [[Int]] }"                                               | "List<? extends Titled> all() { return null; }"
+        "a subclass that an argument is not built as"  | "type Query { count(all: [TitledInput]): Int } input TitledInput { genre: Genre title: String }" | "int count(List<? extends TitledInput> all) { return 0; }"
+        "an enum, for which Kotlin writes a wildcard"  | "type Query { count(all: [Genre]): Int }"                                   | "int count(List<? extends Short> all) { return 0; }"
+        "a generic class, for which Kotlin can write one" | "type Query { all: [Titled] } type Titled { title: String }"             | "List<? extends Box<String>> all() { return null; }"
+        "a list, which is not final"                   | "type Query { count(all: [[Genre]]): Int }"                                 | "int count(List<? extends List<Integer>> all) { return 0; }"
+        "a list whose elements can fit"                | "type Query { all: [[Titled]] } type Titled { title: String }"              | "List<? extends List<? extends Titled>> all() { return null; }"
+        "a lower bound"                                | "type Query { all(of: [Genre]): [Genre] }"                                  | "List<? super Genre> all(List<? super Genre> of) { return null; }"
+        "no bound"                                     | "type Query { all(of: [Genre]): [Genre] }"                                  | "List<?> all(List<?> of) { return null; }"
+        "the bound Object"                             | "type Query { all(of: [Genre]): [Genre] }"                                  | "List<? extends Object> all(List<? extends Object> of) { return null; }"
+        "a class with a list of itself"                | "type Query { all: [Tree] } type Tree { children: [Tree] title: String }"   | "List<? extends Tree> all() { return null; }"
+    }
+
+    void "a class that does not fit fails the build where it is used itself, whatever wildcard it bounds"() {
+        given:
+        schema("type Query { all: [Titled] one: Titled } type Titled { genre: Genre title: String } enum Genre { FICTION HISTORY }")
+
+        when:
+        newJavaParser().generate('test.Api', wildcards(first + " @Query " + second))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("No resolver method or property resolves the field Titled.title: test.Titled has no property title")
+
+        where:
+        first                                          | second
+        "List<? extends Titled> all() { return null; }" | "Titled one() { return null; }"
+        "Titled one() { return null; }"                | "List<? extends Titled> all() { return null; }"
+    }
+
     void "each use of a generic class is checked with its type arguments"() {
         given:
         schema('''
@@ -1758,6 +1844,60 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
      * The class that {@link #module} last defined.
      */
     private Class<?> lastModuleClass
+
+    /**
+     * @return a module with a resolver method, and types to declare wildcards of
+     */
+    private static String wildcards(String method) {
+        return """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+            import java.util.Optional;
+
+            enum Genre { @GraphQLName("FICTION") NOVEL, HISTORY }
+
+            enum Short { FICTION }
+
+            interface HasGenre {
+                Genre getGenre();
+            }
+
+            @Introspected
+            class Titled implements HasGenre {
+                public Genre getGenre() { return null; }
+            }
+
+            @Introspected
+            class TitledInput {
+                private Genre genre;
+                public Genre getGenre() { return genre; }
+                public void setGenre(Genre genre) { this.genre = genre; }
+            }
+
+            @Introspected
+            record Label(Genre genre) {}
+
+            @Introspected
+            class Tree {
+                public List<? extends Tree> getChildren() { return null; }
+            }
+
+            @Introspected
+            record Box<T>(T value) {}
+
+            @Introspected
+            record Wildcards<T>(List<? extends T> values) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                ${method}
+            }
+            """
+    }
 
     private void schema(String sdl) {
         Files.writeString(schemaDir.resolve("schema.graphqls"), sdl)

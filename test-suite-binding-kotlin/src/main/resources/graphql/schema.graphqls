@@ -8,6 +8,7 @@ type Query {
     slowGreeting: String!
     opposite(marked: MarkedInput!): Marked!
     reversed(shades: [Shade!]!): [Shade!]!
+    toggled(drafts: [DraftInput!]!): [Draft!]!
 }
 
 type Subscription {
@@ -36,6 +37,19 @@ input MarkedInput {
 enum Mark {
     READ
     UNREAD
+}
+
+type Draft {
+    state: DraftState
+}
+
+input DraftInput {
+    state: DraftState
+}
+
+enum DraftState {
+    OPEN
+    CLOSED
 }
 
 enum Shade {

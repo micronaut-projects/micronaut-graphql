@@ -152,6 +152,17 @@ class KotlinApiTest {
     }
 
     @Test
+    fun anEnumUsedOnlyInAnOpenClassOfAListIsReadAndWritten() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ toggled(drafts: [{state: OPEN}, {state: CLOSED}]) { state } }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(mapOf("toggled" to listOf(mapOf("state" to "CLOSED"), mapOf("state" to "OPEN"))), response["data"])
+    }
+
+    @Test
     fun anOmittedInputFieldTakesItsKotlinDefault() {
         val response = client.toBlocking().retrieve(
             HttpRequest.POST("/graphql", mapOf("query" to "{ a: filtered(filter: {prefix: \"Dune\"}) b: filtered(filter: {prefix: \"Dune\", limit: 2, unit: \"#\"}) }")),

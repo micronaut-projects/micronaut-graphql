@@ -86,25 +86,18 @@ final class SchemaValidator {
     private final ScalarChecks scalars;
     private final Map<String, List<FieldDefinition>> addedFields;
     private final Map<String, String> rootTypes;
-    private final EnumBindings enums;
     private final ObjectTypes objectTypes;
     private final ScalarTypes scalarTypes;
     /**
      * The fields that the resolver methods of the module and of its dependencies resolve.
      */
     private final Set<String> resolvedFields = new HashSet<>();
-    private final Map<String, Set<String>> checkedOutputs = new HashMap<>();
-    private final Map<String, Set<String>> checkedInputs = new HashMap<>();
-    private final Set<String> constructedInputs = new TreeSet<>();
-    /**
-     * The object types that a class was checked for.
-     */
-    private final Set<String> checkedTypes = new HashSet<>();
-    /**
-     * The types that a map, or a value of a class that is not known, can be given for.
-     */
-    private final Set<String> untypedTypes = new HashSet<>();
     private final Map<String, Map<String, FieldDefinition>> fieldsByType = new HashMap<>();
+    /**
+     * What the checks have recorded: a check that may be undone records to a copy.
+     */
+    private Outputs outputs;
+    private Inputs inputs = new Inputs(new HashMap<>(), new TreeSet<>());
 
     /**
      * @param context     the visitor context
@@ -127,7 +120,7 @@ final class SchemaValidator {
         this.scalars = new ScalarChecks(scalars);
         this.problems = problems;
         this.rootTypes = rootTypes(registry);
-        this.enums = new EnumBindings(registry, files.externalEnumValues(), problems);
+        this.outputs = new Outputs(new HashMap<>(), new HashSet<>(), new HashSet<>(), new EnumBindings(registry, files.externalEnumValues(), problems));
         this.objectTypes = new ObjectTypes(context, registry);
     }
 
@@ -173,7 +166,7 @@ final class SchemaValidator {
      * built through bean introspection alone
      */
     Set<String> constructedInputs() {
-        return constructedInputs;
+        return inputs.constructed();
     }
 
     /**
@@ -195,7 +188,7 @@ final class SchemaValidator {
      * {@code Enum.VALUE=CONSTANT} lines
      */
     Set<String> enumValues() {
-        return enums.enumValues();
+        return outputs.enums().enumValues();
     }
 
     /**
@@ -382,7 +375,7 @@ final class SchemaValidator {
      */
     private void checkAddedFields() {
         addedFields.forEach((typeName, fields) -> {
-            if (rootTypes.containsValue(typeName) || checkedTypes.contains(typeName) || untypedTypes.contains(typeName)) {
+            if (rootTypes.containsValue(typeName) || outputs.checkedTypes().contains(typeName) || outputs.untypedTypes().contains(typeName)) {
                 return;
             }
             for (FieldDefinition field : fields) {
@@ -403,7 +396,7 @@ final class SchemaValidator {
     private void addUntyped(String typeName) {
         TypeDefinition<?> type = registry.getTypeOrNull(typeName);
         boolean isAbstract = type instanceof InterfaceTypeDefinition || type instanceof UnionTypeDefinition;
-        if (!isAbstract && !(type instanceof ObjectTypeDefinition) || !untypedTypes.add(typeName)) {
+        if (!isAbstract && !(type instanceof ObjectTypeDefinition) || !outputs.untypedTypes().add(typeName)) {
             return;
         }
         if (isAbstract) {
@@ -416,6 +409,46 @@ final class SchemaValidator {
         }
     }
 
+    /**
+     * Checks the upper bound of a wildcard, such as that of the elements of a
+     * {@code List<? extends Book>}. The values of a bound that is not final can fit where the bound
+     * does not, such as those of a subclass that has the property of a field. A mismatch is then not
+     * reported, and the wildcard is left unchecked.
+     *
+     * @param bound the bound, or {@code null} if nothing tells it
+     * @param check checks the bound
+     */
+    private void checkBound(@Nullable ClassElement bound, Runnable check) {
+        if (bound == null) {
+            return;
+        }
+        if (isExact(bound)) {
+            check.run();
+            return;
+        }
+        int found = problems.size();
+        Outputs outputsBefore = outputs;
+        Inputs inputsBefore = inputs;
+        outputs = outputs.copy();
+        inputs = inputs.copy();
+        check.run();
+        if (problems.size() > found) {
+            problems.truncate(found);
+            outputs = outputsBefore;
+            inputs = inputsBefore;
+        }
+    }
+
+    /**
+     * @return whether the values of a wildcard have no other class than its bound, and the wildcard is
+     * declared so. Kotlin writes one for a {@code List<Book>} of an open class, and also of an enum
+     * or a generic class, which can be final: a module that declares no wildcard gets no error for it
+     */
+    private static boolean isExact(ClassElement bound) {
+        ClassElement type = JavaTypes.resolved(bound);
+        return type.isFinal() && !type.isEnum() && type.getTypeArguments().isEmpty();
+    }
+
     private void checkOutput(Type<?> schemaType, ClassElement type, boolean nullable, Usage usage) {
         if (schemaType instanceof NonNullType nonNull) {
             if (nullable) {
@@ -426,9 +459,18 @@ final class SchemaValidator {
             return;
         }
         if (JavaTypes.isUntyped(type)) {
-            addUntyped(TypeInfo.typeInfo(schemaType).getName());
+            ClassElement bound = JavaTypes.upperBound(type);
+            if (bound == null || !isExact(bound)) {
+                // a class that is not known can have the properties that the bound does not
+                addUntyped(TypeInfo.typeInfo(schemaType).getName());
+            }
+            checkBound(bound, () -> checkOutputType(schemaType, bound, usage));
             return;
         }
+        checkOutputType(schemaType, type, usage);
+    }
+
+    private void checkOutputType(Type<?> schemaType, ClassElement type, Usage usage) {
         if (schemaType instanceof ListType list) {
             checkOutputList(list, type, usage);
             return;
@@ -461,7 +503,7 @@ final class SchemaValidator {
         if (typeDefinition instanceof ScalarTypeDefinition scalar) {
             checkScalar(scalar.getName(), type, usage);
         } else if (typeDefinition instanceof EnumTypeDefinition enumType) {
-            enums.checkEnum(enumType, JavaTypes.resolved(type), usage);
+            outputs.enums().checkEnum(enumType, JavaTypes.resolved(type), usage);
         } else if (typeDefinition instanceof ObjectTypeDefinition object) {
             checkObject(object.getName(), type);
         } else if (typeDefinition instanceof UnionTypeDefinition || typeDefinition instanceof InterfaceTypeDefinition) {
@@ -490,8 +532,8 @@ final class SchemaValidator {
             addUntyped(typeName);
             return;
         }
-        checkedTypes.add(typeName);
-        if (!isNewUse(checkedOutputs, typeName, type)) {
+        outputs.checkedTypes().add(typeName);
+        if (!isNewUse(outputs.checked(), typeName, type)) {
             return;
         }
         Map<String, PropertyElement> properties = properties(type);
@@ -531,6 +573,12 @@ final class SchemaValidator {
         return uses.size() < MAX_USES && uses.add(JavaTypes.describe(type));
     }
 
+    private static Map<String, Set<String>> copyOf(Map<String, Set<String>> checked) {
+        Map<String, Set<String>> copy = new HashMap<>();
+        checked.forEach((use, types) -> copy.put(use, new HashSet<>(types)));
+        return copy;
+    }
+
     /**
      * Checks the Java types that the values of a field of an interface or union type can have:
      * each maps to an object type of the schema, as the runtime resolves it, which is a possible
@@ -542,7 +590,7 @@ final class SchemaValidator {
             addUntyped(typeName);
             return;
         }
-        if (!isNewUse(checkedOutputs, typeName, type)) {
+        if (!isNewUse(outputs.checked(), typeName, type)) {
             return;
         }
         Set<String> possibleTypes = objectTypes.possibleTypes(abstractType);
@@ -637,8 +685,14 @@ final class SchemaValidator {
 
     private void checkInputValue(Type<?> schemaType, ClassElement javaType, Usage usage) {
         if (JavaTypes.isUntyped(javaType)) {
+            ClassElement bound = JavaTypes.upperBound(javaType);
+            checkBound(bound, () -> checkInputType(schemaType, bound, usage));
             return;
         }
+        checkInputType(schemaType, javaType, usage);
+    }
+
+    private void checkInputType(Type<?> schemaType, ClassElement javaType, Usage usage) {
         if (schemaType instanceof ListType list) {
             if (!JavaTypes.isCollection(javaType)) {
                 problems.fail(usage, " is a list in the schema, but " + javaType.getName() + " is not a collection");
@@ -654,14 +708,14 @@ final class SchemaValidator {
         if (typeDefinition instanceof ScalarTypeDefinition scalar) {
             checkScalar(scalar.getName(), javaType, usage);
         } else if (typeDefinition instanceof EnumTypeDefinition enumType) {
-            enums.checkEnum(enumType, JavaTypes.resolved(javaType), usage);
+            outputs.enums().checkEnum(enumType, JavaTypes.resolved(javaType), usage);
         } else if (typeDefinition instanceof InputObjectTypeDefinition input) {
             checkInputObject(input.getName(), javaType, usage);
         }
     }
 
     private void checkInputObject(String typeName, ClassElement type, Usage usage) {
-        if (JavaTypes.isMap(type) || !isNewUse(checkedInputs, typeName, type)) {
+        if (JavaTypes.isMap(type) || !isNewUse(inputs.checked(), typeName, type)) {
             return;
         }
         if (!type.hasStereotype(JavaTypes.INTROSPECTED)) {
@@ -733,7 +787,7 @@ final class SchemaValidator {
                 .map(MethodElement::getParameters)
                 .orElse(ParameterElement.ZERO_PARAMETER_ELEMENTS);
         if (parameters.length > 0 && isKotlin(type)) {
-            constructedInputs.add(type.getName());
+            inputs.constructed().add(type.getName());
         }
         return parameters;
     }
@@ -847,5 +901,39 @@ final class SchemaValidator {
      * @param type    its type
      */
     private record InputTarget(Element element, ClassElement type) {
+    }
+
+    /**
+     * What the checks of the output types have recorded, apart from the problems.
+     *
+     * @param checked      the classes that were checked, by the type of the schema
+     * @param checkedTypes the object types that a class was checked for
+     * @param untypedTypes the types that a map, or a value of a class that is not known, can be given for
+     * @param enums        the enum values that were bound, by input types too
+     */
+    private record Outputs(Map<String, Set<String>> checked, Set<String> checkedTypes, Set<String> untypedTypes, EnumBindings enums) {
+
+        /**
+         * @return a copy that shares nothing that a check modifies
+         */
+        Outputs copy() {
+            return new Outputs(copyOf(checked), new HashSet<>(checkedTypes), new HashSet<>(untypedTypes), enums.copy());
+        }
+    }
+
+    /**
+     * What the checks of the input types have recorded, apart from the problems.
+     *
+     * @param checked     the classes that were checked, by the type of the schema
+     * @param constructed the classes that {@link #constructedInputs()} gives
+     */
+    private record Inputs(Map<String, Set<String>> checked, Set<String> constructed) {
+
+        /**
+         * @return a copy that shares nothing that a check modifies
+         */
+        Inputs copy() {
+            return new Inputs(copyOf(checked), new TreeSet<>(constructed));
+        }
     }
 }
