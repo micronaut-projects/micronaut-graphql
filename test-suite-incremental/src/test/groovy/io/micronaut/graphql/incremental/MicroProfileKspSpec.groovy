@@ -95,6 +95,40 @@ class MicroProfileKspSpec extends AbstractSampleSpec {
         generatedSchema() == first
     }
 
+    void "@Id on a suspend function is an ID of the value that it gives, and fails the build if that is of another type"() {
+        when:
+        key("Long")
+        build("compileKotlin")
+
+        then:
+        generatedSchema() =~ /  key: ID!?\n/
+
+        when:
+        key("Double")
+        def result = fail("compileKotlin")
+
+        then:
+        result.output.contains("@Id of MicroProfile GraphQL is allowed on a String, an integer type")
+        result.output.contains("not on double")
+    }
+
+    void key(String type) {
+        file("src/main/kotlin/app/KeyApi.kt", """
+            package app
+
+            import org.eclipse.microprofile.graphql.GraphQLApi
+            import org.eclipse.microprofile.graphql.Id
+            import org.eclipse.microprofile.graphql.Query
+
+            @GraphQLApi
+            open class KeyApi {
+                @Query
+                @Id
+                open suspend fun key(): ${type} = ${type == "Long" ? "7L" : "7.0"}
+            }
+            """)
+    }
+
     /**
      * @return the schema that the processor generated for the module
      */

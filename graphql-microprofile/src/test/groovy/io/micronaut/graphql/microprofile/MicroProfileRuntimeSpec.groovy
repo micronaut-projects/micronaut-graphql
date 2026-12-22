@@ -24,6 +24,7 @@ import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.exceptions.ConfigurationException
 import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutionConfiguration
 import io.micronaut.graphql.GraphQLExecutor
@@ -358,6 +359,18 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         "config_ordinal=200\n" | "config_ordinal=150\n" | "application"
         "config_ordinal=50\n"  | ""                     | "dependency"
         "config_ordinal=x\n"   | "config_ordinal=99\n"  | "application"
+    }
+
+    void "a file of MicroProfile Config that cannot be read is named by the error"() {
+        given:
+        Path config = configFile("first=1\nbroken=\\u12\n")
+
+        when:
+        start([:], api, config).close()
+
+        then:
+        def e = thrown(ConfigurationException)
+        e.message == "Unable to read " + config.resolve("META-INF/microprofile-config.properties").toUri().toURL() + ": Malformed \\uxxxx encoding."
     }
 
     private static Path configFile(String content) {

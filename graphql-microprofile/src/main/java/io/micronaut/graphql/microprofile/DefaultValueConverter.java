@@ -33,6 +33,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -126,9 +127,7 @@ final class DefaultValueConverter {
         ClassElement type = unwrapOptional(element.getGenericType());
         // a list or an input object is read as JSON, which only the whitespace of JSON surrounds
         String text = isListLike(type) || isInputObject(type) ? stripJson(raw) : raw.strip();
-        // a value that @DateFormat or @NumberFormat formats is a String in the schema, whatever
-        // its Java type, and its default is the formatted text, which the argument is parsed from
-        boolean formatted = "String".equals(element.stringValue(GraphQLScalar.class).orElse(null));
+        DefaultValueCheck check = DefaultValueCheck.of(element, context);
         if ("null".equals(text) && isNullable(type, element)) {
             return "null";
         }
@@ -136,25 +135,32 @@ final class DefaultValueConverter {
             // before the scalars: an array, such as a String[], is assignable to its component type,
             // and the default of a list, formatted or not, is a JSON array
             if (text.startsWith("[")) {
-                return convertJson(text, type, formatted, element, context);
+                return convertJson(text, type, check, element, context);
             }
             context.fail("@DefaultValue of MicroProfile GraphQL is not a JSON array for the list " + describe(element) + ": " + raw,
                 element);
             return null;
         }
-        if (formatted || isStringScalar(type)) {
-            // the declared type picks the parsing: a string is the value itself, even one that
-            // starts as JSON does
-            return quoted(raw);
+        try {
+            // a value that @DateFormat or @NumberFormat formats is a String in the schema, whatever
+            // its Java type, and its default is the formatted text, which the argument is parsed from
+            if (check.strings() || isStringScalar(type)) {
+                // the declared type picks the parsing: a string is the value itself, even one that
+                // starts as JSON does
+                return quoted(check.text(raw, type));
+            }
+            if (isBooleanOrNumber(text, type)) {
+                return check.number(text, type);
+            }
+        } catch (IllegalArgumentException e) {
+            context.fail("@DefaultValue of MicroProfile GraphQL is not valid for " + describe(element) + ": " + e.getMessage(), element);
+            return null;
         }
         if (type.isEnum()) {
             return enumLiteral(text, element, context);
         }
-        if (isBooleanOrNumber(text, type)) {
-            return text;
-        }
         if (isInputObject(type) && text.startsWith("{")) {
-            return convertJson(text, type, false, element, context);
+            return convertJson(text, type, check, element, context);
         }
         context.fail("@DefaultValue of MicroProfile GraphQL is not valid for " + describe(element) + ": " + raw, element);
         return null;
@@ -212,14 +218,11 @@ final class DefaultValueConverter {
         return null;
     }
 
-    /**
-     * @param strings whether the values of the list are formatted, so strings in the schema
-     */
-    private static @Nullable String convertJson(String json, ClassElement targetType, boolean strings, TypedElement element,
+    private static @Nullable String convertJson(String json, ClassElement targetType, DefaultValueCheck check, TypedElement element,
                                                 VisitorContext context) {
         try {
             Object parsed = new JsonReader(json).parseRoot();
-            return formatJsonValue(parsed, targetType, strings);
+            return formatJsonValue(parsed, targetType, check);
         } catch (IllegalArgumentException e) {
             context.fail("@DefaultValue of MicroProfile GraphQL has invalid JSON for " + describe(element) + ": " + e.getMessage(),
                 element);
@@ -227,7 +230,7 @@ final class DefaultValueConverter {
         }
     }
 
-    private static String formatJsonValue(@Nullable Object value, ClassElement targetType, boolean strings) {
+    private static String formatJsonValue(@Nullable Object value, ClassElement targetType, DefaultValueCheck check) {
         ClassElement type = unwrapOptional(targetType);
         if (value == null) {
             // an array of primitives, such as a row of an int[][], may be null, and so may an
@@ -238,10 +241,10 @@ final class DefaultValueConverter {
             return "null";
         }
         if (value instanceof List<?> list) {
-            return formatJsonList(list, type, strings);
+            return formatJsonList(list, type, check);
         }
         if (value instanceof Map<?, ?> map) {
-            return formatJsonObject(map, type);
+            return formatJsonObject(map, type, check);
         }
         if (type.isEnum()) {
             if (value instanceof String str && GRAPHQL_NAME.matcher(str).matches()) {
@@ -250,13 +253,16 @@ final class DefaultValueConverter {
             throw new IllegalArgumentException("invalid enum value " + value + " for " + type.getSimpleName());
         }
         return switch (value) {
-            case String str -> quoted(str);
-            case RawNumber raw -> strings ? quoted(raw.literal()) : raw.literal();
+            case String str -> quoted(check.text(str, type));
+            case RawNumber raw -> {
+                String number = check.number(raw.literal(), type);
+                yield check.strings() ? quoted(number) : number;
+            }
             default -> String.valueOf(value);
         };
     }
 
-    private static String formatJsonList(List<?> list, ClassElement type, boolean strings) {
+    private static String formatJsonList(List<?> list, ClassElement type, DefaultValueCheck check) {
         if (!isListLike(type) && !"java.lang.Object".equals(type.getName())) {
             throw new IllegalArgumentException("expected " + type.getName() + " but found JSON array");
         }
@@ -265,24 +271,25 @@ final class DefaultValueConverter {
             : type.getFirstTypeArgument().orElse(ClassElement.of(Object.class));
         List<String> formatted = new ArrayList<>(list.size());
         for (Object item : list) {
-            formatted.add(formatJsonValue(item, elementType, strings));
+            formatted.add(formatJsonValue(item, elementType, check));
         }
         return "[" + String.join(", ", formatted) + "]";
     }
 
-    private static String formatJsonObject(Map<?, ?> map, ClassElement type) {
+    private static String formatJsonObject(Map<?, ?> map, ClassElement type, DefaultValueCheck check) {
         if (!isInputObject(type)) {
             throw new IllegalArgumentException("expected " + type.getName() + " but found JSON object");
         }
-        Map<String, ClassElement> fieldTypes = inputFieldTypes(type);
+        Map<String, InputField> inputFields = inputFields(type);
+        InputField unknown = new InputField(ClassElement.of(Object.class), List.of());
         List<String> fields = new ArrayList<>(map.size());
         for (Map.Entry<?, ?> entry : map.entrySet()) {
             String key = String.valueOf(entry.getKey());
             if (!GRAPHQL_NAME.matcher(key).matches()) {
                 throw new IllegalArgumentException("invalid GraphQL input field name: " + key);
             }
-            ClassElement fieldType = fieldTypes.getOrDefault(key, ClassElement.of(Object.class));
-            fields.add(key + ": " + formatJsonValue(entry.getValue(), fieldType, false));
+            InputField field = inputFields.getOrDefault(key, unknown);
+            fields.add(key + ": " + formatJsonValue(entry.getValue(), field.type(), check.field(field.type(), field.sources())));
         }
         return "{" + String.join(", ", fields) + "}";
     }
@@ -317,18 +324,21 @@ final class DefaultValueConverter {
         return candidate;
     }
 
-    private static Map<String, ClassElement> inputFieldTypes(ClassElement type) {
-        Map<String, ClassElement> fields = new LinkedHashMap<>();
+    private static Map<String, InputField> inputFields(ClassElement type) {
+        Map<String, InputField> fields = new LinkedHashMap<>();
         Set<String> constructed = new HashSet<>();
         type.getPrimaryConstructor().ifPresent(ctor -> {
             for (ParameterElement param : ctor.getParameters()) {
                 constructed.add(param.getName());
-                fields.put(constructorInputName(type, param), param.getGenericType());
+                List<Element> sources = new ArrayList<>(List.of(param));
+                property(type, param.getName()).map(FormatMapping::sources).ifPresent(sources::addAll);
+                fields.put(constructorInputName(type, param), new InputField(param.getGenericType(), sources));
             }
         });
         for (PropertyElement property : type.getBeanProperties()) {
             if (!constructed.contains(property.getName())) {
-                fields.putIfAbsent(inputName(property, property.getName()), property.getGenericType());
+                fields.putIfAbsent(inputName(property, property.getName()),
+                    new InputField(property.getGenericType(), FormatMapping.sources(property)));
             }
         }
         return fields;
@@ -343,12 +353,11 @@ final class DefaultValueConverter {
             || parameter.stringValue(GraphQLName.class, "input").filter(s -> !s.isEmpty()).isPresent()) {
             return inputName(parameter, parameter.getName());
         }
-        for (PropertyElement property : type.getBeanProperties()) {
-            if (property.getName().equals(parameter.getName())) {
-                return inputName(property, property.getName());
-            }
-        }
-        return parameter.getName();
+        return property(type, parameter.getName()).map(property -> inputName(property, property.getName())).orElse(parameter.getName());
+    }
+
+    private static Optional<PropertyElement> property(ClassElement type, String name) {
+        return type.getBeanProperties().stream().filter(property -> property.getName().equals(name)).findFirst();
     }
 
     private static String inputName(Element element, String defaultName) {
@@ -375,7 +384,7 @@ final class DefaultValueConverter {
             || STRING_SCALARS.contains(type.getName());
     }
 
-    private static boolean isNumberScalar(ClassElement type) {
+    static boolean isNumberScalar(ClassElement type) {
         return NUMBER_SCALARS.contains(type.getName());
     }
 
@@ -600,5 +609,14 @@ final class DefaultValueConverter {
         private static boolean isJsonWhitespace(char ch) {
             return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
         }
+    }
+
+    /**
+     * An input field of a class.
+     *
+     * @param type    its type
+     * @param sources the elements that may have its annotations
+     */
+    private record InputField(ClassElement type, List<Element> sources) {
     }
 }
