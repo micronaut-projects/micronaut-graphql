@@ -2,6 +2,6 @@
 
 Start the application:
 
-    ./gradlew clean :graphql-example-todo:run
+    ./gradlew :micronaut-graphql-example-chat:run
 
-Open the embedded [Graph<i>i</i>QL](http://localhost:8080/graphiql) IDE to interact with the GraphQL Chat API. Use another tab/browser to see the subscription working. 
+Open the embedded [Graph<i>i</i>QL](http://localhost:8080/graphiql) IDE to interact with the GraphQL Chat API. Subscriptions run over graphql-ws, which `application.yml` enables: use another tab/browser to see one receive the messages sent in the first.

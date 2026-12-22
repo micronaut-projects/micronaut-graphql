@@ -151,29 +151,9 @@ final class ModuleWriter {
                       Collection<String> dependencies, Collection<String> bindings, Collection<String> enumValues,
                       Element... originating) {
         String className = className(id);
-        List<Object> chunks = new ArrayList<>();
-        List<Object> counts = new ArrayList<>();
-        for (String content : files.values()) {
-            List<String> parts = chunks(content);
-            chunks.addAll(parts);
-            counts.add(parts.size());
-        }
-        AnnotationDef.AnnotationDefBuilder annotation = AnnotationDef.builder(ClassTypeDef.of(GraphQLModule.class))
-                .addMember("name", name);
-        if (!files.isEmpty()) {
-            annotation.addMember("files", new ArrayList<>(files.keySet()))
-                    .addMember("chunks", counts)
-                    .addMember("schema", chunks);
-        }
-        if (!bindings.isEmpty()) {
-            annotation.addMember("bindings", new ArrayList<>(bindings));
-        }
-        if (!enumValues.isEmpty()) {
-            annotation.addMember("enumValues", new ArrayList<>(enumValues));
-        }
         ClassDef.ClassDefBuilder builder = ClassDef.builder(className)
                 .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
-                .addAnnotation(annotation.build());
+                .addAnnotation(annotation(name, files, bindings, enumValues));
         // A field of the type of each module that the module compiled against: Gradle then knows that
         // the class depends on them, and compiles the module again when one changes, which no
         // source of the module refers to
@@ -213,6 +193,35 @@ final class ModuleWriter {
             lines.append("enum ").append(value).append('\n');
         }
         write(context, resources + "index", lines.toString(), originating);
+    }
+
+    /**
+     * @return the annotation that describes the module to the compilations of the modules that
+     * depend on it
+     */
+    private static AnnotationDef annotation(String name, Map<String, String> files, Collection<String> bindings,
+                                            Collection<String> enumValues) {
+        List<Object> chunks = new ArrayList<>();
+        List<Object> counts = new ArrayList<>();
+        for (String content : files.values()) {
+            List<String> parts = chunks(content);
+            chunks.addAll(parts);
+            counts.add(parts.size());
+        }
+        AnnotationDef.AnnotationDefBuilder annotation = AnnotationDef.builder(ClassTypeDef.of(GraphQLModule.class))
+                .addMember("name", name);
+        if (!files.isEmpty()) {
+            annotation.addMember("files", new ArrayList<>(files.keySet()))
+                    .addMember("chunks", counts)
+                    .addMember("schema", chunks);
+        }
+        if (!bindings.isEmpty()) {
+            annotation.addMember("bindings", new ArrayList<>(bindings));
+        }
+        if (!enumValues.isEmpty()) {
+            annotation.addMember("enumValues", new ArrayList<>(enumValues));
+        }
+        return annotation.build();
     }
 
     /**

@@ -101,6 +101,7 @@ final class ResolverMethod {
                 || KOTLIN_DEFERRED.get(type);
     }
 
+    @SuppressWarnings("java:S1452") // the type that the method declares is known only at runtime
     static Argument<?> declaredResultArgument(ExecutableMethod<?, ?> method) {
         if (method.isSuspend()) {
             Argument<?>[] arguments = method.getArguments();
@@ -219,7 +220,7 @@ final class ResolverMethod {
 
         ResultAdapter FIELD_SINGLE = result -> adaptField(result, false);
         ResultAdapter FIELD_COLLECT = result -> adaptField(result, true);
-        ResultAdapter SUBSCRIPTION = result -> {
+        ResultAdapter SUBSCRIPTION_PUBLISHER = result -> {
             Publisher<?> publisher = publisher(result);
             if (publisher == null && result != null) {
                 throw new IllegalStateException("A subscription method must return a Publisher, not " + result.getClass().getName());
@@ -250,7 +251,7 @@ final class ResolverMethod {
          * @return the adapter of a subscription field, which must give a publisher
          */
         static ResultAdapter subscription() {
-            return SUBSCRIPTION;
+            return SUBSCRIPTION_PUBLISHER;
         }
 
         /**

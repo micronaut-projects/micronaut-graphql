@@ -19,3 +19,34 @@ project(":test-suite-graal") {
         }
     }
 }
+
+// the main sources of the test suites are fixtures, not code to cover
+if (System.getenv("SONAR_TOKEN") != null) {
+    sonar {
+        properties {
+            property "sonar.coverage.exclusions", "**/test-suite-*/**"
+        }
+    }
+}
+
+// what the test suites execute of the published modules counts towards the coverage of those modules
+def coveringSuites = subprojects.findAll { it.name.startsWith("test-suite-") && !(it.name in ["test-suite-graal", "test-suite-incremental"]) }
+coveringSuites.each { suite ->
+    suite.pluginManager.withPlugin("java") {
+        suite.pluginManager.apply("jacoco")
+        def test = suite.tasks.named("test", Test) {
+            jacoco {
+                includes = ["io.micronaut.graphql.*"]
+                // as the build plugin has it for the published modules
+                enabled = providers.gradleProperty("micronaut.jacoco.enabled")
+                        .orElse(providers.environmentVariable("GITHUB_ACTIONS"))
+                        .map { Boolean.parseBoolean(it) }
+                        .getOrElse(false)
+            }
+        }
+        tasks.named("testCodeCoverageReport", JacocoReport) {
+            dependsOn(test)
+            executionData(suite.layout.buildDirectory.file("jacoco/test.exec"))
+        }
+    }
+}

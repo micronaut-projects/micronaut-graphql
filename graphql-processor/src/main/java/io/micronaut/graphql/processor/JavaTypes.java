@@ -59,12 +59,37 @@ final class JavaTypes {
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
     /**
+     * The access annotation of Micronaut Security, whose rules are checked for each field.
+     */
+    static final String SECURED = "io.micronaut.security.annotation.Secured";
+
+    /**
+     * The Jakarta access annotation that grants roles.
+     */
+    static final String ROLES_ALLOWED = "jakarta.annotation.security.RolesAllowed";
+
+    private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
+
+    /**
+     * The user of the request, such as Micronaut Security's {@code Authentication}, which is bound
+     * from the HTTP request, not from field arguments.
+     */
+    private static final String PRINCIPAL = "java.security.Principal";
+
+    private static final String REACTIVE_PUBLISHER = "org.reactivestreams.Publisher";
+    private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
+    /**
+     * {@link #FLOW_PUBLISHER} by its binary name.
+     */
+    private static final String FLOW_PUBLISHER_BINARY = "java.util.concurrent.Flow$Publisher";
+
+    /**
      * The annotations whose access rules are checked for resolver methods, and for the properties
      * that the default property fetcher reads through bean introspection.
      */
     static final List<String> ACCESS_ANNOTATIONS = List.of(
-            "io.micronaut.security.annotation.Secured",
-            "jakarta.annotation.security.RolesAllowed",
+            SECURED,
+            ROLES_ALLOWED,
             "jakarta.annotation.security.PermitAll",
             "jakarta.annotation.security.DenyAll");
 
@@ -84,9 +109,9 @@ final class JavaTypes {
      * Types that give any number of values.
      */
     private static final Set<String> MULTI = Set.of(
-            "org.reactivestreams.Publisher",
-            "java.util.concurrent.Flow.Publisher",
-            "java.util.concurrent.Flow$Publisher",
+            REACTIVE_PUBLISHER,
+            FLOW_PUBLISHER,
+            FLOW_PUBLISHER_BINARY,
             "reactor.core.publisher.Flux",
             "io.reactivex.rxjava3.core.Flowable",
             "io.reactivex.rxjava3.core.Observable",
@@ -111,26 +136,16 @@ final class JavaTypes {
     private static final Set<String> BATCH_ENVIRONMENT = Set.of(
             "io.micronaut.graphql.GraphQLRequest",
             "java.util.Locale",
-            "org.dataloader.BatchLoaderEnvironment",
+            BATCH_LOADER_ENVIRONMENT,
             CONTINUATION);
-
-    private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
-
-    /**
-     * The user of the request, such as Micronaut Security's {@code Authentication}, which is bound
-     * from the HTTP request, not from field arguments.
-     */
-    private static final String PRINCIPAL = "java.security.Principal";
-
-    private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
 
     /**
      * The types that declare the elements of the collections and multi-value types that implement them.
      */
     private static final List<String> ELEMENT_SUPERTYPES = List.of(
-            "org.reactivestreams.Publisher",
+            REACTIVE_PUBLISHER,
             FLOW_PUBLISHER,
-            "java.util.concurrent.Flow$Publisher",
+            FLOW_PUBLISHER_BINARY,
             "kotlinx.coroutines.flow.Flow",
             "java.lang.Iterable");
 
@@ -153,8 +168,8 @@ final class JavaTypes {
      */
     static boolean isMulti(ClassElement type) {
         return MULTI.contains(type.getName())
-                || (type.isAssignable("org.reactivestreams.Publisher") || type.isAssignable(FLOW_PUBLISHER)
-                        || type.isAssignable("java.util.concurrent.Flow$Publisher"))
+                || (type.isAssignable(REACTIVE_PUBLISHER) || type.isAssignable(FLOW_PUBLISHER)
+                        || type.isAssignable(FLOW_PUBLISHER_BINARY))
                 && !isSingle(type);
     }
 
@@ -212,6 +227,18 @@ final class JavaTypes {
             case OPTIONAL_DOUBLE -> PrimitiveElement.DOUBLE;
             default -> type;
         };
+    }
+
+    /**
+     * @param type the type of an argument, an input field, or an element of a list of either
+     * @return the type that an {@code Optional}, an {@code InputValue} or an {@code OptionalInt},
+     * {@code OptionalLong} or {@code OptionalDouble} wraps, whose value is nullable, or the type
+     * itself if it is none of them
+     */
+    static ClassElement unwrapInput(ClassElement type) {
+        ClassElement unwrapped = isNamed(type, OPTIONAL) || isNamed(type, INPUT_VALUE)
+                ? elementType(type) : type;
+        return unwrapOptional(unwrapped);
     }
 
     static boolean isMap(ClassElement type) {

@@ -198,15 +198,7 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
     private static BatchBinder binder(Argument<?> argument) {
         Class<?> type = argument.getType();
         if (argument.getAnnotationMetadata().hasAnnotation(Source.class)) {
-            if (Set.class.isAssignableFrom(type)) {
-                return (keys, environment, request) -> {
-                    if (keys instanceof Set<?> set) {
-                        return set instanceof LinkedHashSet<?> ? set : new LinkedHashSet<>(set);
-                    }
-                    return new LinkedHashSet<>((List<?>) keys);
-                };
-            }
-            return (keys, environment, request) -> keys;
+            return Set.class.isAssignableFrom(type) ? BatchedDataFetcher::bindSet : (keys, environment, request) -> keys;
         }
         if (type.getName().equals(KotlinSupport.CONTINUATION)) {
             return (keys, environment, request) -> null;
@@ -214,6 +206,20 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         if (type == BatchLoaderEnvironment.class) {
             return (keys, environment, request) -> environment;
         }
+        BatchBinder binder = requestBinder(argument);
+        if (binder != null) {
+            return binder;
+        }
+        throw new IllegalStateException("A @Batched method can take only its @Source list, a GraphQLRequest, a Locale, an HttpRequest,"
+                + " an Authentication or other Principal, or a BatchLoaderEnvironment, not the parameter " + argument.getName());
+    }
+
+    private static Object bindSet(Object keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request) {
+        return keys instanceof LinkedHashSet<?> set ? set : new LinkedHashSet<>((Collection<?>) keys);
+    }
+
+    private static @Nullable BatchBinder requestBinder(Argument<?> argument) {
+        Class<?> type = argument.getType();
         if (type == GraphQLRequest.class) {
             return (keys, environment, request) -> request;
         }
@@ -230,8 +236,7 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
             return (keys, environment, request) -> environment.getContext() instanceof GraphQLContext context
                     ? principal.bind(context) : principal.bind(request == null ? null : request.getHttpRequest());
         }
-        throw new IllegalStateException("A @Batched method can take only its @Source list, a GraphQLRequest, a Locale, an HttpRequest,"
-                + " an Authentication or other Principal, or a BatchLoaderEnvironment, not the parameter " + argument.getName());
+        return null;
     }
 
     /**

@@ -290,6 +290,32 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "[Int]"  | "is a list in the schema, but int is not a collection"
     }
 
+    void "an argument or list element of type InputValue<#wrapped> is checked by the type inside both"() {
+        given:
+        schema("type Query { value(value: $type): String values(values: [$type]): String }")
+
+        when:
+        String message = null
+        try {
+            build("""
+                @Query @Nullable String value(io.micronaut.graphql.binding.InputValue<$wrapped> value) { return null; }
+                @Query @Nullable String values(java.util.List<io.micronaut.graphql.binding.InputValue<$wrapped>> values) { return null; }
+                """)
+        } catch (RuntimeException e) {
+            message = e.message
+        }
+
+        then:
+        error == null ? message == null : message.contains(error)
+
+        where:
+        wrapped                                       | type    | error
+        "java.util.Optional<Integer>"                 | "Int"   | null
+        "java.util.OptionalInt"                       | "Int"   | null
+        "java.util.Optional<java.util.List<Integer>>" | "[Int]" | null
+        "java.util.Optional<Integer>"                 | "[Int]" | "is a list in the schema, but java.lang.Integer is not a collection"
+    }
+
     void "arrays of optional values are checked as lists"() {
         given:
         schema('''

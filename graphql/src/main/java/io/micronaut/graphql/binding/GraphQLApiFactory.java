@@ -65,6 +65,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -185,20 +186,8 @@ final class GraphQLApiFactory {
                                @Nullable GraphQLRolesResolver rolesResolver,
                                RuntimeWiring.Builder wiring) {
         Map<String, ExecutableMethod<?, ?>> bound = new HashMap<>();
-        Collection<BeanDefinition<Object>> definitions = beanContext.getBeanDefinitions(Qualifiers.byStereotype(GraphQLApi.class));
-        Set<Class<?>> proxiedTargets = new java.util.HashSet<>();
-        for (BeanDefinition<?> definition : definitions) {
-            if (definition instanceof ProxyBeanDefinition<?> proxy) {
-                proxiedTargets.add(proxy.getTargetType());
-            }
-        }
-        for (BeanDefinition<?> definition : definitions) {
-            if (!definition.isProxy() && proxiedTargets.contains(definition.getBeanType())) {
-                continue;
-            }
-            Supplier<Object> bean = definition.isSingleton()
-                    ? SupplierUtil.memoized(() -> beanContext.getBean(definition))
-                    : () -> beanContext.getBean(definition);
+        for (BeanDefinition<Object> definition : resolverDefinitions(beanContext)) {
+            Supplier<Object> bean = beanSupplier(beanContext, definition);
             for (ExecutableMethod<?, ?> executableMethod : definition.getExecutableMethods()) {
                 String typeName = typeName(executableMethod, rootTypes);
                 if (typeName == null) {
@@ -222,6 +211,29 @@ final class GraphQLApiFactory {
                 wiring.type(typeName, builder -> builder.dataFetcher(fieldName, dataFetcher));
             }
         }
+    }
+
+    /**
+     * @return the definitions of the {@code @GraphQLApi} beans: of a bean with a proxy, only that of
+     * the proxy, since both have its resolver methods
+     */
+    private static List<BeanDefinition<Object>> resolverDefinitions(BeanContext beanContext) {
+        Collection<BeanDefinition<Object>> definitions = beanContext.getBeanDefinitions(Qualifiers.byStereotype(GraphQLApi.class));
+        Set<Class<?>> proxiedTargets = new HashSet<>();
+        for (BeanDefinition<Object> definition : definitions) {
+            if (definition instanceof ProxyBeanDefinition<Object> proxy) {
+                proxiedTargets.add(proxy.getTargetType());
+            }
+        }
+        return definitions.stream()
+                .filter(definition -> definition.isProxy() || !proxiedTargets.contains(definition.getBeanType()))
+                .toList();
+    }
+
+    private static Supplier<Object> beanSupplier(BeanContext beanContext, BeanDefinition<Object> definition) {
+        return definition.isSingleton()
+                ? SupplierUtil.memoized(() -> beanContext.getBean(definition))
+                : () -> beanContext.getBean(definition);
     }
 
     /**
