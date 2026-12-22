@@ -27,6 +27,8 @@ dependencies {
     // runs the schemas and resolvers that the tests compile, including a resolver compiled against a model compiled apart
     testImplementation(projects.micronautGraphql)
     testImplementation(mnSerde.micronaut.serde.jackson)
+    // the Continuation of the stubs that kapt writes for suspend functions
+    testImplementation("org.jetbrains.kotlin:kotlin-stdlib")
 }
 
 tasks.withType(Test).configureEach {

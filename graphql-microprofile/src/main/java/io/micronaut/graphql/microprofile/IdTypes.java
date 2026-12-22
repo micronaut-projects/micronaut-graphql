@@ -104,14 +104,10 @@ final class IdTypes {
     private static ClassElement valueType(Element element) {
         if (element instanceof MethodElement method) {
             ParameterElement[] parameters = method.getParameters();
-            if (method.isSuspend() && parameters.length > 0
-                && parameters[parameters.length - 1].getType().getName().equals("kotlin.coroutines.Continuation")) {
-                // the result of a suspend function, inside its continuation
-                return parameters[parameters.length - 1].getGenericType().getFirstTypeArgument().orElse(null);
+            if (parameters.length == 1 && "void".equals(method.getReturnType().getName())) {
+                return parameters[0].getGenericType();
             }
-            if (method.getParameters().length == 1 && "void".equals(method.getReturnType().getName())) {
-                return method.getParameters()[0].getGenericType();
-            }
+            // the return type of a suspend function is already that of the value its continuation takes
             return laterValue(method.getGenericReturnType());
         }
         if (element instanceof io.micronaut.inject.ast.TypedElement typed) {
