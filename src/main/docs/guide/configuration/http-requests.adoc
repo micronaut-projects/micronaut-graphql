@@ -159,7 +159,7 @@ graphql:
   http:
     sse:
       enabled: true # <1>
-      keep-alive: 15s # <2>
+      keep-alive: 30s # <2>
 ----
 <1> Enables/disables streams of server-sent events. When disabled, a request that accepts only `text/event-stream` gets `406 Not Acceptable`. Default `true`.
-<2> The interval at which a comment is sent on an open stream, so that proxies keep it open. Default none.
+<2> The interval at which a comment is sent on an open stream that sends no event, so that proxies, and the server itself, keep it open: the server closes a connection on which nothing was read or written for `micronaut.server.idle-timeout`, five minutes by default. Keep the interval well below that timeout. `0s` sends none. Default `30s`.

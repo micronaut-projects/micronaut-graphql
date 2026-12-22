@@ -283,6 +283,47 @@ class GraphQLWsConnectionSpec extends Specification {
         client.nextResponse() instanceof PingMessage
     }
 
+    void "the server closes a connection whose client sends nothing for its read idle timeout"() {
+        given:
+        GraphQLWsClient client = start(["micronaut.server.read-idle-timeout": "1s", "graphql.graphql-ws.keep-alive": "0s"])
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when: "the client only receives the events of a subscription"
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload("subscription { counter }")))
+
+        then:
+        eventually { client.closed }
+        client.closeReason.code == 1001
+    }
+
+    void "the answers to the pings of the server keep a connection whose client sends nothing else open"() {
+        given:
+        GraphQLWsClient client = start(["micronaut.server.read-idle-timeout": "2s", "graphql.graphql-ws.keep-alive": "300ms"])
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+
+        when: "the client receives the events of a subscription that runs for about three seconds"
+        client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload("subscription { counter }")))
+        List<Message> messages = []
+        Message message
+        while ((message = client.nextResponse()) != null) {
+            if (message instanceof PingMessage) {
+                client.send(new PongMessage())
+            } else {
+                messages << message
+                if (message instanceof CompleteMessage) {
+                    break
+                }
+            }
+        }
+
+        then:
+        messages.findAll { it instanceof NextMessage }.size() == 3
+        messages.last() instanceof CompleteMessage
+        !client.closed
+    }
+
     void "a subscribe message beyond the maximum number of operations is answered with an error"() {
         given:
         GraphQLWsClient client = start(["graphql.graphql-ws.max-operations": 1])

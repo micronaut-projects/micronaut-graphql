@@ -201,8 +201,13 @@ public class GraphQLHttpConfiguration {
          */
         public static final boolean DEFAULT_ENABLED = true;
 
+        /**
+         * The default interval at which a comment is sent while no result is.
+         */
+        public static final Duration DEFAULT_KEEP_ALIVE = Duration.ofSeconds(30L);
+
         private boolean enabled = DEFAULT_ENABLED;
-        private @Nullable Duration keepAlive;
+        private @Nullable Duration keepAlive = DEFAULT_KEEP_ALIVE;
 
         /**
          * Returns whether a request may ask for a stream of server-sent events.
@@ -225,7 +230,7 @@ public class GraphQLHttpConfiguration {
 
         /**
          * Returns the interval at which a comment is sent while no result is, so that proxies
-         * keep the connection open, or {@code null} to send none.
+         * keep the connection open, or {@code null}, or zero, to send none.
          *
          * @return the keep-alive interval
          */
@@ -234,7 +239,9 @@ public class GraphQLHttpConfiguration {
         }
 
         /**
-         * Sets the interval at which a comment is sent while no result is. Default none.
+         * Sets the interval at which a comment is sent while no result is, so that proxies, and
+         * the idle timeout of the server itself, keep the connection open. Zero sends none.
+         * Default 30s.
          *
          * @param keepAlive the keep-alive interval
          */
