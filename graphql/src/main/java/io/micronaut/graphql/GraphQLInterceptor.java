@@ -59,7 +59,10 @@ public interface GraphQLInterceptor extends Ordered {
     interface Chain {
 
         /**
-         * Passes the request to the next interceptor, or executes it.
+         * Passes the request to the next interceptor, or executes it. An interceptor may call this
+         * on another thread, such as one that completes a value it waited for: the rest of the chain
+         * still runs in the propagated context that the interceptor was called in, with the current
+         * HTTP request. Elements that the interceptor adds to that context are kept.
          *
          * @param request the request
          * @return the result

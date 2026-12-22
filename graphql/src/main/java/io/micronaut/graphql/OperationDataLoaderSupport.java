@@ -16,6 +16,7 @@
 package io.micronaut.graphql;
 
 import graphql.ExecutionInput;
+import io.micronaut.aop.InterceptedProxy;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.core.annotation.Internal;
@@ -62,7 +63,7 @@ final class OperationDataLoaderSupport {
      * request scoped is never changed.
      */
     private @Nullable DataLoaderRegistry dataLoaderRegistry(GraphQLRequest request) {
-        DataLoaderRegistry registry = dataLoaderRegistry == null ? null : dataLoaderRegistry.get();
+        DataLoaderRegistry registry = dataLoaderRegistry == null ? null : target(dataLoaderRegistry.get());
         if (dataLoaderRegistrars.isEmpty()) {
             // Avoid allocating a registry when no loaders or registrars exist, and preserve any
             // user-supplied registry bean (e.g. ScheduledDataLoaderRegistry) as configured.
@@ -110,5 +111,16 @@ final class OperationDataLoaderSupport {
             return null;
         }
         return instrumentations.size() == 1 ? instrumentations.get(0) : new OperationDataLoaderInstrumentation(instrumentations);
+    }
+
+    /**
+     * The registry of the current request, rather than the proxy of a request-scoped bean, which
+     * looks for the current request each time it is called: GraphQL Java dispatches the registry on
+     * the thread that completed the last value it waited for, which may run outside the request.
+     */
+    private static DataLoaderRegistry target(DataLoaderRegistry registry) {
+        return registry instanceof InterceptedProxy<?> proxy && proxy.interceptedTarget() instanceof DataLoaderRegistry target
+                ? target
+                : registry;
     }
 }
