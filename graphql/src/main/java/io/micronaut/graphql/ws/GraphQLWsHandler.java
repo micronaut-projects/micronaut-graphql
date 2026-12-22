@@ -17,6 +17,7 @@ package io.micronaut.graphql.ws;
 
 import graphql.ExecutionResult;
 import graphql.language.OperationDefinition;
+import io.micronaut.graphql.ExecutionResults;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLExecutionConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
@@ -170,11 +171,23 @@ public class GraphQLWsHandler {
         }
         SessionState state = new SessionState(request);
         sessions.put(new SessionKey(session), state);
+        if (!session.isOpen()) {
+            // when these methods run on an executor, the connection can close, and its close be
+            // handled, before its open is
+            remove(session);
+            return;
+        }
         // runs until the connection is acknowledged or rejected, so that it also ends a connection
         // whose interceptors do not finish
         state.setInitTimeout(scheduler.schedule(configuration.getConnectionInitWaitTimeout(), () -> {
-            if (state.claimInitClose() && session.isOpen()) {
+            if (!state.claimInitClose()) {
+                return;
+            }
+            if (session.isOpen()) {
                 session.close(new CloseReason(4408, "Connection initialisation timeout."));
+            } else {
+                // its close was handled before its open, while it was still closing
+                remove(session);
             }
         }));
         if (LOG.isTraceEnabled()) {
@@ -388,6 +401,8 @@ public class GraphQLWsHandler {
         // deferred, so that an exception thrown by execute itself ends the operation with an error;
         // disposing the operation cancels the execution
         Flux<Message> messages = Mono.fromCompletionStage(() -> executor.execute(graphQLRequest))
+            // completed as the operation was disposed
+            .doOnDiscard(ExecutionResult.class, ExecutionResults::discard)
             .flatMapMany(executionResult -> {
                 executed.set(true);
                 return results(executionResult);
@@ -539,12 +554,19 @@ public class GraphQLWsHandler {
      */
     @OnClose
     public void onClose(WebSocketSession session, CloseReason closeReason) {
+        remove(session);
+        if (LOG.isTraceEnabled()) {
+            LOG.trace("Closed websocket connection with id {} with reason {}", session.getId(), closeReason);
+        }
+    }
+
+    /**
+     * Drops the state of a connection, which cancels its operations and its timers.
+     */
+    private void remove(WebSocketSession session) {
         SessionState state = sessions.remove(new SessionKey(session));
         if (state != null) {
             state.dispose();
-        }
-        if (LOG.isTraceEnabled()) {
-            LOG.trace("Closed websocket connection with id {} with reason {}", session.getId(), closeReason);
         }
     }
 
@@ -769,13 +791,24 @@ public class GraphQLWsHandler {
             return Admission.ADMITTED;
         }
 
-        synchronized boolean removeOperation(String id) {
-            Disposable operation = operations.remove(id);
-            if (operation == null) {
-                return false;
+        /**
+         * Removes an operation and cancels it, without the lock, since cancelling it runs the code
+         * of the application, such as that of the source of a subscription's events.
+         *
+         * @param id the id of the operation
+         * @return whether the connection now runs no operation, and is to stay open
+         */
+        boolean removeOperation(String id) {
+            Disposable operation;
+            boolean idle;
+            synchronized (this) {
+                operation = operations.remove(id);
+                idle = operation != null && !closed && !idleClosing && operations.isEmpty();
             }
-            operation.dispose();
-            return !closed && !idleClosing && operations.isEmpty();
+            if (operation != null) {
+                operation.dispose();
+            }
+            return idle;
         }
 
         synchronized boolean removeOperation(String id, Disposable expected) {
@@ -813,14 +846,21 @@ public class GraphQLWsHandler {
             }
         }
 
-        private synchronized void dispose() {
-            closed = true;
+        private void dispose() {
+            List<Disposable> running;
+            synchronized (this) {
+                // no operation is admitted, and no timer installed, from here on
+                closed = true;
+                replace(initTimeout, null);
+                replace(keepAlive, null);
+                replace(idleTimer, null);
+                running = List.copyOf(operations.values());
+                operations.clear();
+            }
+            // without the lock, as cancelling the interceptors and the operations runs the code of
+            // the application
             closedSignal.tryEmitEmpty();
-            replace(initTimeout, null);
-            replace(keepAlive, null);
-            replace(idleTimer, null);
-            operations.values().forEach(Disposable::dispose);
-            operations.clear();
+            running.forEach(Disposable::dispose);
         }
     }
 }

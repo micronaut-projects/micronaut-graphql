@@ -214,15 +214,36 @@ public class GraphQLController {
                     return CompletableFuture.completedFuture(statusMapper.requestError(UNSUPPORTED_MEDIA_TYPE,
                             "GraphQL SSE requests must use the " + APPLICATION_JSON + " content type"));
                 }
-                return cancelWhenAbandoned(httpRequest, postEventStream(httpRequest, readBody(httpRequest)));
+                return streamedResponse(httpRequest, executed -> postEventStream(httpRequest, readBody(httpRequest), executed));
             }
             if (preference == EventStreamPreference.EQUAL && json) {
                 // a stream for a subscription only, which the operation that executes tells
-                return cancelWhenAbandoned(httpRequest, postStreamOrResponse(httpRequest));
+                return streamedResponse(httpRequest, executed -> postStreamOrResponse(httpRequest, executed));
             }
         }
         return (CompletionStage) cancelWhenAbandoned(httpRequest,
                 postResponse(query, operationName, variables, extensions, httpRequest, () -> readBody(httpRequest)));
+    }
+
+    /**
+     * Answers a request whose response may stream the events of a subscription. When the response
+     * is not delivered, because the client abandoned the request or the response was cancelled, the
+     * events are released, even if the execution completed meanwhile.
+     *
+     * @param httpRequest the HTTP request
+     * @param post        gives the response, and completes the stage it is given with the result of
+     *                    the execution
+     */
+    private static CompletionStage<MutableHttpResponse<?>> streamedResponse(
+            HttpRequest<?> httpRequest, Function<CompletableFuture<ExecutionResult>, CompletionStage<MutableHttpResponse<?>>> post) {
+        CompletableFuture<ExecutionResult> executed = new CompletableFuture<>();
+        CompletionStage<MutableHttpResponse<?>> response = cancelWhenAbandoned(httpRequest, post.apply(executed));
+        response.whenComplete((delivered, error) -> {
+            if (error != null) {
+                executed.thenAccept(ExecutionResults::discard);
+            }
+        });
+        return response;
     }
 
     /**
@@ -232,7 +253,8 @@ public class GraphQLController {
      * response. The request is executed once, and may execute any type of operation.
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private CompletionStage<MutableHttpResponse<?>> postStreamOrResponse(HttpRequest<?> httpRequest) {
+    private CompletionStage<MutableHttpResponse<?>> postStreamOrResponse(HttpRequest<?> httpRequest,
+                                                                         CompletableFuture<ExecutionResult> executed) {
         MediaType responseType;
         try {
             responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest, httpConfiguration.isLegacyStatusCodes());
@@ -257,6 +279,7 @@ public class GraphQLController {
                         isSubscription(map) ? GraphQLRequest.Transport.SSE : GraphQLRequest.Transport.HTTP,
                         httpRequest, httpResponse);
                 CompletionStage<ExecutionResult> execution = executeSafely(request);
+                execution.thenAccept(executed::complete);
                 CompletableFuture<MutableHttpResponse<?>> response = execution.<MutableHttpResponse<?>>handle((result, e) -> {
                     if (e != null) {
                         return statusMapper.failed(httpResponse, e);
@@ -365,7 +388,8 @@ public class GraphQLController {
      * that cannot be executed, such as one whose document does not validate, is answered as a
      * {@code POST} request that accepts {@code application/graphql-response+json} is.
      */
-    private CompletionStage<MutableHttpResponse<?>> postEventStream(HttpRequest<?> httpRequest, CompletionStage<byte[]> readBody) {
+    private CompletionStage<MutableHttpResponse<?>> postEventStream(HttpRequest<?> httpRequest, CompletionStage<byte[]> readBody,
+                                                                    CompletableFuture<ExecutionResult> executed) {
         // cancelling the response cancels the reading of the body, or the execution once it has started
         return composeCancellable(readBody, body -> {
             MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
@@ -379,6 +403,7 @@ public class GraphQLController {
                 return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
             }
             CompletionStage<ExecutionResult> execution = executeSafely(request);
+            execution.thenAccept(executed::complete);
             CompletableFuture<MutableHttpResponse<?>> response = execution.<MutableHttpResponse<?>>handle((result, e) -> {
                 if (e != null) {
                     return statusMapper.failed(httpResponse, e);
