@@ -44,6 +44,8 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
      */
     JavaParser lastParser
 
+    static final String TITLE = 'public String getTitle() { return null; }'
+
     static final String SCHEMA = '''
         type Query {
             books(first: Int): [Book!]!
@@ -924,6 +926,41 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         description               | field              | method                                    | typeNames                                                             | fieldProperties
         "bound to no other type"  | ""                 | ""                                        | ["test.Book=Book", "test.Opening=Chapter"]                            | []
         "bound to another type"   | "section: Section" | "@Query Part section() { return null; }"  | ["test.Book=Book", "test.Opening=Chapter", "test.Part=Section"]       | ["test.Part#pages=pages"]
+    }
+
+    void "only the checks that are kept give warnings, each once and in order: #description"() {
+        given:
+        schema("type Query { book: Book } type Book { item: Item } type Item { size: Int title: String }")
+
+        when:
+        newJavaParser().generate('test.Api', renamedItem(partMembers, TITLE, ""))
+
+        then:
+        diagnostics(Diagnostic.Kind.WARNING, Diagnostic.Kind.MANDATORY_WARNING) == expected
+
+        where:
+        description                 | partMembers | expected
+        "only the renamed one fits" | ""          | ["The field Item.size reads the property amount of test.Whole", "The field Book.item is read as the property whole of test.Book"]
+        "both fit"                  | TITLE       | ["The field Item.size reads the property count of test.Part", "The field Item.size reads the property amount of test.Whole"]
+    }
+
+    void "the errors and warnings of a check are given where it is kept: #description"() {
+        given:
+        schema("type Query { book: Book part: Item } type Book { item: Item } type Item { size: Int title: String }")
+
+        when:
+        newJavaParser().generate('test.Api', renamedItem("", wholeMembers, "@Query ${type} part() { return null; }"))
+
+        then:
+        thrown(RuntimeException)
+        diagnostics(Diagnostic.Kind.ERROR).any { it.contains("No resolver method or property resolves the field Item.title: test.Part has no property title") }
+        !diagnostics(Diagnostic.Kind.ERROR).any { it.contains("test.Whole") }
+        diagnostics(Diagnostic.Kind.WARNING, Diagnostic.Kind.MANDATORY_WARNING) == expected
+
+        where:
+        description                                   | wholeMembers | type                            | expected
+        "neither fits"                                | ""           | "java.util.Map<String, Object>" | ["The field Item.size reads the property count of test.Part"]
+        "the one that does not fit is used elsewhere" | TITLE        | "Part"                          | ["The field Item.size reads the property amount of test.Whole", "The field Book.item is read as the property whole of test.Book", "The field Item.size reads the property count of test.Part"]
     }
 
     void "a field is read from the getter renamed for it when the getter of its name does not fit it"() {
@@ -2342,6 +2379,54 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 .replace('@Field', '@io.micronaut.graphql.annotation.Field')
                 .replace('@Source', '@io.micronaut.graphql.annotation.Source')
                 .replace('@Batched', '@io.micronaut.graphql.annotation.Batched')
+    }
+
+    /**
+     * @return a module whose field Book.item is read from the getter of its name, of type Part, or
+     * from the getter renamed for it, of type Whole, each of which has a renamed getter to warn about
+     */
+    private static String renamedItem(String partMembers, String wholeMembers, String methods) {
+        return """
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            class Part {
+                @GraphQLName("size")
+                public Integer getCount() { return null; }
+                ${partMembers}
+            }
+
+            class Whole {
+                @GraphQLName("size")
+                public Integer getAmount() { return null; }
+                ${wholeMembers}
+            }
+
+            class Book {
+                public Part getItem() { return null; }
+
+                @GraphQLName("item")
+                public Whole getWhole() { return null; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+
+                ${methods}
+            }
+            """
+    }
+
+    /**
+     * @return the diagnostics of some kinds that the last compilation gave, up to their first comma
+     */
+    private List<String> diagnostics(Diagnostic.Kind... kinds) {
+        return lastParser.diagnosticCollector.diagnostics
+                .findAll { it.kind in kinds }
+                .collect { it.getMessage(Locale.ROOT).tokenize(",")[0] }
     }
 
     /**
