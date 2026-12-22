@@ -197,6 +197,17 @@ class GraphQLRequestContextSpec extends Specification {
         "another thread" | "adding-async"
     }
 
+    void "a request-scoped data loader registry dispatches after a data fetcher that completed on another thread"() {
+        given:
+        start(["context.registry": true])
+
+        when:
+        def response = connect().withCloseable { it.send("/graphql?n=1", json("{ parent { loaded } }")) }
+
+        then:
+        response == [data: [parent: [loaded: "loaded"]]]
+    }
+
     void "the context that an interceptor replaces its own with is kept when it proceeds on its own thread"() {
         given:
         start(["context.interceptor": "replacing"])
@@ -414,7 +425,9 @@ class GraphQLRequestContextSpec extends Specification {
                     later: String
                     failing: String
                     pending: String
+                    parent: Parent
                 }
+                type Parent { loaded: String }
                 type Subscription { events: Event }
                 type Event { failing: String }
             """))
@@ -455,7 +468,10 @@ class GraphQLRequestContextSpec extends Specification {
                     .dataFetcher("added", { env -> PropagatedContext.getOrEmpty().find(Added).map { it.value() }.orElse("none") } as DataFetcher)
                     .dataFetcher("later", { env -> onAnotherThread { "later" } } as DataFetcher)
                     .dataFetcher("failing", { env -> onAnotherThread { throw new IllegalStateException("failed") } } as DataFetcher)
-                    .dataFetcher("pending", { env -> pendingUntilCancelled() } as DataFetcher))
+                    .dataFetcher("pending", { env -> pendingUntilCancelled() } as DataFetcher)
+                    .dataFetcher("parent", { env -> onAnotherThread { [:] } } as DataFetcher))
+                    .type(TypeRuntimeWiring.newTypeWiring("Parent")
+                            .dataFetcher("loaded", { DataFetchingEnvironment env -> env.getDataLoader("request").load("loaded") } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Subscription")
                             .dataFetcher("events", { env -> Flux.just("event").publishOn(Schedulers.boundedElastic()) } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Event")
