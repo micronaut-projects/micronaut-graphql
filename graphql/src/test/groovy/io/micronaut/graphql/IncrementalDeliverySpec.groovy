@@ -57,6 +57,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
@@ -1047,15 +1048,34 @@ class IncrementalDeliverySpec extends Specification {
         state.release = new CountDownLatch(1)
         DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
 
+        and: "all that the deadline runs, whose last step is the one that could complete the observations"
+        CountDownLatch expired = new CountDownLatch(1)
+        TimeoutSweeper sweeper = executor.timeoutSweeper()
+        Executor completer = sweeper.completer
+        sweeper.completer = { Runnable task ->
+            completer.execute {
+                try {
+                    task.run()
+                } finally {
+                    expired.countDown()
+                }
+            }
+        } as Executor
+
         when: "the caller holds the initial result while the execution's payloads end"
         IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
                 .toCompletableFuture().join() as IncrementalExecutionResult
         if (end == "the executor closes") {
+            // waits for the payloads to be ended
             executor.close()
+        } else {
+            assert expired.await(5, TimeUnit.SECONDS)
         }
 
         then:
-        eventually { state.inputs[0].isCancelled() && state.registries[0].closed && executor.inFlight.isEmpty() }
+        state.inputs[0].isCancelled()
+        state.registries[0].closed
+        executor.inFlight.isEmpty()
         meters.find(GraphQLMetrics.REQUEST).timers().isEmpty()
         !spans.finishedSpanItems.any { it.name == "query" }
 

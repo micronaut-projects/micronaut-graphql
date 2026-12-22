@@ -125,6 +125,11 @@ final class TimeoutSweeper implements AutoCloseable {
     private static final Executor STOPPER = task -> Thread.ofVirtual().name("graphql-timeout-stopper").start(task);
 
     /**
+     * Completes the operations that time out. Not final for tests, which wait for it to have done so.
+     */
+    volatile Executor completer;
+
+    /**
      * Completes the operations that closing ends, for tests.
      */
     volatile Executor shutdownCompleter = SHUTDOWN_COMPLETER;
@@ -141,7 +146,6 @@ final class TimeoutSweeper implements AutoCloseable {
 
     private final long linger;
     private final long closeWait;
-    private final Executor completer;
     private final Executor stopper;
     private final BiFunction<GraphQLErrorType, String, ExecutionResult> errorResult;
     private final ScheduledThreadPoolExecutor scheduler;
