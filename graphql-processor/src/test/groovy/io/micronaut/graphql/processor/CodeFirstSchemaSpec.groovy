@@ -2295,6 +2295,77 @@ directive @audited(
         text << ["tag scalar Extra", "@tag type Extra { id: ID }"]
     }
 
+    void "the record accessors of a sealed interface do not have the annotations of the interface"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLName("Media")
+            @GraphQLDescription("A medium")
+            @GraphQLDirective("@tag(name: \\"type\\")")
+            @Deprecated
+            sealed interface Medium permits Disc {
+                String title();
+
+                @GraphQLName("by")
+                @GraphQLDescription("The author")
+                @GraphQLDirective("@tag(name: \\"field\\")")
+                @Deprecated
+                String author();
+            }
+
+            @Introspected
+            record Disc(String title, @GraphQLName("by") String author) implements Medium {}
+
+            @GraphQLDirectiveDefinition("directive @tag(name: String!) on INTERFACE | FIELD_DEFINITION")
+            @GraphQLApi
+            class Api {
+                @Query
+                Medium medium() { return null; }
+            }
+            ''')
+
+        then: "each accessor has its own"
+        sdl.contains('''"A medium"
+interface Media @tag(name: "type") {
+  title: String
+  "The author"
+  by: String @deprecated @tag(name: "field")
+}''')
+    }
+
+    void "an invalid @GraphQLDirective of a sealed interface is not reported for its record accessors"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLDirective("@tag(")
+            sealed interface Medium permits Disc {
+                String title();
+                String author();
+            }
+
+            @Introspected
+            record Disc(String title, String author) implements Medium {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Medium medium() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.count("Invalid @GraphQLDirective '@tag('") == 1
+    }
+
     void "a primitive optional inside a list, an Optional or an InputValue has the type of its value"() {
         when:
         String sdl = generate('''

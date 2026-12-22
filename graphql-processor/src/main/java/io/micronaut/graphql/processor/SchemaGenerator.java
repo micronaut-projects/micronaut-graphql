@@ -811,7 +811,9 @@ final class SchemaGenerator {
         Set<String> properties = new HashSet<>();
         type.getBeanProperties().forEach(property -> properties.add(property.getName()));
         List<FieldDefinition> fields = new ArrayList<>();
-        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyAbstract().onlyInstance())) {
+        for (MethodElement declared : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyAbstract().onlyInstance())) {
+            // the annotations of the interface are those of its GraphQL type, not of each field
+            MethodElement method = JavaTypes.withoutClassAnnotations(declared);
             String accessor = method.getName();
             if (method.getParameters().length > 0 || method.getReturnType().isVoid() || properties.contains(accessor)
                     || JavaTypes.isIgnoredOutput(method)) {
