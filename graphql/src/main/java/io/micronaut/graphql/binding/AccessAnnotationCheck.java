@@ -85,8 +85,8 @@ final class AccessAnnotationCheck implements ApplicationEventListener<StartupEve
      * @return the message of the failure for the method, without a roles resolver
      */
     static String noRolesResolver(ExecutableMethod<?, ?> method) {
-        return "The resolver method " + method.getDescription(true) + " has an access annotation, but no bean finds the roles"
-                + " of a request's user. Add Micronaut Security, or a bean of type " + GraphQLRolesResolver.class.getName();
+        return "The resolver method " + method.getDescription(true) + " of " + method.getDeclaringType().getName()
+                + " has an access annotation, but no bean finds the roles of a request's user. Add Micronaut Security, or a bean of type " + GraphQLRolesResolver.class.getName();
     }
 
     private static boolean isResolver(ExecutableMethod<?, ?> method) {
