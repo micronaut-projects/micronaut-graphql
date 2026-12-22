@@ -254,7 +254,7 @@ snippet::io.micronaut.graphql.docs.LibraryApi[project-base="docs-examples/guide"
 
 An `InputValue<List<T>>` tells an omitted list from `null` and from a list. In a `List<InputValue<T>>`, each element is a value or an explicit `null`, as the elements of a list cannot be omitted.
 
-An argument value that cannot be converted to the type of its parameter, such as `"nope"` for a `UUID`, is the client's error. So is a number that the type cannot hold, such as `300` for a `byte`, `1.5` for a `BigInteger` or `1e300` for a `float`. The method is not called, and the field has an error classified `BAD_REQUEST` that names the argument, or the input field or list element within it, and the type expected. The `argument` and `expectedType` extensions hold them. The error is logged at `DEBUG` only:
+An argument value that cannot be converted to the type of its parameter, such as `"nope"` for a `UUID`, is the client's error. So is a number that the type cannot hold, such as `300` for a `byte`, `1.5` for a `BigInteger` or `1e300` for a `float`. A `BigInteger` takes at most 1000 digits. The method is not called, and the field has an error classified `BAD_REQUEST` that names the argument, or the input field or list element within it, and the type expected. The `argument` and `expectedType` extensions hold them. The error is logged at `DEBUG` only:
 
 [source,json]
 ----

@@ -36,6 +36,7 @@ import org.jspecify.annotations.Nullable
 import spock.lang.Shared
 import spock.lang.Specification
 
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -452,6 +453,36 @@ class InputConverterSpec extends Specification {
         Argument.of(Page, Byte)                             | [first: 1, rest: [2, 300]]      | "input.rest[1]"  | "Byte"
     }
 
+    void "a BigInteger has no more digits than the limit, and a number that has is refused at once: #value"() {
+        when:
+        long start = System.nanoTime()
+        converter.convertArgument("input", true, value, Argument.of(BigInteger), null)
+
+        then:
+        def e = thrown(GraphqlErrorException)
+        e.message == "Invalid value for input: expected BigInteger"
+        e.errorType == GraphQLErrorType.BAD_REQUEST
+        // a slow machine takes far less, and writing out the digits of the largest far more
+        Duration.ofNanos(System.nanoTime() - start) < Duration.ofSeconds(5)
+
+        where:
+        value << [new BigDecimal("1e1000"), new BigDecimal("-1.5e1000"), new BigDecimal("1e100000000")]
+    }
+
+    void "an integer of many digits converts to a BigDecimal at once"() {
+        given:
+        BigInteger value = 10G ** 1_000_000
+
+        when:
+        long start = System.nanoTime()
+        Object converted = converter.convert(value, Argument.of(BigDecimal))
+
+        then:
+        Duration.ofNanos(System.nanoTime() - start) < Duration.ofSeconds(5)
+        ((BigDecimal) converted).unscaledValue() == value
+        ((BigDecimal) converted).scale() == 0
+    }
+
     void "a number that its Java type can hold converts: #value for #target"() {
         when:
         Object converted = converter.convert(value, target)
@@ -476,7 +507,10 @@ class InputConverterSpec extends Specification {
         Argument.of(BigInteger) | 1e3G                           | 1000G
         // more than a long has
         Argument.of(BigInteger) | 36893488147419103232d          | 36893488147419103232G
+        Argument.of(BigInteger) | new BigDecimal("1e999")        | 10G ** 999
+        Argument.of(BigInteger) | Double.MAX_VALUE               | new BigDecimal(Double.MAX_VALUE).toBigIntegerExact()
         Argument.of(BigDecimal) | 1.5d                           | 1.5G
+        Argument.of(BigDecimal) | 7G                             | 7.0G.setScale(0)
         // a loss of precision, down to zero, is that of the type
         Argument.of(float)      | 0.1d                           | 0.1f
         Argument.of(Float)      | 1e-300d                        | 0f

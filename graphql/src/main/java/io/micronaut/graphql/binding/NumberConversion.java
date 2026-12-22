@@ -24,8 +24,8 @@ import java.math.BigInteger;
 /**
  * Converts a value with the conversion service, which gives a number that its target type cannot
  * hold as another one: 300 is 44 as a {@code byte}, and 1.5 is 1 as an {@code int}. Such a number
- * is refused here. A decimal number that a {@code float} or a {@code double} has no exact value
- * for is rounded, as Java does.
+ * is refused here, as is an integer of more digits than {@link BuiltInScalars#MAX_DIGITS}. A decimal
+ * number that a {@code float} or a {@code double} has no exact value for is rounded, as Java does.
  *
  * @since 6.0.0
  */
@@ -57,6 +57,10 @@ final class NumberConversion {
      */
     private static Number checked(Number number, Argument<?> target) {
         Class<?> type = target.getWrapperType();
+        if (type == BigDecimal.class && number instanceof BigInteger integer) {
+            // the conversion service reads the digits that it writes, which takes long if they are many
+            return new BigDecimal(integer);
+        }
         boolean isBigInteger = type == BigInteger.class;
         if (!isBigInteger && type != Byte.class && type != Short.class && type != Integer.class && type != Long.class) {
             return number;
@@ -70,15 +74,19 @@ final class NumberConversion {
     }
 
     /**
-     * @return the number, as one that the conversion service gives the exact {@link BigInteger} of:
-     * it converts a {@code double} by way of a {@code long}
+     * @return the exact {@link BigInteger} of a decimal number, which the conversion service gives
+     * for a {@code double} by way of a {@code long}, or any other number as it is
      */
     private static Number wholeNumber(Number number) {
         if (number instanceof Double || number instanceof Float) {
             return wholeNumber(new BigDecimal(number.doubleValue()));
         }
-        if (number instanceof BigDecimal decimal && decimal.stripTrailingZeros().scale() > 0) {
-            throw new ArithmeticException("A fraction");
+        if (number instanceof BigDecimal decimal) {
+            BigInteger integer = BuiltInScalars.toBigInteger(decimal);
+            if (integer == null) {
+                throw new ArithmeticException("A fraction, or too many digits");
+            }
+            return integer;
         }
         return number;
     }
