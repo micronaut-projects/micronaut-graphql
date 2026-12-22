@@ -9,7 +9,9 @@ dependency:micronaut-graphql[groupId="io.micronaut.graphql"]
 . Add optional 6.0 modules as needed:
 ** `micronaut-graphql-processor` (annotation processor) for compile-time <<annotated-resolvers, annotated resolvers>>, <<code-first, code-first schemas>>, and validation of resolvers against the SDL. The processor also compiles the schema into generated classes, which the application builds the schema from at startup without parsing the SDL files, so a change to an SDL file needs the module recompiled (<<annotated-resolvers, How the schema is loaded>>);
 ** `micronaut-graphql-test` for the in-process/HTTP test helper covered in <<testing, Testing>>;
-** `micronaut-graphql-microprofile` alongside `micronaut-graphql-processor` for <<microprofile, MicroProfile GraphQL annotations>>.
+** `micronaut-graphql-microprofile` alongside `micronaut-graphql-processor` for <<microprofile, MicroProfile GraphQL annotations>>;
+** `micronaut-graphql-client` alongside `micronaut-graphql-processor` for <<client, declarative clients>> of other GraphQL services.
+. Optionally apply the `io.micronaut.graphql` Gradle plugin or the `micronaut-graphql-maven-plugin` Maven plugin, which validate schemas and operations, find breaking schema changes and generate client records (<<build-plugins, Build Plugins>>).
 
 The legacy `todo-java-tools` and `todo-spqr` examples and the `graphql-java-tools` / `spqr` managed BOM entries have been removed. You can still wire any custom `graphql.GraphQL` bean manually (<<graphql-bean, Configuring the GraphQL Bean>>), or migrate directly to Micronaut's compile-time <<annotated-resolvers, annotated resolvers>> and <<code-first, code-first schemas>>.
 
@@ -96,7 +98,7 @@ Every public type of Micronaut GraphQL 5.x, and what to use in 6.0. A type not m
 
 | `ws.GraphQLWsHandler`
 | Changed. The constructor takes a `GraphQLExecutor` instead of a `GraphQLInvocation`
-| Pass a `GraphQLExecutor`. The injected constructor is `GraphQLWsHandler(ScheduledExecutorTaskScheduler, GraphQLExecutor, GraphQLWsConfiguration, List<GraphQLWsConnectionInterceptor>, GraphQLExecutionConfiguration)`; the three-argument form is deprecated
+| Pass a `GraphQLExecutor`. The injected constructor is `GraphQLWsHandler(ScheduledExecutorTaskScheduler, GraphQLExecutor, GraphQLWsConfiguration, List<GraphQLWsConnectionInterceptor>, GraphQLExecutionConfiguration)`; the three-argument form is deprecated. The `WebSocketSession` no longer has the upgrade request as its `httpRequest` attribute: read it with `GraphQLRequest.getHttpRequest()` in an interceptor
 
 | `ws.Message` and its nested message types
 | Moved to `io.micronaut.graphql.ws`. `SubscribePayload` has a `documentId`, and its `getQuery()` returns `null` for a persisted document
@@ -442,6 +444,11 @@ Micronaut GraphQL 6.0 ships safe-by-default limits and protocol checks. An appli
 | Masked as `Internal server error` and logged (<<errors, Errors>>)
 | `graphql.execution.errors.show-messages-for`, a `GraphQLExceptionResolver`, or an exception that implements `GraphQLError`
 
+| Access annotations on properties, such as `@Secured` and `@RolesAllowed`
+| Ignored
+| Checked when the default property fetcher reads the property, also with a `GraphQL` bean of your own, unless that has a default data fetcher of its own. Without a `GraphQLRolesResolver` bean, which Micronaut Security on the classpath provides, a property whose annotation does not permit everyone is denied to every user (<<security-properties, Securing properties>>)
+| None. Remove the annotation, or provide a `GraphQLRolesResolver` bean
+
 | Parsed document cache
 | None
 | Enabled, for documents up to `65536` characters
@@ -497,6 +504,11 @@ Micronaut GraphQL 6.0 ships safe-by-default limits and protocol checks. An appli
 | `100` at once
 | `graphql.graphql-ws.max-operations`
 
+| graphql-ws connection that did not negotiate the `graphql-transport-ws` subprotocol
+| Accepted
+| Closed with `4406`
+| None. Request the subprotocol in the client
+
 | graphql-ws second `connection_init`
 | Closed with `4403`
 | Closed with `4429`, as the protocol specifies
@@ -525,7 +537,7 @@ No configuration property of 5.x was renamed or removed: keep the properties you
 
 | `graphql.graphql-ws.enabled`, `.path`, `.connection-init-wait-timeout`
 | `false`, `/graphql-ws`, `15s`
-| Unchanged
+| Same defaults. The timeout must be positive: with zero or a negative one the application starts, but every graphql-ws connection is refused with `500 Internal Server Error`
 
 | `graphql.http.batching.enabled` (5.2.0)
 | `true`
@@ -533,7 +545,7 @@ No configuration property of 5.x was renamed or removed: keep the properties you
 
 | `graphql.http.batching.max-size` (5.2.0)
 | `10`
-| Unchanged
+| Same default. It must be at least `1`: with a lower value the application starts, but every request to the GraphQL endpoint fails with `500 Internal Server Error`, also when batching is disabled
 
 | `graphql.http.multipart.enabled` (5.2.0)
 | `true`
@@ -544,7 +556,16 @@ No configuration property of 5.x was renamed or removed: keep the properties you
 | Unchanged
 |===
 
-6.0 adds `graphql.http.legacy-status-codes`, `legacy-content-types`, `partial-success-status` and `sse.*` (<<http-requests, HTTP Requests>>), `graphql.graphql-ws.keep-alive`, `max-operations`, `idle-timeout`, `allowed-origins` and `mutations-enabled` (<<graphql-ws, graphql-ws>>), and `graphql.execution.*` (<<execution, Interceptors, Errors and Limits>>). Metrics and OpenTelemetry tracing activate automatically when a `MeterRegistry` or `OpenTelemetry` bean is present (disable with `graphql.metrics.enabled: false` or `graphql.tracing.enabled: false`).
+6.0 adds:
+
+* `graphql.http.legacy-status-codes`, `legacy-content-types`, `partial-success-status`, `execution-timeout-status`, `execution-rejected-status` and `sse.*` (<<http-requests, HTTP Requests>>);
+* `graphql.graphql-ws.keep-alive`, `max-operations`, `idle-timeout`, `allowed-origins` and `mutations-enabled` (<<graphql-ws, graphql-ws>>);
+* `graphql.execution.*` (<<execution, Interceptors, Errors and Limits>>);
+* `graphql.schema.*` (<<annotated-resolvers, Annotated Resolvers>>, <<code-first, Code-first Schemas>>);
+* `graphql.persisted-documents.*` (<<persisted-documents, Persisted Documents>>);
+* `graphql.client.*`, with the `micronaut-graphql-client` module (<<client, Declarative GraphQL Client>>).
+
+Metrics and OpenTelemetry tracing activate automatically when a `MeterRegistry` or `OpenTelemetry` bean is present (disable with `graphql.metrics.enabled: false` or `graphql.tracing.enabled: false`).
 
 == HTTP clients and tests
 
@@ -560,7 +581,7 @@ HTTP endpoints now conform strictly to the GraphQL over HTTP specification (<<ht
 `DataLoaderRegistry` beans are now resolved per operation across HTTP and `graphql-ws`:
 
 * Prefer `@Batched` resolver methods (<<batched-fields, Batched fields and DataLoaders>>) or api:graphql.DataLoaderRegistrar[] beans so each request owns an isolated registry.
-* If you declare a custom `DataLoaderRegistry` bean directly, scope it `@Prototype` rather than `@RequestScope` (since `graphql-ws` has no HTTP request scope) and close resources with `@PreDestroy` (<<observability-instrumentations, Custom instrumentations and DataLoader registries>>).
+* If you declare a custom `DataLoaderRegistry` bean directly, scope it `@Prototype` rather than `@RequestScope` (since `graphql-ws` has no HTTP request scope) and close its resources with `@Bean(preDestroy = "close")` on the factory method (<<observability-instrumentations, Custom instrumentations and DataLoader registries>>).
 * `DataLoaderInstrumentation` beans, such as batch metrics or tracing, are applied to the registry that Micronaut GraphQL builds for an operation when there are `DataLoaderRegistrar` beans or `@Batched` methods. Without them, a `DataLoaderRegistry` bean is used as it is and keeps only its own instrumentation: configure batch metrics or tracing on that registry, for example with `DataLoaderRegistry.newRegistry().instrumentation(...)`.
 
 == Automatic wiring of the GraphQL bean

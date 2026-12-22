@@ -106,7 +106,9 @@ Built-in error classifications are defined by api:graphql.GraphQLErrorType[] and
 |`PERSISTED_DOCUMENT_NOT_FOUND` |Referenced persisted document id or hash was not found.
 |`PERSISTED_DOCUMENT_NOT_SUPPORTED` |Persisted document sent when persisted documents are disabled.
 |`PERSISTED_DOCUMENT_REQUIRED` |Non-persisted document sent when `trusted-only` mode is enabled.
+|`INCREMENTAL_DELIVERY_NOT_ACCEPTED` |Operation defers a fragment with `@defer`, and the request cannot receive incremental results (`406 Not Acceptable` over HTTP). See <<http-incremental-delivery, Incremental delivery with @defer>>.
 |`TOO_MANY_ERRORS` |Sentinel error replacing errors beyond `graphql.execution.limits.max-errors`.
+|`UNAVAILABLE` |Operation stopped without completing because the application is shutting down (`503 Service Unavailable` over HTTP).
 |===
 
 Clients that inspect `extensions.code` instead of `extensions.classification` can opt in to mirroring every error's classification into `extensions.code` (when not already set) with `graphql.execution.errors.code-extension: true` (default `false`).
