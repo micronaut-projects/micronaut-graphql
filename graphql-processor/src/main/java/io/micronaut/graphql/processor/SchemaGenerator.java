@@ -125,6 +125,10 @@ final class SchemaGenerator {
      * The object type of each class that the schema has an object type of, by binary class name.
      */
     private final Map<String, String> typeNames = new TreeMap<>();
+    /**
+     * The names of the classes that this module maps to a type of the schema of any kind.
+     */
+    private final Set<String> mappedClasses = new HashSet<>();
     private boolean failed;
 
     /**
@@ -175,6 +179,7 @@ final class SchemaGenerator {
         List<SDLDefinition<?>> document = new ArrayList<>(directiveDefinitions().values());
         roots.forEach((kind, fields) -> rootType(kind, fields.values(), document));
         sourceTypes();
+        apiAnnotations();
         scalarDefinitions();
         interfaceExtensions();
         for (ObjectType object : objects.values()) {
@@ -248,6 +253,18 @@ final class SchemaGenerator {
                 if (first.sourceType() != null) {
                     objectType(first.sourceType(), first.method(), "The @Source of " + describe(first.method()));
                 }
+            }
+        }
+    }
+
+    /**
+     * Warns of the annotations of the {@code @GraphQLApi} classes that have no effect, as the class
+     * is not a type of the schema too, such as one that a resolver method returns.
+     */
+    private void apiAnnotations() {
+        for (ClassElement api : apis) {
+            if (!mappedClasses.contains(api.getName()) && !typeNames.containsKey(api.getName())) {
+                ApiClassAnnotations.warn(api, context);
             }
         }
     }
@@ -441,7 +458,17 @@ final class SchemaGenerator {
         if (ref == null) {
             return null;
         }
-        return field(binding.fieldName(), ref, descriptions.of(method), method)
+        return resolverField(typeName, binding.fieldName(), ref, binding);
+    }
+
+    /**
+     * A field that a resolver method gives the value of: with the arguments, the description and the
+     * directives of the method. Those of its {@code @GraphQLApi} class, which the annotations of the
+     * method include, are not those of the field.
+     */
+    private FieldDefinition resolverField(String typeName, String name, Type<?> type, ResolverBinding binding) {
+        MethodElement method = JavaTypes.withoutClassAnnotations(binding.method());
+        return field(name, type, descriptions.of(method), method)
                 .inputValueDefinitions(arguments(typeName, binding)).build();
     }
 
@@ -654,7 +681,7 @@ final class SchemaGenerator {
             if (claim(scalar, "the scalar " + scalar, at, what) == Claim.CONFLICT) {
                 return null;
             }
-            customScalars.putIfAbsent(scalar, SchemaFormatting.typeDirectives(type, invalidDirectives));
+            customScalars.putIfAbsent(scalar, typeDirectives(type));
         }
         return scalar;
     }
@@ -684,7 +711,7 @@ final class SchemaGenerator {
                     + " but it is not annotated with @Introspected or @Serdeable", at);
             return null;
         }
-        ObjectType object = new ObjectType(name, SchemaFormatting.description(descriptions.of(type)), SchemaFormatting.typeDirectives(type, invalidDirectives));
+        ObjectType object = new ObjectType(name, SchemaFormatting.description(descriptions.of(type)), typeDirectives(type));
         objects.put(name, object);
         object.fields.addAll(outputFields(name, type, true));
         if (object.fields.isEmpty()) {
@@ -765,7 +792,7 @@ final class SchemaGenerator {
             UnionTypeDefinition.Builder union = UnionTypeDefinition.newUnionTypeDefinition()
                     .name(name)
                     .description(SchemaFormatting.description(descriptions.of(type)))
-                    .directives(SchemaFormatting.typeDirectives(type, invalidDirectives));
+                    .directives(typeDirectives(type));
             memberNames.forEach(member -> union.memberType(new TypeName(member)));
             definitions.put(name, union.build());
         } else {
@@ -773,7 +800,7 @@ final class SchemaGenerator {
             definitions.put(name, InterfaceTypeDefinition.newInterfaceTypeDefinition()
                     .name(name)
                     .description(SchemaFormatting.description(descriptions.of(type)))
-                    .directives(SchemaFormatting.typeDirectives(type, invalidDirectives))
+                    .directives(typeDirectives(type))
                     .definitions(fields)
                     .build());
         }
@@ -886,7 +913,7 @@ final class SchemaGenerator {
         EnumTypeDefinition.Builder enumType = EnumTypeDefinition.newEnumTypeDefinition()
                 .name(name)
                 .description(SchemaFormatting.description(descriptions.of(type)))
-                .directives(SchemaFormatting.typeDirectives(type, invalidDirectives));
+                .directives(typeDirectives(type));
         if (type instanceof EnumElement enumElement) {
             for (EnumConstantElement constant : enumElement.elements()) {
                 EnumValueDefinition.Builder value = EnumValueDefinition.newEnumValueDefinition()
@@ -973,9 +1000,7 @@ final class SchemaGenerator {
         if (binding == null) {
             return FieldDefinition.newFieldDefinition().name(name).type(type).build();
         }
-        MethodElement method = binding.method();
-        return field(name, type, descriptions.of(method), method)
-                .inputValueDefinitions(arguments(typeName, binding)).build();
+        return resolverField(typeName, name, type, binding);
     }
 
     private @Nullable Type<?> inputRef(ClassElement declared, Element element, String what) {
@@ -1042,7 +1067,7 @@ final class SchemaGenerator {
         definitions.put(name, InputObjectTypeDefinition.newInputObjectDefinition()
                 .name(name)
                 .description(SchemaFormatting.description(descriptions.of(type)))
-                .directives(SchemaFormatting.typeDirectives(type, invalidDirectives))
+                .directives(typeDirectives(type))
                 .inputValueDefinitions(new ArrayList<>(fields.byName.values()))
                 .build());
         return name;
@@ -1098,6 +1123,14 @@ final class SchemaGenerator {
     private List<Directive> directives(Element element) {
         return SchemaFormatting.directives(element, invalidDirectives,
                 element.hasAnnotation(Deprecated.class) ? descriptions.deprecation(element) : null);
+    }
+
+    /**
+     * @return the directives of a class that the schema has a type of
+     */
+    private List<Directive> typeDirectives(ClassElement type) {
+        mappedClasses.add(type.getName());
+        return SchemaFormatting.typeDirectives(type, invalidDirectives);
     }
 
     /**

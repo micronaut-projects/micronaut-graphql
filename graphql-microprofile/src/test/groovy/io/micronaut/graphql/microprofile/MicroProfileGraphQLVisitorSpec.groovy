@@ -224,6 +224,60 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
     }
 
 
+    void "the @Name and @Description of a @GraphQLApi class are not those of its operations, and are warned of"() {
+        given:
+        List<String> warnings = []
+
+        when:
+        Path classes = compile('test.Api', '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            class Book {
+                public String getIsbn() { return ""; }
+            }
+
+            @Name("library")
+            @Description("The library")
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String getTitle() { return ""; }
+
+                @Query
+                public java.time.LocalDate published() { return null; }
+
+                @Query
+                @Name("writer")
+                @Description("Its author")
+                public String author() { return ""; }
+
+                @Mutation
+                public String setTitle(String title) { return title; }
+
+                public int length(@Source Book book) { return 0; }
+
+                @Query
+                public Book book() { return null; }
+            }
+            ''', warnings)
+        String sdl = Files.readString(classes.resolve(GENERATED))
+
+        then:
+        sdl.contains('  title: String\n')
+        sdl.contains('  "ISO-8601"\n  published: Date\n')
+        sdl.contains('  "Its author"\n  writer: String\n')
+        sdl.contains('  title(title: String): String\n')
+        sdl.contains('  length: Int!\n')
+        !sdl.contains('library')
+
+        and:
+        warnings.any { it.contains("@Name on the @GraphQLApi class test.Api has no effect, as the class is not a type of the GraphQL schema. Put it on the methods whose fields it names") }
+        warnings.any { it.contains("@Description on the @GraphQLApi class test.Api has no effect, as the class is not a type of the GraphQL schema. Put it on the methods whose fields it describes") }
+    }
+
     void "the @JsonbProperty and @JsonbTransient of JSON-B name and leave out what MicroProfile GraphQL names and leaves out"() {
         given: "no schema files, so the schema is generated"
         String source = '''
