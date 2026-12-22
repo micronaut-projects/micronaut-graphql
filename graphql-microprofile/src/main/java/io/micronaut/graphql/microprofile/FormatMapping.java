@@ -31,11 +31,13 @@ import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.ast.TypedElement;
 import io.micronaut.inject.visitor.VisitorContext;
+import org.jspecify.annotations.Nullable;
 
 import java.lang.annotation.Annotation;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
@@ -181,13 +183,7 @@ final class FormatMapping {
      * @return whether the format, if any, is supported
      */
     static boolean map(PropertyElement property, ParameterElement[] constructor, boolean graphQL, VisitorContext context) {
-        List<Element> sources = new ArrayList<>();
-        property.getField().ifPresent(sources::add);
-        property.getReadMethod().ifPresent(sources::add);
-        property.getWriteMethod().ifPresent(setter -> {
-            sources.add(setter);
-            sources.addAll(List.of(setter.getParameters()));
-        });
+        List<Element> sources = sources(property);
         List<Element> targets = new ArrayList<>();
         Element at = property.getField().map(Element.class::cast)
             .or(() -> property.getReadMethod())
@@ -201,6 +197,42 @@ final class FormatMapping {
             }
         }
         return map(sources, property.getGenericType(), targets, property, graphQL, context);
+    }
+
+    /**
+     * @param property a property of a model class
+     * @return the elements that may have its format: its field, its getter, and its setter and its parameter
+     */
+    static List<Element> sources(PropertyElement property) {
+        List<Element> sources = new ArrayList<>();
+        property.getField().ifPresent(sources::add);
+        property.getReadMethod().ifPresent(sources::add);
+        property.getWriteMethod().ifPresent(setter -> {
+            sources.add(setter);
+            sources.addAll(List.of(setter.getParameters()));
+        });
+        return sources;
+    }
+
+    /**
+     * Reads the format of a value without mapping it, as that of a property of a class that may
+     * not have been mapped yet.
+     *
+     * @param sources the elements that may have the format
+     * @param type    the type of the value
+     * @return the format that {@link #map} gives the value, or {@code null} for none
+     */
+    static @Nullable ValueFormat format(List<Element> sources, ClassElement type) {
+        String leaf = IdTypes.leaf(type).getName();
+        boolean number = NUMBER_TYPES.contains(leaf);
+        if (!number && !DATE_TYPES.contains(leaf)) {
+            return null;
+        }
+        return declaredFormats(sources).stream().findFirst()
+            .or(() -> serializationFormat(sources, number))
+            .map(format -> new ValueFormat(given(format, AnnotationMetadata.VALUE_MEMBER).orElse(""),
+                given(format, LOCALE).map(Locale::forLanguageTag).orElse(null)))
+            .orElse(null);
     }
 
     private static boolean map(List<Element> sources, ClassElement type, List<Element> targets, Element describes,
@@ -413,5 +445,23 @@ final class FormatMapping {
             return type.getFirstTypeArgument().orElse(type);
         }
         return type;
+    }
+
+    /**
+     * The format of a value.
+     *
+     * @param pattern the pattern, which is empty for the number format of the locale
+     * @param locale  the locale, or {@code null} for the default locale of the application
+     */
+    record ValueFormat(String pattern, @Nullable Locale locale) {
+
+        /**
+         * @param element an element whose format has been mapped
+         * @return its format
+         */
+        static ValueFormat of(Element element) {
+            return new ValueFormat(element.stringValue(Format.class).orElse(""),
+                element.stringValue(GraphQLFormatLocale.class).map(Locale::forLanguageTag).orElse(null));
+        }
     }
 }

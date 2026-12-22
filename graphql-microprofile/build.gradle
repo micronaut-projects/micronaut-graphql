@@ -8,6 +8,8 @@ dependencies {
     api(projects.micronautGraphqlAnnotations)
     // the mappers and visitors run on the annotation processor path, next to the processor, which brings it
     compileOnly(mn.micronaut.core.processor)
+    // only to read the options of the annotation processor when it runs in javac
+    compileOnly(mn.micronaut.inject.java)
     // the runtime support runs in the application, which has them
     compileOnly(projects.micronautGraphql)
     compileOnly(libs.managed.microprofile.graphql.api)

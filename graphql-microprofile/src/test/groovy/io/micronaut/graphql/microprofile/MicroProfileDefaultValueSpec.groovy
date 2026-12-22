@@ -440,6 +440,102 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         "Kind"    | '"a" or "b"'  | "@DefaultValue for enum parameter value is not a valid GraphQL enum value: \"a\" or \"b\""
     }
 
+    void "a default out of the range of its type fails the build: #value for #type"() {
+        when:
+        compile("test.Api", api(type, value))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@DefaultValue of MicroProfile GraphQL " + message)
+
+        where:
+        type                          | value                   | message
+        "byte"                        | '300'                   | "is not valid for parameter value: 300 is out of the range of byte"
+        "Byte"                        | '-129'                  | "is not valid for parameter value: -129 is out of the range of Byte"
+        "short"                       | '32768'                 | "is not valid for parameter value: 32768 is out of the range of short"
+        "Optional<Short>"             | '40000'                 | "is not valid for parameter value: 40000 is out of the range of Short"
+        "int"                         | '2147483648'            | "is not valid for parameter value: 2147483648 is out of the range of int"
+        "OptionalInt"                 | '-2147483649'           | "is not valid for parameter value: -2147483649 is out of the range of int"
+        "long"                        | '9223372036854775808'   | "is not valid for parameter value: 9223372036854775808 is out of the range of long"
+        "Long"                        | '1.5'                   | "is not valid for parameter value: 1.5 is not an integer"
+        "java.math.BigInteger"        | '1e1000'                | "is not valid for parameter value: 1e1000 is out of the range of BigInteger"
+        "float"                       | '1e300'                 | "is not valid for parameter value: 1e300 is out of the range of float"
+        "Double"                      | '-1e400'                | "is not valid for parameter value: -1e400 is out of the range of Double"
+        "@Id short"                   | '40000'                 | "is not valid for parameter value: 40000 is out of the range of short"
+        "List<Byte>"                  | '[1, 300]'              | "has invalid JSON for parameter value: 300 is out of the range of Byte"
+        "short[][]"                   | '[[1], [40000]]'        | "has invalid JSON for parameter value: 40000 is out of the range of short"
+        "Page"                        | '{"size": 300}'         | "has invalid JSON for parameter value: 300 is out of the range of byte"
+        "Page"                        | '{"code": "300 pages"}' | "has invalid JSON for parameter value: 300 pages is out of the range of Byte"
+        '@NumberFormat("0") byte'     | '300'                   | "is not valid for parameter value: 300 is out of the range of byte"
+        '@NumberFormat(value = "0.0", locale = "en") int' | '1.5'                   | "is not valid for parameter value: 1.5 is not an integer"
+        '@NumberFormat("0") List<Short>' | '["1", 40000]'       | "has invalid JSON for parameter value: 40000 is out of the range of Short"
+        '@NumberFormat(value = "#,##0", locale = "de") short' | '40.000' | "is not valid for parameter value: 40.000 is out of the range of short"
+    }
+
+    void "a default out of the range of the type of an input field fails the build"() {
+        when:
+        compile("test.Api", api("Filter", '{}', '@DefaultValue("300") Optional<Byte> level'))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@DefaultValue of MicroProfile GraphQL is not valid for field level: 300 is out of the range of Byte")
+    }
+
+    void "a default at the end of the range of its type is its value: #value for #type"() {
+        expect:
+        query("{ find }", compile("test.Api", api(type, value))) == [find: result]
+
+        where:
+        type                   | value                            | result
+        "byte"                 | '-128'                           | "-128"
+        "short"                | ' 32767 '                        | "32767"
+        "long"                 | '-9223372036854775808'           | "-9223372036854775808"
+        "java.math.BigInteger" | '9223372036854775808'            | "9223372036854775808"
+        "long"                 | '1.5e2'                          | "150"
+        "float"                | '3.4028235e38'                   | "3.4028235E38"
+        "List<Byte>"           | '[127, null]'                    | "[127, null]"
+        "Page"                 | '{"size": 127, "code": "1 pages"}' | "Page[size=127, code=1]"
+        '@NumberFormat("0") byte' | '127'                         | "127"
+    }
+
+    void "a default that the application may read otherwise is left to it: #value for #type"() {
+        when:
+        Path api = compileWithOptions("test.Api", api(type, value), ["-Amicronaut.graphql.schema.scalars=java.lang.Short=Level"])
+
+        then:
+        AstPrinter.printAst(argument(new SchemaParser().parse(schema(api)), "find", "value").defaultValue) == literal
+
+        where:
+        type                          | value      | literal
+        '@io.micronaut.graphql.annotation.GraphQLScalar("Level") byte' | '300' | '300'
+        "Short"                       | '40000'    | '40000'
+        "List<Short>"                 | '[40000]'  | '[40000]'
+        '@NumberFormat("#,##0") short' | '40,000'  | '"40,000"'
+    }
+
+    private static String api(String type, String value, String filter = "Integer limit") {
+        return """
+            package test;
+
+            import java.util.*;
+            import org.eclipse.microprofile.graphql.*;
+
+            @io.micronaut.core.annotation.Introspected
+            record Page(byte size, @NumberFormat("0 pages") Byte code) {
+            }
+
+            @io.micronaut.core.annotation.Introspected
+            record Filter($filter) {
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String find(@DefaultValue("${value.replace('"', '\\"')}") $type value) { return String.valueOf(value); }
+            }
+            """
+    }
+
     private static InputValueDefinition argument(TypeDefinitionRegistry registry, String fieldName, String name) {
         ObjectTypeDefinition query = (ObjectTypeDefinition) registry.getType("Query").orElseThrow()
         query.fieldDefinitions.find { it.name == fieldName }.inputValueDefinitions.find { it.name == name }
