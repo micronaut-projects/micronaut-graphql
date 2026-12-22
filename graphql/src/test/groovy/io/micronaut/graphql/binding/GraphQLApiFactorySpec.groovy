@@ -20,6 +20,7 @@ import graphql.GraphQL
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Property
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.exceptions.ConfigurationException
 import io.micronaut.core.annotation.Introspected
@@ -42,6 +43,7 @@ import java.nio.file.Path
 class GraphQLApiFactorySpec extends Specification {
 
     static final String SPEC = "GraphQLApiFactorySpec"
+    static final String NO_SCHEMA = "No GraphQL schema was found for the @GraphQLApi beans. Add SDL files under src/main/resources/graphql, or set graphql.schema.locations"
 
     @TempDir
     Path dir
@@ -60,10 +62,13 @@ class GraphQLApiFactorySpec extends Specification {
         cause.message == message
 
         where:
-        problem       | message
-        "duplicate"   | "The field Query.name is resolved by both String name() and String other()"
-        "no mutation" | "The schema has no mutation type for String change() to resolve a field of"
-        "no source"   | "The @Field method String title() has no @Source parameter"
+        problem          | message
+        "duplicate"      | "The field Query.name is resolved by both String name() of " + Duplicate.name + " and String other() of " + Duplicate.name
+        "no mutation"    | "The schema has no mutation type for String change() of " + NoMutation.name + " to resolve a field of"
+        "no source"      | "The @Field method String title() of " + NoSource.name + " has no @Source parameter"
+        "no types"       | NO_SCHEMA
+        "only scalar"    | "The schema has no query type for String name() of " + NoTypes.name + " to resolve a field of"
+        "only extension" | "The schema has no query type for String name() of " + NoTypes.name + " to resolve a field of"
     }
 
     void "resolver methods resolve the fields of the root types that the schema names, and of the type of their source"() {
@@ -123,7 +128,7 @@ class GraphQLApiFactorySpec extends Specification {
 
         where:
         locations                    | message
-        []                           | "No GraphQL schema was found for the @GraphQLApi beans. Add SDL files under src/main/resources/graphql, or set graphql.schema.locations"
+        []                           | NO_SCHEMA
         ["classpath:none.graphqls"]  | "The GraphQL schema file classpath:none.graphqls does not exist"
     }
 
@@ -159,6 +164,33 @@ class GraphQLApiFactorySpec extends Specification {
         @Override
         void configure(TypeDefinitionRegistry registry) {
             registry.merge(new SchemaParser().parse("type Query { name: String, title: String }"))
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = SPEC)
+    @Requires(property = "spec.problem", pattern = "no types|only scalar|only extension")
+    static class RootlessSchema implements TypeDefinitionRegistryConfigurer {
+
+        @Property(name = "spec.problem")
+        String problem
+
+        @Override
+        void configure(TypeDefinitionRegistry registry) {
+            String sdl = ["only scalar": "scalar Date", "only extension": "extend type Query { name: String }"][problem]
+            if (sdl != null) {
+                registry.merge(new SchemaParser().parse(sdl))
+            }
+        }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.name", value = SPEC)
+    @Requires(property = "spec.problem", pattern = "no types|only scalar|only extension")
+    static class NoTypes {
+        @Query
+        String name() {
+            return "a"
         }
     }
 
