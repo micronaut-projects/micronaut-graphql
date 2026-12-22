@@ -161,7 +161,7 @@ public final class HttpGraphQLClientTransport {
             // variables are written as the mapper writes them
             MutableHttpRequest<?> httpRequest = useGet
                 ? HttpRequest.GET(getUri(request))
-                : HttpRequest.POST(path, write(request)).contentType(MediaType.APPLICATION_JSON_TYPE);
+                : HttpRequest.POST(path, write(request.toBody())).contentType(MediaType.APPLICATION_JSON_TYPE);
             httpRequest.accept(GRAPHQL_RESPONSE, MediaType.APPLICATION_JSON_TYPE);
             customize.accept(httpRequest);
             // the body is read as bytes, which any HTTP client reads whatever the media type, and
@@ -203,14 +203,8 @@ public final class HttpGraphQLClientTransport {
                 httpRequest = HttpRequest.GET(getUri(request));
                 bodyPayload = BODIES.createEmpty();
             } else {
-                byte[] json;
-                try {
-                    json = jsonMapper.writeValueAsBytes(request.toBody());
-                } catch (IOException e) {
-                    return Flux.error(new UncheckedIOException(e));
-                }
+                bodyPayload = BODIES.adapt(write(request.toBody()));
                 httpRequest = HttpRequest.POST(path, null).contentType(MediaType.APPLICATION_JSON_TYPE);
-                bodyPayload = BODIES.adapt(json);
             }
             httpRequest.accept(MULTIPART_MIXED_DEFER, MediaType.TEXT_EVENT_STREAM_TYPE, GRAPHQL_RESPONSE, MediaType.APPLICATION_JSON_TYPE);
             customize.accept(httpRequest);
@@ -220,11 +214,18 @@ public final class HttpGraphQLClientTransport {
         });
     }
 
-    private byte[] write(GraphQLClientRequest request) {
+    /**
+     * Writes what a request sends. An error that the type of a variable throws is given as an
+     * exception, as Reactor throws some, such as a {@link LinkageError}, to the source rather than
+     * to the subscriber, which would wait forever.
+     */
+    private byte[] write(Object value) {
         try {
-            return jsonMapper.writeValueAsBytes(request.toBody());
+            return jsonMapper.writeValueAsBytes(value);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        } catch (Error e) {
+            throw new IllegalStateException("The GraphQL request cannot be written", e);
         }
     }
 
@@ -236,15 +237,11 @@ public final class HttpGraphQLClientTransport {
         if (request.operationName() != null) {
             builder.queryParam("operationName", request.operationName());
         }
-        try {
-            if (!request.variables().isEmpty()) {
-                builder.queryParam("variables", jsonMapper.writeValueAsString(request.variables()));
-            }
-            if (!request.extensions().isEmpty()) {
-                builder.queryParam("extensions", jsonMapper.writeValueAsString(request.extensions()));
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        if (!request.variables().isEmpty()) {
+            builder.queryParam("variables", new String(write(request.variables()), StandardCharsets.UTF_8));
+        }
+        if (!request.extensions().isEmpty()) {
+            builder.queryParam("extensions", new String(write(request.extensions()), StandardCharsets.UTF_8));
         }
         return builder.build();
     }
@@ -271,12 +268,7 @@ public final class HttpGraphQLClientTransport {
             return Flux.error(new UnsupportedOperationException("The HTTP client cannot stream a response: " + client));
         }
         return Flux.defer(() -> {
-            byte[] json;
-            try {
-                json = jsonMapper.writeValueAsBytes(request.toBody());
-            } catch (IOException e) {
-                return Flux.error(new UncheckedIOException(e));
-            }
+            byte[] json = write(request.toBody());
             MutableHttpRequest<?> httpRequest = HttpRequest.POST(path, null)
                 .contentType(MediaType.APPLICATION_JSON_TYPE)
                 .accept(MediaType.TEXT_EVENT_STREAM_TYPE, GRAPHQL_RESPONSE);

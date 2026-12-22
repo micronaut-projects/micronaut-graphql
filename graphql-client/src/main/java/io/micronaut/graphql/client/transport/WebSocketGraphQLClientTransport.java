@@ -26,6 +26,8 @@ import io.micronaut.websocket.CloseReason;
 import io.micronaut.websocket.WebSocketClient;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
@@ -45,6 +47,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -68,6 +71,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      */
     public static final String PROTOCOL = "graphql-transport-ws";
 
+    private static final Logger LOG = LoggerFactory.getLogger(WebSocketGraphQLClientTransport.class);
     private static final Argument<JsonNode> MESSAGE = Argument.of(JsonNode.class);
     private static final long MAX_RECONNECT_DELAY_MILLIS = 30_000;
     private static final String PAYLOAD = "payload";
@@ -162,10 +166,8 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         return Flux.deferContextual(context -> {
             // the headers and the payload are resolved in the context of the subscription, a
             // reconnection's included, and decide the connection it may share
-            Supplier<Mono<ConnectionKey>> keys = () -> Mono.from(headers.get())
-                .defaultIfEmpty(Map.of())
-                .flatMap(resolvedHeaders -> Mono.from(connectionParams.get())
-                    .defaultIfEmpty(Map.of())
+            Supplier<Mono<ConnectionKey>> keys = () -> supplied(headers)
+                .flatMap(resolvedHeaders -> supplied(connectionParams)
                     .map(params -> new ConnectionKey(Collections.unmodifiableMap(new LinkedHashMap<>(resolvedHeaders)),
                         Collections.unmodifiableMap(new LinkedHashMap<>(params)))))
                 .contextWrite(context);
@@ -177,6 +179,25 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 attach(subscription, key, null);
             }));
         });
+    }
+
+    /**
+     * Gives the headers or the payload that open a connection. An error is given as an exception,
+     * as Reactor throws some, such as a {@link LinkageError}, to the source rather than to the
+     * subscriber, which would wait forever.
+     */
+    private static <T> Mono<Map<String, T>> supplied(Supplier<? extends Publisher<Map<String, T>>> supplier) {
+        try {
+            return Mono.from(supplier.get())
+                .onErrorMap(Error.class, WebSocketGraphQLClientTransport::exception)
+                .defaultIfEmpty(Map.of());
+        } catch (Error e) {
+            throw exception(e);
+        }
+    }
+
+    private static IllegalStateException exception(Error error) {
+        return new IllegalStateException("The GraphQL subscription failed", error);
     }
 
     @Override
@@ -303,9 +324,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         ActiveSubscription subscription = connection.operations.remove(opId);
         if (subscription != null) {
             operations.remove(opId);
-            if (subscription.done.compareAndSet(false, true)) {
-                subscription.sink.complete();
-            }
+            subscription.end(FluxSink::complete);
         }
         maybeCloseIdleConnection(connection);
     }
@@ -314,10 +333,10 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         ActiveSubscription subscription = connection.operations.remove(opId);
         if (subscription != null) {
             operations.remove(opId);
-            if (subscription.done.compareAndSet(false, true)) {
-                subscription.sink.next(errorResponse);
-                subscription.sink.complete();
-            }
+            subscription.end(sink -> {
+                sink.next(errorResponse);
+                sink.complete();
+            });
         }
         maybeCloseIdleConnection(connection);
     }
@@ -437,16 +456,24 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      */
     private void resolve(SessionConnection waiting) {
         for (ActiveSubscription subscription : new ArrayList<>(waiting.operations.values())) {
-            Disposable resolution = Mono.defer(subscription.keys)
-                .subscribe(
-                    key -> attach(subscription, key, waiting),
-                    // its headers or payload could not be resolved: it fails alone
-                    error -> failOperation(waiting, subscription, error));
-            subscription.resolution = resolution;
-            if (subscription.done.get()) {
-                // it was cancelled while it was resolved
-                resolution.dispose();
+            try {
+                resolve(waiting, subscription);
+            } catch (RuntimeException | Error e) {
+                failOperation(waiting, subscription, e);
             }
+        }
+    }
+
+    private void resolve(SessionConnection waiting, ActiveSubscription subscription) {
+        Disposable resolution = Mono.defer(subscription.keys)
+            .subscribe(
+                key -> attach(subscription, key, waiting),
+                // its headers or payload could not be resolved: it fails alone
+                error -> failOperation(waiting, subscription, error));
+        subscription.resolution = resolution;
+        if (subscription.done.get()) {
+            // it was cancelled while it was resolved
+            resolution.dispose();
         }
     }
 
@@ -492,8 +519,28 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         }
 
         void fail(Throwable error) {
+            end(events -> events.error(error instanceof Error e ? exception(e) : error));
+        }
+
+        void end(Consumer<FluxSink<JsonNode>> signal) {
             if (done.compareAndSet(false, true)) {
-                sink.error(error);
+                signal(signal);
+            }
+        }
+
+        /**
+         * Signals the subscriber: what it throws is its own, and does not reach the connection,
+         * which it shares with other subscriptions.
+         *
+         * @return whether the subscriber took the signal
+         */
+        boolean signal(Consumer<FluxSink<JsonNode>> signal) {
+            try {
+                signal.accept(sink);
+                return true;
+            } catch (RuntimeException | Error e) {
+                LOG.warn("The subscriber of a GraphQL subscription failed", e);
+                return false;
             }
         }
 
@@ -532,14 +579,19 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         }
 
         void connect() {
-            MutableHttpRequest<?> upgrade = HttpRequest.GET(path);
-            key.headers().forEach(upgrade::header);
-            connectDisposable = Mono.from(client.connect(GraphQLWsClientEndpoint.class, upgrade))
-                .doOnNext(ep -> openWith(ep, key.params()))
-                .subscribe(
-                    ignored -> { },
-                    err -> handleDrop(err, CloseReason.INTERNAL_ERROR, true)
-                );
+            try {
+                MutableHttpRequest<?> upgrade = HttpRequest.GET(path);
+                key.headers().forEach(upgrade::header);
+                connectDisposable = Mono.from(client.connect(GraphQLWsClientEndpoint.class, upgrade))
+                    .doOnNext(ep -> openWith(ep, key.params()))
+                    .subscribe(
+                        ignored -> { },
+                        err -> handleDrop(err, CloseReason.INTERNAL_ERROR, true)
+                    );
+            } catch (RuntimeException | Error e) {
+                // the subscriptions that joined the connection meanwhile wait for it as well
+                handleDrop(e, CloseReason.INTERNAL_ERROR, true);
+            }
         }
 
         private void openWith(GraphQLWsClientEndpoint ep, Map<String, Object> params) {
@@ -547,7 +599,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
             // closes it, or is found closed here
             this.endpoint = ep;
             if (connectionClosed.get() || closed) {
-                ep.close(CloseReason.NORMAL);
+                closeEndpoint(CloseReason.NORMAL);
                 return;
             }
             ep.listen(this);
@@ -594,7 +646,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 String json;
                 try {
                     json = jsonMapper.writeValueAsString(msg);
-                } catch (IOException | RuntimeException e) {
+                } catch (IOException | RuntimeException | Error e) {
                     // the variables of this subscription cannot be written: it fails alone, and the
                     // connection goes on with the others
                     failOperation(this, subscription, e);
@@ -690,8 +742,9 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                     + " response: " + GraphQLResponses.REQUIREMENTS), INVALID_MESSAGE);
             } else if (id != null && payload != null) {
                 ActiveSubscription sub = this.operations.get(id);
-                if (sub != null && !sub.done.get()) {
-                    sub.sink.next(payload);
+                if (sub != null && !sub.done.get() && !sub.signal(sink -> sink.next(payload))) {
+                    // it takes no more events
+                    cancelOperation(id);
                 }
             }
         }
@@ -735,9 +788,20 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 return;
             }
             cancelTimers();
+            closeEndpoint(reason);
+        }
+
+        /**
+         * The subscriptions of the connection end, or reconnect, even if it cannot be closed.
+         */
+        private void closeEndpoint(CloseReason reason) {
             GraphQLWsClientEndpoint ep = endpoint;
             if (ep != null) {
-                ep.close(reason);
+                try {
+                    ep.close(reason);
+                } catch (RuntimeException | Error e) {
+                    LOG.warn("A GraphQL WebSocket connection could not be closed", e);
+                }
             }
         }
 
@@ -746,10 +810,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 return;
             }
             cancelTimers();
-            GraphQLWsClientEndpoint ep = endpoint;
-            if (ep != null) {
-                ep.close(reason);
-            }
+            closeEndpoint(reason);
             onConnectionDropped(this, error, reconnectable);
         }
 
@@ -766,7 +827,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         private @Nullable String write(Map<String, Object> message) {
             try {
                 return jsonMapper.writeValueAsString(message);
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException | Error e) {
                 handleDrop(e, CloseReason.INTERNAL_ERROR, false);
                 return null;
             }

@@ -15,21 +15,27 @@
  */
 package io.micronaut.graphql.client.transport
 
+import io.micronaut.graphql.client.it.FailingClient
 import io.micronaut.http.MutableHttpRequest
+import io.micronaut.http.client.HttpClient
 import io.micronaut.json.JsonMapper
 import io.micronaut.websocket.CloseReason
 import io.micronaut.websocket.WebSocketClient
+import io.micronaut.websocket.WebSocketSession
+import io.micronaut.websocket.exceptions.WebSocketSessionException
 import org.reactivestreams.Publisher
 import org.reactivestreams.Subscription
 import reactor.core.Disposable
 import reactor.core.publisher.Mono
 import reactor.core.publisher.Sinks
+import reactor.core.scheduler.Schedulers
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
 import spock.lang.Unroll
 import spock.util.concurrent.PollingConditions
 
+import java.security.MessageDigest
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
@@ -45,10 +51,19 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
     @AutoCleanup
     io.micronaut.context.ApplicationContext context = io.micronaut.context.ApplicationContext.run()
 
+    /**
+     * What a callback throws: the second is one that Reactor throws rather than signals.
+     */
+    static final List<Throwable> FAILURES = [new IllegalStateException("failed"), new NoClassDefFoundError("example/Missing")]
+
     JsonMapper jsonMapper = context.getBean(JsonMapper)
     List<FakeEndpoint> endpoints = new CopyOnWriteArrayList<>()
     List<Map<String, String>> upgradeHeaders = new CopyOnWriteArrayList<>()
     List<Disposable> subscriptions = []
+    /**
+     * Runs as a connection is opened.
+     */
+    volatile Runnable onConnect
 
     def cleanup() {
         subscriptions*.dispose()
@@ -57,6 +72,9 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
     WebSocketClient client() {
         Stub(WebSocketClient) {
             connect(GraphQLWsClientEndpoint, _ as MutableHttpRequest) >> { Class type, MutableHttpRequest request ->
+                Runnable action = onConnect
+                onConnect = null
+                action?.run()
                 upgradeHeaders << [Authorization: request.headers.get("Authorization")]
                 FakeEndpoint endpoint = new FakeEndpoint(jsonMapper)
                 endpoints << endpoint
@@ -600,6 +618,284 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
 
         cleanup:
         transport.close()
+    }
+
+    @Unroll
+    void "a reconnection that cannot open its connection fails its subscription, and a later one opens another: #failure.class.simpleName"() {
+        given:
+        def transport = reconnecting({ Mono.empty() })
+        def errors = new CopyOnWriteArrayList<Throwable>()
+        subscriptions << transport.executeSubscription(request("a"), [:]).subscribe({ }, { errors << it })
+        endpoints[0].acknowledge()
+
+        when: "the connection drops, and the next one fails as it is opened"
+        onConnect = { throw failure }
+        endpoints[0].listener.onClose(CloseReason.GOING_AWAY)
+
+        then:
+        new PollingConditions(timeout: 3).eventually { assert errors.size() == 1 }
+        failure in causes(errors[0])
+        transport.operations.isEmpty()
+
+        when:
+        subscriptions << transport.executeSubscription(request("b"), [:]).subscribe()
+
+        then:
+        endpoints.size() == 2
+
+        when:
+        endpoints[1].acknowledge()
+
+        then:
+        endpoints[1].subscribed().collect { it.payload.query } == ["subscription { b }"]
+
+        cleanup:
+        transport.close()
+
+        where:
+        failure << FAILURES
+    }
+
+    @Unroll
+    void "a subscription that waits for a connection another one fails to open ends: #failure.class.simpleName"() {
+        given:
+        def transport = transport()
+        def errors = new CopyOnWriteArrayList<Throwable>()
+
+        when: "it subscribes while the other opens the connection"
+        onConnect = {
+            subscriptions << transport.executeSubscription(request("b"), [:]).subscribe({ }, { errors << it })
+            throw failure
+        }
+        subscriptions << transport.executeSubscription(request("a"), [:]).subscribe({ }, { errors << it })
+
+        then:
+        errors.size() == 2
+        errors.every { failure in causes(it) }
+        transport.connections.isEmpty()
+
+        cleanup:
+        transport.close()
+
+        where:
+        failure << FAILURES
+    }
+
+    @Unroll
+    void "a subscription fails when its reconnection cannot resolve its #what: #failure.class.simpleName, #how"() {
+        given:
+        def calls = new AtomicInteger()
+        Supplier<Publisher<?>> changing = {
+            if (calls.incrementAndGet() == 1) {
+                return Mono.empty()
+            }
+            if (how == "thrown") {
+                throw failure
+            }
+            Mono.error(failure)
+        }
+        def transport = reconnecting(what == "payload" ? changing : { Mono.empty() } as Supplier)
+        Supplier<Publisher<Map<String, String>>> headers = what == "headers" ? changing : { Mono.empty() } as Supplier
+        def errors = new CopyOnWriteArrayList<Throwable>()
+        subscriptions << transport.executeSubscription(request("a"), headers).subscribe({ }, { errors << it })
+        endpoints[0].acknowledge()
+
+        when:
+        endpoints[0].listener.onClose(CloseReason.GOING_AWAY)
+
+        then:
+        new PollingConditions(timeout: 3).eventually { assert errors.size() == 1 }
+        failure in causes(errors[0])
+        transport.operations.isEmpty()
+
+        cleanup:
+        transport.close()
+
+        where:
+        [what, failure, how] << [["headers", "payload"], FAILURES, ["thrown", "signalled"]].combinations()
+    }
+
+    void "a subscription fails when a type throws an error as the payload that opens its connection is written"() {
+        given: "a connection that opens on a thread of its own"
+        def transport = new WebSocketGraphQLClientTransport(Stub(WebSocketClient) {
+            connect(GraphQLWsClientEndpoint, _ as MutableHttpRequest) >> {
+                (Publisher) Mono.just(new FakeEndpoint(jsonMapper)).publishOn(Schedulers.boundedElastic())
+            }
+        }, "/graphql-ws", jsonMapper, Duration.ofSeconds(10), { Mono.just([token: new FailingClient.Unwritable()] as Map<String, Object>) })
+        def errors = new CopyOnWriteArrayList<Throwable>()
+
+        when:
+        subscriptions << transport.executeSubscription(request("a"), [:]).subscribe({ }, { errors << it })
+
+        then:
+        new PollingConditions(timeout: 3).eventually { assert errors.size() == 1 }
+        causes(errors[0]).any { it instanceof NoClassDefFoundError }
+
+        cleanup:
+        transport.close()
+    }
+
+    void "a subscription whose variables throw an error as they are written fails alone"() {
+        given:
+        def transport = transport()
+        def errors = new CopyOnWriteArrayList<Throwable>()
+        subscriptions << transport.executeSubscription(
+                new GraphQLClientRequest("subscription { a }", null, [input: new FailingClient.Unwritable()], Map.of()), [:])
+                .subscribe({ }, { errors << it })
+        subscriptions << transport.executeSubscription(request("b"), [:]).subscribe({ }, { errors << it })
+
+        when:
+        endpoints[0].acknowledge()
+
+        then:
+        errors.size() == 1
+        causes(errors[0]).any { it instanceof NoClassDefFoundError }
+        endpoints[0].subscribed().collect { it.payload.query } == ["subscription { b }"]
+
+        cleanup:
+        transport.close()
+    }
+
+    @Unroll
+    void "every subscription is told that #what, though the callback of one throws a #failure.class.simpleName"() {
+        given:
+        def transport = transport()
+        def told = new CopyOnWriteArrayList<String>()
+        ["a", "b", "c"].each { name ->
+            subscriptions << transport.executeSubscription(request(name), [:]).subscribe({ }, {
+                told << name
+                throw failure
+            })
+        }
+        endpoints[0].acknowledge()
+
+        when:
+        end(transport, endpoints[0])
+
+        then:
+        told.toSorted() == ["a", "b", "c"]
+
+        cleanup:
+        transport.close()
+
+        where:
+        [[what, end], failure] << [
+                [["the connection dropped", { opened, endpoint -> endpoint.listener.onClose(CloseReason.GOING_AWAY) }],
+                 ["the transport closed", { opened, endpoint -> opened.close() }]],
+                FAILURES
+        ].combinations()
+    }
+
+    void "a subscriber that throws an error on an event is completed at the service, and the others go on"() {
+        given:
+        def transport = transport()
+        def events = new CopyOnWriteArrayList<String>()
+        subscriptions << transport.executeSubscription(request("a"), [:]).subscribe({ throw new NoClassDefFoundError("example/Missing") })
+        subscriptions << transport.executeSubscription(request("b"), [:]).subscribe({ events << it.get("data").get("n").intValue })
+        FakeEndpoint endpoint = endpoints[0]
+        endpoint.acknowledge()
+        def (first, second) = endpoint.subscribed()*.id
+
+        when:
+        endpoint.listener.onMessage('{"type":"next","id":"' + first + '","payload":{"data":{"n":1}}}')
+        endpoint.listener.onMessage('{"type":"next","id":"' + second + '","payload":{"data":{"n":2}}}')
+
+        then:
+        events == [2]
+        endpoint.sent.findAll { it.type == "complete" }*.id == [first]
+        transport.operations.keySet() == [second] as Set
+
+        cleanup:
+        transport.close()
+    }
+
+    void "a subscription ends though its connection cannot be closed"() {
+        given:
+        def transport = transport()
+        def errors = new CopyOnWriteArrayList<Throwable>()
+        subscriptions << transport.executeSubscription(request("a"), [:]).subscribe({ }, { errors << it })
+        endpoints[0].acknowledge()
+
+        when:
+        endpoints[0].onClose = { throw new IllegalArgumentException("status code") }
+        endpoints[0].listener.onClose(CloseReason.GOING_AWAY)
+
+        then:
+        errors*.message == ["The GraphQL service closed the WebSocket connection: 1001 Going Away"]
+
+        cleanup:
+        transport.close()
+    }
+
+    void "a message that the session refuses fails its stage, rather than being thrown"() {
+        given:
+        def endpoint = new GraphQLWsClientEndpoint() {
+            @Override
+            void close() {
+            }
+        }
+        endpoint.onOpen(Stub(WebSocketSession) {
+            isOpen() >> true
+            sendAsync(_) >> { throw new WebSocketSessionException("closed meanwhile") }
+        })
+
+        expect:
+        endpoint.send("{}").isCompletedExceptionally()
+    }
+
+    void "a service that closes the connection without a status ends its subscriptions"() {
+        given: "a service that acknowledges the connection, then closes it with an empty close frame"
+        ServerSocket service = new ServerSocket(0)
+        Thread.startVirtualThread {
+            service.accept().withStreams { input, output ->
+                String handshake = ""
+                while (!handshake.endsWith("\r\n\r\n")) {
+                    handshake += (char) input.read()
+                }
+                String key = (handshake =~ /(?i)sec-websocket-key: (.*)\r\n/)[0][1]
+                String accept = Base64.encoder.encodeToString(MessageDigest.getInstance("SHA-1")
+                        .digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").bytes))
+                output << ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        + "Sec-WebSocket-Accept: $accept\r\nSec-WebSocket-Protocol: graphql-transport-ws\r\n\r\n")
+                byte[] ack = '{"type":"connection_ack"}'.bytes
+                output.write([0x81, ack.length] as byte[])
+                output.write(ack)
+                output.write([0x88, 0] as byte[])
+                output.flush()
+                // until the client closes the connection
+                input.readAllBytes()
+            }
+        }
+        HttpClient client = context.createBean(HttpClient, new URL("http://localhost:${service.localPort}"))
+        def transport = new WebSocketGraphQLClientTransport((WebSocketClient) client, "/graphql-ws", jsonMapper, Duration.ofSeconds(10), { Mono.empty() })
+        def errors = new CopyOnWriteArrayList<Throwable>()
+
+        when:
+        subscriptions << transport.executeSubscription(request("a"), [:]).subscribe({ }, { errors << it })
+
+        then:
+        new PollingConditions(timeout: 3).eventually { assert errors.size() == 1 }
+        errors[0].message.startsWith("The GraphQL service closed the WebSocket connection: ")
+
+        cleanup:
+        transport.close()
+        client?.close()
+        service?.close()
+    }
+
+    /**
+     * A transport that reconnects once.
+     */
+    private WebSocketGraphQLClientTransport reconnecting(Supplier<Publisher<Map<String, Object>>> params) {
+        new WebSocketGraphQLClientTransport(client(), "/graphql-ws", jsonMapper, Duration.ofSeconds(10), params, null, 1, Duration.ofMillis(10))
+    }
+
+    private static List<Throwable> causes(Throwable e) {
+        List<Throwable> causes = []
+        for (Throwable t = e; t != null && !causes.contains(t); t = t.cause) {
+            causes << t
+        }
+        causes
     }
 
     /**
