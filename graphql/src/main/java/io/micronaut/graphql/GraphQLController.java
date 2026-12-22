@@ -283,7 +283,7 @@ public class GraphQLController {
                         httpRequest, httpResponse);
                 CompletionStage<ExecutionResult> execution = executeSafely(request);
                 execution.thenAccept(executed::complete);
-                CompletableFuture<MutableHttpResponse<?>> response = execution.<MutableHttpResponse<?>>handle((result, e) -> {
+                CompletableFuture<MutableHttpResponse<?>> response = handleInContext(execution, (result, e) -> {
                     if (e != null) {
                         return statusMapper.failed(httpResponse, e);
                     }
@@ -292,7 +292,7 @@ public class GraphQLController {
                     }
                     int status = statusMapper.status(result, request, responseType);
                     return statusMapper.respond(httpResponse, status, responseType, result.toSpecification());
-                }).toCompletableFuture();
+                });
                 propagateCancellation(response, execution);
                 return response;
             } catch (GraphQLRequestException e) {
@@ -413,7 +413,7 @@ public class GraphQLController {
             }
             CompletionStage<ExecutionResult> execution = executeSafely(request);
             execution.thenAccept(executed::complete);
-            CompletableFuture<MutableHttpResponse<?>> response = execution.<MutableHttpResponse<?>>handle((result, e) -> {
+            CompletableFuture<MutableHttpResponse<?>> response = handleInContext(execution, (result, e) -> {
                 if (e != null) {
                     return statusMapper.failed(httpResponse, e);
                 }
@@ -424,7 +424,7 @@ public class GraphQLController {
                             GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE, result.toSpecification());
                 }
                 return eventStream(httpResponse, result);
-            }).toCompletableFuture();
+            });
             propagateCancellation(response, execution);
             return response;
         }, null);

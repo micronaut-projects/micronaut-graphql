@@ -22,10 +22,13 @@ import io.micronaut.context.annotation.Property
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.async.publisher.Publishers
+import io.micronaut.core.propagation.PropagatedContext
+import io.micronaut.graphql.persisted.PersistedDocumentInterceptorSpec.FailingContextElement
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.MutableHttpResponse
 import jakarta.inject.Singleton
 import org.reactivestreams.Publisher
+import reactor.core.publisher.Hooks
 import reactor.core.publisher.Mono
 import reactor.core.scheduler.Schedulers
 import spock.lang.AutoCleanup
@@ -39,6 +42,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Function
+import java.util.function.Supplier
 
 class DefaultGraphQLExecutorSpec extends Specification {
 
@@ -464,6 +468,33 @@ class DefaultGraphQLExecutorSpec extends Specification {
         when << ["as it starts", "as it completes"]
     }
 
+    void "a request fails when its context cannot be restored on the thread that gives #what"() {
+        given: "no hooks of Micronaut Reactor, which would restore the context first"
+        start(customizer, ["reactor.enable-automatic-context-propagation": false, "reactor.enable-schedule-hook-context-propagation": false])
+        Hooks.disableAutomaticContextPropagation()
+        def element = new FailingContextElement(Thread.currentThread())
+        GraphQLRequest request = GraphQLRequest.builder(document).httpRequest(HTTP_REQUEST).build()
+
+        when:
+        CompletableFuture<ExecutionResult> result = PropagatedContext.empty().plus(element).propagate({
+            executor().execute(request).toCompletableFuture()
+        } as Supplier<CompletableFuture<ExecutionResult>>)
+        ASYNC_EMIT.countDown()
+        result.get(5, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        e.cause.message == "no context"
+
+        cleanup:
+        Hooks.enableAutomaticContextPropagation()
+
+        where:
+        what                      | customizer | document
+        "the customized input"    | "thread"   | "{ hello }"
+        "the value it waited for" | "none"     | "{ later }"
+    }
+
     private void start(String customizer, Map<String, Object> properties = [:]) {
         context = ApplicationContext.run(["spec.name": DefaultGraphQLExecutorSpec.simpleName, "spec.customizer": customizer] + properties)
     }
@@ -533,12 +564,13 @@ class DefaultGraphQLExecutorSpec extends Specification {
         GraphQL graphQL() {
             INSTANCES.incrementAndGet()
             def registry = new SchemaParser().parse("""
-                type Query { hello: String, pending: String, blocking: String, sleeping: String, second: String }
+                type Query { hello: String, pending: String, blocking: String, sleeping: String, second: String, later: String }
                 type Mutation { bump: Int }
             """)
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("hello", { FETCHES.incrementAndGet(); "world" } as DataFetcher)
+                            .dataFetcher("later", { onceAllowed { "later" } } as DataFetcher)
                             .dataFetcher("pending", { PENDING_STARTED.countDown(); new CompletableFuture<String>() } as DataFetcher)
                             .dataFetcher("blocking", { BLOCKING_STARTED.countDown(); BLOCKING_RELEASE.await(30, TimeUnit.SECONDS); "done" } as DataFetcher)
                             .dataFetcher("sleeping", {
@@ -672,6 +704,28 @@ class DefaultGraphQLExecutorSpec extends Specification {
                 executionInput
             }.subscribeOn(Schedulers.boundedElastic())
         }
+    }
+
+    @Singleton
+    @Requires(property = "spec.customizer", value = "thread")
+    static class ThreadCustomizer implements GraphQLExecutionInputCustomizer {
+        @Override
+        Publisher<ExecutionInput> customize(ExecutionInput executionInput, HttpRequest httpRequest,
+                                            MutableHttpResponse<String> httpResponse) {
+            return Mono.fromFuture(onceAllowed { executionInput })
+        }
+    }
+
+    /**
+     * Gives a value on a thread of its own once the test allows it.
+     */
+    static <T> CompletableFuture<T> onceAllowed(Supplier<T> value) {
+        CompletableFuture<T> future = new CompletableFuture<>()
+        Thread.start {
+            ASYNC_EMIT.await(5, TimeUnit.SECONDS)
+            future.complete(value.get())
+        }
+        return future
     }
 
     @Singleton

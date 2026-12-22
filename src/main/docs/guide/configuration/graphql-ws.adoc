@@ -89,6 +89,8 @@ String me(Authentication authentication) { // the user of the token that TokenIn
 }
 ----
 
+The interceptors, and the operations of the connection, run in the Micronaut propagated context of the request that opened the connection, which `ServerRequestContext.currentRequest()` gives.
+
 If no interceptor puts a user there, the user is that of the request that opened the connection. The `SecurityService` of Micronaut Security, and the `getUserPrincipal` method of the HTTP request, always give that one.
 
 Do not put the user, or anything else that belongs to one connection, in the `WebSocketSession`: with Micronaut Session, its attributes are those of the HTTP session, which every connection of a browser shares (see <<graphql-ws-operations, Operations>>), so the other connections would see it.
