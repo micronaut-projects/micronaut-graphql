@@ -31,6 +31,7 @@ import graphql.language.TypeDefinition;
 import graphql.language.TypeName;
 import graphql.language.UnionTypeDefinition;
 import graphql.schema.idl.TypeDefinitionRegistry;
+import graphql.schema.idl.TypeInfo;
 import io.micronaut.graphql.annotation.GraphQLIgnore;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
@@ -83,6 +84,7 @@ final class SchemaValidator {
     private final TypeDefinitionRegistry registry;
     private final Problems problems;
     private final ScalarChecks scalars;
+    private final Map<String, List<FieldDefinition>> addedFields;
     private final Map<String, String> rootTypes;
     private final EnumBindings enums;
     private final ObjectTypes objectTypes;
@@ -93,22 +95,33 @@ final class SchemaValidator {
     private final Map<String, Set<String>> checkedOutputs = new HashMap<>();
     private final Map<String, Set<String>> checkedInputs = new HashMap<>();
     private final Set<String> constructedInputs = new TreeSet<>();
+    /**
+     * The object types that a class was checked for.
+     */
+    private final Set<String> checkedTypes = new HashSet<>();
+    /**
+     * The types that a map, or a value of a class that is not known, can be given for.
+     */
+    private final Set<String> untypedTypes = new HashSet<>();
     private final Map<String, Map<String, FieldDefinition>> fieldsByType = new HashMap<>();
 
     /**
-     * @param context  the visitor context
-     * @param files    the SDL files
-     * @param bindings the resolver methods of the compilation
-     * @param registry the types of the schema, which the SDL files define
-     * @param scalars  the scalars that annotations and build options map Java types to
-     * @param problems where the mismatches are recorded
+     * @param context     the visitor context
+     * @param files       the SDL files
+     * @param bindings    the resolver methods of the compilation
+     * @param registry    the types of the schema, which the SDL files define
+     * @param addedFields the fields that the module adds to the object types of its dependencies, by
+     *                    the name of the type
+     * @param scalars     the scalars that annotations and build options map Java types to
+     * @param problems    where the mismatches are recorded
      */
     SchemaValidator(VisitorContext context, SchemaFiles files, List<ResolverBinding> bindings, TypeDefinitionRegistry registry,
-                    ScalarTypes scalars, Problems problems) {
+                    Map<String, List<FieldDefinition>> addedFields, ScalarTypes scalars, Problems problems) {
         this.context = context;
         this.files = files;
         this.bindings = bindings;
         this.registry = registry;
+        this.addedFields = addedFields;
         this.scalars = new ScalarChecks(scalars);
         this.problems = problems;
         this.rootTypes = rootTypes(registry);
@@ -148,6 +161,7 @@ final class SchemaValidator {
             validate(binding);
         }
         checkRootFields();
+        checkAddedFields();
     }
 
     /**
@@ -358,6 +372,48 @@ final class SchemaValidator {
         }
     }
 
+    /**
+     * Fails for the fields that this module adds to the object types of its dependencies and that
+     * nothing resolves. The resolver methods of a dependency return values of its own classes, which
+     * the compilation of this module does not check, so a property resolves such a field only if a
+     * class that this module returns for the type has it.
+     */
+    private void checkAddedFields() {
+        addedFields.forEach((typeName, fields) -> {
+            if (rootTypes.containsValue(typeName) || checkedTypes.contains(typeName) || untypedTypes.contains(typeName)) {
+                return;
+            }
+            for (FieldDefinition field : fields) {
+                if (!resolvedFields.contains(typeName + "." + field.getName())) {
+                    problems.fail("No resolver method resolves the field " + typeName + "." + field.getName()
+                            + ", which this module adds to a type of a dependency, and no resolver method of this module returns a class"
+                            + " for the type, whose property could give the field. Add a @Field method named " + field.getName()
+                            + " to a @GraphQLApi bean", null, field);
+                }
+            }
+        });
+    }
+
+    /**
+     * Records the types that a value of a class that is not known can be given for: the type of the
+     * schema that it is used for, and those that its fields lead to.
+     */
+    private void addUntyped(String typeName) {
+        TypeDefinition<?> type = registry.getTypeOrNull(typeName);
+        boolean isAbstract = type instanceof InterfaceTypeDefinition || type instanceof UnionTypeDefinition;
+        if (!isAbstract && !(type instanceof ObjectTypeDefinition) || !untypedTypes.add(typeName)) {
+            return;
+        }
+        if (isAbstract) {
+            objectTypes.possibleTypes(type).forEach(this::addUntyped);
+        }
+        for (FieldDefinition field : fields(typeName).values()) {
+            if (!resolvedFields.contains(typeName + "." + field.getName())) {
+                addUntyped(TypeInfo.typeInfo(field.getType()).getName());
+            }
+        }
+    }
+
     private void checkOutput(Type<?> schemaType, ClassElement type, boolean nullable, Usage usage) {
         if (schemaType instanceof NonNullType nonNull) {
             if (nullable) {
@@ -368,6 +424,7 @@ final class SchemaValidator {
             return;
         }
         if (JavaTypes.isUntyped(type)) {
+            addUntyped(TypeInfo.typeInfo(schemaType).getName());
             return;
         }
         if (schemaType instanceof ListType list) {
@@ -427,7 +484,12 @@ final class SchemaValidator {
     }
 
     private void checkObject(String typeName, ClassElement type) {
-        if (JavaTypes.isMap(type) || !isNewUse(checkedOutputs, typeName, type)) {
+        if (JavaTypes.isMap(type)) {
+            addUntyped(typeName);
+            return;
+        }
+        checkedTypes.add(typeName);
+        if (!isNewUse(checkedOutputs, typeName, type)) {
             return;
         }
         Map<String, PropertyElement> properties = properties(type);
@@ -474,7 +536,11 @@ final class SchemaValidator {
      */
     private void checkAbstract(TypeDefinition<?> abstractType, ClassElement type, Usage usage) {
         String typeName = abstractType.getName();
-        if (JavaTypes.isMap(type) || !isNewUse(checkedOutputs, typeName, type)) {
+        if (JavaTypes.isMap(type)) {
+            addUntyped(typeName);
+            return;
+        }
+        if (!isNewUse(checkedOutputs, typeName, type)) {
             return;
         }
         Set<String> possibleTypes = objectTypes.possibleTypes(abstractType);
@@ -488,7 +554,9 @@ final class SchemaValidator {
                 checkObject(objectType, implementation);
             }
         }
-        if (valid && !unmapped.isEmpty() && ObjectTypes.isClosed(type) && JavaTypes.graphQLName(type).equals(typeName)) {
+        if (!ObjectTypes.isClosed(type)) {
+            unmapped.forEach(this::addUntyped);
+        } else if (valid && !unmapped.isEmpty() && JavaTypes.graphQLName(type).equals(typeName)) {
             // a sealed type with another name can stand for some of the values of the field's type
             problems.fail(usage, ofAbstract(abstractType) + ", but no permitted subtype of " + type.getName() + " maps to "
                     + String.join(" or ", unmapped) + ", which its values can be. Permit a class for each, or remove it from the "

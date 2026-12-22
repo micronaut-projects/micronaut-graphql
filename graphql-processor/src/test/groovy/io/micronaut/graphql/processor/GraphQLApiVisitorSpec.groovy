@@ -1217,6 +1217,89 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         e.message.contains("The argument Query.find(text) is nullable in the schema, but bound to a java.lang.String that cannot be null")
     }
 
+    void "a field that a module adds to a type of a library needs what resolves it"() {
+        given:
+        classpath << library('''
+            type Query { books: [Book!]! }
+            type Book { title: String! }
+            ''')
+        schema("extend type Query { count: Int! }\nextend type Book { rating: Float }")
+
+        when:
+        newJavaParser().generate('app.AppApi', APP)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("graphql/schema.graphqls:2:20: No resolver method resolves the field Book.rating, which this module adds to a type of"
+                + " a dependency, and no resolver method of this module returns a class for the type, whose property could give the field."
+                + " Add a @Field method named rating to a @GraphQLApi bean")
+    }
+
+    void "a field that a module adds to a type of a library is resolved by #description"() {
+        given:
+        classpath << library('''
+            type Query { books: [Book!]! }
+            type Book { title: String! }
+            ''')
+        schema("extend type Query { count: Int! ${field} }\nextend type Book { rating: Float }")
+
+        when:
+        newJavaParser().generate('app.AppApi', APP.replace("@Query", resolver + "\n@Query"))
+
+        then:
+        noExceptionThrown()
+
+        where:
+        description                                | field        | resolver
+        "a method"                                 | ""           | '@Field(type = "Book") Double rating(@Source Object book) { return null; }'
+        "a property of a class that a method returns" | "best: Book" | '@Query Rated best() { return null; } @io.micronaut.core.annotation.Introspected record Rated(String title, Double rating) {}'
+        "a map that a method returns"              | "best: Book" | '@Query java.util.Map<String, Object> best() { return null; }'
+        "a value of any type that a method returns" | "best: Book" | '@Query Object best() { return null; }'
+    }
+
+    void "a module with the name of another module on its classpath fails the build"() {
+        given: "a library, and a module that the same option names"
+        options[ModuleWriter.MODULE_OPTION] = "books-api"
+        classpath << library('''
+            type Query { books: [Book!]! }
+            type Book { title: String! }
+            ''')
+        schema("type Query { count: Int! }")
+
+        when:
+        newJavaParser().generate('app.AppApi', APP)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("Another module on the classpath, with the @GraphQLApi classes library.LibraryApi, is also named books-api."
+                + " Give each module, and each source set, that has @GraphQLApi classes a name of its own with the annotation"
+                + " processor option micronaut.graphql.module")
+    }
+
+    void "a named module is compiled again with its own classes on the classpath, #description"() {
+        given:
+        options[ModuleWriter.MODULE_OPTION] = "app"
+        schema("type Query { count: Int! ${field} }")
+        classpath << compiledLibrary('app.AppApi', APP + other)
+        if (!other.isEmpty()) {
+            // as a build tool deletes the classes of a source that was deleted
+            Files.walk(classpath[0]).filter { it.fileName.toString().contains("OtherApi") }.toList().each { Files.delete(it) }
+        }
+        schema("type Query { count: Int! }")
+
+        when:
+        GraphQLModule module = module(newJavaParser().generate('app.AppApi', APP))
+
+        then:
+        module.bindings() == ["@query.count"] as String[]
+        module.apis() == ["app.AppApi"] as String[]
+
+        where:
+        description                   | field        | other
+        "unchanged"                   | ""           | ""
+        "with one of them deleted"    | "other: Int" | "\n@GraphQLApi class OtherApi { @Query Integer other() { return 1; } }"
+    }
+
     void "a sealed type named after #description needs a subtype for each of its object types"() {
         given:
         schema(sdl)
