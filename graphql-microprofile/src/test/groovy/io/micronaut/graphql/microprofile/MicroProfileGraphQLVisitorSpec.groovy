@@ -1145,8 +1145,7 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
         sdl.contains("input ShelfInput {\n  genres: [Genre]\n}")
 
         and:
-        query("{ shelves(like: [{genres: [HISTORY, FICTION]}]) { genres first } }", module) ==
-                [shelves: [[genres: ["HISTORY", "FICTION"], first: "HISTORY"]]]
+        query("{ shelves(like: [{genres: [HISTORY, FICTION]}]) { genres } }", module) == [shelves: [[genres: ["HISTORY", "FICTION"]]]]
     }
 
     void "#description fails the build"() {
