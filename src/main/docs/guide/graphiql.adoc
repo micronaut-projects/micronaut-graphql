@@ -11,9 +11,11 @@ graphql:
     enabled: true
 ----
 
+IMPORTANT: Graph__i__QL is a development tool. In production, leave it off, or restrict who may open its path, `/graphiql` by default, with Micronaut Security. See <<security-checklist, Production checklist>>.
+
 NOTE: The page loads Graph__i__QL and React from `unpkg.com`, so the browser needs to reach it. To serve the page without that, as on a network without internet access, host the scripts yourself, with the stylesheets the default template also loads, `graphiql.min.css` and the explorer plugin's `dist/style.css`, and point a custom template at them (see <<graphiql-configuration, Configuration>>). A module that bundles the scripts for development is planned for a later release.
 
-NOTE: Graph__i__QL loads schema documentation via GraphQL introspection (`__schema` and `__type`). If you restrict or disable introspection under `graphql.execution.introspection`, Graph__i__QL will only be able to browse the schema for authorized requests.
+NOTE: Graph__i__QL loads schema documentation via GraphQL introspection (`+__schema+` and `+__type+`). If you restrict or disable introspection under `graphql.execution.introspection`, Graph__i__QL will only be able to browse the schema for authorized requests.
 
 [[graphiql-configuration]]
 == Configuration

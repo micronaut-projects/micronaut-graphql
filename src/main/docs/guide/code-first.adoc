@@ -146,6 +146,8 @@ graphql:
         DateTime: OffsetDateTime
 ----
 
+include::{includedir}configurationProperties/io.micronaut.graphql.binding.GraphQLSchemaConfiguration$ScalarsConfiguration.adoc[]
+
 Libraries that ship `GraphQLScalarProvider` beans can also declare their compile-time scalar mappings in two ways so code-first schema generation discovers them automatically:
 
 * On the **compile classpath** (seen across Java, Kotlin KSP/kapt, and Groovy): annotate a class in package `io.micronaut.graphql.scalars` with api:graphql.annotation.GraphQLScalars[] listing `fully.qualified.JavaType=ScalarName` entries.

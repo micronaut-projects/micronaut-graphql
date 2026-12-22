@@ -21,6 +21,9 @@ Every `DataLoaderRegistrar` bean is invoked once before each operation starts, p
 If you need full control over registry creation — for instance, using a `ScheduledDataLoaderRegistry` with a custom dispatch predicate — declare a `@Prototype` `DataLoaderRegistry` bean with `@Bean(preDestroy = "close")`:
 
 snippet::io.micronaut.graphql.docs.DataLoaderRegistryFactory[project-base="docs-examples/guide", tags="imports,registry"]
+<1> Resolved once per HTTP or `graphql-ws` operation so per-request DataLoader caches never leak across callers.
+<2> Automatically destroyed on operation completion (or subscription end), calling `close()` to cancel scheduled ticker dispatches.
+<3> Uses Micronaut's shared `scheduled` `ExecutorService` instead of allocating a dedicated scheduler per request.
 
 IMPORTANT: Use `@Prototype` rather than `@RequestScope` when providing a `ScheduledDataLoaderRegistry` bean. `ScheduledDataLoaderRegistry` cannot be proxied, and over <<graphql-ws, graphql-ws>> the request scope lasts as long as the WebSocket connection, whose operations would share one registry. Micronaut GraphQL automatically destroys `@Prototype` registry beans at the end of every HTTP or WebSocket operation (and when subscriptions finish), invoking `@Bean(preDestroy = "close")`. See <<observability, Metrics and Tracing>> for full details.
 
