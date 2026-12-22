@@ -28,6 +28,7 @@ import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.ast.WildcardElement;
 
 import org.jspecify.annotations.Nullable;
 
@@ -387,6 +388,25 @@ final class JavaTypes {
         // only a hierarchy replaces the annotations of the class too
         return method.withAnnotationMetadata(
                 new AnnotationMetadataHierarchy(AnnotationMetadata.EMPTY_METADATA, method.getMethodAnnotationMetadata()));
+    }
+
+    /**
+     * @param type a wildcard, or a type variable or an optional value that is given one
+     * @return the type that its values have, such as the {@code Book} of {@code ? extends Book}, or
+     * {@code null} if nothing tells it: for {@code ?}, and for {@code ? super Book}, whose values
+     * can be of any supertype. The type can call itself a type variable, as the wildcard does
+     */
+    static @Nullable ClassElement upperBound(ClassElement type) {
+        if (type instanceof WildcardElement || type instanceof GenericPlaceholderElement) {
+            boolean lower = type instanceof WildcardElement wildcard && !wildcard.getLowerBounds().isEmpty();
+            ClassElement bound = lower ? null : ((GenericElement) type).getResolved().orElse(null);
+            return bound == null || bound == type ? null : upperBound(bound);
+        }
+        ClassElement value = unwrapInput(type);
+        if (value != type) {
+            return upperBound(value);
+        }
+        return type.getName().equals("java.lang.Object") ? null : type;
     }
 
     /**

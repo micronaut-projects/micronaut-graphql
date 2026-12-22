@@ -24,7 +24,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
+import java.util.SequencedSet;
 
 /**
  * The mismatches found between a module and its schema, reported once the whole module is
@@ -42,7 +42,7 @@ final class Problems {
     /**
      * Without repetitions, as when two uses of a generic class have the same problem.
      */
-    private final Set<Problem> found = new LinkedHashSet<>();
+    private final SequencedSet<Problem> found = new LinkedHashSet<>();
 
     /**
      * Records a mismatch.
@@ -86,6 +86,24 @@ final class Problems {
         for (GraphQLError error : errors) {
             List<SourceLocation> locations = error.getLocations();
             fail(location(locations == null || locations.isEmpty() ? null : locations.get(0)) + prefix + error.getMessage(), null);
+        }
+    }
+
+    /**
+     * @return how many mismatches were recorded
+     */
+    int size() {
+        return found.size();
+    }
+
+    /**
+     * Forgets the last mismatches.
+     *
+     * @param size how many of the first mismatches to keep
+     */
+    void truncate(int size) {
+        while (found.size() > size) {
+            found.removeLast();
         }
     }
 
