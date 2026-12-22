@@ -23,6 +23,7 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.InFlightFetches;
+import io.micronaut.graphql.OperationContextProvider;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Source;
 import io.micronaut.http.HttpRequest;
@@ -120,7 +121,7 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
     @SuppressWarnings("unchecked")
     private DataLoader<?, ?> dataLoader(String name, @Nullable GraphQLRequest request, GraphQLContext graphQLContext) {
         DataLoaderOptions options = DataLoaderOptions.newOptions(baseOptions)
-                .setBatchLoaderContextProvider(() -> graphQLContext)
+                .setBatchLoaderContextProvider(new OperationContextProvider(graphQLContext))
                 .build();
         // a batch is dispatched on whichever thread completes the last object of a level
         PropagatedContext propagatedContext = graphQLContext.get(PropagatedContext.class);
