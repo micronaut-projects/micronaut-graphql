@@ -98,6 +98,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
     private static final Executor EXECUTION_STARTER = task -> Thread.ofVirtual().name("graphql-execution").start(task);
 
     private static final Logger LOG = LoggerFactory.getLogger(DefaultGraphQLExecutor.class);
+    private static final String NOT_ENDED = "An operation could not be ended as the executor closed";
 
     private final BeanContext beanContext;
     private final List<GraphQLInterceptor> interceptors;
@@ -220,7 +221,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             GraphQLRequestObserver.Observation observation;
             try {
                 observation = observer.observe(request);
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {
                 // as when it fails to complete: the request executes, and the observations that
                 // the other observers started are completed
                 LOG.warn("Observer of a GraphQL request failed", e);
@@ -870,7 +871,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                     // an event as the subscription is cancelled, which is not delivered
                     AtomicBoolean subscribed = new AtomicBoolean();
                     StopSignal stop = new StopSignal();
-                    Flux<Object> cancellable = stop.end(Flux.<Object>from(events)
+                    Flux<Object> cancellable = stop.end(Flux.from(new EventSource<Object>(events))
                                     .doOnSubscribe(subscription -> subscribed.set(true))
                                     .doOnCancel(() -> cancel(executionInput))
                                     .filter(event -> !isCancelled(executionInput)), subscribed,
@@ -1046,7 +1047,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             shutDown.run();
         } catch (RuntimeException e) {
             // the others are still ended
-            LOG.warn("An operation could not be ended as the executor closed", e);
+            LOG.warn(NOT_ENDED, e);
         }
     }
 
@@ -1191,7 +1192,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         try {
             result.complete(errorMapper.notExecutedResult(GraphQLErrorType.UNAVAILABLE, TimeoutSweeper.SHUTDOWN_MESSAGE));
         } catch (RuntimeException e) {
-            LOG.error("An operation could not be ended as the executor closed", e);
+            LOG.error(NOT_ENDED, e);
         }
     }
 
@@ -1263,7 +1264,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         } catch (TimeoutException e) {
             LOG.debug("The subscribers of operations in flight were still being told that the executor closed");
         } catch (ExecutionException e) {
-            LOG.warn("An operation could not be ended as the executor closed", e.getCause());
+            LOG.warn(NOT_ENDED, e.getCause());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -1690,7 +1691,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             for (GraphQLRequestObserver.Observation observation : observations) {
                 try {
                     observation.complete(outcome, result, error);
-                } catch (RuntimeException e) {
+                } catch (Throwable e) {
                     LOG.warn("Observer of a GraphQL request failed", e);
                 }
             }
