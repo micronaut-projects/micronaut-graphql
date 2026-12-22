@@ -212,45 +212,48 @@ public class GraphQLWsHandler {
         if (state == null) {
             return Mono.error(new IllegalStateException("The graphql-ws state of the WebSocket connection could not be retrieved."));
         }
-        if (message instanceof ConnectionInitMessage init) {
-            if (LOG.isTraceEnabled()) {
-                LOG.trace("Received connection initialisation request for session id {}", session.getId());
+        return switch (message) {
+            case ConnectionInitMessage init -> {
+                traceReceived("connection initialisation request", session);
+                yield state.init.compareAndSet(SessionState.NOT_INITIALISED, SessionState.INITIALISING)
+                    ? initialise(init, session, state)
+                    : tooManyInitialisationRequests(session);
             }
-            if (!state.init.compareAndSet(SessionState.NOT_INITIALISED, SessionState.INITIALISING)) {
-                return tooManyInitialisationRequests(session);
+            case PingMessage ping -> {
+                traceReceived("a ping message", session);
+                yield session.send(ping.getPayload() == null ? new PongMessage() : new PongMessage(ping.getPayload()));
             }
-            return initialise(init, session, state);
-        } else if (message instanceof PingMessage ping) {
-            if (LOG.isTraceEnabled()) {
-                LOG.trace("Received a ping message for session id {}", session.getId());
+            case PongMessage _ -> Mono.empty();
+            case SubscribeMessage subscribe -> {
+                traceReceived("subscription message", session);
+                // the operation outlives the returned publisher, so it is started with the context
+                // of the framework's subscriber, such as the originating request
+                yield state.init.get() == SessionState.ACKNOWLEDGED
+                    ? Mono.deferContextual(context -> subscribe(subscribe, session, state, context))
+                    : unauthorized(session);
             }
-            return session.send(ping.getPayload() == null ? new PongMessage() : new PongMessage(ping.getPayload()));
-        } else if (message instanceof PongMessage) {
-            return Mono.empty();
-        } else if (message instanceof SubscribeMessage m) {
-            if (LOG.isTraceEnabled()) {
-                LOG.trace("Received subscription message for session id {}", session.getId());
+            case CompleteMessage complete -> {
+                traceReceived("complete message", session);
+                if (state.removeOperation(complete.getId())) {
+                    // the operation's own end finds it already removed, so it is armed here
+                    armIdleTimer(session, state);
+                }
+                yield Mono.empty();
             }
-            if (state.init.get() != SessionState.ACKNOWLEDGED) {
-                return unauthorized(session);
+            case ConnectionAckMessage _, NextMessage _, ErrorMessage _ -> {
+                // only the server sends these
+                if (session.isOpen()) {
+                    session.close(new CloseReason(4400, "Invalid message."));
+                }
+                yield Mono.empty();
             }
-            // the operation outlives the returned publisher, so it is started with the context
-            // of the framework's subscriber, such as the originating request
-            return Mono.deferContextual(context -> subscribe(m, session, state, context));
-        } else if (message instanceof CompleteMessage m) {
-            if (LOG.isTraceEnabled()) {
-                LOG.trace("Received complete message for session id {}", session.getId());
-            }
-            if (state.removeOperation(m.getId())) {
-                // the operation's own end finds it already removed, so it is armed here
-                armIdleTimer(session, state);
-            }
-        } else if (message instanceof ConnectionAckMessage || message instanceof NextMessage || message instanceof ErrorMessage) {
-            if (session.isOpen()) {
-                session.close(new CloseReason(4400, "Invalid message."));
-            }
+        };
+    }
+
+    private static void traceReceived(String what, WebSocketSession session) {
+        if (LOG.isTraceEnabled()) {
+            LOG.trace("Received {} for session id {}", what, session.getId());
         }
-        return Mono.empty();
     }
 
     /**
@@ -371,11 +374,7 @@ public class GraphQLWsHandler {
             // before the id can be used again
             Mono<Message> refusal = Mono.<Message>from(session.send(new ErrorMessage(id, List.of(Map.of("message",
                 "A request cannot have both a query and a documentId")))))
-                .doFinally(signal -> {
-                    if (state.removeOperation(id, operation)) {
-                        armIdleTimer(session, state);
-                    }
-                })
+                .doFinally(signal -> release(id, operation, session, state))
                 .contextWrite(context);
             start(id, session, operation, refusal);
             return Mono.empty();
@@ -425,14 +424,20 @@ public class GraphQLWsHandler {
             // the error message is part of the operation, so that its id is released only once
             // the client has been told, and a new operation with the id cannot receive it
             .onErrorResume(e -> sendFailed(id, session, e, defaultErrorMessage))
-            .doFinally(signal -> {
-                if (state.removeOperation(id, operation)) {
-                    armIdleTimer(session, state);
-                }
-            })
+            .doFinally(signal -> release(id, operation, session, state))
             .contextWrite(context);
         start(id, session, operation, sends);
         return Mono.empty();
+    }
+
+    /**
+     * Releases the id of an operation that ended, unless a complete message or the close of the
+     * connection already did, and starts the idle period if it was the last one.
+     */
+    private void release(String id, Disposable operation, WebSocketSession session, SessionState state) {
+        if (state.removeOperation(id, operation)) {
+            armIdleTimer(session, state);
+        }
     }
 
     /**

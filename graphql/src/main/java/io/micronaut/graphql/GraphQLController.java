@@ -306,35 +306,40 @@ public class GraphQLController {
      * request reports to interceptors: the operation that executes decides the response.
      */
     private boolean isSubscription(Map<?, ?> map) {
+        // the keyword cannot be escaped, so most documents need no second parse
+        if (!(map.get(QUERY) instanceof String document) || !document.contains("subscription")
+                || maxDocumentLength != null && document.length() > maxDocumentLength) {
+            return false;
+        }
+        String name = map.get(OPERATION_NAME) instanceof String operationName && !operationName.isEmpty() ? operationName : null;
         try {
-            if (map.get(QUERY) instanceof String document) {
-                String name = map.get(OPERATION_NAME) instanceof String operationName && !operationName.isEmpty() ? operationName : null;
-                // the keyword cannot be escaped, so most documents need no second parse
-                if (maxDocumentLength != null && document.length() > maxDocumentLength || !document.contains("subscription")) {
-                    return false;
-                }
-                List<OperationDefinition> operations = Parser.parse(ParserEnvironment.newParserEnvironment()
-                                .document(document)
-                                .parserOptions(parserOptions)
-                                .build())
-                        .getDefinitionsOfType(OperationDefinition.class);
-                OperationDefinition selected = null;
-                if (name == null) {
-                    selected = operations.size() == 1 ? operations.getFirst() : null;
-                } else {
-                    for (OperationDefinition operation : operations) {
-                        if (name.equals(operation.getName())) {
-                            selected = operation;
-                            break;
-                        }
-                    }
-                }
-                return selected != null && selected.getOperation() == OperationDefinition.Operation.SUBSCRIPTION;
-            }
+            OperationDefinition selected = selectedOperation(document, name);
+            return selected != null && selected.getOperation() == OperationDefinition.Operation.SUBSCRIPTION;
         } catch (RuntimeException e) {
             // answered as a request for a JSON response
+            return false;
         }
-        return false;
+    }
+
+    /**
+     * @return the operation of the document with the name, or its only one if there is no name, or
+     * {@code null} if there is none
+     */
+    private @Nullable OperationDefinition selectedOperation(String document, @Nullable String name) {
+        List<OperationDefinition> operations = Parser.parse(ParserEnvironment.newParserEnvironment()
+                        .document(document)
+                        .parserOptions(parserOptions)
+                        .build())
+                .getDefinitionsOfType(OperationDefinition.class);
+        if (name == null) {
+            return operations.size() == 1 ? operations.getFirst() : null;
+        }
+        for (OperationDefinition operation : operations) {
+            if (name.equals(operation.getName())) {
+                return operation;
+            }
+        }
+        return null;
     }
 
     private CompletionStage<MutableHttpResponse<byte[]>> postResponse(@Nullable String query,
