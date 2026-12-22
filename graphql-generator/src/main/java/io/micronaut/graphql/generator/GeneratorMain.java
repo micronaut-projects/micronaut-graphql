@@ -29,6 +29,8 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -90,6 +92,11 @@ public final class GeneratorMain {
                           [--nullability <JSPECIFY|NONE>] [--fail-on-unmapped-scalars] [--style <name>]
         """;
 
+    private static final String SCHEMA = "--schema";
+    private static final String OPERATIONS = "--operations";
+    private static final String BASELINE = "--baseline";
+    private static final String WRITE_BASELINE = "--write-baseline";
+
     private GeneratorMain() {
     }
 
@@ -148,7 +155,7 @@ public final class GeneratorMain {
     }
 
     private static int validate(Options options, PrintStream out, PrintStream err) {
-        GraphQLValidator.Result result = GraphQLValidator.validate(options.required("--schema"), options.paths("--operations"), options.baseDir());
+        GraphQLValidator.Result result = GraphQLValidator.validate(options.required(SCHEMA), options.paths(OPERATIONS), options.baseDir());
         if (result.isValid()) {
             out.print(result.toReport());
             return OK;
@@ -158,12 +165,11 @@ public final class GeneratorMain {
     }
 
     private static int diff(Options options, PrintStream out, PrintStream err) {
-        Path baseline = options.requiredSingle("--baseline");
-        List<Path> schema = options.required("--schema");
+        Path baseline = options.requiredSingle(BASELINE);
+        List<Path> schema = options.required(SCHEMA);
         if (!Files.isRegularFile(baseline)) {
-            if (options.flag("--write-baseline")) {
-                SchemaBaseline.write(SchemaLoader.loadOrFail(schema, options.baseDir()), baseline);
-                out.println("Wrote the schema baseline " + baseline);
+            if (options.flag(WRITE_BASELINE)) {
+                writeBaseline(schema, baseline, options, out);
                 return OK;
             }
             err.println("The schema baseline " + baseline + " does not exist. Run update-baseline to create it.");
@@ -176,9 +182,8 @@ public final class GeneratorMain {
         }
         boolean failed = report.hasBreakingChanges() && !options.flag("--allow-breaking");
         (failed ? err : out).print(report.toText());
-        if (options.flag("--write-baseline")) {
-            SchemaBaseline.write(SchemaLoader.loadOrFail(schema, options.baseDir()), baseline);
-            out.println("Wrote the schema baseline " + baseline);
+        if (options.flag(WRITE_BASELINE)) {
+            writeBaseline(schema, baseline, options, out);
             return OK;
         }
         return failed ? FAILURE : OK;
@@ -201,10 +206,14 @@ public final class GeneratorMain {
     }
 
     private static int updateBaseline(Options options, PrintStream out) {
-        Path baseline = options.requiredSingle("--baseline");
-        SchemaBaseline.write(SchemaLoader.loadOrFail(options.required("--schema"), options.baseDir()), baseline);
-        out.println("Wrote the schema baseline " + baseline);
+        Path baseline = options.requiredSingle(BASELINE);
+        writeBaseline(options.required(SCHEMA), baseline, options, out);
         return OK;
+    }
+
+    private static void writeBaseline(List<Path> schema, Path baseline, Options options, PrintStream out) {
+        SchemaBaseline.write(SchemaLoader.loadOrFail(schema, options.baseDir()), baseline);
+        out.println("Wrote the schema baseline " + baseline);
     }
 
     private static int generateClient(Options options, PrintStream out, PrintStream err) {
@@ -220,8 +229,8 @@ public final class GeneratorMain {
         List<String> nullabilities = options.values("--nullability");
         List<String> styles = options.values("--style");
         ClientGenerator.Result result = ClientGenerator.generate(new ClientGeneratorConfig(
-            options.required("--schema"),
-            options.required("--operations"),
+            options.required(SCHEMA),
+            options.required(OPERATIONS),
             options.requiredSingle("--output-dir"),
             packages.isEmpty() ? ClientGeneratorConfig.DEFAULT_PACKAGE : packages.get(packages.size() - 1),
             options.flag("--serdeable"),
@@ -238,36 +247,38 @@ public final class GeneratorMain {
 
     private record Options(Map<String, List<String>> values) {
 
-        private static final List<String> FLAGS = List.of("--allow-breaking", "--write-baseline", "--serdeable",
+        private static final List<String> FLAGS = List.of("--allow-breaking", WRITE_BASELINE, "--serdeable",
             "--fail-on-unmapped-scalars");
-        private static final List<String> VALUED = List.of("--schema", "--operations", "--base-dir", "--baseline",
+        private static final List<String> VALUED = List.of(SCHEMA, OPERATIONS, "--base-dir", BASELINE,
             "--report-dir", "--output-dir", "--package", "--scalar", "--nullability", "--style");
 
         static Options parse(String[] args) {
             Map<String, List<String>> values = new LinkedHashMap<>();
-            for (int i = 1; i < args.length; i++) {
-                String arg = args[i];
-                String value = null;
-                int equals = arg.indexOf('=');
-                if (arg.startsWith("--") && equals > 0) {
-                    value = arg.substring(equals + 1);
-                    arg = arg.substring(0, equals);
+            Iterator<String> remaining = Arrays.asList(args).subList(1, args.length).iterator();
+            while (remaining.hasNext()) {
+                String arg = remaining.next();
+                int equals = arg.startsWith("--") ? arg.indexOf('=') : -1;
+                String name = equals < 0 ? arg : arg.substring(0, equals);
+                if (!FLAGS.contains(name) && !VALUED.contains(name)) {
+                    throw new IllegalArgumentException("Unknown option: " + name);
                 }
-                if (FLAGS.contains(arg)) {
-                    values.computeIfAbsent(arg, key -> new ArrayList<>()).add(value == null ? "true" : value);
-                } else if (VALUED.contains(arg)) {
-                    if (value == null) {
-                        if (i + 1 >= args.length) {
-                            throw new IllegalArgumentException("Missing value for " + arg);
-                        }
-                        value = args[++i];
-                    }
-                    values.computeIfAbsent(arg, key -> new ArrayList<>()).add(value);
-                } else {
-                    throw new IllegalArgumentException("Unknown option: " + arg);
-                }
+                String value = equals < 0 ? valueOf(name, remaining) : arg.substring(equals + 1);
+                values.computeIfAbsent(name, key -> new ArrayList<>()).add(value);
             }
             return new Options(values);
+        }
+
+        /**
+         * @return the value of an option given without {@code =}: the next argument, which a flag does not take
+         */
+        private static String valueOf(String name, Iterator<String> remaining) {
+            if (FLAGS.contains(name)) {
+                return "true";
+            }
+            if (!remaining.hasNext()) {
+                throw new IllegalArgumentException("Missing value for " + name);
+            }
+            return remaining.next();
         }
 
         List<String> values(String name) {
