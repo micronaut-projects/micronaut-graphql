@@ -45,7 +45,7 @@ returns its result to JMH's blackhole.
 | `SchemaStyleBenchmark` | Does the same API cost more to build, or per query, schema first or code first? `buildGraphQL` creates a new `GraphQL` bean in a warm JVM: the SDL, the resolver binding, the executable schema and the bean listener. `query` runs the query of `ResolverBindingBenchmark`. | `style`: `schema-first`, `code-first`, `hand-written` (the baseline without annotated resolvers) |
 | `StartupBenchmark` | How long from a cold JVM to the first result, in each style? It covers the context start, the `GraphQL` bean and one query, with one invocation in each of many forks. The score stops at the first result: checking it and closing the context happen in an untimed `@TearDown(Level.Invocation)`, which fails the run if the result is wrong. | `style`, as above |
 | `DocumentCacheBenchmark` | What does the document cache (`graphql.execution.document-cache.enabled`) save on a repeated query, both single-threaded (`execute`) and under 4-thread contention (`executeContended`)? `@Setup` checks that the `GraphQL` bean really has the cache on or off. | `cache`: `true`, `false`. `query`: `trivial`, `nested`, `large` (the 5 KB document: a pretty-printed operation of 5.2 KB with 39 aliased fields in three shapes, 3 named fragments, field aliases and batched fields. `Queries` fails to load if it drops below 4.5 KB) |
-| `HttpEndToEndBenchmark` | What throughput and what latency does an application have over HTTP, for the four cases: the trivial query, the 100-item list, N+1 with `@Batched` (100 authors and their books), and the 5 KB document? It sends `POST /graphql` through the embedded Netty server with the Micronaut HTTP client, over loopback. `throughput` reports operations per second. `latency` uses JMH's `SampleTime` mode, which times a sample of the requests, not every one, and reports the percentiles of the sampled latencies: p50, p90, p95, p99, p99.9, p99.99 and p100, which is the slowest sampled request, as a slower one may not be sampled. `@Setup` checks the data of the first response, and every request then checks that its body is the same. **Noisy**: see below. | `query`: `trivial`, `list`, `batched`, `large`. `api`: `schema-first` (the annotated API with the default configuration, which runs blocking resolver methods on the blocking executor), `schema-first-inline` (the same with `graphql.schema.offload-blocking: false`, so that they run on the event loop), `graphql-bean` (`PortableGraphQLFactory`, a `GraphQL` bean of the application's own with `DataFetcher`s and a `DataLoaderRegistry` bean, which also runs on 5.x). `accept`: `application/graphql-response+json`; pass `-p accept=application/json` for the other |
+| `HttpEndToEndBenchmark` | What throughput and what latency does an application have over HTTP, for the trivial query, the 100-item list, N+1 (100 authors and their books) with and without batching, and the 5 KB document? It sends `POST /graphql` through the embedded Netty server with the Micronaut HTTP client, over loopback. `throughput` reports operations per second. `latency` uses JMH's `SampleTime` mode, which times a sample of the requests, not every one, and reports the percentiles of the sampled latencies: p50, p90, p95, p99, p99.9, p99.99 and p100, which is the slowest sampled request, as a slower one may not be sampled. `@Setup` checks the data of the first response, and every request then checks that its body is the same. **Noisy**: see below. | `query`: `trivial`, `list`, `batched`, `naive` (N+1 without batching: the same data as `batched`, from one backend call for each author), `large`. `api`: `schema-first` (the annotated API with the default configuration, which runs blocking resolver methods on the blocking executor), `schema-first-inline` (the same with `graphql.schema.offload-blocking: false`, so that they run on the event loop), `graphql-bean` (`PortableGraphQLFactory`, a `GraphQL` bean of the application's own with `DataFetcher`s and a `DataLoaderRegistry` bean, which also runs on 5.x). `accept`: `application/graphql-response+json`; pass `-p accept=application/json` for the other |
 | `DataBindingBenchmark` | What do compile-time property fetching (`MicronautBeanPropertyDataFetcher` on the 100-item list, `books(first: 100)` with 10 scalars per book) and input object conversion (`InputConverter` on `countBooks(filter: ...)`) cost compared with hand-written resolvers, whose baseline reads the 10 properties with accessors of its own? | `style`: `schema-first`, `hand-written` |
 | `PipelineFeaturesBenchmark` | What is the steady-state cost of Automatic Persisted Queries (`apq`), Micrometer metrics (`metrics`), and `@RolesAllowed` / `SecuredDataFetcher` checks (`secured`) on a trivial `@NonBlocking` query compared with the baseline? | `feature`: `baseline`, `apq`, `metrics`, `secured` |
 
@@ -173,8 +173,8 @@ response of a JVM depends on the free cores, and the RSS on the memory.
   It shows the order of magnitude, and the cost of HTTP and JSON next to the in-process numbers. It
   is not the capacity of a server. The latency percentiles are those of one client thread sending
   one request at a time, not of a server under a given load: use `-t` for concurrent clients. The
-  `batched` case checks the data, but not the number of backend calls, which only the in-process
-  `NPlusOneBenchmark` can count.
+  `batched` and `naive` cases check the data, but not the number of backend calls, which only the
+  in-process `NPlusOneBenchmark` can count.
 
 ## Recording results
 
@@ -185,7 +185,7 @@ on the `PATH`:
 
 ```
 benchmarks/scripts/record.sh suite baseline            # every JMH benchmark, with its annotations' settings
-benchmarks/scripts/record.sh http baseline             # the four HTTP cases: throughput and latency percentiles
+benchmarks/scripts/record.sh http baseline             # the HTTP cases: throughput and latency percentiles
 benchmarks/scripts/record.sh compare-5x baseline       # the HTTP cases on 6.0 and on 5.x: see below
 benchmarks/scripts/record.sh startup-jvm baseline      # the startup harness on the JVM
 benchmarks/scripts/record.sh startup-native baseline   # the startup harness on a native image
@@ -211,7 +211,7 @@ What both versions have is an application's own `GraphQL` bean served over HTTP,
 `DataLoaderRegistry` bean for each request. That is the `graphql-bean` case of
 `HttpEndToEndBenchmark`: `PortableGraphQLFactory` wires the schema of `library.graphqls` with
 `DataFetcher`s and data loaders, and the classes of `src/portable/java` use only Micronaut, GraphQL
-Java and JMH. So all four HTTP cases run on both versions.
+Java and JMH. So all the HTTP cases run on both versions.
 
 `benchmarks/v5/` is a build of its own, outside the repository's build, which compiles
 `src/portable/java` and the SDL against the published Micronaut GraphQL 5.x artifacts. Its
@@ -241,4 +241,4 @@ The startup harness doesn't run on 5.x: its application uses the 6.0 annotated A
 6.0 numbers in context: one file for each framework and version, in the format of
 `TEMPLATE.json`, with how the numbers were obtained in `source`. There are none yet. Numbers of
 another machine or JDK are an order of magnitude, not a comparison: to compare, run the other
-framework's application with the same four HTTP cases on the same machine, and record it there.
+framework's application with the same HTTP cases on the same machine, and record it there.

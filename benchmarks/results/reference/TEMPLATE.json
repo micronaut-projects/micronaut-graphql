@@ -9,6 +9,7 @@
     "trivial": { "throughputOpsPerSec": null, "p50Us": null, "p99Us": null, "p999Us": null },
     "list": { "throughputOpsPerSec": null, "p50Us": null, "p99Us": null, "p999Us": null },
     "batched": { "throughputOpsPerSec": null, "p50Us": null, "p99Us": null, "p999Us": null },
+    "naive": { "throughputOpsPerSec": null, "p50Us": null, "p99Us": null, "p999Us": null },
     "large": { "throughputOpsPerSec": null, "p50Us": null, "p99Us": null, "p999Us": null }
   },
   "startup": {

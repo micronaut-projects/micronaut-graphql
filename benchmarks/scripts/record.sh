@@ -7,7 +7,7 @@
 #
 # <what>:
 #   suite           every JMH benchmark, with the settings of their annotations
-#   http            HttpEndToEndBenchmark: the four HTTP cases, throughput and latency percentiles
+#   http            HttpEndToEndBenchmark: the HTTP cases, throughput and latency percentiles
 #   compare-5x      the HTTP cases that 5.x has (api=graphql-bean, accept=application/json), on 6.0
 #                   (<...>-compare-5x-6.0.json) and on 5.x with benchmarks/v5 (<...>-compare-5x-5.x.json)
 #   startup-jvm     the startup harness: time to first response and RSS of the application on the JVM
