@@ -134,6 +134,24 @@ class KotlinApiTest {
     }
 
     @Test
+    fun anEnumUsedOnlyAsATypeArgumentIsReadAndWritten() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ read: opposite(marked: {mark: READ}) { mark } unread: opposite(marked: {mark: UNREAD}) { mark } reversed(shades: [LIGHT, DARK]) }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(
+            mapOf(
+                "read" to mapOf("mark" to "UNREAD"),
+                "unread" to mapOf("mark" to "READ"),
+                "reversed" to listOf("DARK", "LIGHT")
+            ),
+            response["data"]
+        )
+    }
+
+    @Test
     fun anOmittedInputFieldTakesItsKotlinDefault() {
         val response = client.toBlocking().retrieve(
             HttpRequest.POST("/graphql", mapOf("query" to "{ a: filtered(filter: {prefix: \"Dune\"}) b: filtered(filter: {prefix: \"Dune\", limit: 2, unit: \"#\"}) }")),
