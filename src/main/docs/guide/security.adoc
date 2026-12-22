@@ -32,6 +32,8 @@ User roles are resolved by the api:graphql.security.GraphQLRolesResolver[] bean.
 snippet::io.micronaut.graphql.docs.TokenRolesResolver[project-base="docs-examples/security", tags="clazz"]
 <1> Return `null` when the request is unauthenticated.
 
+The roles resolver is called in the Micronaut propagated context of the request, so `ServerRequestContext.currentRequest()` returns it. For graphql-ws, that is the request that opened the connection.
+
 WARNING: The roles resolver is called on the thread that needs the roles, which may be an event loop thread, whatever thread the resolver methods run on. It must not block: look the roles up in memory, for example in a cache that is refreshed in the background, rather than with a call to a database or another service.
 
 The resolver sees the request's context entries, such as the `graphql-ws` session and init payload, even when a `GraphQLExecutionInputCustomizer` gives the input a context of its own. Roles are resolved once for the fields of a query or mutation. For a subscription, they are resolved when it starts and again before each event: the rule of the `@Subscription` method is checked again, and so are the rules of the event's fields. When the `@Subscription` method's rule no longer allows the user, the event is replaced by an error classified `UNAUTHORIZED` or `FORBIDDEN` and the subscription ends: graphql-ws sends that result and then `complete`, and a server-sent events subscription sends it and closes the stream.

@@ -204,18 +204,29 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
         } catch (Throwable e) {
             stage = CompletableFuture.failedFuture(e);
         }
-        // the stage itself is returned, so that cancelling it completes the observations too
+        // the stage itself is returned, so that cancelling it completes the observations too, in the
+        // context of the request, on whatever thread ends it, such as that of the timeout
+        PropagatedContext propagatedContext = PropagatedContext.getOrEmpty();
         stage.whenComplete((result, error) -> {
             GraphQLRequestOutcome outcome = GraphQLRequestOutcome.of(result, error);
-            for (GraphQLRequestObserver.Observation observation : observations) {
-                try {
-                    observation.complete(outcome, result, error);
-                } catch (Throwable e) {
-                    LOG.warn("Observer of a GraphQL request failed", e);
-                }
+            try {
+                propagatedContext.propagate(() -> complete(observations, outcome, result, error));
+            } catch (Throwable e) {
+                LOG.warn("The context of a GraphQL request could not be restored for its observers", e);
             }
         });
         return stage;
+    }
+
+    private static void complete(List<GraphQLRequestObserver.Observation> observations, GraphQLRequestOutcome outcome,
+                                 @Nullable ExecutionResult result, @Nullable Throwable error) {
+        for (GraphQLRequestObserver.Observation observation : observations) {
+            try {
+                observation.complete(outcome, result, error);
+            } catch (Throwable e) {
+                LOG.warn("Observer of a GraphQL request failed", e);
+            }
+        }
     }
 
     private List<GraphQLRequestObserver> observers() {
@@ -687,9 +698,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor {
                     ? errorMapper.failed(StreamErrors.unwrap(error))
                     : errorMapper.mapErrors(executionResult, executionInput.getGraphQLContext().get(FetchEnvironments.KEY));
             if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
-                // cancelling a pending fetch completes it, and GraphQL Java may then give
+                // whoever delivers the events subscribes to them and cancels them on a thread of
+                // its own. Cancelling a pending fetch completes it, and GraphQL Java may then give
                 // an event as the subscription is cancelled, which is not delivered
-                Flux<?> cancellable = Flux.from(events)
+                Flux<?> cancellable = ContextFlux.inCurrent(events)
                         .doOnCancel(cancel)
                         .filter(event -> !fetches.isCancelled())
                         .doFinally(signal -> release.run());
