@@ -741,7 +741,8 @@ final class SchemaGenerator {
         }
         StringBuilder sdl = new StringBuilder(SchemaFormatting.description(descriptions.of(type), ""))
                 .append("enum ").append(name).append(SchemaFormatting.directives(type)).append(" {\n");
-        if (type instanceof EnumElement enumElement) {
+        // KSP gives an enum that is a type argument, such as that of a list, as an element without the constants
+        if (JavaTypes.resolved(type) instanceof EnumElement enumElement) {
             for (EnumConstantElement constant : enumElement.elements()) {
                 sdl.append(SchemaFormatting.description(descriptions.of(constant), "  ")).append("  ")
                         .append(constant.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(constant.getName()))
