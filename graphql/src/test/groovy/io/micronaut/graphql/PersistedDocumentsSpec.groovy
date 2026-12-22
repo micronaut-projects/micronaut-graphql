@@ -173,6 +173,23 @@ class PersistedDocumentsSpec extends Specification {
         post([extensions: apq(echo)]).body.data == [echo: 1]
     }
 
+    void "registered documents are kept up to a total length"() {
+        given: "room for two of three documents, which are longer than their number allows for"
+        String padded = "{ hello } #" + "x" * 80
+        String other = "{ nested { hello } } #" + "x" * 80
+        String last = "{ echo(n: 1) } #" + "x" * 80
+        start(["graphql.persisted-documents.automatic.max-weight": 250])
+
+        when:
+        def answers = [padded, other, last].collect { post([query: it, extensions: apq(it)]) }
+
+        then: "each is executed, and the least recently used one is dropped"
+        answers*.status == [200, 200, 200]
+        get([extensions: apq(padded)]).body.errors*.message == ["PersistedQueryNotFound"]
+        get([extensions: apq(other)]).body.data == [nested: [hello: "world"]]
+        get([extensions: apq(last)]).body.data == [echo: 1]
+    }
+
     void "a request names a document of the manifest by its identifier: #documentId"() {
         given:
         start(["graphql.persisted-documents.manifests": [manifest([(sha256(HELLO)): HELLO, "echo-v1": "{ echo(n: 2) }"])]])

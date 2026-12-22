@@ -181,8 +181,15 @@ public class PersistedDocumentsConfiguration implements Toggleable {
         public static final int DEFAULT_MAX_DOCUMENT_LENGTH =
                 GraphQLExecutionConfiguration.DocumentCacheConfiguration.DEFAULT_MAXIMUM_DOCUMENT_LENGTH;
 
+        /**
+         * The default maximum total length, in characters, of the documents that are kept.
+         */
+        public static final long DEFAULT_MAX_WEIGHT =
+                GraphQLExecutionConfiguration.DocumentCacheConfiguration.DEFAULT_MAXIMUM_WEIGHT;
+
         private boolean enabled = true;
         private int maxSize = DEFAULT_MAX_SIZE;
+        private long maxWeight = DEFAULT_MAX_WEIGHT;
         private int maxDocumentLength = DEFAULT_MAX_DOCUMENT_LENGTH;
 
         /**
@@ -223,6 +230,29 @@ public class PersistedDocumentsConfiguration implements Toggleable {
          */
         public void setMaxSize(int maxSize) {
             this.maxSize = maxSize;
+        }
+
+        /**
+         * @return the maximum total length, in characters, of the registered documents that are
+         * kept: the least recently used is dropped first. Default {@value #DEFAULT_MAX_WEIGHT}
+         */
+        public long getMaxWeight() {
+            return maxWeight;
+        }
+
+        /**
+         * Sets the maximum total length, in characters, of the dynamically registered APQ documents
+         * to keep in memory. No more than {@code max-size} documents are kept either. A document
+         * that is longer than the total is rejected as one longer than {@code max-document-length}
+         * is. Default {@value #DEFAULT_MAX_WEIGHT}.
+         *
+         * @param maxWeight the maximum total length of the registered documents
+         */
+        public void setMaxWeight(long maxWeight) {
+            if (maxWeight <= 0) {
+                throw new IllegalArgumentException("graphql.persisted-documents.automatic.max-weight must be positive");
+            }
+            this.maxWeight = maxWeight;
         }
 
         /**

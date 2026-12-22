@@ -287,6 +287,29 @@ class PersistedDocumentInterceptorSpec extends Specification {
         "with its hash"       | HELLO
     }
 
+    void "a document longer than the total length of the documents that are kept is rejected when it would be registered"() {
+        given:
+        def configuration = new PersistedDocumentsConfiguration()
+        configuration.automatic.maxWeight = HELLO.length() - 1
+        def interceptor = new PersistedDocumentInterceptor([], graphQL(), configuration, new GraphQLExecutionConfiguration())
+        def request = GraphQLRequest.builder(HELLO).extensions([persistedQuery: [version: 1, sha256Hash: DocumentIds.sha256(HELLO)]]).build()
+
+        when:
+        ExecutionResult result = interceptor.intercept(request, chain).toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        result.errors[0].message == "The persistedQuery document exceeds the maximum length of 8"
+        proceeded.isEmpty()
+    }
+
+    void "the total length of the documents that are kept must be positive"() {
+        when:
+        new PersistedDocumentsConfiguration().automatic.maxWeight = 0
+
+        then:
+        thrown(IllegalArgumentException)
+    }
+
     void "an oversized document that is not trusted is rejected when it would be registered"() {
         given:
         def configuration = new PersistedDocumentsConfiguration()

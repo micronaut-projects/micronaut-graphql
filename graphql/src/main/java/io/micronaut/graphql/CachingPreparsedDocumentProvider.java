@@ -32,11 +32,9 @@ import graphql.parser.ParserOptions;
 import graphql.schema.GraphQLSchema;
 import graphql.validation.QueryComplexityLimits;
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.core.util.clhm.ConcurrentLinkedHashMap;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.ref.WeakReference;
-import java.util.Iterator;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
@@ -105,8 +103,7 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      */
     private static final String PENDING_KEY = CachingPreparsedDocumentProvider.class.getName() + ".pending";
 
-    private final ConcurrentLinkedHashMap<Key, PreparsedDocumentEntry> cache;
-    private final int maximumSize;
+    private final BoundedDocumentMap<Key, PreparsedDocumentEntry> cache;
     private final int maximumDocumentLength;
     private final boolean admitOnExecution;
     private final Instrumentation admission = new Admission();
@@ -120,12 +117,7 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      *                              see {@link #admission()}
      */
     CachingPreparsedDocumentProvider(int maximumSize, long maximumWeight, int maximumDocumentLength, boolean admitOnExecution) {
-        // the map bounds the total length of the documents, and admit(...) their number
-        this.cache = new ConcurrentLinkedHashMap.Builder<Key, PreparsedDocumentEntry>()
-                .maximumWeightedCapacity(maximumWeight)
-                .weigher((Key key, PreparsedDocumentEntry entry) -> Math.max(key.document().length(), 1))
-                .build();
-        this.maximumSize = maximumSize;
+        this.cache = new BoundedDocumentMap<>(maximumSize, maximumWeight, (key, entry) -> key.document().length());
         // a document heavier than the whole cache would evict every other one, and then itself
         this.maximumDocumentLength = (int) Math.min(maximumDocumentLength, maximumWeight);
         this.admitOnExecution = admitOnExecution;
@@ -175,30 +167,11 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
                 if (admitOnExecution) {
                     context.put(PENDING_KEY, new Pending(key, entry));
                 } else {
-                    admit(key, entry);
+                    cache.put(key, entry);
                 }
             }
         }
         return CompletableFuture.completedFuture(entry);
-    }
-
-    /**
-     * Caches a document, then evicts the least recently used documents beyond the maximum number,
-     * the map itself evicting those beyond the maximum total length. Documents are cached only
-     * once they are parsed and validated, so serializing their admission costs little.
-     *
-     * @param key the key of the document
-     * @param entry the parsed and validated document
-     */
-    private synchronized void admit(Key key, PreparsedDocumentEntry entry) {
-        cache.put(key, entry);
-        while (cache.size() > maximumSize) {
-            Iterator<Key> eldest = cache.ascendingKeySetWithLimit(1).iterator();
-            if (!eldest.hasNext()) {
-                break;
-            }
-            cache.remove(eldest.next());
-        }
     }
 
     /**
@@ -212,7 +185,7 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
      * @return the total weight of the cached documents
      */
     long weightedSize() {
-        return cache.weightedSize();
+        return cache.length();
     }
 
     private static boolean settingsEqual(@Nullable Object a, @Nullable Object b) {
@@ -451,7 +424,7 @@ final class CachingPreparsedDocumentProvider implements PreparsedDocumentProvide
             Pending pending = context.get(PENDING_KEY);
             if (pending != null) {
                 context.delete(PENDING_KEY);
-                admit(pending.key(), pending.entry());
+                cache.put(pending.key(), pending.entry());
             }
             return super.beginExecuteOperation(parameters, state);
         }

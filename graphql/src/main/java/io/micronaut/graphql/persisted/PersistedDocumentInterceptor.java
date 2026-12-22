@@ -26,7 +26,7 @@ import io.micronaut.context.BeanProvider;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.propagation.PropagatedContext;
-import io.micronaut.core.util.clhm.ConcurrentLinkedHashMap;
+import io.micronaut.graphql.BoundedDocumentMap;
 import io.micronaut.graphql.ExecutionSchema;
 import io.micronaut.graphql.GraphQLErrorType;
 import io.micronaut.graphql.ExecutionParserOptions;
@@ -81,7 +81,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
     private final boolean trustedOnly;
     private final int maxDocumentLength;
     private final ParserOptions parserOptions;
-    private final @Nullable Map<String, String> registered;
+    private final @Nullable BoundedDocumentMap<String, String> registered;
 
     PersistedDocumentInterceptor(List<PersistedDocumentStore> stores,
                                  BeanProvider<GraphQL> graphQL,
@@ -96,13 +96,11 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
         this.graphQL = graphQL;
         this.trustedOnly = configuration.isTrustedOnly();
         PersistedDocumentsConfiguration.AutomaticConfiguration automatic = configuration.getAutomatic();
-        this.maxDocumentLength = automatic.getMaxDocumentLength();
+        this.maxDocumentLength = (int) Math.min(automatic.getMaxDocumentLength(), automatic.getMaxWeight());
         int maxSize = automatic.getMaxSize();
         this.registered = trustedOnly || !automatic.isEnabled() || maxSize <= 0
                 ? null
-                : new ConcurrentLinkedHashMap.Builder<String, String>()
-                        .maximumWeightedCapacity(maxSize)
-                        .build();
+                : new BoundedDocumentMap<>(maxSize, automatic.getMaxWeight(), (hash, document) -> document.length());
     }
 
     @Override
@@ -182,7 +180,7 @@ final class PersistedDocumentInterceptor implements GraphQLInterceptor {
                 if (executionResult != null
                         && (executionResult.isDataPresent() || executionResult.getErrors().isEmpty())
                         && isValidDocument(document, executed.get())) {
-                    registered.putIfAbsent(hash, document);
+                    registered.put(hash, document);
                 }
             } catch (RuntimeException e) {
                 // the request was answered: a document that cannot be checked is not registered
