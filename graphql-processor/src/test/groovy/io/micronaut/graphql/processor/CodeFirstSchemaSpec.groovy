@@ -842,6 +842,56 @@ enum Genre {
         sdl.contains('counts: [Int]')
     }
 
+    void "the elements of an output list can be optional, and are then nullable, at each level"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import org.jspecify.annotations.NullMarked;
+            import java.util.List;
+            import java.util.Optional;
+            import java.util.OptionalInt;
+
+            @NullMarked
+            @Introspected
+            record Book(String title, List<Optional<String>> notes) {}
+
+            @NullMarked
+            @GraphQLApi
+            class Api {
+                @Query
+                @SuppressWarnings("unchecked")
+                Optional<String>[] names() { return new Optional[0]; }
+
+                @Query
+                List<Optional<Book>> books() { return List.of(); }
+
+                @Query
+                List<OptionalInt> counts() { return List.of(); }
+
+                @Query
+                List<List<Optional<String>>> nested() { return List.of(); }
+
+                @Query
+                List<Optional<@GraphQLId String>> ids() { return List.of(); }
+
+                @Query
+                Optional<List<Optional<String>>> wrapped() { return Optional.empty(); }
+            }
+            ''')
+
+        then:
+        sdl.contains('names: [String]!')
+        sdl.contains('books: [Book]!')
+        sdl.contains('counts: [Int]!')
+        sdl.contains('nested: [[String]!]!')
+        sdl.contains('ids: [ID]!')
+        sdl.contains('wrapped: [String]\n')
+        sdl.contains('notes: [String]!')
+    }
+
     void "an ignored InputValue component need not be nullable"() {
         when:
         String sdl = generate('''

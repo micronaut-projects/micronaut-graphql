@@ -47,7 +47,6 @@ import io.micronaut.inject.ast.EnumConstantElement;
 import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
-import io.micronaut.inject.ast.PrimitiveElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
@@ -483,19 +482,9 @@ final class SchemaValidator {
             // the value of each parent, as in Map<Book, @Nullable Author> or List<@Nullable Author>
             nullable = nullable || JavaTypes.isNullableType(type);
         }
-        if (JavaTypes.isNamed(type, JavaTypes.OPTIONAL)) {
-            type = JavaTypes.elementType(type);
-            nullable = true;
-        } else if (JavaTypes.isNamed(type, JavaTypes.OPTIONAL_INT)) {
-            type = PrimitiveElement.INT;
-            nullable = true;
-        } else if (JavaTypes.isNamed(type, JavaTypes.OPTIONAL_LONG)) {
-            type = PrimitiveElement.LONG;
-            nullable = true;
-        } else if (JavaTypes.isNamed(type, JavaTypes.OPTIONAL_DOUBLE)) {
-            type = PrimitiveElement.DOUBLE;
-            nullable = true;
-        }
+        ClassElement value = JavaTypes.unwrapOptional(type);
+        nullable = nullable || value != type;
+        type = value;
         if (type.getName().equals("void") || type.getName().equals("java.lang.Void") || type.getName().equals("kotlin.Unit")) {
             fail("The resolver of " + coordinate + " returns no value", method, field);
             return;
@@ -542,7 +531,9 @@ final class SchemaValidator {
                 return;
             }
             ClassElement element = JavaTypes.elementType(type);
-            checkOutput(list.getType(), element, JavaTypes.isNullableType(element), at, definition, what + " element");
+            // an element that can be empty is nullable, and its type is the wrapped one
+            ClassElement value = JavaTypes.unwrapOptional(element);
+            checkOutput(list.getType(), value, value != element || JavaTypes.isNullableType(element), at, definition, what + " element");
             return;
         }
         String name = ((TypeName) schemaType).getName();
@@ -587,19 +578,9 @@ final class SchemaValidator {
             }
             ClassElement propertyType = property.getGenericType();
             boolean nullable = JavaTypes.isNullable(property, propertyType);
-            if (JavaTypes.isNamed(propertyType, JavaTypes.OPTIONAL)) {
-                propertyType = JavaTypes.elementType(propertyType);
-                nullable = true;
-            } else if (JavaTypes.isNamed(propertyType, JavaTypes.OPTIONAL_INT)) {
-                propertyType = PrimitiveElement.INT;
-                nullable = true;
-            } else if (JavaTypes.isNamed(propertyType, JavaTypes.OPTIONAL_LONG)) {
-                propertyType = PrimitiveElement.LONG;
-                nullable = true;
-            } else if (JavaTypes.isNamed(propertyType, JavaTypes.OPTIONAL_DOUBLE)) {
-                propertyType = PrimitiveElement.DOUBLE;
-                nullable = true;
-            }
+            ClassElement value = JavaTypes.unwrapOptional(propertyType);
+            nullable = nullable || value != propertyType;
+            propertyType = value;
             checkOutput(field.getType(), propertyType, nullable, property, field, "The field " + coordinate);
         }
     }
@@ -740,24 +721,13 @@ final class SchemaValidator {
      * @param definition the SDL definition of the argument or input field, for messages
      */
     private void checkInput(Type<?> schemaType, ClassElement type, Element at, Node<?> definition, String what) {
-        ClassElement javaType = type;
-        if (JavaTypes.isNamed(javaType, JavaTypes.OPTIONAL) || JavaTypes.isNamed(javaType, JavaTypes.INPUT_VALUE)) {
-            javaType = JavaTypes.elementType(javaType);
-        } else if (JavaTypes.isNamed(javaType, JavaTypes.OPTIONAL_INT)) {
-            javaType = PrimitiveElement.INT;
-        } else if (JavaTypes.isNamed(javaType, JavaTypes.OPTIONAL_LONG)) {
-            javaType = PrimitiveElement.LONG;
-        } else if (JavaTypes.isNamed(javaType, JavaTypes.OPTIONAL_DOUBLE)) {
-            javaType = PrimitiveElement.DOUBLE;
-        }
+        ClassElement javaType = JavaTypes.isNamed(type, JavaTypes.INPUT_VALUE)
+                ? JavaTypes.elementType(type) : JavaTypes.unwrapOptional(type);
         if (schemaType instanceof NonNullType nonNull) {
             checkInputValue(nonNull.getType(), javaType, at, definition, what);
             return;
         }
-        if (javaType.isPrimitive() && !javaType.isArray()
-                && !JavaTypes.isNamed(type, JavaTypes.OPTIONAL_INT)
-                && !JavaTypes.isNamed(type, JavaTypes.OPTIONAL_LONG)
-                && !JavaTypes.isNamed(type, JavaTypes.OPTIONAL_DOUBLE)) {
+        if (type.isPrimitive() && !type.isArray()) {
             fail(what + " is nullable in the schema, but bound to the primitive type " + javaType.getName()
                     + ". Use " + boxed(javaType.getName()) + ", or make the argument non-null", at, definition);
             return;

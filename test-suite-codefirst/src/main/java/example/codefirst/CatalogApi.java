@@ -133,6 +133,12 @@ public class CatalogApi {
         return values.stream().map(value -> value.isNull() ? "none" : String.valueOf(value.get())).collect(Collectors.joining(","));
     }
 
+    @Query
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public @NonNull Optional<String> @NonNull [] firstTags() {
+        return books.stream().map(book -> book.tags().stream().findFirst()).toArray(Optional[]::new);
+    }
+
     @Field(type = "BookConnection", value = "pageInfo")
     public @NonNull PageInfo pageInfo(@Source Connection<Book> connection) {
         pageInfoResolved.incrementAndGet();

@@ -261,6 +261,31 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         module(files).bindings() as Set == ["@query.books", "@query.book", "@mutation.addBook", "Book.author", "@query.shelf"] as Set
     }
 
+    void "the optional elements of an output list are checked by the type they wrap, and are nullable"() {
+        given:
+        schema("type Query { names: [String] counts: [$counts] }")
+
+        when:
+        String message = null
+        try {
+            build('''
+                @Query java.util.List<java.util.Optional<String>> names() { return java.util.List.of(); }
+                @Query java.util.List<java.util.OptionalInt> counts() { return java.util.List.of(); }
+                ''')
+        } catch (RuntimeException e) {
+            message = e.message
+        }
+
+        then:
+        error == null ? message == null : message.contains(error)
+
+        where:
+        counts   | error
+        "Int"    | null
+        "Int!"   | "is non-null in the schema, but int is declared nullable"
+        "[Int]"  | "is a list in the schema, but int is not a collection"
+    }
+
     void "arrays of optional values are checked as lists"() {
         given:
         schema('''
