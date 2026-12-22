@@ -202,53 +202,69 @@ final class GraphQLErrorMapper {
                 if (mappedErrors == null) {
                     mappedErrors = new ArrayList<>(errors.subList(0, i));
                 }
-                mappedErrors.addAll(resolve(StreamErrors.unwrap(fetchError.getException()), fetchError,
-                        environments == null ? null : environments.remove(fetchError)));
+                mappedErrors.addAll(resolve(StreamErrors.unwrap(fetchError.getException()), fetchError, environment(fetchError, environments)));
             } else if (mappedErrors != null) {
                 mappedErrors.add(error);
             }
         }
-        if (environments != null && dropped > 0) {
-            // the environments of the errors that are dropped are forgotten without being used: a
-            // subscription, or the payloads of deferred fragments, record theirs in the same
-            // environments
-            for (GraphQLError error : errors.subList(kept.size(), errors.size())) {
-                environments.remove(error);
-            }
+        // the environments of the errors that are dropped are forgotten without being used: a
+        // subscription, or the payloads of deferred fragments, record theirs in the same environments
+        for (GraphQLError error : errors.subList(kept.size(), errors.size())) {
+            environment(error, environments);
         }
         return mappedErrors == null ? null : limit(mappedErrors, dropped);
     }
 
+    /**
+     * @return the environment of the field that failed, which is forgotten, or {@code null} if none
+     * was recorded
+     */
+    private static @Nullable DataFetchingEnvironment environment(GraphQLError error, @Nullable FetchEnvironments environments) {
+        return environments == null ? null : environments.remove(error);
+    }
+
+    /**
+     * @return the payloads with their errors mapped, or {@code null} if they are unchanged
+     */
     private @Nullable List<IncrementalPayload> mapPayloads(List<IncrementalPayload> payloads, @Nullable FetchEnvironments environments) {
         List<IncrementalPayload> mappedPayloads = null;
         for (int i = 0; i < payloads.size(); i++) {
             IncrementalPayload payload = payloads.get(i);
-            List<GraphQLError> errors = payload instanceof DeferPayload || payload instanceof StreamPayload
-                    ? mapErrorList(payload.getErrors(), environments)
-                    : null;
-            List<GraphQLError> sourceErrors = errors != null ? errors : payload.getErrors();
-            List<GraphQLError> codedErrors = (payload instanceof DeferPayload || payload instanceof StreamPayload)
-                    ? withCodeExtension(sourceErrors)
-                    : sourceErrors;
-            if (codedErrors != sourceErrors) {
-                errors = codedErrors;
-            }
-            if (errors != null && mappedPayloads == null) {
+            IncrementalPayload mapped = mapPayload(payload, environments);
+            if (mapped != payload && mappedPayloads == null) {
                 mappedPayloads = new ArrayList<>(payloads.subList(0, i));
             }
             if (mappedPayloads != null) {
-                if (errors == null) {
-                    mappedPayloads.add(payload);
-                } else if (payload instanceof DeferPayload deferPayload) {
-                    mappedPayloads.add(DeferPayload.newDeferredItem().from(deferPayload).errors(errors).build());
-                } else if (payload instanceof StreamPayload streamPayload) {
-                    mappedPayloads.add(StreamPayload.newStreamedItem().from(streamPayload).errors(errors).build());
-                } else {
-                    mappedPayloads.add(payload);
-                }
+                mappedPayloads.add(mapped);
             }
         }
         return mappedPayloads;
+    }
+
+    /**
+     * @return a copy of the payload with its errors mapped, or the payload itself if they are unchanged
+     */
+    private IncrementalPayload mapPayload(IncrementalPayload payload, @Nullable FetchEnvironments environments) {
+        List<GraphQLError> errors = payload.getErrors();
+        if (errors == null || errors.isEmpty()) {
+            return payload;
+        }
+        return switch (payload) {
+            case DeferPayload deferred -> {
+                List<GraphQLError> mapped = mapPayloadErrors(errors, environments);
+                yield mapped == errors ? payload : DeferPayload.newDeferredItem().from(deferred).errors(mapped).build();
+            }
+            case StreamPayload streamed -> {
+                List<GraphQLError> mapped = mapPayloadErrors(errors, environments);
+                yield mapped == errors ? payload : StreamPayload.newStreamedItem().from(streamed).errors(mapped).build();
+            }
+            default -> payload;
+        };
+    }
+
+    private List<GraphQLError> mapPayloadErrors(List<GraphQLError> errors, @Nullable FetchEnvironments environments) {
+        List<GraphQLError> mapped = mapErrorList(errors, environments);
+        return withCodeExtension(mapped == null ? errors : mapped);
     }
 
     /**
