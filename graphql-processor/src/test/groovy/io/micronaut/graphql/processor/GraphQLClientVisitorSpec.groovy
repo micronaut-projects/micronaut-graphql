@@ -971,6 +971,51 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
             """
     }
 
+    void "a collection is a custom scalar whose JSON may be an array, and an Iterable class one of any JSON"() {
+        given:
+        Files.writeString(clientDir.resolve("places.graphqls"), """
+            scalar Position
+            scalar Shape
+            type Query { place(at: Position!, within: Shape, near: PlaceInput): Place }
+            type Place { at: Position! corners: [Position!]! shape: Shape! }
+            input PlaceInput { at: Position! }
+            """)
+
+        when:
+        def definition = buildBeanDefinition('test.PlaceClient$Intercepted', '''
+            package test;
+
+            import io.micronaut.graphql.client.annotation.*;
+            import io.micronaut.serde.annotation.Serdeable;
+            import org.jspecify.annotations.Nullable;
+            import java.util.Iterator;
+            import java.util.List;
+
+            @Serdeable
+            record Shape(double width, double height) implements Iterable<Double> {
+                @Override
+                public Iterator<Double> iterator() {
+                    return List.of(width, height).iterator();
+                }
+            }
+
+            @Serdeable
+            record Place(List<Double> at, List<double[]> corners, Shape shape) {}
+
+            @Serdeable
+            record PlaceInput(double[] at) {}
+
+            @GraphQLClient(value = "https://example.com", schema = "places.graphqls")
+            interface PlaceClient {
+                @GraphQLOperation("query ($at: Position!, $within: Shape, $near: PlaceInput) { place(at: $at, within: $within, near: $near) { at corners shape } }")
+                @Nullable Place place(List<Double> at, Shape within, PlaceInput near);
+            }
+            ''')
+
+        then:
+        prepared(definition, "place").stringValues(PreparedOperation, "variables") == ["at", "within", "near"] as String[]
+    }
+
     void "a missing schema fails the build"() {
         when:
         build(METHODS, 'schema = "other.graphqls"')

@@ -296,7 +296,8 @@ final class ClientOperationChecker {
         }
         boolean collection = JavaTypes.isCollection(type);
         boolean bytes = isBytes(type);
-        if (collection && !(schemaType instanceof GraphQLList) && !(bytes && isCustomScalar(schemaType))) {
+        // the JSON of a scalar that the service defines may be an array
+        if (collection && !(schemaType instanceof GraphQLList) && !isCustomScalar(schemaType)) {
             fail(what + " is not a list in the schema, but " + javaWhat + " of " + describe() + " is a collection, "
                 + (type.isArray() ? JavaTypes.describe(type) : type.getName()));
             return;
@@ -747,7 +748,7 @@ final class ClientOperationChecker {
         return null;
     }
 
-    static boolean isBytes(ClassElement type) {
+    private static boolean isBytes(ClassElement type) {
         return type.isArray() && type.getArrayDimensions() == 1 && type.getName().equals("byte");
     }
 

@@ -305,8 +305,7 @@ final class ClientSelectionChecker {
             return;
         }
         boolean collection = JavaTypes.isCollection(javaType);
-        boolean binary = ClientOperationChecker.isBytes(javaType) && ClientOperationChecker.isCustomScalar(schemaType);
-        if (collection && !(schemaType instanceof GraphQLList) && !binary) {
+        if (collection && !(schemaType instanceof GraphQLList) && !ClientOperationChecker.isCustomScalar(schemaType)) {
             parent.fail(what + " is not a list in the schema, but " + javaWhat + " is a collection, "
                 + (javaType.isArray() ? JavaTypes.describe(javaType) : javaType.getName()));
             return;
