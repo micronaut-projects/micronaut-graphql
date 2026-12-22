@@ -2479,6 +2479,72 @@ interface Media @tag(name: "type") {
         sdl.contains('directive @tag(name: String!) on FIELD_DEFINITION\n')
     }
 
+    void "an annotation of a @GraphQLApi class does not change the types of the fields of its methods: #annotation"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import org.jspecify.annotations.*;
+            import java.util.List;
+
+            @Introspected
+            record Book(String title) {}
+
+            ''' + annotation + '''
+            @GraphQLApi
+            class Api {
+                @Query
+                String name() { return ""; }
+
+                @Query
+                int count() { return 0; }
+
+                @Query
+                List<String> names() { return null; }
+
+                @Query
+                @GraphQLScalar("Link")
+                String link() { return ""; }
+
+                @Query
+                @GraphQLId
+                String id() { return ""; }
+
+                @Query
+                @NonNull String required() { return ""; }
+
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Field
+                String author(@Source Book book) { return ""; }
+
+                @Field(type = "BookConnection")
+                int total(@Source Connection<Book> books) { return 0; }
+            }
+            ''')
+
+        then:
+        sdl.contains('''type Query {
+  books: BookConnection
+  count: Int!
+  id: ID
+  link: Link
+  name: String
+  names: [String]
+  required: String!
+}''')
+        sdl.contains('  author: String\n')
+        sdl.contains('  total: Int!\n')
+        !sdl.contains('Url')
+
+        where:
+        annotation << ['', '@GraphQLScalar("Url")', '@GraphQLId', '@Nullable', '@NonNull']
+    }
+
     void "an annotation of a @GraphQLApi class that has no effect is warned of: #annotation"() {
         when:
         generate('''
@@ -2508,6 +2574,7 @@ interface Media @tag(name: "type") {
         '@GraphQLDescription("The API")'                    | '@GraphQLDescription' | 'Put it on the methods whose fields it describes'
         '@GraphQLDirective("@tag")'                         | '@GraphQLDirective'   | 'Put it on the methods whose fields it applies to'
         '@GraphQLDirective("@tag") @GraphQLDirective("tag")' | '@GraphQLDirective'  | 'Put it on the methods whose fields it applies to'
+        '@GraphQLScalar("Url")'                             | '@GraphQLScalar'      | 'Put it on the methods whose values it maps to the scalar'
         '@GraphQLName("Library")'                           | '@GraphQLName'        | 'Name a field in the @Query, @Mutation, @Subscription or @Field of its method'
         '@Deprecated'                                       | null                  | null
         ''                                                  | null                  | null
