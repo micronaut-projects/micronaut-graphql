@@ -30,6 +30,8 @@ import spock.lang.Shared
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * An operation ends, and its id can be used again, whatever the application throws while it runs.
@@ -51,9 +53,7 @@ class GraphQLWsRequestCompletionSpec extends Specification {
     void "a graphql-ws operation whose #what throws a #error.class.simpleName ends with an error message"() {
         given:
         RequestCompletionSpec.thrown = error
-        GraphQLWsClient client = Flux.from(wsClient.connect(GraphQLWsClient, "/graphql-ws")).blockFirst(Duration.ofSeconds(5))
-        client.send(new ConnectionInitMessage())
-        assert client.nextResponse() instanceof ConnectionAckMessage
+        GraphQLWsClient client = connect()
 
         when:
         client.send(new SubscribeMessage("1", new SubscribeMessage.SubscribePayload(query)))
@@ -74,12 +74,55 @@ class GraphQLWsRequestCompletionSpec extends Specification {
         client?.close()
 
         where:
-        [[what, query], error] << [[["interceptor", "{ intercepted }"], ["value", "{ unwritable }"], ["event", "subscription { unwritable }"], ["exception handler", "subscription { failing { value } }"]], RequestCompletionSpec.ERRORS].combinations()
+        [[what, query], error] << [[["interceptor", "{ intercepted }"], ["value", "{ unwritable }"], ["event", "subscription { unwritable }"], ["exception handler", "subscription { failing { value } }"]] + RequestCompletionSpec.SOURCES, RequestCompletionSpec.ERRORS].combinations()
     }
 
-    void "a connection whose interceptor throws a #error.class.simpleName is closed"() {
+    void "a client completes an operation though cancelling its source throws a #error.class.simpleName"() {
         given:
         RequestCompletionSpec.thrown = error
+        GraphQLWsClient client = connect()
+        client.send(subscribe("1", "subscription { quiet }"))
+
+        when:
+        client.send(new CompleteMessage("1"))
+        client.send(subscribe("1", "{ hello }"))
+
+        then:
+        client.nextResponse() instanceof NextMessage
+        client.nextResponse() instanceof CompleteMessage
+
+        cleanup:
+        client?.close()
+
+        where:
+        error << RequestCompletionSpec.ERRORS
+    }
+
+    void "closing a connection cancels every operation though cancelling the source of others throws a #error.class.simpleName"() {
+        given:
+        RequestCompletionSpec.thrown = error
+        RequestCompletionSpec.cancelled = new CountDownLatch(1)
+        GraphQLWsClient client = connect()
+        client.send(subscribe("1", "subscription { quiet }"))
+        client.send(subscribe("2", "subscription { observed }"))
+        client.send(subscribe("3", "subscription { quiet }"))
+        client.send(subscribe("4", "{ hello }"))
+        assert client.nextResponse() instanceof NextMessage
+
+        when:
+        client.close()
+
+        then:
+        RequestCompletionSpec.cancelled.await(3, TimeUnit.SECONDS)
+
+        where:
+        error << RequestCompletionSpec.ERRORS
+    }
+
+    void "a connection whose interceptor throws a #error.class.simpleName #moment is closed"() {
+        given:
+        RequestCompletionSpec.thrown = error
+        FailingConnectionInterceptor.later = later
         EmbeddedServer server = ApplicationContext.run(EmbeddedServer, [
                 "spec.name"                 : GraphQLWsRequestCompletionSpec.simpleName,
                 "spec.failing"              : true,
@@ -103,14 +146,30 @@ class GraphQLWsRequestCompletionSpec extends Specification {
         server?.close()
 
         where:
-        error << RequestCompletionSpec.ERRORS
+        [[moment, later], error] << [[["as it is called", false], ["as what it returned is subscribed to", true]], RequestCompletionSpec.ERRORS].combinations()
+    }
+
+    private GraphQLWsClient connect() {
+        GraphQLWsClient client = Flux.from(wsClient.connect(GraphQLWsClient, "/graphql-ws")).blockFirst(Duration.ofSeconds(5))
+        client.send(new ConnectionInitMessage())
+        assert client.nextResponse() instanceof ConnectionAckMessage
+        return client
+    }
+
+    private static SubscribeMessage subscribe(String id, String document) {
+        new SubscribeMessage(id, new SubscribeMessage.SubscribePayload(document))
     }
 
     @Singleton
     @Requires(property = "spec.failing-connection")
     static class FailingConnectionInterceptor implements GraphQLWsConnectionInterceptor {
+        static volatile boolean later
+
         @Override
         Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session, GraphQLContext context) {
+            if (later) {
+                return { throw RequestCompletionSpec.thrown } as Publisher<Map<String, Object>>
+            }
             throw RequestCompletionSpec.thrown
         }
     }
