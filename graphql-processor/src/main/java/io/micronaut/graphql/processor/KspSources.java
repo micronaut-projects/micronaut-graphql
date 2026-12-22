@@ -16,6 +16,7 @@
 package io.micronaut.graphql.processor;
 
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
@@ -46,6 +47,8 @@ final class KspSources {
 
     private static final String KOTLIN_VISITOR_CONTEXT = "io.micronaut.kotlin.processing.visitor.KotlinVisitorContext";
 
+    private static final String KOTLIN_METHOD_ELEMENT = "io.micronaut.kotlin.processing.visitor.KotlinMethodElement";
+
     private KspSources() {
     }
 
@@ -55,6 +58,14 @@ final class KspSources {
      */
     static boolean isKsp(VisitorContext context) {
         return context.getClass().getName().equals(KOTLIN_VISITOR_CONTEXT);
+    }
+
+    /**
+     * @param method a method
+     * @return whether KSP gives it, as Kotlin declares it, rather than as its Java signature
+     */
+    static boolean isKsp(MethodElement method) {
+        return method.getClass().getName().equals(KOTLIN_METHOD_ELEMENT);
     }
 
     /**
