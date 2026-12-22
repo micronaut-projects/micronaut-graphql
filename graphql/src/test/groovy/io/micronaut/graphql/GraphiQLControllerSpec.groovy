@@ -109,6 +109,54 @@ class GraphiQLControllerSpec extends Specification {
         embeddedServer.close()
     }
 
+    void "the page is given the paths with a leading slash, which their routes have, when they are configured without one"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                ["spec.name"                 : GraphiQLControllerSpec.simpleName,
+                 "graphql.path"              : "api/graphql",
+                 "graphql.graphiql.enabled"  : true,
+                 "graphql.graphiql.path"     : "tools/graphiql",
+                 "graphql.graphql-ws.enabled": true,
+                 "graphql.graphql-ws.path"   : "api/subscriptions"],
+                Environment.TEST)
+
+        when:
+        String page = context.getBean(GraphiQLController).get()
+
+        then:
+        page.contains("pathToService() + '/api/graphql'")
+        page.contains("graphiqlPath = '/tools/graphiql'")
+        page.contains("graphqlWsPath = '/api/subscriptions'")
+
+        cleanup:
+        context.close()
+    }
+
+    void "the page subscribes over graphql-ws only when it is enabled: #properties"() {
+        given:
+        ApplicationContext context = ApplicationContext.run(
+                ["spec.name"               : GraphiQLControllerSpec.simpleName,
+                 "graphql.graphiql.enabled": true] + properties,
+                Environment.TEST)
+
+        when:
+        String page = context.getBean(GraphiQLController).get()
+
+        then:
+        page.contains("graphqlWsPath = '${path}'")
+        page.contains("if (graphqlWsPath)")
+        page.contains("subscriptionUrl")
+
+        cleanup:
+        context.close()
+
+        where:
+        properties                              | path
+        ["graphql.graphql-ws.enabled": "true"]  | "/graphql-ws"
+        ["graphql.graphql-ws.enabled": "false"] | ""
+        [:]                                     | ""
+    }
+
     void "a GraphiQL version that is not an npm version or tag is rejected: #property=#version"() {
         given:
         ApplicationContext context = ApplicationContext.run(
