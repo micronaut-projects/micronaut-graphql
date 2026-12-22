@@ -28,6 +28,7 @@ import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.core.value.MapPropertyResolver;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
+import org.jspecify.annotations.Nullable;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -61,7 +62,7 @@ public class GraphiQLController {
 
     private final GraphQLConfiguration graphQLConfiguration;
     private final GraphQLConfiguration.GraphiQLConfiguration graphiQLConfiguration;
-    private final GraphQLWsConfiguration graphQLWsConfiguration;
+    private final @Nullable GraphQLWsConfiguration graphQLWsConfiguration;
 
     private final ResourceResolver resourceResolver;
     private final ConversionService conversionService;
@@ -72,13 +73,14 @@ public class GraphiQLController {
      * Default constructor.
      *
      * @param graphQLConfiguration   the {@link GraphQLConfiguration} instance
-     * @param graphQLWsConfiguration the {@link GraphQLWsConfiguration} instance
+     * @param graphQLWsConfiguration the {@link GraphQLWsConfiguration} instance, or {@code null}
+     *                               when {@code graphql.graphql-ws.enabled} is {@code false}
      * @param resourceResolver       the {@link ResourceResolver} instance
      * @param conversionService      the {@link ConversionService} instance
      */
     public GraphiQLController(
             GraphQLConfiguration graphQLConfiguration,
-            GraphQLWsConfiguration graphQLWsConfiguration,
+            @Nullable GraphQLWsConfiguration graphQLWsConfiguration,
             ResourceResolver resourceResolver,
             ConversionService conversionService) {
         this.graphQLConfiguration = graphQLConfiguration;
@@ -123,11 +125,12 @@ public class GraphiQLController {
         parameters.put("graphiqlVersion", npmVersion("graphql.graphiql.version", graphiQLConfiguration.getVersion()));
         parameters.put("graphiqlExplorerPluginVersion", npmVersion("graphql.graphiql.explorer-plugin-version",
                 graphiQLConfiguration.getExplorerPluginVersion()));
-        parameters.put("graphqlPath", escapeJsString(graphQLConfiguration.getPath()));
-        String graphQLWsPath = graphQLWsConfiguration.isEnabled() ? graphQLWsConfiguration.getPath() : "";
+        parameters.put("graphqlPath", escapeJsString(GraphQLConfiguration.withLeadingSlash(graphQLConfiguration.getPath())));
+        String graphQLWsPath = graphQLWsConfiguration != null && graphQLWsConfiguration.isEnabled()
+                ? GraphQLConfiguration.withLeadingSlash(graphQLWsConfiguration.getPath()) : "";
         parameters.put("graphqlWsPath", escapeJsString(graphQLWsPath));
         parameters.put("pageTitle", escapeHtml(graphiQLConfiguration.getPageTitle()));
-        parameters.put("graphiqlPath", escapeJsString(graphiQLConfiguration.getPath()));
+        parameters.put("graphiqlPath", escapeJsString(GraphQLConfiguration.withLeadingSlash(graphiQLConfiguration.getPath())));
         graphiQLConfiguration.getTemplateParameters().forEach((name, value) ->
                 // De-capitalize and de-hyphenate the parameter names.
                 // Otherwise, `graphiql.template-parameters.magicWord` would be put as `magic-word` in the

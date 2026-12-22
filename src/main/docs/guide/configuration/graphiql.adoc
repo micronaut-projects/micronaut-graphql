@@ -15,6 +15,9 @@ or a partial version, such as `3` or `3.x`, which npm resolves to the latest mat
 It also takes into account the `graphql.path` application property,
 to provide a seamless integration with the configured GraphQL endpoint path.
 
+Graph__i__QL runs queries and mutations over HTTP, and subscriptions over <<graphql-ws, graphql-ws>>: set `graphql.graphql-ws.enabled` to `true` to run
+subscriptions from the page, which connects to `graphql.graphql-ws.path`. While graphql-ws is off, Graph__i__QL reports an error for a subscription.
+
 If further customisations are required, a custom Graph__i__QL
 https://github.com/micronaut-projects/micronaut-graphql/blob/serving-over-http/graphql/src/main/resources/graphiql/index.html[template]
 can be provided. Either by providing the custom template at `src/main/resources/graphiql/index.html` or via the `graphiql.template-path`
