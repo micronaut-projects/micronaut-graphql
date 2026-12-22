@@ -877,6 +877,8 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                         },
                         () -> shutDown(fragments))
                 .map(payload -> StreamErrors.signalled(context, () -> errorMapper.mapErrors(payload, environments)))
+                // no payload follows one whose errors could not be mapped
+                .doOnError(error -> cancel(executionInput))
                 .doOnSubscribe(subscription -> subscribed.set(true))
                 .doOnCancel(() -> {
                     cancelled.set(true);
@@ -892,6 +894,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             // which cancels the execution. It subscribes first, as GraphQL Java gives the payloads
             // of a cancelled execution to no subscriber
             ExecutionResults.cancelUnsubscribed(discarded);
+            stop.discarded();
             cancel(executionInput);
             end.run();
         });
@@ -1272,7 +1275,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                     inFlight.remove(executionInput);
                     release.run();
                 });
-        Runnable discard = once(() -> ExecutionResults.cancelUnsubscribed(events));
+        Runnable discard = once(() -> {
+            ExecutionResults.cancelUnsubscribed(events);
+            stop.discarded();
+        });
         discardOut.set(discard);
         endOnClose(executionInput, shutDown(stop, subscribed, discard, executionInput, release));
         if (pending != null) {
@@ -1612,10 +1618,20 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
 
         private final Sinks.Empty<Void> signal = Sinks.empty();
         private volatile boolean stopped;
+        private volatile boolean discarded;
 
         void stop() {
             stopped = true;
             signal.tryEmitEmpty();
+        }
+
+        /**
+         * The events or payloads were subscribed to and cancelled, as no one receives them: whoever
+         * subscribes later, such as to discard the result that carries them too, gets none, and
+         * their source is not subscribed to again.
+         */
+        void discarded() {
+            discarded = true;
         }
 
         /**
@@ -1632,6 +1648,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                 if (stopped && subscribed.get()) {
                     // discarded as they were stopped: the source is not subscribed to again
                     return Mono.just(last.get());
+                }
+                if (discarded) {
+                    return Flux.empty();
                 }
                 AtomicBoolean terminated = new AtomicBoolean();
                 return source.doOnTerminate(() -> terminated.set(true))

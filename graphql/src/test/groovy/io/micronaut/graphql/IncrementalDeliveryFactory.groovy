@@ -254,6 +254,31 @@ class IncrementalDeliveryFactory {
         }
     }
 
+    /**
+     * Cancels the request once its execution finishes, and then gives the result, in a stage that
+     * cannot be cancelled.
+     */
+    @Singleton
+    @Requires(property = "spec.incremental-late", value = "true")
+    static class LateInterceptor implements GraphQLInterceptor {
+        private final IncrementalState state
+
+        LateInterceptor(IncrementalState state) {
+            this.state = state
+        }
+
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, Chain chain) {
+            CompletableFuture<ExecutionResult> given = new CompletableFuture<>()
+            chain.proceed(request).thenAccept { result ->
+                state.stage.cancel(false)
+                given.complete(result)
+                state.lateResults.incrementAndGet()
+            }
+            given.minimalCompletionStage()
+        }
+    }
+
     @Singleton
     @Requires(property = "spec.incremental-metrics", value = "true")
     SimpleMeterRegistry meterRegistry() {
@@ -308,6 +333,10 @@ class IncrementalDeliveryFactory {
          */
         volatile CompletableFuture<ExecutionResult> stage
         volatile boolean ticksCancelled
+        /**
+         * The results that an interceptor gave after the request was cancelled.
+         */
+        final java.util.concurrent.atomic.AtomicInteger lateResults = new java.util.concurrent.atomic.AtomicInteger()
     }
 
     /**

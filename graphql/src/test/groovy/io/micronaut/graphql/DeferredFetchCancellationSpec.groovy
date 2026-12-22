@@ -1,6 +1,7 @@
 package io.micronaut.graphql
 
 import graphql.GraphQL
+import graphql.GraphQLError
 import graphql.incremental.DelayedIncrementalPartialResult
 import graphql.incremental.IncrementalExecutionResult
 import graphql.schema.DataFetcher
@@ -75,6 +76,36 @@ class DeferredFetchCancellationSpec extends Specification {
         "the operation times out"         | "500ms"
     }
 
+    void "the pending value of a deferred fragment is cancelled when the error of another cannot be resolved"() {
+        given:
+        context = ApplicationContext.run(["spec.name": DeferredFetchCancellationSpec.simpleName,
+                                          "spec.resolver": "failing",
+                                          "graphql.execution.incremental.enabled": true])
+        CompletableFuture<Throwable> failure = new CompletableFuture<>()
+
+        when:
+        IncrementalExecutionResult result = context.getBean(GraphQLExecutor)
+                .execute(GraphQLRequest.builder('{ fast ... @defer(label: "later") { slow } ... @defer(label: "failing") { failing } }')
+                        .incrementalDelivery(true).build())
+                .toCompletableFuture().get(5, TimeUnit.SECONDS) as IncrementalExecutionResult
+        Flux.from(result.incrementalItemPublisher).subscribe({ }, { failure.complete(it) })
+
+        then:
+        StreamErrors.unwrap(failure.get(5, TimeUnit.SECONDS)) instanceof NoClassDefFoundError
+        new PollingConditions(timeout: 5).eventually {
+            assert PENDING.get().cancelled
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.resolver", value = "failing")
+    static class FailingResolver implements GraphQLExceptionResolver {
+        @Override
+        GraphQLError resolve(Throwable exception, GraphQLError error) {
+            throw new NoClassDefFoundError("example/Resolver")
+        }
+    }
+
     @Factory
     @Requires(property = "spec.name", value = "DeferredFetchCancellationSpec")
     static class SchemaFactory {
@@ -85,6 +116,7 @@ class DeferredFetchCancellationSpec extends Specification {
             def wiring = RuntimeWiring.newRuntimeWiring()
                     .type(TypeRuntimeWiring.newTypeWiring("Query")
                             .dataFetcher("fast", { "fast" } as DataFetcher)
+                            .dataFetcher("failing", { throw new IllegalStateException("failed") } as DataFetcher)
                             .dataFetcher("slow", {
                                 CompletableFuture<String> future = new CompletableFuture<>()
                                 PENDING.set(future)
@@ -92,7 +124,7 @@ class DeferredFetchCancellationSpec extends Specification {
                                 future
                             } as DataFetcher))
                     .build()
-            def registry = new SchemaParser().parse("type Query { fast: String, slow: String }")
+            def registry = new SchemaParser().parse("type Query { fast: String, slow: String, failing: String }")
             return GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         }
     }

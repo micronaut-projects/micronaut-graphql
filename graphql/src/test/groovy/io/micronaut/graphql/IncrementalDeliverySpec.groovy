@@ -1525,6 +1525,25 @@ class IncrementalDeliverySpec extends Specification {
         subscriptions.get() == 1
     }
 
+    void "a subscription cancelled as its execution finishes, whose result an interceptor still gives, is subscribed to once to discard it"() {
+        given:
+        start(true, ["spec.incremental-late": "true"])
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        state.stage = executor.execute(GraphQLRequest.builder("subscription { ticks }").build()).toCompletableFuture()
+        AtomicInteger subscriptions = new AtomicInteger()
+
+        when:
+        state.ticks.complete(Flux.defer {
+            subscriptions.incrementAndGet()
+            Flux.<Integer>never().doOnCancel { state.ticksCancelled = true }
+        })
+
+        then:
+        state.stage.isCancelled()
+        eventually { state.lateResults.get() == 1 && state.ticksCancelled && state.registries[0].closed && executor.inFlight.isEmpty() }
+        subscriptions.get() == 1
+    }
+
     private void start(boolean enabled = true, Map<String, Object> properties = [:]) {
         embeddedServer = ApplicationContext.run(EmbeddedServer, [
                 "spec.incremental"                    : "true",
