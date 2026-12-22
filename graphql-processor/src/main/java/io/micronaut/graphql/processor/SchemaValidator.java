@@ -497,6 +497,10 @@ final class SchemaValidator {
             // the value of each parent, as in Map<Book, @Nullable Author> or List<@Nullable Author>
             nullable = nullable || JavaTypes.isNullableType(type);
         }
+        if (type.getName().equals(JavaTypes.DATA_FETCHER_RESULT)) {
+            type = JavaTypes.elementType(type);
+            nullable = nullable || JavaTypes.isNullableType(type);
+        }
         if (type.getName().equals(JavaTypes.OPTIONAL)) {
             type = JavaTypes.elementType(type);
             nullable = true;
@@ -556,7 +560,12 @@ final class SchemaValidator {
                 return;
             }
             ClassElement element = JavaTypes.elementType(type);
-            checkOutput(list.getType(), element, JavaTypes.isNullableType(element), at, definition, what + " element");
+            boolean elementNullable = JavaTypes.isNullableType(element);
+            if (element.getName().equals(JavaTypes.DATA_FETCHER_RESULT)) {
+                element = JavaTypes.elementType(element);
+                elementNullable = elementNullable || JavaTypes.isNullableType(element);
+            }
+            checkOutput(list.getType(), element, elementNullable, at, definition, what + " element");
             return;
         }
         String name = ((TypeName) schemaType).getName();
@@ -876,6 +885,10 @@ final class SchemaValidator {
     private void checkValue(FieldDefinition field, ClassElement valueType, Element element, String coordinate) {
         ClassElement type = valueType;
         boolean nullable = JavaTypes.isNullable(element, type);
+        if (type.getName().equals(JavaTypes.DATA_FETCHER_RESULT)) {
+            type = JavaTypes.elementType(type);
+            nullable = nullable || JavaTypes.isNullableType(type);
+        }
         if (type.getName().equals(JavaTypes.OPTIONAL)) {
             type = JavaTypes.elementType(type);
             nullable = true;

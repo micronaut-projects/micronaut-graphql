@@ -72,7 +72,7 @@ The file is a build output that you can diff in review, publish to a schema regi
 |`List`, `Set`, `Iterable`, array, or reactive `Publisher`
 |List type `[T]`
 
-|`Optional<T>`, `OptionalInt`/`Long`/`Double`, `InputValue<T>`, `CompletionStage<T>`
+|`Optional<T>`, `OptionalInt`/`Long`/`Double`, `InputValue<T>`, `DataFetcherResult<T>`, `CompletionStage<T>`
 |Unwrapped `T` (nullable for `Optional*` and `InputValue`)
 
 |`String`, `char`, `CharSequence`

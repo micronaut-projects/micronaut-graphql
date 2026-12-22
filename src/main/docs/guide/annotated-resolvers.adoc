@@ -262,7 +262,7 @@ An argument value that cannot be converted to the type of its parameter, such as
 }
 ----
 
-Resolver methods can return values directly, a `CompletionStage`, or reactive types (`Mono`, `Flux`, etc.). Single-value reactive publishers provide the field result (or a list element), while multi-value publishers (`Flux`) are collected for list fields and streamed directly for `@Subscription` methods (which also accept `java.util.concurrent.Flow.Publisher` and Kotlin `Flow`, provided `kotlinx-coroutines-reactive` is on the classpath). Kotlin `suspend` resolvers are supported natively. Returning a non-`CompletionStage` `java.util.concurrent.Future` is rejected at compile time because it cannot be awaited without blocking.
+Resolver methods can return values directly, a `CompletionStage`, `DataFetcherResult<T>` (for attaching per-field errors or local context, also inside lists as `List<DataFetcherResult<T>>`), or reactive types (`Mono`, `Flux`, etc.). Single-value reactive publishers provide the field result (or a list element), while multi-value publishers (`Flux`) are collected for list fields and streamed directly for `@Subscription` methods (which also accept `java.util.concurrent.Flow.Publisher` and Kotlin `Flow`, provided `kotlinx-coroutines-reactive` is on the classpath). Kotlin `suspend` resolvers are supported natively. Returning a non-`CompletionStage` `java.util.concurrent.Future` is rejected at compile time because it cannot be awaited without blocking.
 
 With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Micronaut Validation] on the classpath, `@Valid` and Jakarta Validation constraints on resolver parameters and `InputValue<@NotBlank ...>` / `@Valid InputValue<...>` wrappers are checked when present (omitted `InputValue` fields skip validation) before the method runs. Constraint violations produce a `BAD_REQUEST` error with a structured `violations` extension, which holds the `path` of each violation from the argument, such as `input.title` or `input.chapters[0].title` for an element of a list, and its `message`:
 
@@ -303,6 +303,8 @@ To register named `DataLoader` instances explicitly per request instead of using
 
 snippet::io.micronaut.graphql.docs.AuthorDataLoaderRegistrar[project-base="docs-examples/guide", tags="imports,clazz"]
 
+By default (`graphql.schema.check-data-loaders=true`), startup fails if a resolver declares a `DataLoader` parameter when no `DataLoaderRegistrar` or `DataLoaderRegistry` bean exists. Override `DataLoaderRegistrar#getDataLoaderNames()` to declare static loader names so startup also catches renamed or missing loaders (if any registrar leaves `getDataLoaderNames()` empty, the name check is skipped for dynamic registrars).
+
 See <<data-loaders, Using DataLoaders>> for all batching and `DataLoaderRegistry` options.
 
 == Interfaces and unions
@@ -311,11 +313,14 @@ Returned objects for GraphQL interfaces and unions are resolved to concrete obje
 
 == Schema extension hooks
 
-Customize the generated schema and wiring without replacing the whole `GraphQL` bean using three extension interfaces:
+Customize the generated schema and wiring without replacing the whole `GraphQL` bean using four extension interfaces:
 
 * api:graphql.binding.TypeDefinitionRegistryConfigurer[] — runs in `Ordered` order to transform or merge additional SDL definitions into `TypeDefinitionRegistry` before wiring.
 * api:graphql.binding.RuntimeWiringConfigurer[] — registers custom scalars, schema directives, type resolvers, or fallback data fetchers.
+* api:graphql.binding.GraphQLFieldDecorator[] — wraps each annotated resolver field's `DataFetcher` once at startup with access to api:graphql.binding.GraphQLFieldDescriptor[] (coordinate, `ExecutableMethod`, and annotation metadata). Decorators run in `Ordered` order (lowest `getOrder()` wraps outermost) inside any `SchemaDirectiveWiring` and inside `@Secured`/`@RolesAllowed` access checks.
 * api:graphql.binding.ExecutableSchemaFactory[] — customizes `SchemaGenerator#makeExecutableSchema` (for instance, applying Apollo Federation subgraph transformations) while retaining all compiled `@GraphQLApi` resolvers.
+
+By default (`graphql.schema.check-unwired-directives=true`), startup fails when the schema applies any non-built-in directive (outside `@deprecated`, `@specifiedBy`, `@oneOf`, `@skip`, `@include`) that has no `SchemaDirectiveWiring` registered. List metadata-only directives under `graphql.schema.inert-directives`, register a `SchemaDirectiveWiring` via `RuntimeWiringConfigurer`, or disable the check with `graphql.schema.check-unwired-directives=false`. The check is skipped when a custom `ExecutableSchemaFactory`, a global `SchemaDirectiveWiring`, or a custom `WiringFactory` is registered.
 
 For example, register a custom scalar from `graphql-java-extended-scalars`:
 

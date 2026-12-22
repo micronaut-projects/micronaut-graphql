@@ -438,6 +438,10 @@ final class SchemaGenerator {
             type = JavaTypes.isMap(type) ? arguments.size() > 1 ? arguments.get(1) : ClassElement.of(Object.class) : JavaTypes.elementType(type);
             nonNull = !JavaTypes.isNullableType(type) && (JavaTypes.isNonNullType(type) || nullMarked);
         }
+        if (type.getName().equals(JavaTypes.DATA_FETCHER_RESULT)) {
+            type = JavaTypes.elementType(type);
+            nonNull = !JavaTypes.isNullableType(type) && (JavaTypes.isNonNullType(type) || nullMarked);
+        }
         if (type.getName().equals("void") || type.getName().equals("java.lang.Void") || type.getName().equals("kotlin.Unit")) {
             fail(what + " has no value: its resolver returns " + type.getName(), method);
             return null;
@@ -530,6 +534,9 @@ final class SchemaGenerator {
         }
         if (JavaTypes.isCollection(type) || JavaTypes.isMulti(type)) {
             ClassElement element = JavaTypes.elementType(type);
+            if (element.getName().equals(JavaTypes.DATA_FETCHER_RESULT)) {
+                element = JavaTypes.elementType(element);
+            }
             boolean elementId = id || JavaTypes.typeAnnotationMetadata(element).hasAnnotation(GraphQLId.class);
             String elementScalar = customScalarName(null, element);
             if (elementScalar == null) {

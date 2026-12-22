@@ -49,6 +49,7 @@ final class JavaTypes {
     static final String OPTIONAL_LONG = "java.util.OptionalLong";
     static final String OPTIONAL_DOUBLE = "java.util.OptionalDouble";
     static final String INPUT_VALUE = "io.micronaut.graphql.InputValue";
+    static final String DATA_FETCHER_RESULT = "graphql.execution.DataFetcherResult";
     static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
     static final String CONTINUATION = "kotlin.coroutines.Continuation";
     static final String NULL_MARKED = "org.jspecify.annotations.NullMarked";

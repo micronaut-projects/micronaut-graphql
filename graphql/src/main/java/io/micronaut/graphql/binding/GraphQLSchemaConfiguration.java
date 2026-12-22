@@ -21,6 +21,7 @@ import io.micronaut.core.naming.conventions.StringConvention;
 import io.micronaut.core.util.Toggleable;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.scheduling.TaskExecutors;
+import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Map;
@@ -61,9 +62,22 @@ public class GraphQLSchemaConfiguration {
      */
     public static final boolean DEFAULT_OFFLOAD_BLOCKING = true;
 
+    /**
+     * The default value of whether unwired schema directives fail startup.
+     */
+    public static final boolean DEFAULT_CHECK_UNWIRED_DIRECTIVES = true;
+
+    /**
+     * The default value of whether resolver {@code DataLoader} parameters are verified at startup.
+     */
+    public static final boolean DEFAULT_CHECK_DATA_LOADERS = true;
+
     private List<String> locations = List.of();
     private boolean offloadBlocking = DEFAULT_OFFLOAD_BLOCKING;
     private boolean checkFiles = DEFAULT_CHECK_FILES;
+    private boolean checkUnwiredDirectives = DEFAULT_CHECK_UNWIRED_DIRECTIVES;
+    private Set<String> inertDirectives = Set.of();
+    private boolean checkDataLoaders = DEFAULT_CHECK_DATA_LOADERS;
     private String blockingExecutor = TaskExecutors.BLOCKING;
     private PrinterConfiguration printer = new PrinterConfiguration();
     private ScalarsConfiguration scalars = new ScalarsConfiguration();
@@ -103,6 +117,65 @@ public class GraphQLSchemaConfiguration {
      */
     public void setCheckFiles(boolean checkFiles) {
         this.checkFiles = checkFiles;
+    }
+
+    /**
+     * @return whether unwired schema directives fail startup
+     * @since 6.0.0
+     */
+    public boolean isCheckUnwiredDirectives() {
+        return checkUnwiredDirectives;
+    }
+
+    /**
+     * Sets whether startup fails when the schema applies a non-built-in directive that has no
+     * {@code SchemaDirectiveWiring} registered and is not listed in
+     * {@link #getInertDirectives()}. Default {@value #DEFAULT_CHECK_UNWIRED_DIRECTIVES}.
+     *
+     * @param checkUnwiredDirectives whether unwired schema directives fail startup
+     * @since 6.0.0
+     */
+    public void setCheckUnwiredDirectives(boolean checkUnwiredDirectives) {
+        this.checkUnwiredDirectives = checkUnwiredDirectives;
+    }
+
+    /**
+     * @return directive names that are intentionally left unwired
+     * @since 6.0.0
+     */
+    public Set<String> getInertDirectives() {
+        return inertDirectives;
+    }
+
+    /**
+     * Sets directive names (without the leading {@code @}) that are intentionally left without a
+     * {@code SchemaDirectiveWiring}, such as metadata-only directives.
+     *
+     * @param inertDirectives the inert directive names
+     * @since 6.0.0
+     */
+    public void setInertDirectives(@Nullable Set<String> inertDirectives) {
+        this.inertDirectives = inertDirectives == null ? Set.of() : Set.copyOf(inertDirectives);
+    }
+
+    /**
+     * @return whether resolver {@code DataLoader} parameters are verified at startup
+     * @since 6.0.0
+     */
+    public boolean isCheckDataLoaders() {
+        return checkDataLoaders;
+    }
+
+    /**
+     * Sets whether startup verifies that resolver {@code DataLoader} parameters have a matching
+     * {@link io.micronaut.graphql.DataLoaderRegistrar} (or custom {@code DataLoaderRegistry}).
+     * Default {@value #DEFAULT_CHECK_DATA_LOADERS}.
+     *
+     * @param checkDataLoaders whether resolver {@code DataLoader} parameters are verified at startup
+     * @since 6.0.0
+     */
+    public void setCheckDataLoaders(boolean checkDataLoaders) {
+        this.checkDataLoaders = checkDataLoaders;
     }
 
     /**

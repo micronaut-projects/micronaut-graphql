@@ -42,9 +42,11 @@ import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.graphql.DataLoaderRegistrar;
+import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
+import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Source;
@@ -57,6 +59,8 @@ import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.scheduling.annotation.ExecuteOn;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
+import org.dataloader.DataLoader;
+import org.dataloader.DataLoaderRegistry;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
@@ -73,11 +77,14 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Builds the {@link GraphQL} bean from the SDL files of the application and the resolver methods
@@ -107,7 +114,7 @@ final class GraphQLApiFactory {
                     GraphQLSchemaConfiguration configuration,
                     List<RuntimeWiringConfigurer> configurers,
                     ConversionService conversionService) {
-        return graphQL(beanContext, resourceResolver, configuration, List.of(), List.of(), configurers, null, conversionService, null);
+        return graphQL(beanContext, resourceResolver, configuration, List.of(), List.of(), List.of(), configurers, null, conversionService, null);
     }
 
     /**
@@ -116,6 +123,7 @@ final class GraphQLApiFactory {
      * @param configuration       the schema configuration
      * @param registryConfigurers the type definition registry configurers
      * @param scalarProviders     providers of custom scalar types
+     * @param fieldDecorators     decorators applied to annotated resolver field data fetchers
      * @param configurers         the runtime wiring configurers
      * @param schemaFactory       optional executable schema factory (for example for Apollo Federation)
      * @param conversionService   converts arguments
@@ -130,6 +138,7 @@ final class GraphQLApiFactory {
                     GraphQLSchemaConfiguration configuration,
                     List<TypeDefinitionRegistryConfigurer> registryConfigurers,
                     List<GraphQLScalarProvider> scalarProviders,
+                    List<GraphQLFieldDecorator> fieldDecorators,
                     List<RuntimeWiringConfigurer> configurers,
                     @Nullable ExecutableSchemaFactory schemaFactory,
                     ConversionService conversionService,
@@ -148,9 +157,12 @@ final class GraphQLApiFactory {
             throw new ConfigurationException("No GraphQL schema was found for the @GraphQLApi beans. Add SDL files under"
                     + " src/main/resources/graphql, or set " + GraphQLSchemaConfiguration.PREFIX + ".locations");
         }
+        List<GraphQLFieldDecorator> sortedDecorators = new ArrayList<>(fieldDecorators);
+        OrderUtil.sort(sortedDecorators);
         RuntimeWiring.Builder wiring = RuntimeWiring.newRuntimeWiring();
-        new ResolverBinder(beanContext, configuration, new InputConverter(conversionService), rootTypes(registry), rolesResolver, wiring)
-                .bind(modules);
+        ResolverBinder resolverBinder = new ResolverBinder(beanContext, configuration, new InputConverter(conversionService),
+                rootTypes(registry), rolesResolver, wiring, sortedDecorators);
+        resolverBinder.bind(modules);
         wireRenamedEnumValues(modules, registry, wiring);
         for (TypeDefinition<?> type : registry.types().values()) {
             if (type instanceof InterfaceTypeDefinition || type instanceof UnionTypeDefinition) {
@@ -177,6 +189,12 @@ final class GraphQLApiFactory {
         }
         if (addedScalar) {
             runtimeWiring = wiring.build();
+        }
+        if (configuration.isCheckUnwiredDirectives() && schemaFactory == null) {
+            SchemaDirectiveCheck.check(registry, runtimeWiring, configuration.getInertDirectives());
+        }
+        if (configuration.isCheckDataLoaders()) {
+            checkDataLoaders(beanContext, resolverBinder.requiredDataLoaders());
         }
         GraphQLSchema schema = schemaFactory != null
                 ? schemaFactory.build(registry, runtimeWiring)
@@ -253,9 +271,57 @@ final class GraphQLApiFactory {
     @Singleton
     @Requires(condition = BatchedFieldsCondition.class)
     DataLoaderRegistrar batchedFieldsRegistrar() {
-        return (registry, request) -> {
-            // The loaders are created on first use, see BatchedDataFetcher
-        };
+        return new BatchedFieldsRegistrar();
+    }
+
+    /**
+     * Checks at startup that resolver {@code DataLoader} parameters correspond to registered
+     * loaders when no custom {@link DataLoaderRegistry} bean is present.
+     */
+    static void checkDataLoaders(BeanContext beanContext, Map<String, Set<String>> requiredDataLoaders) {
+        if (requiredDataLoaders.isEmpty() || beanContext.containsBean(DataLoaderRegistry.class)) {
+            return;
+        }
+        List<DataLoaderRegistrar> registrars = beanContext.getBeansOfType(DataLoaderRegistrar.class).stream()
+                .filter(registrar -> !(registrar instanceof BatchedFieldsRegistrar))
+                .toList();
+        if (registrars.isEmpty()) {
+            throw new ConfigurationException("GraphQL resolver methods declare DataLoader parameters that have no DataLoaderRegistrar"
+                    + " or DataLoaderRegistry bean registered: " + formatRequiredDataLoaders(requiredDataLoaders)
+                    + ". Register a DataLoaderRegistrar or DataLoaderRegistry bean, or disable this check with "
+                    + GraphQLSchemaConfiguration.PREFIX + ".check-data-loaders=false");
+        }
+        Set<String> available = new TreeSet<>();
+        boolean allDeclared = true;
+        for (DataLoaderRegistrar registrar : registrars) {
+            Set<String> names = registrar.getDataLoaderNames();
+            if (names == null || names.isEmpty()) {
+                allDeclared = false;
+                break;
+            }
+            available.addAll(names);
+        }
+        if (!allDeclared) {
+            return;
+        }
+        Map<String, Set<String>> missing = new TreeMap<>();
+        requiredDataLoaders.forEach((name, coordinates) -> {
+            if (!available.contains(name)) {
+                missing.put(name, coordinates);
+            }
+        });
+        if (!missing.isEmpty()) {
+            throw new ConfigurationException("GraphQL resolver methods declare DataLoader parameters that are not registered: "
+                    + formatRequiredDataLoaders(missing) + ". Registered DataLoaders are: " + String.join(", ", available)
+                    + ". Register the missing loaders in a DataLoaderRegistrar bean (and include them in getDataLoaderNames()),"
+                    + " or disable this check with " + GraphQLSchemaConfiguration.PREFIX + ".check-data-loaders=false");
+        }
+    }
+
+    private static String formatRequiredDataLoaders(Map<String, Set<String>> loaders) {
+        return loaders.entrySet().stream()
+                .map(entry -> "'" + entry.getKey() + "' (" + String.join(", ", entry.getValue()) + ")")
+                .collect(Collectors.joining(", "));
     }
 
     /**
@@ -419,7 +485,9 @@ final class GraphQLApiFactory {
         private final Map<String, String> rootTypes;
         private final @Nullable GraphQLRolesResolver rolesResolver;
         private final RuntimeWiring.Builder wiring;
+        private final List<GraphQLFieldDecorator> fieldDecorators;
         private final Map<String, ExecutableMethod<?, ?>> bound = new HashMap<>();
+        private final Map<String, Set<String>> requiredDataLoaders = new TreeMap<>();
 
         /**
          * @param beanContext   the bean context
@@ -431,12 +499,32 @@ final class GraphQLApiFactory {
          */
         ResolverBinder(BeanContext beanContext, GraphQLSchemaConfiguration configuration, InputConverter converter,
                        Map<String, String> rootTypes, @Nullable GraphQLRolesResolver rolesResolver, RuntimeWiring.Builder wiring) {
+            this(beanContext, configuration, converter, rootTypes, rolesResolver, wiring, List.of());
+        }
+
+        /**
+         * @param beanContext     the bean context
+         * @param configuration   the schema configuration
+         * @param converter       converts arguments
+         * @param rootTypes       the root type of each operation kind
+         * @param rolesResolver   finds the roles of a request's user, for access annotations
+         * @param wiring          the runtime wiring that the data fetchers are added to
+         * @param fieldDecorators ordered decorators applied to bound field data fetchers
+         */
+        ResolverBinder(BeanContext beanContext, GraphQLSchemaConfiguration configuration, InputConverter converter,
+                       Map<String, String> rootTypes, @Nullable GraphQLRolesResolver rolesResolver, RuntimeWiring.Builder wiring,
+                       List<GraphQLFieldDecorator> fieldDecorators) {
             this.beanContext = beanContext;
             this.configuration = configuration;
             this.converter = converter;
             this.rootTypes = rootTypes;
             this.rolesResolver = rolesResolver;
             this.wiring = wiring;
+            this.fieldDecorators = List.copyOf(fieldDecorators);
+        }
+
+        Map<String, Set<String>> requiredDataLoaders() {
+            return requiredDataLoaders;
         }
 
         /**
@@ -563,12 +651,30 @@ final class GraphQLApiFactory {
                 throw new ConfigurationException("The field " + coordinate + " is resolved by both "
                         + previous.getDescription(true) + " and " + executableMethod.getDescription(true));
             }
+            for (Argument<?> arg : executableMethod.getArguments()) {
+                if (arg.getType() == DataLoader.class) {
+                    String loaderName = arg.getAnnotationMetadata().stringValue(io.micronaut.graphql.annotation.Argument.class)
+                            .filter(s -> !s.isEmpty())
+                            .or(() -> arg.getAnnotationMetadata().stringValue(GraphQLName.class).filter(s -> !s.isEmpty()))
+                            .orElse(arg.getName());
+                    requiredDataLoaders.computeIfAbsent(loaderName, ignored -> new TreeSet<>()).add(coordinate);
+                }
+            }
             @SuppressWarnings("unchecked")
             ResolverMethod method = new ResolverMethod((ExecutableMethod<Object, Object>) executableMethod, bean,
                     executor(beanContext, configuration, executableMethod, subscription));
             DataFetcher<?> resolver = batched
                     ? new BatchedDataFetcher(coordinate, method, converter)
                     : new ResolverDataFetcher(method, converter, subscription, sourceArgument);
+            if (!fieldDecorators.isEmpty()) {
+                GraphQLFieldDescriptor descriptor = new GraphQLFieldDescriptor(typeName, fieldName, executableMethod, subscription, batched);
+                // Iterate in reverse order so the decorator with the lowest getOrder() wraps outermost.
+                for (int i = fieldDecorators.size() - 1; i >= 0; i--) {
+                    GraphQLFieldDecorator decorator = fieldDecorators.get(i);
+                    resolver = Objects.requireNonNull(decorator.decorate(descriptor, resolver),
+                            () -> "GraphQLFieldDecorator " + decorator.getClass().getName() + " returned null for field " + coordinate);
+                }
+            }
             DataFetcher<?> dataFetcher = secured(executableMethod, rolesResolver, resolver);
             wiring.type(typeName, builder -> builder.dataFetcher(fieldName, dataFetcher));
         }
@@ -650,6 +756,18 @@ final class GraphQLApiFactory {
                 name = configuration.getBlockingExecutor();
             }
             return beanContext.getBean(ExecutorService.class, Qualifiers.byName(name));
+        }
+    }
+
+    /**
+     * Marker registrar enabling per-request {@link DataLoaderRegistry} creation for
+     * {@link Batched} fields, whose loaders are created lazily by {@link BatchedDataFetcher}.
+     */
+    static final class BatchedFieldsRegistrar implements DataLoaderRegistrar {
+
+        @Override
+        public void registerDataLoaders(DataLoaderRegistry registry, GraphQLRequest request) {
+            // The loaders are created on first use, see BatchedDataFetcher
         }
     }
 }
