@@ -99,6 +99,9 @@ The file is a build output that you can diff in review, publish to a schema regi
 |`LocalDate`, `LocalTime`, `LocalDateTime`
 |`Date`, `Time`, `LocalDateTime` (ISO-8601 strings)
 
+|`OffsetTime`
+|`Time`, with an offset, such as `10:15:30Z`
+
 |`OffsetDateTime`, `ZonedDateTime`, `Instant`
 |`DateTime` (ISO-8601 offset/timestamp string)
 
