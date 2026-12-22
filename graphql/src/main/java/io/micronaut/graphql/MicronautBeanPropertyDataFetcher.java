@@ -241,7 +241,9 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      * if that has no such property, through the introspection of that class of the index. A field
      * bound to a property that its introspection leaves out of the object type reads nothing.
      * Each property keeps the access rule of its access annotations, or of its type's, and is
-     * formatted as its {@code @Format} says, as a property read by its name is.
+     * formatted as its {@code @Format} says, as a property read by its name is. The access
+     * annotations that the class adds to a property read through the introspection of a supertype
+     * are looked for too.
      */
     private BoundFields boundFields(Class<?> type) {
         Map<String, BeanProperty<Object, Object>> own = readable(BeanIntrospector.SHARED.findIntrospection(type));
@@ -263,7 +265,7 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
                 if (isIgnoredOutput(read)) {
                     ignored.add(field);
                 } else {
-                    fields.put(field, new IntrospectedField(read, access(read), formatting(read, argument(read))));
+                    fields.put(field, new IntrospectedField(read, access(type, read), formatting(read, argument(read))));
                 }
             });
         }
@@ -271,13 +273,36 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
     }
 
     /**
-     * @return the access rule of the access annotations of a property, or of its type
+     * @param type     the class of the object the property is read from
+     * @param property the property, of the introspection of the class or of a supertype
+     * @return the access rule of the property, or {@code null} if everyone may read it
      */
-    private static @Nullable PropertyAccess access(BeanProperty<Object, Object> property) {
-        PropertyAccess access = PropertyAccess.of(property.getAnnotationMetadata(), property.getDeclaringBean().getAnnotationMetadata());
-        Class<?> type = property.getDeclaringBean().getBeanType();
-        if (access == null && PropertyAccess.isRestricted(type, property.getName())) {
-            return denied(type, property.getName(), "its introspection does not carry the annotation");
+    private static @Nullable PropertyAccess access(Class<?> type, BeanProperty<Object, Object> property) {
+        BeanIntrospection<?> introspection = property.getDeclaringBean();
+        Class<?> introspected = introspection.getBeanType();
+        if (introspected != type) {
+            // the introspection of a supertype does not tell what the class adds, such as an
+            // access annotation on a getter that it overrides
+            PropertyAccess added = restricted(type, property.getName(), introspected,
+                    "the property is read through the introspection of " + introspected.getName());
+            if (added != null) {
+                return added;
+            }
+        }
+        return access(introspection, property);
+    }
+
+    /**
+     * @return the access rule of the access annotations of a property, or of its type, which
+     * denies every user if there is one that the introspection does not carry, or {@code null} if
+     * everyone may read the property
+     */
+    private static @Nullable PropertyAccess access(BeanIntrospection<?> introspection, BeanProperty<?, ?> property) {
+        PropertyAccess access = PropertyAccess.of(property.getAnnotationMetadata(), introspection.getAnnotationMetadata());
+        // the introspection decides it, by a rule that permits everyone, or as the annotation
+        // processor checked, so nothing is to be looked for by reflection
+        if (access == null && !PropertyAccess.isDecided(property.getAnnotationMetadata(), introspection.getAnnotationMetadata())) {
+            access = restricted(introspection.getBeanType(), property.getName(), null, "its introspection does not carry the annotation");
         }
         return access;
     }
@@ -382,15 +407,7 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
      */
     @SuppressWarnings("unchecked")
     private static IntrospectedFields fields(BeanIntrospection<?> introspection) {
-        Map<String, AnnotationMetadata> arguments = new HashMap<>();
-        for (Argument<?> argument : introspection.getConstructorArguments()) {
-            AnnotationMetadata metadata = argument.getAnnotationMetadata();
-            if (metadata.hasAnnotation(GraphQLName.class) || FormattedValues.isFormatted(metadata)
-                    || metadata.hasAnnotation(GraphQLFormatLocale.class)) {
-                arguments.put(argument.getName(), metadata);
-            }
-        }
-        Class<?> type = introspection.getBeanType();
+        Map<String, AnnotationMetadata> arguments = annotatedArguments(introspection);
         Map<String, IntrospectedField> fields = new HashMap<>();
         // a property that @GraphQLName names for a field reads it, whatever property has that
         // name in Java and in whichever order the introspection lists them
@@ -414,14 +431,9 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
             if (!name.equals(property.getName())) {
                 blocked.add(property.getName());
             }
-            PropertyAccess access = PropertyAccess.of(property.getAnnotationMetadata(), introspection.getAnnotationMetadata());
-            // the introspection decides it, by a rule that permits everyone, or as the annotation
-            // processor checked, so nothing is to be looked for by reflection
-            if (access == null && !PropertyAccess.isDecided(property.getAnnotationMetadata(), introspection.getAnnotationMetadata())) {
-                access = restricted(type, property.getName(), "its introspection does not carry the annotation");
-            }
             (explicit != null ? fields : plain).putIfAbsent(name,
-                    new IntrospectedField((BeanProperty<Object, Object>) property, access, formatting(property, argument)));
+                    new IntrospectedField((BeanProperty<Object, Object>) property, access(introspection, property),
+                            formatting(property, argument)));
         }
         plain.forEach(fields::putIfAbsent);
         // a readable property keeps its name, though an ignored one is renamed to it
@@ -430,13 +442,30 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
     }
 
     /**
+     * @return the annotations of the arguments of the primary constructor that name or format the
+     * property of the same name, by its name
+     */
+    private static Map<String, AnnotationMetadata> annotatedArguments(BeanIntrospection<?> introspection) {
+        Map<String, AnnotationMetadata> arguments = new HashMap<>();
+        for (Argument<?> argument : introspection.getConstructorArguments()) {
+            AnnotationMetadata metadata = argument.getAnnotationMetadata();
+            if (metadata.hasAnnotation(GraphQLName.class) || FormattedValues.isFormatted(metadata)
+                    || metadata.hasAnnotation(GraphQLFormatLocale.class)) {
+                arguments.put(argument.getName(), metadata);
+            }
+        }
+        return arguments;
+    }
+
+    /**
+     * @param checked the supertype whose access annotations are checked otherwise, if any
      * @return the rule that denies the property to every user if an access annotation that the
      * introspection may not carry restricts it, which is looked for by reflection, or if that
      * cannot be told, as the reflection metadata of the type is missing; otherwise {@code null}
      */
-    private static @Nullable PropertyAccess restricted(Class<?> type, String propertyName, String reason) {
+    private static @Nullable PropertyAccess restricted(Class<?> type, String propertyName, @Nullable Class<?> checked, String reason) {
         try {
-            return PropertyAccess.isRestricted(type, propertyName) ? denied(type, propertyName, reason) : null;
+            return PropertyAccess.isRestricted(type, propertyName, checked) ? denied(type, propertyName, reason) : null;
         } catch (LinkageError e) {
             LOG.warn("The property {} of {} may have an access annotation that its introspection does not carry, which cannot be"
                     + " looked for as {} is not registered for reflection: it is denied to every user. Compile the type with"
@@ -509,7 +538,7 @@ public final class MicronautBeanPropertyDataFetcher<T> implements LightDataFetch
          */
         @Nullable PropertyAccess denied(Class<?> type, String propertyName) {
             // the fields of a schema bound the map
-            return unresolved.computeIfAbsent(propertyName, name -> Optional.ofNullable(restricted(type, name,
+            return unresolved.computeIfAbsent(propertyName, name -> Optional.ofNullable(restricted(type, name, null,
                     introspected ? "its introspection does not include the property" : "it is not introspected"))).orElse(null);
         }
     }

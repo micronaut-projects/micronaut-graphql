@@ -21,7 +21,9 @@ import io.micronaut.core.type.Argument;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -41,7 +43,22 @@ class InputConverterGenericsTest {
         assertNull(empty.value());
     }
 
+    @Test
+    void bindsArraysOfGenericTypes() {
+        InputConverter converter = new InputConverter(ConversionService.SHARED);
+
+        GenericArrays converted = (GenericArrays) converter.convert(
+                Map.of("optionals", List.of("1"), "lists", List.of(List.of("2", "3"))), Argument.of(GenericArrays.class));
+
+        assertEquals(List.of(Optional.of(1L)), List.of(converted.optionals()));
+        assertEquals(List.of(List.of(2L, 3L)), List.of(converted.lists()));
+    }
+
     @Introspected
     record GenericBox<T>(@Nullable T value) {
+    }
+
+    @Introspected
+    record GenericArrays(Optional<Long>[] optionals, List<Long>[] lists) {
     }
 }

@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.client.it;
 
+import graphql.GraphQLContext;
 import io.micronaut.graphql.ws.GraphQLWsConnectionInterceptor;
 import io.micronaut.websocket.WebSocketSession;
 import jakarta.inject.Singleton;
@@ -34,7 +35,7 @@ public class ConnectionRecorder implements GraphQLWsConnectionInterceptor {
     private final List<Map<String, Object>> payloads = new CopyOnWriteArrayList<>();
 
     @Override
-    public Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session) {
+    public Publisher<Map<String, Object>> onConnectionInit(Map<String, Object> payload, WebSocketSession session, GraphQLContext context) {
         payloads.add(payload);
         return Mono.empty();
     }

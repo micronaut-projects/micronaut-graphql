@@ -91,59 +91,15 @@ final class ConstraintViolationExceptionResolver implements GraphQLExceptionReso
      * input fields
      */
     private String argumentPath(ConstraintViolation<?> violation) {
-        StringBuilder builder = new StringBuilder();
-        @Nullable ExecutableMethod<?, ?> method = null;
-        Object[] arguments = violation.getExecutableParameters();
-        // the value that the node is within, while it can be followed: the argument, then the
-        // values of its properties and elements
-        @Nullable Object value = null;
-        boolean known = false;
+        ArgumentPath path = new ArgumentPath(violation.getExecutableParameters());
         for (Path.Node node : violation.getPropertyPath()) {
-            ElementKind kind = node.getKind();
-            if (kind == ElementKind.METHOD) {
-                method = method(violation.getRootBeanClass(), node);
-                continue;
-            }
-            if (kind == ElementKind.CONSTRUCTOR || kind == ElementKind.RETURN_VALUE || kind == ElementKind.CROSS_PARAMETER) {
-                continue;
-            }
-            // the index or key of an element belongs to the container the previous node names:
-            // a node within a list follows the list's node, as in chapters[0].title
-            if (node.isInIterable()) {
-                builder.append('[');
-                if (node.getIndex() != null) {
-                    builder.append(node.getIndex());
-                } else if (node.getKey() != null) {
-                    builder.append(node.getKey());
-                }
-                builder.append(']');
-                value = known ? present(element(value, node)) : null;
-                known = value != null;
-            }
-            // a container element, such as <list element>, and a bean have no name of their own
-            if (kind == ElementKind.CONTAINER_ELEMENT || kind == ElementKind.BEAN || node.getName() == null) {
-                continue;
-            }
-            String name = node.getName();
-            if (kind == ElementKind.PARAMETER) {
-                int index = node.as(Path.ParameterNode.class).getParameterIndex();
-                name = argumentName(method, index, name);
-                value = arguments != null && index < arguments.length ? present(arguments[index]) : null;
-                known = value != null;
-            } else if (kind == ElementKind.PROPERTY && known) {
-                Object owner = value;
-                name = inputFieldName(owner, name);
-                value = property(owner, node.getName());
-                known = value != null;
+            if (node.getKind() == ElementKind.METHOD) {
+                path.method = method(violation.getRootBeanClass(), node);
             } else {
-                known = false;
+                path.append(node);
             }
-            if (!builder.isEmpty()) {
-                builder.append('.');
-            }
-            builder.append(name);
         }
-        return builder.toString();
+        return path.toString();
     }
 
     private @Nullable ExecutableMethod<?, ?> method(@Nullable Class<?> beanType, Path.Node node) {
@@ -204,29 +160,21 @@ final class ConstraintViolationExceptionResolver implements GraphQLExceptionReso
 
     private static @Nullable Object element(@Nullable Object container, Path.Node node) {
         if (node.getIndex() != null) {
-            int index = node.getIndex();
-            if (container instanceof List<?> list) {
-                return index < list.size() ? list.get(index) : null;
-            }
-            if (container instanceof Iterable<?> iterable) {
-                Iterator<?> iterator = iterable.iterator();
-                for (int i = 0; iterator.hasNext(); i++) {
-                    Object next = iterator.next();
-                    if (i == index) {
-                        return next;
-                    }
-                }
-                return null;
-            }
-            if (container instanceof Object[] array) {
-                return index < array.length ? array[index] : null;
-            }
-            return null;
+            return switch (container) {
+                case List<?> list -> node.getIndex() < list.size() ? list.get(node.getIndex()) : null;
+                case Iterable<?> iterable -> elementAt(iterable.iterator(), node.getIndex());
+                case Object[] array -> node.getIndex() < array.length ? array[node.getIndex()] : null;
+                case null, default -> null;
+            };
         }
-        if (node.getKey() != null && container instanceof Map<?, ?> map) {
-            return map.get(node.getKey());
+        return node.getKey() != null && container instanceof Map<?, ?> map ? map.get(node.getKey()) : null;
+    }
+
+    private static @Nullable Object elementAt(Iterator<?> elements, int index) {
+        for (int i = 0; i < index && elements.hasNext(); i++) {
+            elements.next();
         }
-        return null;
+        return elements.hasNext() ? elements.next() : null;
     }
 
     /**
@@ -249,5 +197,84 @@ final class ConstraintViolationExceptionResolver implements GraphQLExceptionReso
 
     private static String graphQLName(AnnotationMetadata metadata, String javaName) {
         return metadata.stringValue(GraphQLName.class).filter(s -> !s.isEmpty()).orElse(javaName);
+    }
+
+    /**
+     * The path of a violation, by the names of the schema, built node by node.
+     */
+    private static final class ArgumentPath {
+        private final StringBuilder path = new StringBuilder();
+        private final Object @Nullable [] arguments;
+        /**
+         * The resolver method, once the path names it.
+         */
+        private @Nullable ExecutableMethod<?, ?> method;
+        /**
+         * The value that the next node is within, while it can be followed: the argument, then
+         * the values of its properties and elements.
+         */
+        private @Nullable Object value;
+
+        ArgumentPath(Object @Nullable [] arguments) {
+            this.arguments = arguments;
+        }
+
+        void append(Path.Node node) {
+            ElementKind kind = node.getKind();
+            if (kind == ElementKind.CONSTRUCTOR || kind == ElementKind.RETURN_VALUE || kind == ElementKind.CROSS_PARAMETER) {
+                return;
+            }
+            // the index or key of an element belongs to the container the previous node names:
+            // a node within a list follows the list's node, as in chapters[0].title
+            if (node.isInIterable()) {
+                appendElement(node);
+            }
+            // a container element, such as <list element>, and a bean have no name of their own
+            if (kind != ElementKind.CONTAINER_ELEMENT && kind != ElementKind.BEAN && node.getName() != null) {
+                String name = follow(node, node.getName());
+                if (!path.isEmpty()) {
+                    path.append('.');
+                }
+                path.append(name);
+            }
+        }
+
+        private void appendElement(Path.Node node) {
+            path.append('[');
+            if (node.getIndex() != null) {
+                path.append(node.getIndex());
+            } else if (node.getKey() != null) {
+                path.append(node.getKey());
+            }
+            path.append(']');
+            value = present(element(value, node));
+        }
+
+        /**
+         * Moves to the value of an argument or a property.
+         *
+         * @param node     the node of the argument or the property
+         * @param javaName its name in Java
+         * @return its name in the schema, or in Java if the value it is a property of is not known
+         */
+        private String follow(Path.Node node, String javaName) {
+            if (node.getKind() == ElementKind.PARAMETER) {
+                int index = node.as(Path.ParameterNode.class).getParameterIndex();
+                value = arguments != null && index < arguments.length ? present(arguments[index]) : null;
+                return argumentName(method, index, javaName);
+            }
+            Object owner = node.getKind() == ElementKind.PROPERTY ? value : null;
+            if (owner == null) {
+                value = null;
+                return javaName;
+            }
+            value = property(owner, javaName);
+            return inputFieldName(owner, javaName);
+        }
+
+        @Override
+        public String toString() {
+            return path.toString();
+        }
     }
 }

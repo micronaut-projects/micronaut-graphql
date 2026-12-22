@@ -17,10 +17,8 @@ package io.micronaut.graphql.docs
 
 // tag::imports[]
 import groovy.transform.CompileStatic
-import io.micronaut.graphql.annotation.ContextValue
 import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Query
-import io.micronaut.graphql.ws.GraphQLWsConnectionInterceptor
 import io.micronaut.security.authentication.Authentication
 import org.jspecify.annotations.Nullable
 
@@ -35,11 +33,9 @@ import java.security.Principal
 class UserApi {
 
     private final AccountRepository accountRepository
-    private final Tokens tokens
 
-    UserApi(AccountRepository accountRepository, Tokens tokens) {
+    UserApi(AccountRepository accountRepository) {
         this.accountRepository = accountRepository
-        this.tokens = tokens
     }
 
     // tag::user[]
@@ -56,14 +52,8 @@ class UserApi {
 
     // tag::me[]
     @Query
-    @Nullable String me(@Nullable @ContextValue(GraphQLWsConnectionInterceptor.CONNECTION_INIT_PAYLOAD_CONTEXT_KEY) Map<String, Object> payload,
-                        @Nullable Authentication authentication) {
-        if (payload == null) { // a request over HTTP
-            return authentication?.name
-        }
-        // the token of the connection's connection_init message, which the client may send as any value
-        Object token = payload.token
-        token instanceof String ? tokens.user(token) : null
+    String me(Authentication authentication) { // over graphql-ws, the user of the token that TokenInterceptor validated
+        authentication.name
     }
     // end::me[]
 

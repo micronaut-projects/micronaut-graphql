@@ -24,7 +24,6 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpRequest;
-import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.CloseableAvailableByteBody;
 import io.micronaut.http.client.HttpClient;
@@ -35,6 +34,7 @@ import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SynchronousSink;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -72,7 +72,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class HttpGraphQLTransport implements GraphQLTransport {
 
     private static final Argument<Map<String, Object>> RESPONSE = Argument.mapOf(String.class, Object.class);
-    private static final Set<String> RESULT_ENTRIES = Set.of("data", "errors", "extensions");
+    private static final String ERRORS = "errors";
+    private static final Set<String> RESULT_ENTRIES = Set.of("data", ERRORS, "extensions");
     private static final ByteBodyFactory BODIES = ByteBodyFactory.createDefault(ByteArrayBufferFactory.INSTANCE);
 
     private final HttpClient client;
@@ -102,30 +103,35 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
             .accept(GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_TYPE, MediaType.APPLICATION_JSON_TYPE);
         headers.forEach(httpRequest::header);
         return Mono.from(client.exchange(httpRequest, RESPONSE, RESPONSE))
-            .flatMap(response -> {
-                if (isMultipart(response)) {
-                    return Mono.error(incremental());
-                }
-                Map<String, Object> body = response.getBody(RESPONSE).orElse(null);
-                if (body != null && isIncremental(body)) {
-                    return Mono.error(incremental());
-                }
-                // a client that does not raise an error for an error status gives the response
-                // here: its body is held to what the body of an error response must be. The
-                // numeric code, as a status that HttpStatus does not name, such as 599, has none
-                boolean graphQL = body != null
-                    && (response.code() >= 400 ? isGraphQLResponse(body) : isResult(body));
-                return graphQL ? Mono.just(body) : Mono.error(notGraphQL(response, null));
-            })
-            .onErrorResume(HttpClientResponseException.class, e -> {
-                HttpResponse<?> response = e.getResponse();
-                Map<String, Object> body = isMultipart(response) ? null : response.getBody(RESPONSE).orElse(null);
-                if (isMultipart(response) || body != null && isIncremental(body)) {
-                    return Mono.error(incremental());
-                }
-                return body != null && isGraphQLResponse(body) ? Mono.just(body) : Mono.error(notGraphQL(response, e));
-            })
+            // a client that does not raise an error for an error status gives the response
+            // here: its body is held to what the body of an error response must be. The
+            // numeric code, as a status that HttpStatus does not name, such as 599, has none
+            .flatMap(response -> result(response, response.code() >= 400, null))
+            .onErrorResume(HttpClientResponseException.class, e -> result(e.getResponse(), true, e))
             .toFuture();
+    }
+
+    private static Mono<Map<String, Object>> result(HttpResponse<?> response, boolean failed, @Nullable Throwable cause) {
+        if (isMultipart(response)) {
+            return Mono.error(incremental());
+        }
+        Map<String, Object> body = response.getBody(RESPONSE).orElse(null);
+        IllegalStateException problem = problem(response, body, failed, cause);
+        return problem == null ? Mono.justOrEmpty(body) : Mono.error(problem);
+    }
+
+    /**
+     * @param failed whether the response is one that gives no result, only errors
+     * @return why the body of a response is not a GraphQL response that the tester reads, or
+     * {@code null} if it is one
+     */
+    private static @Nullable IllegalStateException problem(HttpResponse<?> response, @Nullable Map<String, Object> body,
+                                                           boolean failed, @Nullable Throwable cause) {
+        if (body != null && isIncremental(body)) {
+            return incremental();
+        }
+        boolean graphQL = body != null && (failed ? isGraphQLResponse(body) : isResult(body));
+        return graphQL ? null : notGraphQL(response, cause);
     }
 
     @Override
@@ -161,60 +167,59 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
         if (!(response instanceof ByteBodyHttpResponse<?> bodyResponse)) {
             return Flux.error(new IllegalStateException("The response has no body to read: " + response));
         }
-        ByteBody body = bodyResponse.byteBody();
         boolean stream = response.getContentType().map(MediaType.TEXT_EVENT_STREAM_TYPE::matches).orElse(false);
         if (stream && response.code() < 300) {
-            ServerSentEventParser parser = new ServerSentEventParser();
-            AtomicBoolean completed = new AtomicBoolean();
-            return Flux.from(body.toByteArrayPublisher())
-                .concatMapIterable(parser::feed)
-                .takeWhile(event -> {
-                    if (ServerSentEventParser.COMPLETE.equals(event.name())) {
-                        completed.set(true);
-                        return false;
-                    }
-                    return true;
-                })
-                .filter(event -> "next".equals(event.name()))
-                .<Map<String, Object>>handle((event, sink) -> {
-                    // each event is a GraphQL result, as the body of a successful response is
-                    Map<String, Object> result = read(event.data());
-                    if (isIncremental(result)) {
-                        sink.error(incremental());
-                    } else if (isResult(result)) {
-                        sink.next(result);
-                    } else {
-                        sink.error(notGraphQL(response, null));
-                    }
-                })
-                // not reached by a subscriber that cancels once it has the results it wants
-                .concatWith(Mono.defer(() -> completed.get() ? Mono.empty() : Mono.error(new IllegalStateException(
-                    "The stream of events ended before its complete event: results may be missing"))))
-                .doFinally(signal -> bodyResponse.close());
+            return events(bodyResponse).doFinally(signal -> bodyResponse.close());
         }
         if (isMultipart(response)) {
             bodyResponse.close();
             return Flux.error(incremental());
         }
-        // a request that the server did not execute, answered with a JSON response: its errors are
-        // the only result, as long as it is a GraphQL response
-        return Mono.fromCompletionStage(body::buffer)
+        return errors(bodyResponse).doFinally(signal -> bodyResponse.close());
+    }
+
+    private Flux<Map<String, Object>> events(ByteBodyHttpResponse<?> response) {
+        ServerSentEventParser parser = new ServerSentEventParser();
+        AtomicBoolean completed = new AtomicBoolean();
+        return Flux.from(response.byteBody().toByteArrayPublisher())
+            .concatMapIterable(parser::feed)
+            .takeWhile(event -> {
+                if (ServerSentEventParser.COMPLETE.equals(event.name())) {
+                    completed.set(true);
+                    return false;
+                }
+                return true;
+            })
+            .filter(event -> "next".equals(event.name()))
+            // each event is a GraphQL result, as the body of a successful response is
+            .<Map<String, Object>>handle((event, sink) -> emit(response, read(event.data()), false, sink))
+            // not reached by a subscriber that cancels once it has the results it wants
+            .concatWith(Mono.defer(() -> completed.get() ? Mono.empty() : Mono.error(new IllegalStateException(
+                "The stream of events ended before its complete event: results may be missing"))));
+    }
+
+    /**
+     * Reads the JSON response of a request that the server did not execute: its errors are the
+     * only result, as long as it is a GraphQL response.
+     */
+    private Mono<Map<String, Object>> errors(ByteBodyHttpResponse<?> response) {
+        return Mono.fromCompletionStage(response.byteBody()::buffer)
             .map(buffered -> {
                 try (CloseableAvailableByteBody bytes = buffered) {
                     return bytes.toByteArray();
                 }
             })
-            .<Map<String, Object>>handle((bytes, sink) -> {
-                Map<String, Object> result = bytes.length == 0 ? null : readOrNull(bytes);
-                if (result != null && isIncremental(result)) {
-                    sink.error(incremental());
-                } else if (result != null && isGraphQLResponse(result)) {
-                    sink.next(result);
-                } else {
-                    sink.error(notGraphQL(response, null));
-                }
-            })
-            .doFinally(signal -> bodyResponse.close());
+            .handle((bytes, sink) -> emit(response, bytes.length == 0 ? null : readOrNull(bytes), true, sink));
+    }
+
+    private static void emit(HttpResponse<?> response, @Nullable Map<String, Object> body, boolean failed,
+                             SynchronousSink<Map<String, Object>> sink) {
+        IllegalStateException problem = problem(response, body, failed, null);
+        if (problem != null) {
+            sink.error(problem);
+        } else if (body != null) {
+            sink.next(body);
+        }
     }
 
     /**
@@ -256,7 +261,7 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
         if (!RESULT_ENTRIES.containsAll(response.keySet())) {
             return false;
         }
-        if (response.containsKey("errors")) {
+        if (response.containsKey(ERRORS)) {
             return isGraphQLResponse(response);
         }
         return response.containsKey("data") && (response.get("data") == null || response.get("data") instanceof Map<?, ?>);
@@ -270,7 +275,7 @@ public final class HttpGraphQLTransport implements GraphQLTransport {
      * @return whether the body of an error response is a GraphQL response
      */
     private static boolean isGraphQLResponse(Map<String, Object> response) {
-        if (!(response.get("errors") instanceof List<?> errors) || errors.isEmpty()) {
+        if (!(response.get(ERRORS) instanceof List<?> errors) || errors.isEmpty()) {
             return false;
         }
         for (Object error : errors) {

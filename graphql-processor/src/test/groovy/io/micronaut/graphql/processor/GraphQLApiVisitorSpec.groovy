@@ -44,6 +44,8 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
      */
     JavaParser lastParser
 
+    static final String TITLE = 'public String getTitle() { return null; }'
+
     static final String SCHEMA = '''
         type Query {
             books(first: Int): [Book!]!
@@ -618,6 +620,41 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "not introspected, with a getter of the field's name that does not fit" | ""                        | "public java.util.List<String> getLabel() { return null; }" | "The field Book.label is read as the property title of test.Book, which @GraphQLName names label, only if another class introspects test.Book with @Introspected(classes = ...): otherwise the property label is read, which does not fit the field"
     }
 
+    void "a name that the #member of an introspection list twice is read once"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        buildBeanDefinition('test.Api', """
+            package test;
+
+            @io.micronaut.core.annotation.Introspected(${member} = {"${property}", "${property}"})
+            class Book {
+                public String getLabel() {
+                    return null;
+                }
+
+                public String getTitle() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+
+        then:
+        noExceptionThrown()
+
+        where:
+        member     | property
+        "includes" | "label"
+        "excludes" | "title"
+    }
+
     void "a property's empty @GraphQLName keeps its name in Java, whatever its constructor parameter names it"() {
         given:
         schema("type Query { book: Book }\ntype Book { label: String }")
@@ -793,6 +830,169 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         !module(files).enumValues().contains("Phase.READY=OLD")
     }
 
+    void "the enum of the getter of a field's name stays bound when the getter renamed for the field does not fit it"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { genre: Genre }\nenum Genre { FICTION HISTORY }")
+
+        when:
+        def files = newJavaParser().generate('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            enum Kind {
+                @GraphQLName("FICTION") NOVEL,
+                HISTORY
+            }
+
+            class Book {
+                public Kind getGenre() {
+                    return null;
+                }
+
+                @GraphQLName("genre")
+                public java.util.List<String> getGenres() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        module(files).enumValues().toList() == ["Genre.FICTION=NOVEL", "Genre.HISTORY=HISTORY"]
+    }
+
+    void "the class of a getter that does not fit a field is not bound to the field's type: #description"() {
+        given:
+        schema("""
+            type Query { book: Book ${field} }
+            type Book { part: Chapter }
+            type Chapter { pages: Int title: String }
+            type Section { pages: Int }
+            """)
+
+        when:
+        GeneratedGraphQLModule module = GeneratedModules.load(newJavaParser().generate('test.Api', """
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            class Part {
+                public Integer getPages() {
+                    return null;
+                }
+            }
+
+            class Opening {
+                public Integer getPages() {
+                    return null;
+                }
+
+                public String getTitle() {
+                    return null;
+                }
+            }
+
+            class Book {
+                public Part getPart() {
+                    return null;
+                }
+
+                @GraphQLName("part")
+                public Opening getOpening() {
+                    return null;
+                }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+
+                ${method}
+            }
+            """))
+
+        then:
+        module.typeNames().toList() == typeNames
+        module.fieldProperties().findAll { it.startsWith("test.Part#") } == fieldProperties
+
+        where:
+        description               | field              | method                                    | typeNames                                                             | fieldProperties
+        "bound to no other type"  | ""                 | ""                                        | ["test.Book=Book", "test.Opening=Chapter"]                            | []
+        "bound to another type"   | "section: Section" | "@Query Part section() { return null; }"  | ["test.Book=Book", "test.Opening=Chapter", "test.Part=Section"]       | ["test.Part#pages=pages"]
+    }
+
+    void "only the checks that are kept give warnings, each once and in order: #description"() {
+        given:
+        schema("type Query { book: Book } type Book { item: Item } type Item { size: Int title: String }")
+
+        when:
+        newJavaParser().generate('test.Api', renamedItem(partMembers, TITLE, ""))
+
+        then:
+        diagnostics(Diagnostic.Kind.WARNING, Diagnostic.Kind.MANDATORY_WARNING) == expected
+
+        where:
+        description                 | partMembers | expected
+        "only the renamed one fits" | ""          | ["The field Item.size reads the property amount of test.Whole", "The field Book.item is read as the property whole of test.Book"]
+        "both fit"                  | TITLE       | ["The field Item.size reads the property count of test.Part", "The field Item.size reads the property amount of test.Whole"]
+    }
+
+    void "the errors and warnings of a check are given where it is kept: #description"() {
+        given:
+        schema("type Query { book: Book part: Item } type Book { item: Item } type Item { size: Int title: String }")
+
+        when:
+        newJavaParser().generate('test.Api', renamedItem("", wholeMembers, "@Query ${type} part() { return null; }"))
+
+        then:
+        thrown(RuntimeException)
+        diagnostics(Diagnostic.Kind.ERROR).any { it.contains("No resolver method or property resolves the field Item.title: test.Part has no property title") }
+        !diagnostics(Diagnostic.Kind.ERROR).any { it.contains("test.Whole") }
+        diagnostics(Diagnostic.Kind.WARNING, Diagnostic.Kind.MANDATORY_WARNING) == expected
+
+        where:
+        description                                   | wholeMembers | type                            | expected
+        "neither fits"                                | ""           | "java.util.Map<String, Object>" | ["The field Item.size reads the property count of test.Part"]
+        "the one that does not fit is used elsewhere" | TITLE        | "Part"                          | ["The field Item.size reads the property amount of test.Whole", "The field Book.item is read as the property whole of test.Book", "The field Item.size reads the property count of test.Part"]
+    }
+
+    void "a field is read from the getter renamed for it when the getter of its name does not fit it"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        List<String> index = moduleIndex("field", '''
+            package test;
+
+            class Book {
+                @io.micronaut.graphql.annotation.GraphQLName("label")
+                public String getTitle() {
+                    return null;
+                }
+
+                public java.util.List<String> getLabel() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then: "as the index decides which of them an introspection that another class declares is read by"
+        index == ["test.Book#label=title"]
+    }
+
     void "a field that a renamed getter names needs an introspection that carries the name: #description"() {
         given:
         schema("type Query { book: Book }\ntype Book { label: String }")
@@ -895,6 +1095,51 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 ["test.Api", "addBook", ["test.BookInput"], "mutation", null, "addBook", false],
                 ["test.Api", "author", ["test.Book"], null, "Book", "author", false],
                 ["test.Api", "excerpt", ["java.util.List"], null, "Book", "excerpt", true]]
+    }
+
+    void "a field of a record of whose components only some are bean properties is read from the one that fits it: #description"() {
+        given: "a record whose accessors are properties only if they are annotated"
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        List<String> index = moduleIndex("field", """
+            package test;
+
+            import io.micronaut.context.annotation.BeanProperties;
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            @BeanProperties(accessKind = BeanProperties.AccessKind.FIELD)
+            record Book(String title, ${type} label) {
+                @GraphQLName("label")
+                ${titleAnnotation}
+                public String title() {
+                    return title;
+                }
+
+                ${labelAnnotation}
+                public ${type} label() {
+                    return label;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+
+        then:
+        index == ["test.Book#label=" + read]
+        warnings().any { it.contains("The field Book.label is read as the ") } == (read == "title")
+
+        where:
+        description                                                | type                     | titleAnnotation           | labelAnnotation                                   | read
+        "a property of the field's name"                           | "String"                 | ""                        | '@GraphQLName("caption") @Introspected.Property'  | "label"
+        "a property of the field's name that does not fit"         | "java.util.List<String>" | ""                        | '@GraphQLName("caption") @Introspected.Property'  | "title"
+        "a component of the field's name"                          | "String"                 | "@Introspected.Property"  | ""                                                | "label"
+        "a component of the field's name that does not fit"        | "java.util.List<String>" | "@Introspected.Property"  | ""                                                | "title"
     }
 
     void "the class generated for the module lists the object type of each class the schema's object types are bound to"() {
@@ -1003,6 +1248,32 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "Int"    | null
         "Int!"   | "is non-null in the schema, but int is declared nullable"
         "[Int]"  | "is a list in the schema, but int is not a collection"
+    }
+
+    void "an argument or list element of type InputValue<#wrapped> is checked by the type inside both"() {
+        given:
+        schema("type Query { value(value: $type): String values(values: [$type]): String }")
+
+        when:
+        String message = null
+        try {
+            build("""
+                @Query @Nullable String value(io.micronaut.graphql.InputValue<$wrapped> value) { return null; }
+                @Query @Nullable String values(java.util.List<io.micronaut.graphql.InputValue<$wrapped>> values) { return null; }
+                """)
+        } catch (RuntimeException e) {
+            message = e.message
+        }
+
+        then:
+        error == null ? message == null : message.contains(error)
+
+        where:
+        wrapped                                       | type    | error
+        "java.util.Optional<Integer>"                 | "Int"   | null
+        "java.util.OptionalInt"                       | "Int"   | null
+        "java.util.Optional<java.util.List<Integer>>" | "[Int]" | null
+        "java.util.Optional<Integer>"                 | "[Int]" | "is a list in the schema, but java.lang.Integer is not a collection"
     }
 
     void "arrays of optional values are checked as lists"() {
@@ -1516,6 +1787,111 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
 
         then: "the resolver of Author.name counts"
         definition != null
+    }
+
+    void "the Upload scalar binds to a file of a multipart request, or to what the application maps to it: #parameter"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "java.net.URI=Upload"
+        schema(uploadSchema(argument))
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.Api', uploads("@Mutation String attach(" + parameter + ") { return \"\"; }"))
+
+        then:
+        definition.getExecutableMethods().size() == 2
+
+        where:
+        argument            | parameter
+        "file: Upload!"     | "CompletedFileUpload file"
+        "file: Upload"      | "@Nullable CompletedFileUpload file"
+        "file: Upload"      | "java.util.Optional<CompletedFileUpload> file"
+        "file: Upload"      | "io.micronaut.graphql.InputValue<CompletedFileUpload> file"
+        "files: [Upload!]!" | "java.util.List<CompletedFileUpload> files"
+        "files: [Upload!]!" | "CompletedFileUpload[] files"
+        "album: AlbumInput" | "Album album"
+        "album: AlbumInput" | "java.util.Map<String, Object> album"
+        "file: Upload"      | "Object file"
+        "file: Upload"      | "Asset file"
+        "files: [Upload!]"  | "java.util.List<Asset> files"
+        "file: Upload"      | "java.net.URI file"
+        "file: Upload"      | "@GraphQLScalar(\"Upload\") String file"
+    }
+
+    void "a type that is not a file of a multipart request does not bind to the Upload scalar: #parameter"() {
+        given:
+        schema(uploadSchema(argument))
+
+        when:
+        buildBeanDefinition('test.Api', uploads("@Mutation String attach(" + parameter + ") { return \"\"; }"))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(what + " has the type Upload in the schema, a file of a multipart request, which " + type + " does not map to. Use"
+                + " io.micronaut.http.multipart.CompletedFileUpload, or map the type to a scalar of the application with @GraphQLScalar(\"Upload\")")
+
+        where:
+        argument            | parameter                                 | what                                           | type
+        "file: Upload"      | "String file"                             | "The argument Mutation.attach(file)"           | "java.lang.String"
+        "file: Upload"      | "byte[] file"                             | "The argument Mutation.attach(file)"           | "byte[]"
+        "file: Upload"      | "CompletedFileUpload[] file"              | "The argument Mutation.attach(file)"           | "io.micronaut.http.multipart.CompletedFileUpload[]"
+        "file: Upload"      | "java.util.List<CompletedFileUpload> file" | "The argument Mutation.attach(file)"          | "java.util.List<io.micronaut.http.multipart.CompletedFileUpload>"
+        "files: [Upload!]!" | "java.util.List<java.io.InputStream> files" | "The argument Mutation.attach(files) element" | "java.io.InputStream"
+        "album: AlbumInput" | "TextAlbum album"                         | "The input field AlbumInput.cover"             | "java.lang.String"
+    }
+
+    void "a field of the Upload scalar cannot return a file, only what the application maps to it"() {
+        given:
+        schema('scalar Upload\ntype Query { version: String cover: Upload }')
+
+        when:
+        buildBeanDefinition('test.Api', uploads("@Query Asset cover() { return null; }"))
+
+        then:
+        noExceptionThrown()
+
+        when:
+        buildBeanDefinition('test.Api', uploads("@Query CompletedFileUpload cover() { return null; }"))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.cover has the type Upload in the schema, a file of a multipart request, which a field cannot return")
+    }
+
+    private static String uploadSchema(String argument) {
+        return """
+            scalar Upload
+            type Query { version: String }
+            type Mutation { attach($argument): String }
+            input AlbumInput { cover: Upload! }
+            """
+    }
+
+    private static String uploads(String member) {
+        return """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.http.multipart.CompletedFileUpload;
+            import org.jspecify.annotations.Nullable;
+
+            @GraphQLScalar("Upload")
+            record Asset(String url) {}
+
+            @Introspected
+            record Album(CompletedFileUpload cover) {}
+
+            @Introspected
+            record TextAlbum(String cover) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+
+                $member
+            }
+            """
     }
 
     void "a list binds to a custom scalar, whose coercing may produce or consume one, as an argument and as a result"() {
@@ -2108,6 +2484,54 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 .replace('@Field', '@io.micronaut.graphql.annotation.Field')
                 .replace('@Source', '@io.micronaut.graphql.annotation.Source')
                 .replace('@Batched', '@io.micronaut.graphql.annotation.Batched')
+    }
+
+    /**
+     * @return a module whose field Book.item is read from the getter of its name, of type Part, or
+     * from the getter renamed for it, of type Whole, each of which has a renamed getter to warn about
+     */
+    private static String renamedItem(String partMembers, String wholeMembers, String methods) {
+        return """
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            class Part {
+                @GraphQLName("size")
+                public Integer getCount() { return null; }
+                ${partMembers}
+            }
+
+            class Whole {
+                @GraphQLName("size")
+                public Integer getAmount() { return null; }
+                ${wholeMembers}
+            }
+
+            class Book {
+                public Part getItem() { return null; }
+
+                @GraphQLName("item")
+                public Whole getWhole() { return null; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+
+                ${methods}
+            }
+            """
+    }
+
+    /**
+     * @return the diagnostics of some kinds that the last compilation gave, up to their first comma
+     */
+    private List<String> diagnostics(Diagnostic.Kind... kinds) {
+        return lastParser.diagnosticCollector.diagnostics
+                .findAll { it.kind in kinds }
+                .collect { it.getMessage(Locale.ROOT).tokenize(",")[0] }
     }
 
     /**

@@ -28,17 +28,18 @@ import graphql.execution.instrumentation.parameters.InstrumentationExecuteOperat
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.GraphQLNamedType;
+import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.GraphQLRequestObserver;
 import io.micronaut.graphql.GraphQLRequestOutcome;
+import io.micronaut.graphql.StreamErrors;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Locale;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -55,14 +56,22 @@ import java.util.concurrent.TimeUnit;
 final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentation implements GraphQLRequestObserver {
 
     private final MeterRegistry registry;
+    private final Meter.MeterProvider<Timer> requests;
+    private final Meter.MeterProvider<Timer> dataFetchers;
 
     GraphQLMetricsInstrumentation(MeterRegistry registry) {
         this.registry = registry;
+        this.requests = Timer.builder(GraphQLMetrics.REQUEST)
+                .description("The time GraphQL requests take, from their receipt to their result")
+                .withRegistry(registry);
+        this.dataFetchers = Timer.builder(GraphQLMetrics.DATA_FETCHER)
+                .description("The time the data fetchers of fields take, from the call to the value")
+                .withRegistry(registry);
     }
 
     @Override
     public Observation observe(GraphQLRequest request) {
-        return new RequestTimer(registry, registry.config().clock().monotonicTime());
+        return new RequestTimer(registry, requests);
     }
 
     @Override
@@ -90,13 +99,11 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
             String errorType = error != null ? errorType(error) : errorType(value);
             // from the failure itself, as an application's error classification may be named NONE
             boolean failed = error != null || value instanceof DataFetcherResult<?> result && result.hasErrors();
-            Timer.builder(GraphQLMetrics.DATA_FETCHER)
-                    .description("The time the data fetchers of fields take, from the call to the value")
-                    .tag(GraphQLMetrics.FIELD_TAG, field)
-                    .tag(GraphQLMetrics.FIELD_COORDINATE_TAG, coordinate)
-                    .tag(GraphQLMetrics.OUTCOME_TAG, failed ? GraphQLMetrics.ERROR : GraphQLMetrics.SUCCESS)
-                    .tag(GraphQLMetrics.ERROR_TYPE_TAG, errorType)
-                    .register(registry)
+            dataFetchers.withTags(
+                            GraphQLMetrics.FIELD_TAG, field,
+                            GraphQLMetrics.FIELD_COORDINATE_TAG, coordinate,
+                            GraphQLMetrics.OUTCOME_TAG, failed ? GraphQLMetrics.ERROR : GraphQLMetrics.SUCCESS,
+                            GraphQLMetrics.ERROR_TYPE_TAG, errorType)
                     .record(registry.config().clock().monotonicTime() - start, TimeUnit.NANOSECONDS);
         }));
     }
@@ -110,15 +117,11 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
     }
 
     /**
-     * @return the simple name of the class of the exception, unwrapped from a
-     * {@link CompletionException}
+     * @return the simple name of the class of the exception, unwrapped from that of a
+     * stage
      */
     static String errorType(Throwable error) {
-        Throwable cause = error;
-        while (cause instanceof CompletionException && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        return cause.getClass().getSimpleName();
+        return StreamErrors.unwrap(error).getClass().getSimpleName();
     }
 
     /**
@@ -141,22 +144,22 @@ final class GraphQLMetricsInstrumentation extends SimplePerformantInstrumentatio
      */
     private static final class RequestTimer implements Observation {
         private final MeterRegistry registry;
+        private final Meter.MeterProvider<Timer> requests;
         private final long start;
         // the type is known once the document parses and the operation is chosen
         private volatile String operation = GraphQLMetrics.UNKNOWN_OPERATION;
 
-        RequestTimer(MeterRegistry registry, long start) {
+        RequestTimer(MeterRegistry registry, Meter.MeterProvider<Timer> requests) {
             this.registry = registry;
-            this.start = start;
+            this.requests = requests;
+            this.start = registry.config().clock().monotonicTime();
         }
 
         @Override
         public void complete(GraphQLRequestOutcome outcome, @Nullable ExecutionResult result, @Nullable Throwable error) {
-            Timer.builder(GraphQLMetrics.REQUEST)
-                    .description("The time GraphQL requests take, from their receipt to their result")
-                    .tag(GraphQLMetrics.OPERATION_TAG, operation)
-                    .tag(GraphQLMetrics.OUTCOME_TAG, outcome.name())
-                    .register(registry)
+            requests.withTags(
+                            GraphQLMetrics.OPERATION_TAG, operation,
+                            GraphQLMetrics.OUTCOME_TAG, outcome.name())
                     .record(registry.config().clock().monotonicTime() - start, TimeUnit.NANOSECONDS);
         }
     }

@@ -31,7 +31,11 @@ import io.micronaut.json.JsonMapper
 import jakarta.inject.Singleton
 import spock.lang.Specification
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 class ErrorCodeExtensionSpec extends Specification {
 
@@ -84,6 +88,69 @@ class ErrorCodeExtensionSpec extends Specification {
         validationError.errors[0].extensions["code"] == "ValidationError"
         tooLong.errors[0].extensions["code"] == "BAD_REQUEST"
         customCode.errors[0].extensions["code"] == "MY_DOMAIN_CODE"
+
+        cleanup:
+        context.close()
+    }
+
+    void "code-extension mirrors the classification of the errors an interceptor answers with: #description"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "graphql.execution.errors.code-extension": "true",
+            "graphql.persisted-documents.enabled": "true"
+        ] + properties)
+
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(request).toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        result.errors*.extensions*.get("code") == [code]
+
+        cleanup:
+        context.close()
+
+        where:
+        description                       | code                           | properties | request
+        "an unknown document identifier"  | "PERSISTED_DOCUMENT_NOT_FOUND" | [:]        | GraphQLRequest.builder("").documentId("nope").build()
+        "both a document and an id"       | "BAD_REQUEST"                  | [:]        | GraphQLRequest.builder("{ ok }").documentId("nope").build()
+        "a document that is not trusted"  | "PERSISTED_DOCUMENT_REQUIRED"  | ["graphql.persisted-documents.trusted-only": "true"] | GraphQLRequest.builder("{ ok }").build()
+        "a hash that is not registered"   | "PERSISTED_QUERY_NOT_FOUND"    | [:]        | GraphQLRequest.builder("").extensions([persistedQuery: [version: 1, sha256Hash: "a" * 64]]).build()
+        "an interceptor of the application" | "FORBIDDEN"                  | [:]        | GraphQLRequest.builder("{ ok }").extensions([refuse: "Go away"]).build()
+    }
+
+    void "an error of an interceptor that has no message, which an error with a code needs, stays as it is"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "graphql.execution.errors.code-extension": "true"
+        ])
+
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder("{ ok }").extensions([refuse: null]).build())
+            .toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        result.errors.size() == 1
+        result.errors[0] instanceof Refusal
+
+        cleanup:
+        context.close()
+    }
+
+    void "an error of an interceptor that cannot be read fails the request, which completes"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "graphql.execution.errors.code-extension": "true"
+        ])
+
+        when:
+        context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder("{ ok }").extensions([refuse: "unreadable"]).build())
+            .toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        thrown(ExecutionException)
 
         cleanup:
         context.close()
@@ -158,6 +225,50 @@ class ErrorCodeExtensionSpec extends Specification {
         @Query
         String ok() {
             return "ok"
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = SPEC)
+    static class RefusingInterceptor implements GraphQLInterceptor {
+        @Override
+        CompletionStage<ExecutionResult> intercept(GraphQLRequest request, GraphQLInterceptor.Chain chain) {
+            if (!request.extensions.containsKey("refuse")) {
+                return chain.proceed(request)
+            }
+            return CompletableFuture.completedFuture(ExecutionResult.newExecutionResult()
+                .addError(new Refusal(request.extensions.get("refuse") as String)).build())
+        }
+    }
+
+    static final class Refusal implements graphql.GraphQLError {
+        final String message
+
+        Refusal(String message) {
+            this.message = message
+        }
+
+        @Override
+        String getMessage() {
+            return message
+        }
+
+        @Override
+        List<graphql.language.SourceLocation> getLocations() {
+            return List.of()
+        }
+
+        @Override
+        Map<String, Object> getExtensions() {
+            if (message == "unreadable") {
+                throw new IllegalStateException("no extensions")
+            }
+            return null
+        }
+
+        @Override
+        graphql.ErrorClassification getErrorType() {
+            return GraphQLErrorType.FORBIDDEN
         }
     }
 

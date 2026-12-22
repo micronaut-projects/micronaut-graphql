@@ -24,15 +24,14 @@ import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.graphql.binding.BatchPartialResults;
 import jakarta.inject.Singleton;
 import org.eclipse.microprofile.graphql.GraphQLException;
 import org.jspecify.annotations.Nullable;
 
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ExecutionException;
 
 /**
  * Returns the partial results of a {@link GraphQLException} of MicroProfile GraphQL, thrown by a
@@ -44,7 +43,7 @@ import java.util.concurrent.ExecutionException;
 @Singleton
 @Internal
 @Requires(classes = {GraphQLException.class, Instrumentation.class})
-final class PartialResultsInstrumentation implements Instrumentation {
+final class PartialResultsInstrumentation implements Instrumentation, BatchPartialResults {
 
     @Override
     public DataFetcher<?> instrumentDataFetcher(DataFetcher<?> dataFetcher, InstrumentationFieldFetchParameters parameters,
@@ -72,8 +71,7 @@ final class PartialResultsInstrumentation implements Instrumentation {
     private static CompletableFuture<Object> withPartialResults(CompletionStage<?> stage, DataFetchingEnvironment environment) {
         CompletableFuture<Object> future = new CompletableFuture<>();
         stage.whenComplete((value, error) -> {
-            Throwable cause = unwrap(error);
-            if (cause instanceof GraphQLException exception && exception.getPartialResults() != null) {
+            if (error != null && WrappedExceptions.unwrap(error) instanceof GraphQLException exception && exception.getPartialResults() != null) {
                 future.complete(partialResults(exception, environment));
             } else if (error != null) {
                 future.completeExceptionally(error);
@@ -97,11 +95,8 @@ final class PartialResultsInstrumentation implements Instrumentation {
             .build();
     }
 
-    private static @Nullable Throwable unwrap(@Nullable Throwable error) {
-        Throwable cause = error;
-        while ((cause instanceof CompletionException || cause instanceof ExecutionException) && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        return cause;
+    @Override
+    public @Nullable Object read(Throwable exception) {
+        return WrappedExceptions.unwrap(exception) instanceof GraphQLException graphQLException ? graphQLException.getPartialResults() : null;
     }
 }

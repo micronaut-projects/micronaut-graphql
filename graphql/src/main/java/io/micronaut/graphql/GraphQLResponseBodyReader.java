@@ -55,12 +55,12 @@ final class GraphQLResponseBodyReader<T> implements MessageBodyReader<T> {
     }
 
     @Override
-    public T read(Argument<T> type, MediaType mediaType, Headers httpHeaders, ByteBuffer<?> byteBuffer) throws CodecException {
+    public @Nullable T read(Argument<T> type, @Nullable MediaType mediaType, Headers httpHeaders, ByteBuffer<?> byteBuffer) throws CodecException {
         return json.read(type, mediaType, httpHeaders, byteBuffer);
     }
 
     @Override
-    public T read(Argument<T> type, MediaType mediaType, Headers httpHeaders, InputStream inputStream) throws CodecException {
+    public @Nullable T read(Argument<T> type, @Nullable MediaType mediaType, Headers httpHeaders, InputStream inputStream) throws CodecException {
         return json.read(type, mediaType, httpHeaders, inputStream);
     }
 }

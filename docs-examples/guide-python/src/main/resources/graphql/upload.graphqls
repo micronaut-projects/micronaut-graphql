@@ -1,0 +1,11 @@
+# The fields of the guide's page on multipart requests, which the guide's schema leaves out.
+
+scalar Upload
+
+input UploadInput {
+    files: [Upload!]!
+}
+
+extend type Mutation {
+    upload(input: UploadInput!): Boolean!
+}

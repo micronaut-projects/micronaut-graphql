@@ -33,7 +33,8 @@ import java.util.List;
  * lists it, as MicroProfile GraphQL does. An unchecked exception is left to the configuration of
  * Micronaut GraphQL: its message is hidden unless {@code graphql.execution.errors.show-messages-for},
  * or {@code mp.graphql.showErrorMessage}, lists it. A {@code GraphQLException} of MicroProfile
- * GraphQL is a checked exception.
+ * GraphQL is a checked exception. An exception that a future wraps, such as one that a resolver
+ * gets from {@code Future.get()}, is taken for the one that the future failed with.
  *
  * <p>It runs after the other {@link GraphQLExceptionResolver} beans of the application.</p>
  *
@@ -55,11 +56,23 @@ final class MicroProfileExceptionResolver implements GraphQLExceptionResolver {
 
     @Override
     public @Nullable GraphQLError resolve(Throwable exception, GraphQLError error) {
-        if (exception instanceof RuntimeException || exception instanceof Error) {
+        Throwable cause = WrappedExceptions.unwrap(exception);
+        if (cause instanceof GraphQLError graphQLError) {
+            // Micronaut GraphQL reports it with its classification and extensions, unless a future wraps it
+            return cause == exception ? null : GraphqlErrorBuilder.newError()
+                .message(graphQLError.getMessage())
+                .errorType(graphQLError.getErrorType())
+                .extensions(graphQLError.getExtensions())
+                .path(error.getPath())
+                .locations(error.getLocations())
+                .build();
+        }
+        if ((cause instanceof RuntimeException || cause instanceof Error)
+            && (cause == exception || !matches(cause.getClass(), errors.getShowMessagesFor()))) {
             return null;
         }
-        String message = exception.getMessage();
-        if (message == null || matches(exception.getClass(), errors.getHideMessagesFor())) {
+        String message = cause.getMessage();
+        if (message == null || matches(cause.getClass(), errors.getHideMessagesFor())) {
             return null;
         }
         return GraphqlErrorBuilder.newError()

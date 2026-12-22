@@ -151,5 +151,7 @@ class MicroProfileIdSpec extends CompilingSpec {
         "a setter"    | "java.util.List<java.lang.Boolean>" | "java.lang.Boolean"
         "a query"     | "java.math.BigDecimal"              | "java.math.BigDecimal"
         "an argument" | "java.util.Optional<Object>"        | "java.lang.Object"
+        "a query"     | "org.reactivestreams.Publisher<Double>" | "java.lang.Double"
+        "an argument" | "java.util.List"                    | "java.lang.Object"
     }
 }

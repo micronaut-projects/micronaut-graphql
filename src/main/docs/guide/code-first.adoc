@@ -99,8 +99,14 @@ The file is a build output that you can diff in review, publish to a schema regi
 |`LocalDate`, `LocalTime`, `LocalDateTime`
 |`Date`, `Time`, `LocalDateTime` (ISO-8601 strings)
 
+|`OffsetTime`
+|`Time`, with an offset, such as `10:15:30Z`
+
 |`OffsetDateTime`, `ZonedDateTime`, `Instant`
 |`DateTime` (ISO-8601 offset/timestamp string)
+
+|`CompletedFileUpload`
+|`Upload`, a file of a <<multipart, multipart request>>, only in arguments and input fields
 
 |`@GraphQLScalar` or configured `micronaut.graphql.schema.scalars` type
 |Custom GraphQL scalar
@@ -264,6 +270,8 @@ type Product @key(fields: "id") {
   name: String!
 }
 ----
+
+A `@GraphQLApi` class is not a type of the schema, so `@GraphQLDirective`, `@GraphQLDescription` and `@GraphQLName` on it have no effect, which the processor warns of: describe and apply directives to its methods, and name their fields in `@Query`, `@Mutation`, `@Subscription` or `@Field`.
 
 A schema needs the definition of every directive it applies, so a directive that neither the module nor a module it compiles against defines fails the build. A module that compiles against a library whose schema defines a directive applies it without defining it again, and the build fails if it defines it again. A schema-first module defines its directives in its SDL files, and fails the build if a `@GraphQLApi` class has a `@GraphQLDirectiveDefinition`.
 

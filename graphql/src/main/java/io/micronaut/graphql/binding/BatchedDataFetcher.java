@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.binding;
 
+import graphql.ExceptionWhileDataFetching;
 import graphql.GraphQLContext;
 import graphql.execution.DataFetcherResult;
 import graphql.language.OperationDefinition;
@@ -25,6 +26,8 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.InFlightFetches;
+import io.micronaut.graphql.OperationContextProvider;
+import io.micronaut.graphql.StreamErrors;
 import io.micronaut.graphql.annotation.Batched;
 import io.micronaut.graphql.annotation.Source;
 import io.micronaut.http.HttpRequest;
@@ -40,13 +43,17 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The data fetcher of a field that a {@link Batched} method resolves. Each request gets a
@@ -65,15 +72,19 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
     private final boolean sourceIsSet;
     private final DataLoaderOptions baseOptions;
     private final @Nullable ConversionService formatter;
+    private final @Nullable BatchPartialResults partialResults;
 
     /**
-     * @param key       the key of the data loader, the type and field name
-     * @param method    the batch method
-     * @param converter converts the values of a method with {@code @Format}
+     * @param key            the key of the data loader, the type and field name
+     * @param method         the batch method
+     * @param converter      converts the values of a method with {@code @Format}
+     * @param partialResults reads the values of a method that fails, or {@code null} if no
+     *                       exception has any
      */
-    BatchedDataFetcher(String key, ResolverMethod method, InputConverter converter) {
+    BatchedDataFetcher(String key, ResolverMethod method, InputConverter converter, @Nullable BatchPartialResults partialResults) {
         this.key = key;
         this.method = method;
+        this.partialResults = partialResults;
         // the value of each object of a method with @Format is formatted into a string, as a
         // field that is not batched formats it
         this.formatter = FormattedValues.isFormatted(method.method().getAnnotationMetadata())
@@ -103,7 +114,13 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         GraphQLRequest request = graphQLContext.get(GraphQLRequest.class);
         DataLoader<Object, Object> loader = registry.computeIfAbsent(key, name -> dataLoader(name, request, graphQLContext));
         Object source = environment.getSource();
-        CompletableFuture<Object> value = formatter == null ? loader.load(source) : loader.load(source).thenApply(this::format);
+        CompletableFuture<Object> value = loader.load(source);
+        if (partialResults != null) {
+            value = value.thenApply(result -> result instanceof PartialValue partial ? partial.fetched(environment) : result);
+        }
+        if (formatter != null) {
+            value = value.thenApply(this::format);
+        }
         OperationDefinition operation = environment.getOperationDefinition();
         if (operation == null || operation.getOperation() != OperationDefinition.Operation.SUBSCRIPTION) {
             return value;
@@ -113,22 +130,13 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         // give a later event the value an equal object had in an earlier one: an object is
         // cached only until its value is loaded, so the objects of one level of an event are
         // still loaded at once
-        CompletableFuture<Object> scoped = new CompletableFuture<>();
-        value.whenComplete((result, error) -> {
-            loader.clear(source);
-            if (error == null) {
-                scoped.complete(result);
-            } else {
-                scoped.completeExceptionally(error);
-            }
-        });
-        return scoped;
+        return value.whenComplete((result, error) -> loader.clear(source));
     }
 
     @SuppressWarnings("unchecked")
     private DataLoader<?, ?> dataLoader(String name, @Nullable GraphQLRequest request, GraphQLContext graphQLContext) {
         DataLoaderOptions options = DataLoaderOptions.newOptions(baseOptions)
-                .setBatchLoaderContextProvider(() -> graphQLContext)
+                .setBatchLoaderContextProvider(new OperationContextProvider(graphQLContext))
                 .build();
         // a batch is dispatched on whichever thread completes the last object of a level
         PropagatedContext propagatedContext = graphQLContext.get(PropagatedContext.class);
@@ -143,25 +151,97 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         return DataLoaderFactory.newDataLoader(name, loader, options);
     }
 
-    private CompletionStage<?> load(Object keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request,
+    private CompletionStage<?> load(Collection<?> keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request,
                                     GraphQLContext graphQLContext, @Nullable PropagatedContext propagatedContext) {
-        int size = keys instanceof List<?> list ? list.size() : ((Set<?>) keys).size();
         Object[] arguments = new Object[binders.length];
         for (int i = 0; i < binders.length; i++) {
             arguments[i] = binders[i].bind(keys, environment, request);
         }
-        Object result = method.invoke(arguments, ResolverMethod.ResultAdapter.batch(method.singleValued()), propagatedContext);
+        Object result;
+        try {
+            result = method.invoke(arguments, ResolverMethod.ResultAdapter.batch(method.singleValued()), propagatedContext);
+        } catch (Throwable e) {
+            Object partial = partialValues(e, keys);
+            if (partial == null) {
+                throw e;
+            }
+            return CompletableFuture.completedFuture(partial);
+        }
         // cancelling the values that the fields loaded does not reach the result, of which the
         // data loader holds a dependent stage: it is cancelled when the operation is cancelled
         InFlightFetches.register(graphQLContext, result);
-        if (result instanceof CompletionStage<?> stage) {
-            return mapped
-                    ? stage.thenApply(v -> v == null ? Map.of() : v)
-                    : stage.thenApply(v -> normalizePositional(v, keys, size));
+        return result instanceof CompletionStage<?> stage ? values(stage, keys) : CompletableFuture.completedFuture(values(result, keys));
+    }
+
+    private CompletionStage<Object> values(CompletionStage<?> stage, Collection<?> keys) {
+        CompletionStage<Object> values = stage.thenApply(result -> values(result, keys));
+        return partialResults == null ? values : values.exceptionally(e -> {
+            Object partial = partialValues(e, keys);
+            if (partial == null) {
+                throw e instanceof CompletionException completion ? completion : new CompletionException(e);
+            }
+            return partial;
+        });
+    }
+
+    /**
+     * @return the result of the method as the data loader takes it
+     */
+    private Object values(@Nullable Object result, Collection<?> keys) {
+        if (mapped) {
+            return result == null ? Map.of() : result;
         }
-        return CompletableFuture.completedFuture(mapped
-                ? (result == null ? Map.of() : result)
-                : normalizePositional(result, keys, size));
+        return normalizePositional(result, keys);
+    }
+
+    /**
+     * Gives each object of a batch whose method failed its own of the values that the exception
+     * has. The exception is reported once, by the first field that gets its value, as that of a
+     * method that is not batched is; when the values are not those of the objects, such as a list
+     * of another size, each field reports it, without a value.
+     *
+     * @return the values as the data loader takes them, or {@code null} if the exception has none
+     */
+    private @Nullable Object partialValues(Throwable e, Collection<?> keys) {
+        Throwable failure = StreamErrors.unwrap(e);
+        Object results = partialResults == null ? null : partialResults.read(failure);
+        if (results == null) {
+            return null;
+        }
+        List<?> positional = positional(results, keys);
+        AtomicBoolean reported = positional == null ? null : new AtomicBoolean();
+        List<Object> values = new ArrayList<>(keys.size());
+        for (int i = 0; i < keys.size(); i++) {
+            values.add(new PartialValue(positional == null ? null : positional.get(i), failure, reported));
+        }
+        if (!mapped) {
+            return values;
+        }
+        Map<Object, Object> valuesByObject = LinkedHashMap.newLinkedHashMap(keys.size());
+        Iterator<Object> value = values.iterator();
+        for (Object source : keys) {
+            valuesByObject.put(source, value.next());
+        }
+        return valuesByObject;
+    }
+
+    /**
+     * @return a value for each object, in order, or {@code null} if the values are not those of the
+     * objects
+     */
+    private static @Nullable List<?> positional(Object results, Collection<?> keys) {
+        if (results instanceof Map<?, ?> map) {
+            return positional(map, keys);
+        }
+        return results instanceof List<?> list && list.size() == keys.size() ? list : null;
+    }
+
+    private static List<@Nullable Object> positional(Map<?, ?> values, Collection<?> keys) {
+        List<@Nullable Object> positional = new ArrayList<>(keys.size());
+        for (Object key : keys) {
+            positional.add(values.get(key));
+        }
+        return positional;
     }
 
     private @Nullable Object format(@Nullable Object value) {
@@ -171,22 +251,18 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         return FormattedValues.format(value, method.method().getAnnotationMetadata(), formatter);
     }
 
-    private static Object normalizePositional(@Nullable Object result, Object keys, int size) {
+    private static Object normalizePositional(@Nullable Object result, Collection<?> keys) {
         if (result == null) {
-            return size == 0 ? List.of() : Collections.nCopies(size, null);
+            return Collections.nCopies(keys.size(), null);
         }
         if (result instanceof Map<?, ?> map) {
             // the declared result does not say that it is a map, such as that of a class of its own
             // that extends CompletableFuture<Map<Book, String>>: the values are looked up by each
             // object, as a mapped data loader does
-            List<@Nullable Object> values = new ArrayList<>(size);
-            for (Object key : (Collection<?>) keys) {
-                values.add(map.get(key));
-            }
-            return values;
+            return positional(map, keys);
         }
-        if (result instanceof List<?> list && list.isEmpty() && size > 0) {
-            return Collections.nCopies(size, null);
+        if (result instanceof List<?> list && list.isEmpty() && !keys.isEmpty()) {
+            return Collections.nCopies(keys.size(), null);
         }
         return result;
     }
@@ -212,15 +288,7 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
     private static BatchBinder binder(Argument<?> argument) {
         Class<?> type = argument.getType();
         if (argument.getAnnotationMetadata().hasAnnotation(Source.class)) {
-            if (Set.class.isAssignableFrom(type)) {
-                return (keys, environment, request) -> {
-                    if (keys instanceof Set<?> set) {
-                        return set instanceof LinkedHashSet<?> ? set : new LinkedHashSet<>(set);
-                    }
-                    return new LinkedHashSet<>((List<?>) keys);
-                };
-            }
-            return (keys, environment, request) -> keys;
+            return Set.class.isAssignableFrom(type) ? BatchedDataFetcher::bindSet : (keys, environment, request) -> keys;
         }
         if (type.getName().equals(KotlinSupport.CONTINUATION)) {
             return (keys, environment, request) -> null;
@@ -228,24 +296,67 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         if (type == BatchLoaderEnvironment.class) {
             return (keys, environment, request) -> environment;
         }
+        BatchBinder binder = requestBinder(argument);
+        if (binder != null) {
+            return binder;
+        }
+        throw new IllegalStateException("A @Batched method can take only its @Source list, a GraphQLRequest, a Locale, an HttpRequest,"
+                + " an Authentication or other Principal, or a BatchLoaderEnvironment, not the parameter " + argument.getName());
+    }
+
+    private static Object bindSet(Collection<?> keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request) {
+        return keys instanceof LinkedHashSet<?> set ? set : new LinkedHashSet<>(keys);
+    }
+
+    private static @Nullable BatchBinder requestBinder(Argument<?> argument) {
+        Class<?> type = argument.getType();
         if (type == GraphQLRequest.class) {
             return (keys, environment, request) -> request;
         }
         if (type == Locale.class) {
             return (keys, environment, request) -> request == null ? null : request.getLocale();
         }
-        // the HTTP request and its user as a resolver method that is not batched sees them
         if (HttpRequest.class.isAssignableFrom(type)) {
-            return (keys, environment, request) -> environment.getContext() instanceof GraphQLContext context
-                    ? PrincipalBinding.httpRequest(context) : request == null ? null : request.getHttpRequest();
+            return (keys, environment, request) -> httpRequest(environment, request);
         }
         PrincipalBinding principal = PrincipalBinding.of(argument);
         if (principal != null) {
             return (keys, environment, request) -> environment.getContext() instanceof GraphQLContext context
-                    ? principal.bind(context) : principal.bind(request == null ? null : request.getHttpRequest());
+                    ? principal.bind(context) : principal.bind(httpRequest(environment, request));
         }
-        throw new IllegalStateException("A @Batched method can take only its @Source list, a GraphQLRequest, a Locale, an HttpRequest,"
-                + " an Authentication or other Principal, or a BatchLoaderEnvironment, not the parameter " + argument.getName());
+        return null;
+    }
+
+    /**
+     * @return the HTTP request, as a resolver method that is not batched sees it
+     */
+    private static @Nullable HttpRequest<?> httpRequest(BatchLoaderEnvironment environment, @Nullable GraphQLRequest request) {
+        if (environment.getContext() instanceof GraphQLContext context) {
+            return PrincipalBinding.httpRequest(context);
+        }
+        return request == null ? null : request.getHttpRequest();
+    }
+
+    /**
+     * The value of an object of a batch whose method failed.
+     *
+     * @param value    the value that the exception has for the object
+     * @param failure  the exception
+     * @param reported whether a field has reported the exception, for all the objects of the batch,
+     *                 or {@code null} if each field reports it
+     */
+    private record PartialValue(@Nullable Object value, Throwable failure, @Nullable AtomicBoolean reported) {
+
+        @Nullable Object fetched(DataFetchingEnvironment environment) {
+            if (reported != null && !reported.compareAndSet(false, true)) {
+                return value;
+            }
+            return DataFetcherResult.newResult()
+                    .data(value)
+                    .error(new ExceptionWhileDataFetching(environment.getExecutionStepInfo().getPath(), failure,
+                            environment.getField().getSourceLocation()))
+                    .build();
+        }
     }
 
     /**
@@ -253,6 +364,6 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
      */
     @FunctionalInterface
     private interface BatchBinder {
-        @Nullable Object bind(Object keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request);
+        @Nullable Object bind(Collection<?> keys, BatchLoaderEnvironment environment, @Nullable GraphQLRequest request);
     }
 }

@@ -17,6 +17,7 @@ package io.micronaut.graphql
 
 import graphql.ExecutionResult
 import graphql.analysis.FieldComplexityCalculator
+import graphql.analysis.FieldComplexityEnvironment
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
@@ -160,7 +161,7 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
 
         when:
         long startNanos = System.nanoTime()
-        long complexity = ExecutionLimitsInstrumentation.unweightedComplexity(op.selectionSet, frags, { true }, true, new HashMap<>(), new HashSet<>())
+        int complexity = UnweightedMeasure.complexity(frags, { true }, true).of(op.selectionSet)
         long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
 
         then:
@@ -319,6 +320,61 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
         context.close()
     }
 
+    void "a FieldComplexityCalculator can weight the fields of a fragment by the fields around each spread"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.parent-weighted": "true",
+            "graphql.execution.limits.max-complexity": 1000
+        ])
+        Recorder recorder = context.getBean(Recorder)
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+
+        when: "the document spreads the fragments, or repeats their fields"
+        List<ExecutionResult> results = [
+            """
+            { node { ...Outer } items(first: 100) { ...Outer } }
+            fragment Outer on Node { ...Inner }
+            fragment Inner on Node { id child { id } }
+            """,
+            "{ node { id child { id } } items(first: 100) { id child { id } } }"
+        ].collect { executor.execute(GraphQLRequest.builder(it).build()).toCompletableFuture().join() }
+
+        then: "the fields of items cost 100 each, whichever spread comes first"
+        results.every { it.errors.isEmpty() }
+        recorder.measurements*.complexity() == [206, 206]
+
+        cleanup:
+        context.close()
+    }
+
+    void "an operation that takes too many selections to measure is as complex as can be"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC,
+            "spec.parent-weighted": "true",
+            "graphql.execution.limits.max-depth": 0,
+            "graphql.execution.limits.max-complexity": 1000
+        ])
+        GraphQLExecutor executor = context.getBean(GraphQLExecutor)
+        // 98,303 fields, which GraphQL Java accepts, and 65,535 spreads
+        int levels = 15
+        String fragments = (0..<levels).collect {
+            "fragment F$it on Node { a: child { ...F${it + 1} } b: child { ...F${it + 1} } }"
+        }.join("\n")
+
+        when:
+        ExecutionResult result = executor.execute(GraphQLRequest.builder(
+            "{ node { ...F0 } } $fragments fragment F$levels on Node { id }").build())
+            .toCompletableFuture().join()
+
+        then:
+        result.errors[0].message == "maximum query complexity exceeded $Integer.MAX_VALUE > 1000"
+
+        cleanup:
+        context.close()
+    }
+
     @Singleton
     @Requires(property = "spec.name", value = SPEC)
     static class Recorder implements GraphQLProtectionListener {
@@ -334,13 +390,26 @@ class ExecutionLimitsInstrumentationSpec extends Specification {
     @Requires(property = "spec.weighted", value = "true")
     static class WeightedCalculator implements FieldComplexityCalculator {
         @Override
-        int calculate(graphql.analysis.FieldComplexityEnvironment env, int childComplexity) {
+        int calculate(FieldComplexityEnvironment env, int childComplexity) {
             Object first = env.getArguments().get("first")
             if (first instanceof Number n) {
                 long total = (long) Math.max(1, n.intValue()) * Math.max(1, childComplexity) + 1L
                 return total > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) total
             }
             return (int) Math.min(Integer.MAX_VALUE, 1L + childComplexity)
+        }
+    }
+
+    /**
+     * Weights a field by the size of the page it is on.
+     */
+    @Singleton
+    @Requires(property = "spec.parent-weighted", value = "true")
+    static class ParentWeightedCalculator implements FieldComplexityCalculator {
+        @Override
+        int calculate(FieldComplexityEnvironment env, int childComplexity) {
+            Object first = env.parentEnvironment?.arguments?.get("first")
+            return (int) Math.min(Integer.MAX_VALUE, (first instanceof Number ? first.longValue() : 1L) + childComplexity)
         }
     }
 

@@ -25,14 +25,16 @@ micronaut:
           - isAnonymous()
 ----
 
-User roles are resolved by the api:graphql.security.GraphQLRolesResolver[] bean. When Micronaut Security is on the classpath, it reads the request's `Authentication` (or the upgrade request's authentication for `graphql-ws`). Provide a custom `GraphQLRolesResolver` bean to extract roles from `GraphQLContext` (such as the `graphql-ws` `connection_init` payload):
+User roles are resolved by the api:graphql.security.GraphQLRolesResolver[] bean. When Micronaut Security is on the classpath, it reads the roles of the request's `Authentication`. For <<graphql-ws, graphql-ws>>, that is the `Authentication` that a <<graphql-ws-init, connection interceptor>> put into the context of the connection, or else the one of the request that opened the connection. Provide a custom `GraphQLRolesResolver` bean to find the roles elsewhere. It is given the `GraphQLContext` of the operation, which for `graphql-ws` holds the payload of the `connection_init` message, and what the connection interceptors put into the context of the connection:
 
 snippet::io.micronaut.graphql.docs.TokenRolesResolver[project-base="docs-examples/security", tags="clazz"]
 <1> Return `null` when the request is unauthenticated.
 
+WARNING: The roles resolver is called on the thread that needs the roles, which may be an event loop thread, whatever thread the resolver methods run on. It must not block: look the roles up in memory, for example in a cache that is refreshed in the background, rather than with a call to a database or another service.
+
 The resolver sees the request's context entries, such as the `graphql-ws` session and init payload, even when a `GraphQLExecutionInputCustomizer` gives the input a context of its own. Roles are resolved once for the fields of a query or mutation. For a subscription, they are resolved when it starts and again before each event: the rule of the `@Subscription` method is checked again, and so are the rules of the event's fields. When the `@Subscription` method's rule no longer allows the user, the event is replaced by an error classified `UNAUTHORIZED` or `FORBIDDEN` and the subscription ends: graphql-ws sends that result and then `complete`, and a server-sent events subscription sends it and closes the stream.
 
-Whether a revoked role is seen at the next event depends on where the roles resolver finds the roles. The default resolver reads the `Authentication` of the HTTP request, which for `graphql-ws` is the request that opened the connection. That authentication is fixed for as long as the request or connection lasts, so a role revoked meanwhile, for example by a token's issuer, is not seen until the client sends a new request or opens a new connection. To end subscriptions when a role is revoked, provide a roles resolver that looks the roles up afresh each time, such as the one above, which looks up the roles of the connection's token.
+Whether a revoked role is seen at the next event depends on where the roles resolver finds the roles. The default resolver reads the `Authentication` of the HTTP request, or the one a connection interceptor put into the context of the `graphql-ws` connection. That authentication is fixed for as long as the request or connection lasts, so a role revoked meanwhile, for example by a token's issuer, is not seen until the client sends a new request or opens a new connection. To end subscriptions when a role is revoked, provide a roles resolver that looks the roles up afresh each time, such as the one above, which looks up the roles of the connection's token.
 
 If a resolver declares restricted rules (`@Secured`/`@RolesAllowed`) with no `GraphQLRolesResolver` bean present, startup fails.
 
@@ -41,13 +43,13 @@ IMPORTANT: Over `graphql-ws`, authentication runs on connection establishment/up
 [[security-user]]
 == The user of a request
 
-A resolver method can take Micronaut Security's `Authentication`, or another `java.security.Principal`, of the request's user. As for a controller, it is the user principal of the HTTP request (for `graphql-ws`, the request that opened the connection), and it is not a field argument:
+A resolver method can take Micronaut Security's `Authentication`, or another `java.security.Principal`, of the request's user. As for a controller, it is the user principal of the HTTP request. For `graphql-ws`, it is the one that a <<graphql-ws-init, connection interceptor>> put into the context of the connection, or else that of the request that opened the connection. It is not a field argument:
 
 snippet::io.micronaut.graphql.docs.UserApi[project-base="docs-examples/security", tags="user"]
 <1> The field needs an authenticated request: without one, it is `null`, with an error classified `UNAUTHORIZED`.
 <2> `null` for a request that is not authenticated. An `Optional<Authentication>` is empty instead.
 
-The principal is the one Micronaut Security found for the HTTP request, not one a custom `GraphQLRolesResolver` finds, such as from the token of a `connection_init` message.
+A custom `GraphQLRolesResolver` finds roles, not the user, so it does not change this principal. To authenticate the user from the token of a `connection_init` message, put the user into the context of the connection.
 
 [[security-properties]]
 == Securing properties
@@ -58,6 +60,8 @@ snippet::io.micronaut.graphql.docs.Account[project-base="docs-examples/security"
 <1> Only a user with the `ADMIN` role may read the `balance` of an account. The rest of the account is resolved as usual.
 
 Property rules are checked like those of a resolver method, each time the field resolves: a user who may not read it gets `null` for it and an error. They are read through bean introspection, so the type must be annotated with `@Introspected` or `@Serdeable`. The annotation processor fails the build when an access annotation would have no effect: on a type that is not introspected, or one of its properties, and on a property whose field a `@Field` method resolves, since the method's rules apply to the field instead. Without a `GraphQLRolesResolver` bean, a property with an access annotation that does not permit everyone is denied to every user. The rules are checked by the default property fetcher, so a `GraphQL` bean with a default data fetcher of its own does not check them. An access annotation that the introspection of a type does not carry, such as one on a getter that an interface or a superclass declares, is looked for by reflection, and a property it restricts is denied to every user, rather than read unchecked. The annotation processor marks each introspected type whose introspection carries every access annotation of the type and its properties, whose properties are then read without that reflection, as a native image needs. In a native image, a property of a type compiled without the annotation processor needs that reflection when its introspection carries no access annotation: unless the type is registered for reflection, its annotations cannot be looked for, and such a property is denied to every user, even an authenticated one with every role, and a warning names it. A property whose introspection carries its access annotation is checked by that annotation, without reflection. Compile the type with the annotation processor, or register it for reflection.
+
+An object whose own class has no introspection, such as one of a subclass in a module compiled without the annotation processor, is read through the introspection of the nearest supertype that has the property, and the rule of that supertype applies. An access annotation that the class adds, on itself or on a getter it overrides, is looked for by reflection as above, and a property it restricts is denied to every user. In a native image, introspect such a class or register it for reflection.
 
 == Introspection and schema access
 

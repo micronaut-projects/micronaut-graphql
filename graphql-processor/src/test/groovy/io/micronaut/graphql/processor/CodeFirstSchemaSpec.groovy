@@ -27,6 +27,7 @@ import io.micronaut.annotation.processing.test.JavaParser
 import io.micronaut.graphql.binding.GeneratedGraphQLModule
 import spock.lang.TempDir
 
+import javax.tools.Diagnostic
 import javax.tools.JavaFileObject
 import javax.tools.ToolProvider
 import java.nio.file.Files
@@ -51,6 +52,11 @@ class CodeFirstSchemaSpec extends AbstractTypeElementSpec {
 
     @TempDir
     Path libraryDir
+
+    /**
+     * The parser of the last compilation, whose diagnostics hold its warnings.
+     */
+    JavaParser lastParser
 
     void setup() {
         // no SDL files, so the schema is generated
@@ -466,6 +472,8 @@ enum Genre {
         "not a boolean"       | "boolean"      | "yes"        | "Boolean!: not true or false"
         "not a constant"      | "Genre"        | "SCIFI"      | "Genre: not a constant of test.Genre, whose constants are FICTION, HISTORY"
         "not a date"          | "LocalDate"    | "2020-13-01" | "Date: not a Date"
+        "a time without its offset" | "java.time.OffsetTime" | "10:15" | "Time: not a Time"
+        "a time with an offset" | "java.time.LocalTime" | "10:15Z" | "Time: not a Time"
         "not one character"   | "char"         | "ab"         | "String!: not one character for a char"
         "a list"              | "List<String>" | "a"          | "[String]: a list has no default value from @Bindable"
         "an input object"     | "Tag"          | "a"          | "TagInput: the type TagInput has no default value from @Bindable"
@@ -658,6 +666,126 @@ enum Genre {
   year(date: String, offset: Int!): String
 }''')
         new SchemaParser().parse(sdl).getType("Query").get().fieldDefinitions*.name == ["day", "week", "year"]
+    }
+
+    void "an output class whose fields are all invalid is not also reported as one without fields: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            ''' + type + '''
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+
+                ''' + method + '''
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('The field Book.page has no GraphQL type: java.lang.Object stands for any value')
+        !e.message.contains('has no readable properties and no @Field methods')
+
+        where:
+        description     | type                                                       | method
+        "a component"   | 'record Book(Object page) {}'                              | ''
+        "a property"    | 'class Book { public Object getPage() { return null; } }'  | ''
+        "a @Field"      | 'record Book() {}'                                         | '@Field Object page(@Source Book book) { return null; }'
+    }
+
+    void "an output class without fields fails the build: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            ''' + type + '''
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('test.Book has no readable properties and no @Field methods, so the GraphQL type Book would have no fields')
+
+        where:
+        description             | type
+        "no component"          | 'record Book() {}'
+        "a write-only property" | 'class Book { public void setPage(int page) {} }'
+        "an ignored property"   | 'class Book { @GraphQLIgnore public Object getPage() { return null; } }'
+    }
+
+    void "an input class whose fields are all invalid is not also reported as one without fields: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.bind.annotation.Bindable;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            ''' + type + '''
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(Search search) { return ""; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains(message)
+        !e.message.contains('has no constructor parameters or writable properties')
+
+        where:
+        description                                | type                                                                      | message
+        "the default value of a component"         | 'record Search(@Bindable(defaultValue = "five") int page) {}'             | 'The default value "five" of @Bindable on page is not valid for the input field SearchInput.page'
+        "the default value of a property"          | 'class Search { @Bindable(defaultValue = "five") private int page; public int getPage() { return page; } public void setPage(int page) { this.page = page; } }' | 'The default value "five" of @Bindable on page is not valid for the input field SearchInput.page'
+        "the type of a component"                  | 'record Search(Object page) {}'                                           | 'The input field SearchInput.page has the type java.lang.Object, which has no GraphQL input type'
+    }
+
+    void "an input class without fields fails the build: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @Introspected
+            ''' + type + '''
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(Search search) { return ""; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('test.Search has no constructor parameters or writable properties, so the input type SearchInput would have no fields')
+
+        where:
+        description            | type
+        "no component"         | 'record Search() {}'
+        "a read-only property" | 'class Search { public int getPage() { return 1; } }'
     }
 
     void "a default value of a field that a dependency declares fails the build"() {
@@ -1845,6 +1973,58 @@ enum Genre {
 
     }
 
+    void "a nested class mapped to a scalar without a name gives it its simple name, as Class.getSimpleName() does"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import java.util.Iterator;
+            import java.util.List;
+            import test.Types.*;
+
+            class Types {
+                @GraphQLScalar
+                record Money(String amount) {}
+
+                @GraphQLScalar
+                record Route(List<String> stops) implements Iterable<String> {
+                    public Iterator<String> iterator() { return stops.iterator(); }
+                }
+
+                record Isbn(String text) {}
+
+                record Weight(double grams) {}
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Money price(Money above) { return null; }
+
+                @Query
+                Route route(Route along) { return null; }
+
+                @Query
+                @GraphQLScalar
+                Isbn isbn() { return null; }
+
+                @Query
+                List<@GraphQLScalar Weight> weights() { return null; }
+            }
+            ''')
+
+        then: "of the class, of a collection class, of the method and of the use of a type"
+        sdl.contains('  price(above: Money): Money\n')
+        sdl.contains('  route(along: Route): Route\n')
+        sdl.contains('  isbn: Isbn\n')
+        sdl.contains('  weights: [Weight]\n')
+        sdl.contains('scalar Isbn\n')
+        sdl.contains('scalar Money\n')
+        sdl.contains('scalar Route\n')
+        sdl.contains('scalar Weight\n')
+    }
+
     void "a resolver for a generated connection field replaces it rather than declaring it again"() {
         when:
         String sdl = generate('''
@@ -1917,11 +2097,18 @@ enum Genre {
                 @Introspected
                 record Money(String amount) {}
 
+                class Units {
+                    @GraphQLScalar
+                    @Introspected
+                    record Weight(String grams) {}
+                }
+
                 @GraphQLDirective("@key(fields: \\"id\\")")
                 @Introspected
                 record Product(@GraphQLId String id,
                                Money price,
                                Duration ttl,
+                               Units.Weight weight,
                                @GraphQLDeprecated("Use displayName instead") String legacyName) {}
 
                 @GraphQLApi
@@ -1939,9 +2126,118 @@ enum Genre {
         sdl.contains('type Product @key(fields: "id") {')
         sdl.contains('  price: Money\n')
         sdl.contains('  ttl: Duration\n')
+        sdl.contains('scalar Weight\n')
+        sdl.contains('  weight: Weight\n')
         sdl.contains('  legacyName: String @deprecated(reason: "Use displayName instead")\n')
         sdl.contains('  product: Product @tag(name: "catalog")\n')
 
+    }
+
+    void "a file of a multipart request maps to Upload, as an argument, an element of a list and an input field"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.annotation.NonNull;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.InputValue;
+            import io.micronaut.http.multipart.CompletedFileUpload;
+            import java.util.List;
+
+            @Introspected
+            record Album(@NonNull String title, CompletedFileUpload cover, @NonNull List<@NonNull CompletedFileUpload> photos) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+
+                @Mutation
+                String one(@NonNull CompletedFileUpload file) { return ""; }
+
+                @Mutation
+                String optional(InputValue<CompletedFileUpload> file) { return ""; }
+
+                @Mutation
+                String many(@NonNull List<@NonNull CompletedFileUpload> files) { return ""; }
+
+                @Mutation
+                String album(@NonNull Album album) { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.count("scalar Upload\n") == 1
+        sdl.contains("  one(file: Upload!): String\n")
+        sdl.contains("  optional(file: Upload): String\n")
+        sdl.contains("  many(files: [Upload!]!): String\n")
+        sdl.contains("input AlbumInput {\n  title: String!\n  cover: Upload\n  photos: [Upload!]!\n}")
+    }
+
+    void "the Upload scalar is not declared by a module that does not use it"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+            }
+            ''')
+
+        then:
+        !sdl.contains("Upload")
+    }
+
+    void "a field cannot return a file of a multipart request"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.http.multipart.CompletedFileUpload;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                CompletedFileUpload cover() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.cover has the type Upload in the schema, a file of a multipart request, which a field cannot return")
+    }
+
+    void "the mapping of the application wins over that of a file to Upload, and can name its own scalar Upload"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "io.micronaut.http.multipart.CompletedFileUpload=File"
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.http.multipart.CompletedFileUpload;
+
+            @GraphQLScalar("Upload")
+            record Asset(String url) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Asset asset(Asset like, CompletedFileUpload file) { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains("scalar File\n")
+        sdl.contains("scalar Upload\n")
+        sdl.contains("  asset(like: Upload, file: File): Upload\n")
     }
 
     void "a module with no dependency declares the directives it applies"() {
@@ -2182,6 +2478,269 @@ directive @audited(
 
         where:
         text << ["tag scalar Extra", "@tag type Extra { id: ID }"]
+    }
+
+    void "the record accessors of a sealed interface do not have the annotations of the interface"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLName("Media")
+            @GraphQLDescription("A medium")
+            @GraphQLDirective("@tag(name: \\"type\\")")
+            @Deprecated
+            sealed interface Medium permits Disc {
+                String title();
+
+                @GraphQLName("by")
+                @GraphQLDescription("The author")
+                @GraphQLDirective("@tag(name: \\"field\\")")
+                @Deprecated
+                String author();
+            }
+
+            @Introspected
+            record Disc(String title, @GraphQLName("by") String author) implements Medium {}
+
+            @GraphQLDirectiveDefinition("directive @tag(name: String!) on INTERFACE | FIELD_DEFINITION")
+            @GraphQLApi
+            class Api {
+                @Query
+                Medium medium() { return null; }
+            }
+            ''')
+
+        then: "each accessor has its own"
+        sdl.contains('''"A medium"
+interface Media @tag(name: "type") {
+  title: String
+  "The author"
+  by: String @deprecated @tag(name: "field")
+}''')
+    }
+
+    void "the annotations of a @GraphQLApi class are not those of the fields of its methods"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+            import io.micronaut.graphql.pagination.PageInfo;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+            import org.reactivestreams.Publisher;
+
+            @Introspected
+            record Book(String title) {}
+
+            @GraphQLDirectiveDefinition("directive @tag(name: String!) on FIELD_DEFINITION")
+            @GraphQLDescription("The API")
+            @GraphQLName("Library")
+            @GraphQLDirective("@tag(name: \\"class\\")")
+            @Deprecated
+            @NullMarked
+            @GraphQLApi
+            class Api {
+                @Query
+                String plain(String text) { return text; }
+
+                @Query
+                @GraphQLDescription("Its own")
+                @GraphQLDirective("@tag(name: \\"method\\")")
+                @Deprecated
+                @Nullable String annotated() { return null; }
+
+                @Query
+                Connection<Book> books() { return null; }
+
+                @Mutation
+                String change() { return ""; }
+
+                @Subscription
+                Publisher<String> changes() { return null; }
+
+                @Field
+                String author(@Source Book book) { return ""; }
+
+                @Field(type = "BookConnection")
+                PageInfo pageInfo(@Source Connection<Book> books) { return null; }
+
+                @Field(type = "BookConnection")
+                int total(@Source Connection<Book> books) { return 0; }
+            }
+            ''')
+
+        then: "each field has only what its method declares, and the class still marks their types non-null"
+        sdl.contains('''type Query {
+  "Its own"
+  annotated: String @deprecated @tag(name: "method")
+  books: BookConnection!
+  plain(text: String!): String!
+}''')
+        sdl.contains('type Mutation {\n  change: String!\n}')
+        sdl.contains('type Subscription {\n  changes: String!\n}')
+        sdl.contains('  author: String!\n')
+        sdl.contains('  pageInfo: PageInfo!\n')
+        sdl.contains('  total: Int!\n')
+        !sdl.contains('The API')
+        !sdl.contains('Library')
+        !sdl.contains('name: "class"')
+
+        and: "the class still defines the directive"
+        sdl.contains('directive @tag(name: String!) on FIELD_DEFINITION\n')
+    }
+
+    void "an annotation of a @GraphQLApi class that has no effect is warned of: #annotation"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLDirectiveDefinition("directive @tag repeatable on FIELD_DEFINITION")
+            ''' + annotation + '''
+            @GraphQLApi
+            class Api {
+                @Query
+                String first() { return ""; }
+
+                @Query
+                String second() { return ""; }
+            }
+            ''')
+
+        then: "once, with where to put it"
+        List<String> warnings = warnings().findAll { it.contains("has no effect") }
+        warnings.size() == (advice == null ? 0 : 1)
+        advice == null || warnings[0].contains(name + " on the @GraphQLApi class test.Api has no effect, as the class is not a type of the GraphQL schema. " + advice)
+
+        where:
+        annotation                                          | name                  | advice
+        '@GraphQLDescription("The API")'                    | '@GraphQLDescription' | 'Put it on the methods whose fields it describes'
+        '@GraphQLDirective("@tag")'                         | '@GraphQLDirective'   | 'Put it on the methods whose fields it applies to'
+        '@GraphQLDirective("@tag") @GraphQLDirective("tag")' | '@GraphQLDirective'  | 'Put it on the methods whose fields it applies to'
+        '@GraphQLName("Library")'                           | '@GraphQLName'        | 'Name a field in the @Query, @Mutation, @Subscription or @Field of its method'
+        '@Deprecated'                                       | null                  | null
+        ''                                                  | null                  | null
+    }
+
+    void "the annotations of a @GraphQLApi class that is a type of the schema as well are those of the type"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLDirectiveDefinition("directive @tag on OBJECT | FIELD_DEFINITION")
+            @GraphQLDescription("A shop")
+            @GraphQLName("Shop")
+            @GraphQLDirective("@tag")
+            @Introspected
+            @GraphQLApi
+            class Api {
+                @Query
+                Api shop() { return this; }
+
+                public String getName() { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.contains('type Query {\n  shop: Shop\n}')
+        sdl.contains('"A shop"\ntype Shop @tag {\n  name: String\n}')
+        warnings().every { !it.contains("has no effect") }
+    }
+
+    void "an invalid @GraphQLDirective of a sealed interface is not reported for its record accessors"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLDirective("@tag(")
+            sealed interface Medium permits Disc {
+                String title();
+                String author();
+            }
+
+            @Introspected
+            record Disc(String title, String author) implements Medium {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Medium medium() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.count("Invalid @GraphQLDirective '@tag('") == 1
+    }
+
+    void "an invalid @GraphQLDirective is reported once for its element: #description"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            ''' + types + '''
+
+            @GraphQLApi
+            class Api {
+                ''' + methods + '''
+            }
+            ''')
+
+        then: "with the line of the element"
+        def e = thrown(RuntimeException)
+        e.message.count("Invalid @GraphQLDirective '@tag('") == 1
+        e.message =~ /\.java:\d+: error: Invalid @GraphQLDirective '@tag\('/
+
+        where:
+        description                             | types | methods
+        "a scalar of two fields"                | '@GraphQLScalar("Url") @GraphQLDirective("@tag(") class Url {}' | '@Query Url first() { return null; } @Query Url second(Url url) { return null; }'
+        "a class that is an output and input"   | '@GraphQLDirective("@tag(") @Introspected record Book(String title) {}' | '@Query Book book(Book book) { return null; }'
+        "a component of an output and input"    | '@Introspected record Book(@GraphQLDirective("@tag(") String title) {}' | '@Query Book book(Book book) { return null; }'
+        "a component of an output"              | '@Introspected record Book(@GraphQLDirective("@tag(") String title) {}' | '@Query Book book() { return null; }'
+        "a property of an output and input"     | '@Introspected class Book { private String title; @GraphQLDirective("@tag(") public String getTitle() { return title; } public void setTitle(String title) { this.title = title; } }' | '@Query Book book(Book book) { return null; }'
+        "a property that two classes inherit"   | '@Introspected class Work { @GraphQLDirective("@tag(") public String getTitle() { return null; } } @Introspected class Book extends Work {} @Introspected class Song extends Work {}' | '@Query Book book() { return null; } @Query Song song() { return null; }'
+    }
+
+    void "the same invalid @GraphQLDirective is reported for each element that has it"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLScalar("Url") @GraphQLDirective("@tag(") class Link {}
+            @GraphQLScalar("Url") @GraphQLDirective("@tag(") class Page {}
+
+            @Introspected
+            record Book(@GraphQLDirective("@tag(") String title, @GraphQLDirective("@tag(") String author) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book(@GraphQLDirective("@tag(") Link link, @GraphQLDirective("@tag(") Page page) { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.count("Invalid @GraphQLDirective '@tag('") == 6
     }
 
     void "a primitive optional inside a list, an Optional or an InputValue has the type of its value"() {
@@ -2792,11 +3351,20 @@ interface Titled {
         return sdl
     }
 
+    /**
+     * @return the warnings of the last compilation
+     */
+    private List<String> warnings() {
+        return lastParser.diagnosticCollector.diagnostics
+                .findAll { it.kind == Diagnostic.Kind.WARNING || it.kind == Diagnostic.Kind.MANDATORY_WARNING }
+                .collect { it.getMessage(Locale.ROOT) }
+    }
+
     @Override
     protected JavaParser newJavaParser() {
         Map<String, String> processorOptions = new LinkedHashMap<>(options)
         List<Path> libraries = new ArrayList<>(classpath)
-        return new JavaParser() {
+        lastParser = new JavaParser() {
             @Override
             protected Set<String> getCompilerOptions() {
                 Set<String> compilerOptions = new LinkedHashSet<>(super.getCompilerOptions())
@@ -2808,5 +3376,6 @@ interface Titled {
                 return compilerOptions
             }
         }
+        return lastParser
     }
 }

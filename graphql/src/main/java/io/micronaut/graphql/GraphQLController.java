@@ -54,7 +54,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -95,6 +94,7 @@ public class GraphQLController {
     private static final Set<OperationDefinition.Operation> POST_OPERATIONS = EnumSet.of(
             OperationDefinition.Operation.QUERY, OperationDefinition.Operation.MUTATION);
     private static final Set<OperationDefinition.Operation> SSE_OPERATIONS = EnumSet.allOf(OperationDefinition.Operation.class);
+    private static final String CONTENT_TYPE = " content type";
     private static final String QUERY = "query";
     private static final String OPERATION_NAME = "operationName";
     private static final String VARIABLES = "variables";
@@ -212,17 +212,38 @@ public class GraphQLController {
             if (preference == EventStreamPreference.PREFERRED) {
                 if (!json) {
                     return CompletableFuture.completedFuture(statusMapper.requestError(UNSUPPORTED_MEDIA_TYPE,
-                            "GraphQL SSE requests must use the " + APPLICATION_JSON + " content type"));
+                            "GraphQL SSE requests must use the " + APPLICATION_JSON + CONTENT_TYPE));
                 }
-                return cancelWhenAbandoned(httpRequest, postEventStream(httpRequest, readBody(httpRequest)));
+                return streamedResponse(httpRequest, executed -> postEventStream(httpRequest, readBody(httpRequest), executed));
             }
             if (preference == EventStreamPreference.EQUAL && json) {
                 // a stream for a subscription only, which the operation that executes tells
-                return cancelWhenAbandoned(httpRequest, postStreamOrResponse(httpRequest));
+                return streamedResponse(httpRequest, executed -> postStreamOrResponse(httpRequest, executed));
             }
         }
         return (CompletionStage) cancelWhenAbandoned(httpRequest,
                 postResponse(query, operationName, variables, extensions, httpRequest, () -> readBody(httpRequest)));
+    }
+
+    /**
+     * Answers a request whose response may stream the events of a subscription. When the response
+     * is not delivered, because the client abandoned the request or the response was cancelled, the
+     * events are released, even if the execution completed meanwhile.
+     *
+     * @param httpRequest the HTTP request
+     * @param post        gives the response, and completes the stage it is given with the result of
+     *                    the execution
+     */
+    private static CompletionStage<MutableHttpResponse<?>> streamedResponse(
+            HttpRequest<?> httpRequest, Function<CompletableFuture<ExecutionResult>, CompletionStage<MutableHttpResponse<?>>> post) {
+        CompletableFuture<ExecutionResult> executed = new CompletableFuture<>();
+        CompletionStage<MutableHttpResponse<?>> response = cancelWhenAbandoned(httpRequest, post.apply(executed));
+        response.whenComplete((delivered, error) -> {
+            if (error != null) {
+                executed.thenAccept(ExecutionResults::discard);
+            }
+        });
+        return response;
     }
 
     /**
@@ -232,7 +253,8 @@ public class GraphQLController {
      * response. The request is executed once, and may execute any type of operation.
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private CompletionStage<MutableHttpResponse<?>> postStreamOrResponse(HttpRequest<?> httpRequest) {
+    private CompletionStage<MutableHttpResponse<?>> postStreamOrResponse(HttpRequest<?> httpRequest,
+                                                                         CompletableFuture<ExecutionResult> executed) {
         MediaType responseType;
         try {
             responseType = GraphQLMediaTypeNegotiator.negotiate(httpRequest, httpConfiguration.isLegacyStatusCodes());
@@ -257,6 +279,7 @@ public class GraphQLController {
                         isSubscription(map) ? GraphQLRequest.Transport.SSE : GraphQLRequest.Transport.HTTP,
                         httpRequest, httpResponse);
                 CompletionStage<ExecutionResult> execution = executeSafely(request);
+                execution.thenAccept(executed::complete);
                 CompletableFuture<MutableHttpResponse<?>> response = execution.<MutableHttpResponse<?>>handle((result, e) -> {
                     if (e != null) {
                         return statusMapper.failed(httpResponse, e);
@@ -283,34 +306,40 @@ public class GraphQLController {
      * request reports to interceptors: the operation that executes decides the response.
      */
     private boolean isSubscription(Map<?, ?> map) {
+        // the keyword cannot be escaped, so most documents need no second parse
+        if (!(map.get(QUERY) instanceof String document) || !document.contains("subscription")
+                || maxDocumentLength != null && document.length() > maxDocumentLength) {
+            return false;
+        }
+        String name = map.get(OPERATION_NAME) instanceof String operationName && !operationName.isEmpty() ? operationName : null;
         try {
-            if (map.get(QUERY) instanceof String document) {
-                String name = map.get(OPERATION_NAME) instanceof String operationName && !operationName.isEmpty() ? operationName : null;
-                if (maxDocumentLength != null && document.length() > maxDocumentLength) {
-                    return false;
-                }
-                List<OperationDefinition> operations = Parser.parse(ParserEnvironment.newParserEnvironment()
-                                .document(document)
-                                .parserOptions(parserOptions)
-                                .build())
-                        .getDefinitionsOfType(OperationDefinition.class);
-                OperationDefinition selected = null;
-                if (name == null) {
-                    selected = operations.size() == 1 ? operations.getFirst() : null;
-                } else {
-                    for (OperationDefinition operation : operations) {
-                        if (name.equals(operation.getName())) {
-                            selected = operation;
-                            break;
-                        }
-                    }
-                }
-                return selected != null && selected.getOperation() == OperationDefinition.Operation.SUBSCRIPTION;
-            }
+            OperationDefinition selected = selectedOperation(document, name);
+            return selected != null && selected.getOperation() == OperationDefinition.Operation.SUBSCRIPTION;
         } catch (RuntimeException e) {
             // answered as a request for a JSON response
+            return false;
         }
-        return false;
+    }
+
+    /**
+     * @return the operation of the document with the name, or its only one if there is no name, or
+     * {@code null} if there is none
+     */
+    private @Nullable OperationDefinition selectedOperation(String document, @Nullable String name) {
+        List<OperationDefinition> operations = Parser.parse(ParserEnvironment.newParserEnvironment()
+                        .document(document)
+                        .parserOptions(parserOptions)
+                        .build())
+                .getDefinitionsOfType(OperationDefinition.class);
+        if (name == null) {
+            return operations.size() == 1 ? operations.getFirst() : null;
+        }
+        for (OperationDefinition operation : operations) {
+            if (name.equals(operation.getName())) {
+                return operation;
+            }
+        }
+        return null;
     }
 
     private CompletionStage<MutableHttpResponse<byte[]>> postResponse(@Nullable String query,
@@ -335,8 +364,8 @@ public class GraphQLController {
         // preflight: a form post, a text/plain body, or a POST with no body at all.
         if (!json && !(httpConfiguration.isLegacyContentTypes() && APPLICATION_GRAPHQL_TYPE.equals(contentType))) {
             return CompletableFuture.completedFuture(statusMapper.requestError(UNSUPPORTED_MEDIA_TYPE, httpConfiguration.isLegacyContentTypes()
-                    ? "GraphQL POST requests must use the " + APPLICATION_JSON + " or " + MediaType.APPLICATION_GRAPHQL + " content type"
-                    : "GraphQL POST requests must use the " + APPLICATION_JSON + " content type"));
+                    ? "GraphQL POST requests must use the " + APPLICATION_JSON + " or " + MediaType.APPLICATION_GRAPHQL + CONTENT_TYPE
+                    : "GraphQL POST requests must use the " + APPLICATION_JSON + CONTENT_TYPE));
         }
         // cancelling the response cancels the reading of the body, or the execution once it has started
         return composeCancellable(readBody.get(), body -> {
@@ -365,7 +394,8 @@ public class GraphQLController {
      * that cannot be executed, such as one whose document does not validate, is answered as a
      * {@code POST} request that accepts {@code application/graphql-response+json} is.
      */
-    private CompletionStage<MutableHttpResponse<?>> postEventStream(HttpRequest<?> httpRequest, CompletionStage<byte[]> readBody) {
+    private CompletionStage<MutableHttpResponse<?>> postEventStream(HttpRequest<?> httpRequest, CompletionStage<byte[]> readBody,
+                                                                    CompletableFuture<ExecutionResult> executed) {
         // cancelling the response cancels the reading of the body, or the execution once it has started
         return composeCancellable(readBody, body -> {
             MutableHttpResponse<byte[]> httpResponse = HttpResponse.ok();
@@ -379,6 +409,7 @@ public class GraphQLController {
                 return CompletableFuture.completedFuture(statusMapper.requestError(e.getStatus(), e.getMessage()));
             }
             CompletionStage<ExecutionResult> execution = executeSafely(request);
+            execution.thenAccept(executed::complete);
             CompletableFuture<MutableHttpResponse<?>> response = execution.<MutableHttpResponse<?>>handle((result, e) -> {
                 if (e != null) {
                     return statusMapper.failed(httpResponse, e);
@@ -420,7 +451,7 @@ public class GraphQLController {
                     byte[] data;
                     try {
                         data = body.toByteArray();
-                    } catch (RuntimeException ex) {
+                    } catch (Throwable ex) {
                         bytes.completeExceptionally(ex);
                         return;
                     }
@@ -573,32 +604,10 @@ public class GraphQLController {
         BiConsumer<T, @Nullable Throwable> next = (value, error) -> {
             if (error != null) {
                 result.completeExceptionally(error);
-                return;
+            } else if (!result.isDone()) {
+                // otherwise cancelled before the function ran
+                completeWith(result, active, () -> then.apply(value));
             }
-            if (result.isDone()) {
-                // cancelled before the function ran
-                return;
-            }
-            CompletionStage<U> stage;
-            try {
-                stage = then.apply(value);
-            } catch (RuntimeException e) {
-                result.completeExceptionally(e);
-                return;
-            }
-            active.set(stage);
-            if (result.isCancelled()) {
-                // cancelled while the function ran, before the stage was active
-                cancelQuietly(stage);
-                return;
-            }
-            stage.whenComplete((r, e) -> {
-                if (e != null) {
-                    result.completeExceptionally(e);
-                } else {
-                    result.complete(r);
-                }
-            });
         };
         if (executor == null) {
             first.whenComplete(next);
@@ -612,6 +621,33 @@ public class GraphQLController {
         }
         propagateCancellation(result, active);
         return result;
+    }
+
+    /**
+     * Completes a result with the stage a function returns, which becomes the active one.
+     */
+    private static <U> void completeWith(CompletableFuture<U> result, AtomicReference<CompletionStage<?>> active,
+                                         Supplier<CompletionStage<U>> function) {
+        CompletionStage<U> stage;
+        try {
+            stage = function.get();
+        } catch (Throwable e) {
+            result.completeExceptionally(e);
+            return;
+        }
+        active.set(stage);
+        if (result.isCancelled()) {
+            // cancelled while the function ran, before the stage was active
+            cancelQuietly(stage);
+            return;
+        }
+        stage.whenComplete((value, error) -> {
+            if (error != null) {
+                result.completeExceptionally(error);
+            } else {
+                result.complete(value);
+            }
+        });
     }
 
     private @Nullable Object decodeBody(byte[] body) {
@@ -648,6 +684,7 @@ public class GraphQLController {
             if (status == HttpStatus.METHOD_NOT_ALLOWED.getCode()) {
                 httpResponse.header(HttpHeaders.ALLOW, HttpMethod.POST.name());
             }
+            statusMapper.noStoreForMissingDocument(httpResponse, result, request);
             return statusMapper.respond(httpResponse, status, responseType, result.toSpecification());
         }).toCompletableFuture();
         propagateCancellation(response, stage);
@@ -657,7 +694,7 @@ public class GraphQLController {
     private CompletionStage<ExecutionResult> executeSafely(GraphQLRequest request) {
         try {
             return executor.execute(request);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             return CompletableFuture.failedFuture(e);
         }
     }
@@ -729,7 +766,7 @@ public class GraphQLController {
                 if (e == null) {
                     return result.toSpecification();
                 }
-                Throwable cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+                Throwable cause = StreamErrors.unwrap(e);
                 if (cause instanceof CancellationException cancellation) {
                     throw cancellation;
                 }
@@ -879,13 +916,14 @@ public class GraphQLController {
         throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "The " + name + " parameter must be a string");
     }
 
-    @SuppressWarnings("unchecked")
     private static @Nullable Map<String, @Nullable Object> objectParameter(String name, @Nullable Object value) {
-        if (value == null) {
-            return null;
-        }
+        return value == null ? null : jsonObject(name, value);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, @Nullable Object> jsonObject(String name, Object value) {
         if (value instanceof Map<?, ?> map) {
-            return (Map<String, Object>) map;
+            return (Map<String, @Nullable Object>) map;
         }
         throw new GraphQLRequestException(UNPROCESSABLE_ENTITY, "The " + name + " parameter must be a JSON object");
     }
@@ -905,8 +943,7 @@ public class GraphQLController {
         } catch (RuntimeException e) {
             throw new GraphQLRequestException(BAD_REQUEST, "Invalid JSON in the GraphQL " + name + " parameter");
         }
-        Map<String, Object> map = objectParameter(name, decoded);
-        return map == null ? Map.of() : map;
+        return jsonObject(name, decoded);
     }
 
     private static @Nullable String emptyToNull(@Nullable String value) {

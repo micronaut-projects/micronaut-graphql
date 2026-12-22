@@ -33,6 +33,8 @@ Exceptions thrown by data fetchers are hidden from clients by default to prevent
 . Exception types matching `graphql.execution.errors.show-messages-for` (and not excluded by `hide-messages-for`) keep their message.
 . All other exceptions are logged and reported with `graphql.execution.errors.default-message` (`Internal server error`), classification `INTERNAL_ERROR`, and an `errorId` extension holding the id the exception was logged with.
 
+An exception that waiting for a future wraps, in an `ExecutionException` or a `CompletionException`, is handled as the exception it wraps.
+
 The errors reported in the last three cases keep the path and locations of the field that failed. The error a resolver returns is reported as it is, so a resolver must copy the path and locations of the `error` it is given to keep them, as the example below does. A data fetcher can still return a `DataFetcherResult` with errors of its own, which are reported unchanged.
 
 snippet::io.micronaut.graphql.docs.NotFoundResolver[project-base="docs-examples/guide", tags="clazz"]
@@ -118,7 +120,7 @@ Protect the server from deeply nested queries, high fan-out documents, oversized
 
 By default (`graphql.execution.limits.count-fragments: expanded`), every fragment spread is counted using a memoised linear-time traversal so reused fragments cannot bypass depth or complexity limits. Set `count-fragments: deduplicated` to match GraphQL Java's built-in behaviour of expanding each fragment definition once per operation. Fields and fragments that `@skip` or `@include` leaves out are not counted.
 
-To measure real traffic before enforcing limits, enable observe-only mode (`observe-only: true`, or independently `observe-only-depth: true` / `observe-only-complexity: true`) and optionally register one or more api:graphql.GraphQLProtectionListener[] beans to receive api:graphql.GraphQLProtectionMeasurement[] records. Register a `graphql.analysis.FieldComplexityCalculator` bean to weight complexity by arguments such as page sizes; guard against integer overflow when multiplying by untrusted argument values (the built-in accumulator uses saturating arithmetic clamped to `Integer.MAX_VALUE`).
+To measure real traffic before enforcing limits, enable observe-only mode (`observe-only: true`, or independently `observe-only-depth: true` / `observe-only-complexity: true`) and optionally register one or more api:graphql.GraphQLProtectionListener[] beans to receive api:graphql.GraphQLProtectionMeasurement[] records. Register a `graphql.analysis.FieldComplexityCalculator` bean to weight complexity by arguments such as page sizes; guard against integer overflow when multiplying by untrusted argument values (the built-in accumulator uses saturating arithmetic clamped to `Integer.MAX_VALUE`). A calculator can weight a field by those around it, through `getParentEnvironment()`: a fragment whose cost depends on them is then measured at each spread. An operation that takes more than 100,000 fields and spreads to measure has the complexity `Integer.MAX_VALUE`.
 
 .src/main/resources/application.yml
 [configuration]

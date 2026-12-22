@@ -91,38 +91,61 @@ public final class PropertyAccess {
      * an interface, or else on the type or a superclass, unless the property's own annotation
      * permits everyone. It finds what the introspection of a type may not carry, such as one
      * generated without annotation metadata, or that excludes the property.
+     *
      * <p>It reads the declared methods and fields of the type, and their annotations, by
      * reflection, which a native image may not allow for a type that is not registered for
      * reflection: it then throws a {@link LinkageError}.</p>
      *
      * @param type         the type
      * @param propertyName the name of the property
+     * @param checked      a supertype whose access annotations, and those of its supertypes, are
+     *                     checked otherwise, so that only those that the type adds count, or
+     *                     {@code null} if there is none
      * @return whether an access annotation restricts the property
      */
-    public static boolean isRestricted(Class<?> type, String propertyName) {
+    public static boolean isRestricted(Class<?> type, String propertyName, @Nullable Class<?> checked) {
+        Set<Class<?>> checkedTypes = checked == null ? Set.of() : hierarchy(checked);
         Access own = Access.NONE;
+        Access added = Access.NONE;
         String capitalized = propertyName.isEmpty() ? propertyName
                 : Character.toUpperCase(propertyName.charAt(0)) + propertyName.substring(1);
         Set<String> accessors = Set.of("get" + capitalized, "is" + capitalized, propertyName);
         for (Class<?> current : hierarchy(type)) {
-            for (Method method : current.getDeclaredMethods()) {
-                if (method.getParameterCount() == 0 && accessors.contains(method.getName())) {
-                    own = own.and(access(method));
-                }
-            }
-            if (!current.isInterface()) {
-                for (Field field : current.getDeclaredFields()) {
-                    if (field.getName().equals(propertyName)) {
-                        own = own.and(access(field));
-                    }
-                }
+            Access declared = declaredAccess(current, propertyName, accessors);
+            own = own.and(declared);
+            if (!checkedTypes.contains(current)) {
+                added = added.and(declared);
             }
         }
-        if (own != Access.NONE) {
-            return own == Access.RESTRICTED;
+        // the annotation of a property takes precedence over an annotation of the type
+        return own != Access.NONE ? added == Access.RESTRICTED : isTypeRestricted(type, checkedTypes);
+    }
+
+    /**
+     * @return the access of the annotations on the getters, record accessor and field of a
+     * property that a class itself declares
+     */
+    private static Access declaredAccess(Class<?> type, String propertyName, Set<String> accessors) {
+        Access declared = Access.NONE;
+        for (Method method : type.getDeclaredMethods()) {
+            if (method.getParameterCount() == 0 && accessors.contains(method.getName())) {
+                declared = declared.and(access(method));
+            }
         }
+        if (type.isInterface()) {
+            return declared;
+        }
+        for (Field field : type.getDeclaredFields()) {
+            if (field.getName().equals(propertyName)) {
+                declared = declared.and(access(field));
+            }
+        }
+        return declared;
+    }
+
+    private static boolean isTypeRestricted(Class<?> type, Set<Class<?>> checkedTypes) {
         for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
-            if (access(current) == Access.RESTRICTED) {
+            if (!checkedTypes.contains(current) && access(current) == Access.RESTRICTED) {
                 return true;
             }
         }
@@ -148,7 +171,8 @@ public final class PropertyAccess {
 
     private static Access access(AnnotatedElement element) {
         Access access = Access.NONE;
-        for (Annotation annotation : element.getAnnotations()) {
+        // not those that a class inherits, which are those of its superclass
+        for (Annotation annotation : element.getDeclaredAnnotations()) {
             access = access.and(access(annotation.annotationType(), new HashSet<>()));
         }
         return access;

@@ -343,6 +343,27 @@ class MicroProfileFormatSpec extends CompilingSpec {
             [today: "2016-08-16", day: "2020-05-04", hero: [birthday: "1963-03-01", patrol: "21:30:15"]]
     }
 
+    void "a date with a scalar of its own is not described by ISO-8601"() {
+        when:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                @io.micronaut.graphql.annotation.GraphQLScalar("Date")
+                public java.time.LocalDate day() { return java.time.LocalDate.of(2020, 5, 4); }
+            }
+            ''')
+        TypeDefinitionRegistry registry = new SchemaParser().parse(schema(api))
+
+        then:
+        type(registry, "Query", "day") == "Date"
+        description(registry, "Query", "day") == null
+    }
+
     private static Node field(TypeDefinitionRegistry registry, String type, String name) {
         def definition = registry.getType(type).orElseThrow()
         List<Node> fields = definition instanceof ObjectTypeDefinition
