@@ -25,6 +25,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The mismatches found between a module and its schema, reported once the whole module is
@@ -40,6 +41,10 @@ import java.util.List;
 final class Problems {
 
     private final List<Problem> found = new ArrayList<>();
+    /**
+     * Without repetitions, as when two uses of a generic class have the same one.
+     */
+    private final Set<Problem> warnings = new LinkedHashSet<>();
 
     /**
      * Records a mismatch.
@@ -87,6 +92,17 @@ final class Problems {
     }
 
     /**
+     * Records what the application may want to correct, but which does not fail the build.
+     *
+     * @param message    the message
+     * @param element    the Java element that causes it
+     * @param definition the SDL definition that it concerns, or {@code null} if none does
+     */
+    void warn(String message, Element element, @Nullable Node<?> definition) {
+        warnings.add(new Problem(location(definition != null ? definition.getSourceLocation() : null) + message, element));
+    }
+
+    /**
      * @return how many mismatches were recorded
      */
     int size() {
@@ -103,7 +119,7 @@ final class Problems {
     }
 
     /**
-     * Reports the mismatches as compilation errors.
+     * Reports the mismatches as compilation errors, and the warnings.
      *
      * @param context the visitor context
      */
@@ -111,6 +127,9 @@ final class Problems {
         // each once: two uses of a generic class have the same problem
         for (Problem problem : new LinkedHashSet<>(found)) {
             context.fail(problem.message(), problem.element());
+        }
+        for (Problem warning : warnings) {
+            context.warn(warning.message(), warning.element());
         }
     }
 

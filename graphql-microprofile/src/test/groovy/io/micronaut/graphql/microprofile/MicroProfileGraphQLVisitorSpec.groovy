@@ -1107,6 +1107,48 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
 
     }
 
+    void "a wildcard of an operation has the type of its upper bound, in the schema and at runtime"() {
+        given: "no schema files, so the schema is generated"
+        String source = '''
+            package test;
+
+            import java.util.List;
+            import org.eclipse.microprofile.graphql.*;
+
+            enum Genre { FICTION, HISTORY }
+
+            @io.micronaut.core.annotation.Introspected
+            class Shelf {
+                private List<? extends Genre> genres;
+                public List<? extends Genre> getGenres() { return genres; }
+                public void setGenres(List<? extends Genre> genres) { this.genres = genres; }
+            }
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public List<? extends @NonNull Shelf> shelves(List<? extends Shelf> like) { return like; }
+
+                public List<? extends Genre> first(@Source List<? extends Shelf> shelves) {
+                    return shelves.stream().map(shelf -> shelf.getGenres().get(0)).toList();
+                }
+            }
+            '''
+
+        when:
+        Path module = compile("test.Api", source)
+        String sdl = schema(module)
+
+        then:
+        sdl.contains("shelves(like: [ShelfInput]): [Shelf!]")
+        sdl.contains("type Shelf {\n  genres: [Genre]\n  first: Genre\n}")
+        sdl.contains("input ShelfInput {\n  genres: [Genre]\n}")
+
+        and:
+        query("{ shelves(like: [{genres: [HISTORY, FICTION]}]) { genres first } }", module) ==
+                [shelves: [[genres: ["HISTORY", "FICTION"], first: "HISTORY"]]]
+    }
+
     void "#description fails the build"() {
         when:
         build(resolvers)

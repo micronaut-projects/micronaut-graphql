@@ -81,6 +81,11 @@ final class BuiltInScalars {
      */
     static final int MAX_DIGITS = 1000;
 
+    /**
+     * The most characters the text of a number may have: its digits, sign, decimal point and exponent.
+     */
+    static final int MAX_LENGTH = MAX_DIGITS + 16;
+
     private static final int MAX_DESCRIBED = 64;
 
     private BuiltInScalars() {
@@ -122,7 +127,12 @@ final class BuiltInScalars {
         return integer.longValue();
     }
 
-    private static @Nullable BigInteger toBigInteger(Object value) {
+    /**
+     * @param value a number, or its text
+     * @return the integer that it is, or null if it is not one, or has more digits than
+     * {@link #MAX_DIGITS}
+     */
+    static @Nullable BigInteger toBigInteger(Object value) {
         BigDecimal decimal = toBigDecimal(value);
         // an exponent such as 1e999999999 would otherwise be expanded to a billion digits
         if (decimal == null || integerDigits(decimal) > MAX_DIGITS) {
@@ -139,8 +149,13 @@ final class BuiltInScalars {
         return (long) decimal.precision() - decimal.scale();
     }
 
-    private static @Nullable BigDecimal toBigDecimal(Object value) {
-        if (value instanceof String string && string.length() > MAX_DIGITS + 16) {
+    /**
+     * @param value a number, or its text
+     * @return the decimal number that it is, or null if it is not one, or has more digits or a
+     * larger scale than {@link #MAX_DIGITS}
+     */
+    static @Nullable BigDecimal toBigDecimal(Object value) {
+        if (value instanceof String string && string.length() > MAX_LENGTH) {
             return null;
         }
         BigDecimal decimal = decimal(value);

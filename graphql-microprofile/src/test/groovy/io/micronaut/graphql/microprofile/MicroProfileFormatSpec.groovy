@@ -237,6 +237,47 @@ class MicroProfileFormatSpec extends CompilingSpec {
         result.data == [day: null]
     }
 
+    void "a formatted number that its Java type cannot hold is an error"() {
+        given:
+        Path api = compile("test.Api", '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @GraphQLApi
+            public class Api {
+                @Query
+                public String small(@NumberFormat("0") byte v) {
+                    return "" + v;
+                }
+
+                @Query
+                public String large(@NumberFormat("0") long v) {
+                    return "" + v;
+                }
+
+                @Query
+                public String whole(@NumberFormat(value = "0.0", locale = "en") Integer v) {
+                    return "" + v;
+                }
+            }
+            ''')
+
+        when:
+        def result = execute('{ small(v: "300") large(v: "99999999999999999999") whole(v: "1.5") }', api)
+
+        then:
+        result.errors*.exception*.message as Set == [
+            "Invalid value for v: 300 is not a value of the type byte",
+            "Invalid value for v: 99999999999999999999 is not a value of the type long",
+            "Invalid value for v: 1.5 is not a value of the type Integer"] as Set
+        result.data == [small: null, large: null, whole: null]
+
+        and:
+        query('{ small(v: "-128") large(v: "9223372036854775807") whole(v: "3.0") }', api) ==
+            [small: "-128", large: "9223372036854775807", whole: "3"]
+    }
+
     void "a date or a time without a format is described by the format of its scalar, ISO-8601, after its description"() {
         given:
         Path api = compile("test.Api", '''

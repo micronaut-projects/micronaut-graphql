@@ -35,15 +35,21 @@ import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Singleton
+import org.reactivestreams.Publisher
+import org.reactivestreams.Subscriber
+import org.reactivestreams.Subscription
 import reactor.core.publisher.Flux
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * A request is answered whatever the application throws while it runs: an {@link Error} too, and
@@ -55,7 +61,23 @@ class RequestCompletionSpec extends Specification {
     static final String SPEC = "RequestCompletionSpec"
     static final List<Error> ERRORS = [new AssertionError("unexpected"), new NoClassDefFoundError("example/Missing")]
 
+    /**
+     * The subscriptions whose source of events throws, or cannot be cancelled once an event failed.
+     */
+    static final List<List<String>> SOURCES = [
+            ["source, as it is subscribed to,", "subscription { unsubscribable }"],
+            ["source, once it is subscribed to,", "subscription { halfSubscribed }"],
+            ["source, as it is asked for events,", "subscription { unrequestable }"],
+            ["source, as it is cancelled for an event that cannot be written,", "subscription { uncancellable }"],
+            ["source, as it is cancelled for an event whose exception handler failed,", "subscription { uncancellableFailing { value } }"],
+    ]
+
     static volatile Error thrown
+
+    /**
+     * Counted down as the source of {@code subscription { observed }} is cancelled.
+     */
+    static volatile CountDownLatch cancelled
 
     @Shared
     @AutoCleanup
@@ -95,7 +117,7 @@ class RequestCompletionSpec extends Specification {
         body.endsWith("event: complete\ndata:\n\n")
 
         where:
-        [[what, query], error] << [[["value", "{ unwritable }"], ["event", "subscription { unwritable }"], ["exception handler", "subscription { failing { value } }"]], ERRORS].combinations()
+        [[what, query], error] << [[["value", "{ unwritable }"], ["event", "subscription { unwritable }"], ["exception handler", "subscription { failing { value } }"]] + SOURCES, ERRORS].combinations()
     }
 
     private HttpResponse<String> post(Map<String, Object> body, String accept) {
@@ -157,6 +179,35 @@ class RequestCompletionSpec extends Specification {
         }
     }
 
+    /**
+     * A source that gives an event, if it has one, on another thread, and that cannot be cancelled.
+     */
+    static class UncancellableSource implements Publisher<Object> {
+        private final Object event
+
+        UncancellableSource(Object event) {
+            this.event = event
+        }
+
+        @Override
+        void subscribe(Subscriber<? super Object> subscriber) {
+            AtomicBoolean given = new AtomicBoolean(event == null)
+            subscriber.onSubscribe(new Subscription() {
+                @Override
+                void request(long n) {
+                    if (given.compareAndSet(false, true)) {
+                        CompletableFuture.runAsync { subscriber.onNext(event) }
+                    }
+                }
+
+                @Override
+                void cancel() {
+                    throw RequestCompletionSpec.thrown
+                }
+            })
+        }
+    }
+
     @Factory
     @Requires(property = "spec.failing")
     static class SchemaFactory {
@@ -167,7 +218,10 @@ class RequestCompletionSpec extends Specification {
             def registry = new SchemaParser().parse("""
                 scalar Any
                 type Query { hello: String, intercepted: String, unwritable: Any, failing: Failing }
-                type Subscription { unwritable: Any, failing: Failing }
+                type Subscription {
+                    unwritable: Any, failing: Failing, unsubscribable: String, halfSubscribed: String, unrequestable: String
+                    uncancellable: Any, uncancellableFailing: Failing, quiet: String, observed: String
+                }
                 type Failing { value: String }
             """)
             def any = GraphQLScalarType.newScalar().name("Any").coercing(new Coercing<Object, Object>() {
@@ -185,7 +239,14 @@ class RequestCompletionSpec extends Specification {
                             .dataFetcher("failing", { [:] } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Subscription")
                             .dataFetcher("unwritable", { Flux.just(new Unwritable()).delayElements(Duration.ofMillis(10)) } as DataFetcher)
-                            .dataFetcher("failing", { Flux.just([:]).delayElements(Duration.ofMillis(10)) } as DataFetcher))
+                            .dataFetcher("failing", { Flux.just([:]).delayElements(Duration.ofMillis(10)) } as DataFetcher)
+                            .dataFetcher("unsubscribable", { { Subscriber<Object> subscriber -> throw thrown } as Publisher } as DataFetcher)
+                            .dataFetcher("halfSubscribed", { Flux.create { throw thrown } } as DataFetcher)
+                            .dataFetcher("unrequestable", { Flux.generate { throw thrown } } as DataFetcher)
+                            .dataFetcher("uncancellable", { new UncancellableSource(new Unwritable()) } as DataFetcher)
+                            .dataFetcher("uncancellableFailing", { new UncancellableSource([:]) } as DataFetcher)
+                            .dataFetcher("quiet", { new UncancellableSource(null) } as DataFetcher)
+                            .dataFetcher("observed", { Flux.never().doOnCancel { cancelled.countDown() } } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Failing")
                             .dataFetcher("value", { throw new IllegalStateException("failed") } as DataFetcher))
                     .build()

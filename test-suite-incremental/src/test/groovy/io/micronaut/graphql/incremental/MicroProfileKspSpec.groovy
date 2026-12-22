@@ -101,7 +101,7 @@ class MicroProfileKspSpec extends AbstractSampleSpec {
         build("compileKotlin")
 
         then:
-        generatedSchema() =~ /  key: ID!?\n/
+        generatedSchema().contains("  key: ID!\n")
 
         when:
         key("Double")

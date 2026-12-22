@@ -19,6 +19,7 @@ import graphql.schema.idl.TypeDefinitionRegistry;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.graphql.annotation.Argument;
 import io.micronaut.graphql.annotation.Field;
+import io.micronaut.graphql.annotation.GraphQLAccessChecked;
 import io.micronaut.graphql.annotation.GraphQLApi;
 import io.micronaut.graphql.annotation.GraphQLDirectiveDefinition;
 import io.micronaut.graphql.annotation.GraphQLDirectiveDefinitions;
@@ -181,7 +182,9 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         // the checks of the method on its own, reported once, and the type of a @Field method recorded
         // in its metadata before the bean definition is written
-        ResolverMethodBinder.bindings(method, context, context::fail);
+        if (!ResolverMethodBinder.bindings(method, context, context::fail).isEmpty() && AccessAnnotations.isDecided(method, context)) {
+            method.annotate(GraphQLAccessChecked.class);
+        }
     }
 
     /**
