@@ -137,6 +137,34 @@ class InFlightFetchCancellationSpec extends Specification {
         received.isEmpty()
     }
 
+    void "a pending value that cannot be cancelled does not keep the others from being cancelled"() {
+        given:
+        InFlightFetches fetches = new InFlightFetches()
+        List<CompletableFuture<String>> cancellable = (1..5).collect { new CompletableFuture<String>() }
+
+        when: "the values are cancelled in no particular order"
+        cancellable.each {
+            fetches.track(it, true)
+            fetches.track(uncancellable(failure), true)
+        }
+        fetches.cancel()
+
+        then:
+        noExceptionThrown()
+        cancellable.every { it.cancelled }
+        fetches.empty
+
+        when: "a data fetcher returns such a value after that"
+        CompletableFuture<String> late = uncancellable(failure)
+
+        then:
+        fetches.track(late, true).is(late)
+        fetches.empty
+
+        where:
+        failure << [new IllegalStateException("not now"), new NoClassDefFoundError("test/Missing")]
+    }
+
     void "a request that completes leaves no pending value registered"() {
         given:
         start(timeout)
@@ -162,6 +190,15 @@ class InFlightFetchCancellationSpec extends Specification {
 
     private CompletableFuture<ExecutionResult> execute(String document) {
         return context.getBean(GraphQLExecutor).execute(GraphQLRequest.builder(document).build()).toCompletableFuture()
+    }
+
+    private static CompletableFuture<String> uncancellable(Throwable failure) {
+        new CompletableFuture<String>() {
+            @Override
+            boolean cancel(boolean mayInterruptIfRunning) {
+                throw failure
+            }
+        }
     }
 
     private static CompletableFuture<String> pending() {
