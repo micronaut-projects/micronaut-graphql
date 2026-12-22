@@ -265,6 +265,109 @@ class InputConverterSpec extends Specification {
         Argument.of(Wrappers)                               | [value: "x"]             | "input.value"   | "Integer"
     }
 
+    void "a number that its Java type cannot hold is refused: #value for #target"() {
+        when:
+        converter.convertArgument("input", true, value, target, null)
+
+        then:
+        def e = thrown(GraphqlErrorException)
+        e.message == "Invalid value for " + location + ": expected " + expected
+        e.errorType == GraphQLErrorType.BAD_REQUEST
+        e.extensions == [argument: location, expectedType: expected]
+
+        where:
+        target                                              | value                           | location         | expected
+        // out of the range of the type
+        Argument.of(byte)                                   | 300                             | "input"          | "byte"
+        Argument.of(Byte)                                   | -129                            | "input"          | "Byte"
+        Argument.of(short)                                  | 40000                           | "input"          | "short"
+        Argument.of(Short)                                  | -32769                          | "input"          | "Short"
+        Argument.of(int)                                    | 2147483648L                     | "input"          | "int"
+        Argument.of(Integer)                                | -2147483649G                    | "input"          | "Integer"
+        Argument.of(long)                                   | 9223372036854775808G            | "input"          | "long"
+        Argument.of(Long)                                   | 9223372036854775808d            | "input"          | "Long"
+        Argument.of(Long)                                   | new BigDecimal("1e1000000000")  | "input"          | "Long"
+        // a fraction for an integer
+        Argument.of(byte)                                   | 1.5d                            | "input"          | "byte"
+        Argument.of(Short)                                  | 1.5f                            | "input"          | "Short"
+        Argument.of(int)                                    | 1.5d                            | "input"          | "int"
+        Argument.of(Long)                                   | 1.5G                            | "input"          | "Long"
+        Argument.of(BigInteger)                             | 1.5d                            | "input"          | "BigInteger"
+        Argument.of(BigInteger)                             | 1.5G                            | "input"          | "BigInteger"
+        // a finite number that would become infinite, also when it is a string
+        Argument.of(float)                                  | 1e300d                          | "input"          | "float"
+        Argument.of(Float)                                  | new BigDecimal("-1e39")         | "input"          | "Float"
+        Argument.of(double)                                 | new BigDecimal("1e400")         | "input"          | "double"
+        Argument.of(Float)                                  | 10G ** 39                       | "input"          | "Float"
+        Argument.of(Float)                                  | "1e300"                         | "input"          | "Float"
+        Argument.of(double)                                 | "-1e400"                        | "input"          | "double"
+        // no integer
+        Argument.of(int)                                    | Double.NaN                      | "input"          | "int"
+        Argument.of(Long)                                   | Double.POSITIVE_INFINITY        | "input"          | "Long"
+        Argument.of(BigInteger)                             | Float.NEGATIVE_INFINITY         | "input"          | "BigInteger"
+        // within another value
+        Argument.listOf(Byte)                               | [1, 300]                        | "input[1]"       | "Byte"
+        Argument.of(short[])                                | [1, 40000]                      | "input[1]"       | "short"
+        Argument.of(byte[][])                               | [[1], [2, 300]]                 | "input[1][1]"    | "byte"
+        Argument.of(Optional, Byte)                         | 300                             | "input"          | "Byte"
+        Argument.of(OptionalInt)                            | 2147483648L                     | "input"          | "int"
+        Argument.of(OptionalLong)                           | 1.5d                            | "input"          | "long"
+        Argument.of(OptionalDouble)                         | new BigDecimal("1e400")         | "input"          | "double"
+        Argument.of(InputValue, Short)                      | 40000                           | "input"          | "Short"
+        Argument.of(Primitives)                             | [y: 300]                        | "input.y"        | "byte"
+        Argument.of(PrimitiveProperties)                    | [s: 40000]                      | "input.s"        | "short"
+        Argument.of(Page, Byte)                             | [first: 1, rest: [2, 300]]      | "input.rest[1]"  | "Byte"
+    }
+
+    void "a number that its Java type can hold converts: #value for #target"() {
+        when:
+        Object converted = converter.convert(value, target)
+
+        then:
+        converted == expected
+        converted.class == expected.class
+
+        where:
+        target                  | value                          | expected
+        Argument.of(byte)       | 127                            | (byte) 127
+        Argument.of(Byte)       | -128L                          | (byte) -128
+        Argument.of(short)      | 32767                          | (short) 32767
+        Argument.of(Short)      | -32768.0G                      | (short) -32768
+        Argument.of(int)        | 2147483647L                    | 2147483647
+        Argument.of(int)        | 3.0d                           | 3
+        Argument.of(long)       | 7                              | 7L
+        Argument.of(Long)       | -9223372036854775808G          | -9223372036854775808L
+        Argument.of(Long)       | -9223372036854775808d          | -9223372036854775808L
+        Argument.of(Long)       | 1e3G                           | 1000L
+        Argument.of(BigInteger) | 7                              | 7G
+        Argument.of(BigInteger) | 1e3G                           | 1000G
+        // more than a long has
+        Argument.of(BigInteger) | 36893488147419103232d          | 36893488147419103232G
+        Argument.of(BigDecimal) | 1.5d                           | 1.5G
+        // a loss of precision, down to zero, is that of the type
+        Argument.of(float)      | 0.1d                           | 0.1f
+        Argument.of(Float)      | 1e-300d                        | 0f
+        Argument.of(double)     | 9007199254740993L              | 9007199254740992d
+        Argument.of(Double)     | new BigDecimal("0.1")          | 0.1d
+        // an infinity that was given
+        Argument.of(Float)      | Double.NEGATIVE_INFINITY       | Float.NEGATIVE_INFINITY
+        Argument.of(float)      | Double.NaN                     | Float.NaN
+        Argument.of(Double)     | "Infinity"                     | Double.POSITIVE_INFINITY
+        Argument.of(Float)      | " -Infinity "                  | Float.NEGATIVE_INFINITY
+        Argument.of(Double)     | "NaN"                          | Double.NaN
+    }
+
+    void "a value of the type is given as it is"() {
+        given:
+        Object value = 1000
+
+        expect:
+        converter.convert(value, target).is(value)
+
+        where:
+        target << [Argument.of(int), Argument.of(Integer), Argument.of(Number)]
+    }
+
     void "a value converted outside an argument fails with the error of the conversion"() {
         when:
         convert.call(converter)
