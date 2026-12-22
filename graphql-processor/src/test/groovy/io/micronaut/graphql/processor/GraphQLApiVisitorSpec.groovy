@@ -2099,6 +2099,27 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         first == second
     }
 
+    void "an annotation of a precompiled generic record is not one of its components: #page"() {
+        given:
+        schema('''
+            type Query { page: BookPage }
+            type BookPage { items: [Book!]! total: Int! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = build("""
+            @Query
+            io.micronaut.graphql.processor.NamedPages.${page}<Book> page() { return null; }
+            """)
+
+        then:
+        definition != null
+
+        where:
+        page << ["NamedPage", "NamedPageAndComponent", "NullablePage"]
+    }
+
     /**
      * @return the classes generated for the module of a compilation, by name, as hexadecimal bytes
      */

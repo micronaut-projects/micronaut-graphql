@@ -229,13 +229,15 @@ final class ReadableProperties {
     }
 
     /**
-     * @return the accessor of a component of a record, unless the component is ignored for output
+     * @return the accessor of a component of a record, unless the component is ignored for output,
+     * with its own annotations: the name of the record, for one, is not that of each component
      */
     private Optional<MethodElement> accessor(FieldElement component) {
         return type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAccessible().named(component.getName()))
                 .stream()
                 .filter(method -> method.getParameters().length == 0)
                 .findFirst()
+                .map(JavaTypes::withoutClassAnnotations)
                 .filter(method -> !JavaTypes.isIgnoredOutput(method) && !JavaTypes.isIgnoredOutput(component));
     }
 
@@ -317,14 +319,16 @@ final class ReadableProperties {
         }
 
         /**
-         * @return whether it has an access annotation: one that targets fields only is on the field
-         * of a component, rather than on its accessor
+         * @return whether it has an access annotation: that of a record applies to its components
+         * too, and one that targets fields only is on the field of a component, rather than on its
+         * accessor
          */
         boolean hasAccessAnnotation() {
             return JavaTypes.hasAccessAnnotation(element)
-                    || isComponent() && owner.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyInstance().onlyDeclared().named(name()))
-                            .stream()
-                            .anyMatch(JavaTypes::hasAccessAnnotation);
+                    || isComponent() && (JavaTypes.hasAccessAnnotation(owner)
+                            || owner.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyInstance().onlyDeclared().named(name()))
+                                    .stream()
+                                    .anyMatch(JavaTypes::hasAccessAnnotation));
         }
     }
 }
