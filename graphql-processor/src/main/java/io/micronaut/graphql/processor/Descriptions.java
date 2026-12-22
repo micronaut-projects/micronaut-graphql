@@ -89,7 +89,7 @@ final class Descriptions {
     private static final String PROPERTY = "property";
 
     private static final Pattern HTML_TAG = Pattern.compile("</?([a-zA-Z][a-zA-Z0-9]*)\\b[^<>]*>");
-    private static final Pattern ENTITY = Pattern.compile("&(#[0-9]+|#x[0-9a-fA-F]+|[a-zA-Z]+);");
+    private static final Pattern ENTITY = Pattern.compile("&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);");
     private static final Pattern KDOC_LINK = Pattern.compile("\\[([A-Za-z_][\\w.]*)](?![(\\[])");
     /**
      * KDoc's {@code @param[name]} and {@code @property[name]}, which javaparser reads as a tag of

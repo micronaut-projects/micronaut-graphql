@@ -512,7 +512,7 @@ final class GraphQLApiFactory {
         private final List<GraphQLFieldDecorator> fieldDecorators;
         private final ClassNameTypeResolver typeResolver;
         private final @Nullable BatchPartialResults batchPartialResults;
-        private final Map<String, ExecutableMethod<?, ?>> bound = new HashMap<>();
+        private final Map<String, BoundMethod> bound = new HashMap<>();
         private final Map<String, Set<String>> requiredDataLoaders = new TreeMap<>();
 
         /**
@@ -581,8 +581,7 @@ final class GraphQLApiFactory {
             Map<String, List<GeneratedResolver>> generated = generatedResolvers(modules);
             for (BeanDefinition<Object> definition : resolverDefinitions()) {
                 Supplier<Object> bean = beanSupplier(definition);
-                Class<?> type = definition instanceof ProxyBeanDefinition<?> proxy ? proxy.getTargetType() : definition.getBeanType();
-                List<GeneratedResolver> resolvers = generated.get(type.getName());
+                List<GeneratedResolver> resolvers = generated.get(beanType(definition).getName());
                 if (resolvers == null || !bindGenerated(definition, bean, resolvers)) {
                     scan(definition, bean);
                     scanned.add(definition);
@@ -626,6 +625,13 @@ final class GraphQLApiFactory {
                     .toList();
         }
 
+        /**
+         * @return the class of a bean: that which its proxy extends, if it has one
+         */
+        private static Class<?> beanType(BeanDefinition<?> definition) {
+            return definition instanceof ProxyBeanDefinition<?> proxy ? proxy.getTargetType() : definition.getBeanType();
+        }
+
         private Supplier<Object> beanSupplier(BeanDefinition<Object> definition) {
             return definition.isSingleton()
                     ? SupplierUtil.memoized(() -> beanContext.getBean(definition))
@@ -659,7 +665,8 @@ final class GraphQLApiFactory {
                 ExecutableMethod<?, ?> method = found.get(i);
                 String operation = resolver.operation();
                 String typeName = operation != null ? rootType(method, rootTypes, operation) : resolver.typeName();
-                bind(bean, method, typeName, resolver.field(), SUBSCRIPTION.equals(operation), resolver.sourceArgument(), resolver.batched());
+                bind(bean, new BoundMethod(method, definition), typeName, resolver.field(), SUBSCRIPTION.equals(operation),
+                        resolver.sourceArgument(), resolver.batched());
             }
             return true;
         }
@@ -697,24 +704,26 @@ final class GraphQLApiFactory {
                     // the root field of a method that is also a @Field takes the source as an argument
                     boolean sourceArgument = annotation != Field.class && method.hasStereotype(Field.class);
                     boolean batched = method.hasAnnotation(Batched.class) && !sourceArgument;
-                    bind(bean, method, typeName, fieldName, annotation == Subscription.class, sourceArgument, batched);
+                    bind(bean, new BoundMethod(method, definition), typeName, fieldName, annotation == Subscription.class,
+                            sourceArgument, batched);
                 }
             }
         }
 
         private void bind(Supplier<Object> bean,
-                          ExecutableMethod<?, ?> executableMethod,
+                          BoundMethod boundMethod,
                           String typeName,
                           String fieldName,
                           boolean subscription,
                           boolean sourceArgument,
                           boolean batched) {
             String coordinate = typeName + "." + fieldName;
-            ExecutableMethod<?, ?> previous = bound.put(coordinate, executableMethod);
+            BoundMethod previous = bound.put(coordinate, boundMethod);
             if (previous != null) {
                 throw new ConfigurationException("The field " + coordinate + " is resolved by both "
-                        + describe(previous) + " and " + describe(executableMethod));
+                        + previous.describe() + " and " + boundMethod.describe());
             }
+            ExecutableMethod<?, ?> executableMethod = boundMethod.method();
             for (Argument<?> arg : executableMethod.getArguments()) {
                 if (arg.getType() == DataLoader.class) {
                     String loaderName = arg.getAnnotationMetadata().stringValue(io.micronaut.graphql.annotation.Argument.class)
@@ -797,7 +806,11 @@ final class GraphQLApiFactory {
         }
 
         private static String describe(ExecutableMethod<?, ?> method) {
-            return method.getDescription(true) + " of " + method.getDeclaringType().getName();
+            return describe(method, method.getDeclaringType());
+        }
+
+        private static String describe(ExecutableMethod<?, ?> method, Class<?> type) {
+            return method.getDescription(true) + " of " + type.getName();
         }
 
         private String sourceTypeName(ExecutableMethod<?, ?> method) {
@@ -836,6 +849,20 @@ final class GraphQLApiFactory {
         @Override
         public void registerDataLoaders(DataLoaderRegistry registry, GraphQLRequest request) {
             // The loaders are created on first use, see BatchedDataFetcher
+        }
+    }
+
+    /**
+     * A resolver method of a bean, which its class may inherit: the class that declares the method
+     * does not tell two such beans apart.
+     *
+     * @param method     the resolver method
+     * @param definition the definition of the bean
+     */
+    private record BoundMethod(ExecutableMethod<?, ?> method, BeanDefinition<?> definition) {
+
+        private String describe() {
+            return ResolverBinder.describe(method, ResolverBinder.beanType(definition));
         }
     }
 }

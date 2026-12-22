@@ -33,6 +33,7 @@ import io.micronaut.graphql.annotation.GraphQLApi
 import io.micronaut.graphql.annotation.Mutation
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Source
+import io.micronaut.runtime.context.scope.Refreshable
 import jakarta.inject.Singleton
 import spock.lang.Specification
 import spock.lang.TempDir
@@ -50,14 +51,11 @@ class GraphQLApiFactorySpec extends Specification {
 
     void "resolver methods that do not fit the schema fail at startup: #problem"() {
         when:
-        ApplicationContext.run(["spec.name": SPEC, "spec.problem": problem]).withCloseable { it.getBean(GraphQL) }
+        startWith(problem)
 
         then:
         def e = thrown(RuntimeException)
-        Throwable cause = e
-        while (cause.cause != null) {
-            cause = cause.cause
-        }
+        Throwable cause = rootCause(e)
         cause instanceof ConfigurationException
         cause.message == message
 
@@ -69,6 +67,19 @@ class GraphQLApiFactorySpec extends Specification {
         "no types"       | NO_SCHEMA
         "only scalar"    | "The schema has no query type for String name() of " + NoTypes.name + " to resolve a field of"
         "only extension" | "The schema has no query type for String name() of " + NoTypes.name + " to resolve a field of"
+    }
+
+    void "two beans that resolve a field with a method they both inherit are named by their own classes"() {
+        when:
+        startWith("inherited")
+
+        then: "the beans are found in no particular order"
+        def e = thrown(RuntimeException)
+        Throwable cause = rootCause(e)
+        cause instanceof ConfigurationException
+        cause.message in [[FirstHeir, SecondHeir], [SecondHeir, FirstHeir]].collect {
+            "The field Query.name is resolved by both String name() of " + it[0].name + " and String name() of " + it[1].name
+        }
     }
 
     void "resolver methods resolve the fields of the root types that the schema names, and of the type of their source"() {
@@ -151,6 +162,18 @@ class GraphQLApiFactorySpec extends Specification {
         ["classpath:none.graphqls"]  | "The GraphQL schema file classpath:none.graphqls does not exist"
     }
 
+    private static void startWith(String problem) {
+        ApplicationContext.run(["spec.name": SPEC, "spec.problem": problem]).withCloseable { it.getBean(GraphQL) }
+    }
+
+    private static Throwable rootCause(Throwable e) {
+        Throwable cause = e
+        while (cause.cause != null) {
+            cause = cause.cause
+        }
+        return cause
+    }
+
     private TypeDefinitionRegistry load(List<String> locations) {
         ClassLoader loader = new URLClassLoader([dir.toUri().toURL()] as URL[], (ClassLoader) null)
         def configuration = new GraphQLSchemaConfiguration()
@@ -178,7 +201,7 @@ class GraphQLApiFactorySpec extends Specification {
 
     @Singleton
     @Requires(property = "spec.name", value = SPEC)
-    @Requires(property = "spec.problem", pattern = "duplicate|no mutation|no source")
+    @Requires(property = "spec.problem", pattern = "duplicate|inherited|no mutation|no source")
     static class Schema implements TypeDefinitionRegistryConfigurer {
         @Override
         void configure(TypeDefinitionRegistry registry) {
@@ -251,6 +274,29 @@ class GraphQLApiFactorySpec extends Specification {
         String other() {
             return "b"
         }
+    }
+
+    static abstract class Named {
+        @Query
+        String name() {
+            return "a"
+        }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.name", value = SPEC)
+    @Requires(property = "spec.problem", value = "inherited")
+    static class FirstHeir extends Named {
+    }
+
+    /**
+     * Has a proxy, whose class is generated.
+     */
+    @GraphQLApi
+    @Refreshable
+    @Requires(property = "spec.name", value = SPEC)
+    @Requires(property = "spec.problem", value = "inherited")
+    static class SecondHeir extends Named {
     }
 
     @GraphQLApi

@@ -592,12 +592,12 @@ final class InputConverter {
         if (argument instanceof GenericPlaceholder<?> placeholder) {
             Argument<?> bound = typeVariables.get(placeholder.getVariableName());
             if (bound != null) {
-                return bound;
+                return bindVariable(argument, bound);
             }
         } else if (argument.isTypeVariable()) {
             Argument<?> bound = typeVariables.get(argument.getName());
             if (bound != null) {
-                return bound;
+                return bindVariable(argument, bound);
             }
         }
         Argument<?>[] typeArgs = argument.getTypeParameters();
@@ -613,6 +613,20 @@ final class InputConverter {
             }
         }
         return changed ? Argument.of(argument.getType(), argument.getName(), argument.getAnnotationMetadata(), resolved) : argument;
+    }
+
+    /**
+     * @param argument a type variable, such as {@code T}, or an array of one, such as {@code T[]}
+     * @param bound    the type that the variable stands for
+     * @return that type, or the array of it, of as many dimensions as the argument has
+     */
+    private static Argument<?> bindVariable(Argument<?> argument, Argument<?> bound) {
+        Class<?> type = bound.getType();
+        for (Class<?> array = argument.getType(); array.isArray(); array = array.getComponentType()) {
+            type = type.arrayType();
+        }
+        return type == bound.getType() ? bound
+                : Argument.of(type, argument.getName(), argument.getAnnotationMetadata(), bound.getTypeParameters());
     }
 
     private static @Nullable Object omittedConstructorValue(Argument<?> argument) {

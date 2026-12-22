@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.processor;
 
+import io.micronaut.graphql.annotation.GraphQLApi;
 import io.micronaut.graphql.annotation.GraphQLModule;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.visitor.VisitorContext;
@@ -108,9 +109,10 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
      * @param context   the visitor context
      * @param ownModule the name of the class that describes this module, which a later round of
      *                  the compilation may already see
+     * @param apis      the names of the {@link GraphQLApi} classes of this module
      * @return the SDL of the module and its dependencies
      */
-    static SchemaFiles load(VisitorContext context, String ownModule) {
+    static SchemaFiles load(VisitorContext context, String ownModule, Set<String> apis) {
         Mode mode = mode(context);
         Map<String, String> own = mode == Mode.CODE_FIRST ? new LinkedHashMap<>() : ownFiles(context, mode);
         if (mode == null) {
@@ -121,7 +123,7 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
         Map<String, Set<String>> bindings = new LinkedHashMap<>();
         Set<String> enumValues = new LinkedHashSet<>();
         List<String> moduleClasses = new ArrayList<>();
-        for (ClassElement module : externalModules(context, ownModule)) {
+        for (ClassElement module : externalModules(context, ownModule, apis)) {
             moduleClasses.add(module.getName());
             String name = module.stringValue(GraphQLModule.class, "name").orElse(module.getName());
             for (Fragment file : fragments(module, name)) {
@@ -142,11 +144,34 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
      * @return the classes on the classpath that describe the modules this one depends on, in the
      * order of their names
      */
-    private static List<ClassElement> externalModules(VisitorContext context, String ownModule) {
-        return Stream.of(context.getClassElements(GraphQLModule.PACKAGE, GraphQLModule.class.getName()))
-                .filter(module -> !module.getName().equals(ownModule))
-                .sorted(Comparator.comparing(ClassElement::getName))
+    private static List<ClassElement> externalModules(VisitorContext context, String ownModule, Set<String> apis) {
+        List<ClassElement> modules = new ArrayList<>();
+        for (ClassElement module : context.getClassElements(GraphQLModule.PACKAGE, GraphQLModule.class.getName())) {
+            if (module.getName().equals(ownModule)) {
+                checkOwnModule(module, context, apis);
+            } else {
+                modules.add(module);
+            }
+        }
+        modules.sort(Comparator.comparing(ClassElement::getName));
+        return modules;
+    }
+
+    /**
+     * Fails for the class of another module that has the name of this one. The class that a
+     * compilation finds under its own name is otherwise its own, written by an earlier round or by
+     * the last compilation, whose classes can be deleted or no longer be resolvers since.
+     */
+    private static void checkOwnModule(ClassElement module, VisitorContext context, Set<String> apis) {
+        List<String> others = Stream.of(module.stringValues(GraphQLModule.class, "apis"))
+                .filter(api -> !apis.contains(api))
+                .filter(api -> context.getClassElement(api).filter(type -> type.hasStereotype(GraphQLApi.class)).isPresent())
                 .toList();
+        if (!others.isEmpty()) {
+            throw new SchemaLocationException("Another module on the classpath, with the @GraphQLApi classes " + String.join(", ", others)
+                    + ", is also named " + ProcessorOptions.get(context, ModuleWriter.MODULE_OPTION) + ". Give each module, and each source"
+                    + " set, that has @GraphQLApi classes a name of its own with the annotation processor option " + ModuleWriter.MODULE_OPTION);
+        }
     }
 
     /**
@@ -309,7 +334,7 @@ record SchemaFiles(Mode mode, Map<String, String> ownFiles, List<Fragment> exter
     }
 
     /**
-     * Thrown when the processor cannot tell which SDL files the module has.
+     * Thrown when the processor cannot tell which SDL files the module, or a module it depends on, has.
      */
     static final class SchemaLocationException extends RuntimeException {
 

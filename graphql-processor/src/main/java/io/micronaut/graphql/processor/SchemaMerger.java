@@ -21,6 +21,7 @@ import graphql.language.InputObjectTypeDefinition;
 import graphql.language.InterfaceTypeDefinition;
 import graphql.language.Node;
 import graphql.language.ObjectTypeDefinition;
+import graphql.language.ObjectTypeExtensionDefinition;
 import graphql.language.ScalarTypeDefinition;
 import graphql.language.SourceLocation;
 import graphql.language.TypeDefinition;
@@ -36,8 +37,11 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * Parses the SDL files of a module and of the modules it depends on, and merges them into one
@@ -54,6 +58,7 @@ final class SchemaMerger {
 
     private final SchemaFiles files;
     private final Problems problems;
+    private final Map<String, List<FieldDefinition>> addedFields = new TreeMap<>();
 
     /**
      * @param files    the SDL files
@@ -84,6 +89,7 @@ final class SchemaMerger {
         if (!checkModules(files.allFiles(), parsedFiles)) {
             return null;
         }
+        collectAddedFields(files.allFiles(), parsedFiles);
         for (TypeDefinitionRegistry file : parsedFiles) {
             try {
                 parsed.merge(file);
@@ -103,6 +109,30 @@ final class SchemaMerger {
             return null;
         }
         return parsed;
+    }
+
+    /**
+     * @return the fields that the SDL files of this module, once parsed, add to the object types
+     * that its dependencies define, by the name of the type
+     */
+    Map<String, List<FieldDefinition>> addedFields() {
+        return addedFields;
+    }
+
+    private void collectAddedFields(List<SchemaFiles.Fragment> fragments, List<TypeDefinitionRegistry> registries) {
+        Set<String> ownTypes = new HashSet<>();
+        List<ObjectTypeExtensionDefinition> extensions = new ArrayList<>();
+        for (int i = 0; i < fragments.size(); i++) {
+            if (fragments.get(i).module().equals(SchemaFiles.THIS_MODULE)) {
+                ownTypes.addAll(registries.get(i).types().keySet());
+                registries.get(i).objectTypeExtensions().values().forEach(extensions::addAll);
+            }
+        }
+        for (ObjectTypeExtensionDefinition extension : extensions) {
+            if (!ownTypes.contains(extension.getName())) {
+                addedFields.computeIfAbsent(extension.getName(), type -> new ArrayList<>()).addAll(extension.getFieldDefinitions());
+            }
+        }
     }
 
     /**

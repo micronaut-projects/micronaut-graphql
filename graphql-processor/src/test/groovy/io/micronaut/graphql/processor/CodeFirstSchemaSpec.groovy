@@ -341,6 +341,7 @@ enum Genre {
         "a default value with more SDL"  | '@Query String find(@Argument(defaultValue = "1) @deprecated(reason: \\"x\\"") int n) { return ""; }' | "The default value of the argument n of Query.find is not a GraphQL value"
         "a default value and another"    | '@Query String find(@Argument(defaultValue = "1 2") int n) { return ""; }' | "The default value of the argument n of Query.find is not a GraphQL value"
         "a variable as a default value"  | '@Query String find(@Argument(defaultValue = "$n") int n) { return ""; }' | 'The default value of the argument n of Query.find is not a GraphQL value: $n'
+        "an array of single values later" | '@Query reactor.core.publisher.Mono<String>[] titles() { return null; }' | "The field Query.titles element has the type reactor.core.publisher.Mono, which is not sealed"
     }
 
     void "a default value is printed as the GraphQL value it parses to"() {
@@ -1135,6 +1136,134 @@ enum Genre {
 
         then:
         sdl.contains('input FilterInput {\n  text: String\n}')
+    }
+
+    void "NullMarked covers the classes nested in the one that has it, up to one with NullUnmarked"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.NullUnmarked;
+
+            @NullMarked
+            @GraphQLApi
+            class Api {
+                @Query
+                Book book(BookInput input) { return null; }
+
+                @Introspected
+                record Book(String title, Author author) {}
+
+                @Introspected
+                static class Author {
+                    public String getName() { return ""; }
+                }
+
+                @Introspected
+                record BookInput(String title) {}
+
+                @Query
+                Legacy.Shelf shelf() { return null; }
+
+                @NullUnmarked
+                static class Legacy {
+                    @Introspected
+                    record Shelf(String label) {}
+                }
+            }
+            ''')
+
+        then:
+        sdl.contains("  book(input: BookInput!): Book!\n")
+        sdl.contains("type Book {\n  title: String!\n  author: Author!\n}")
+        sdl.contains("type Author {\n  name: String!\n}")
+        sdl.contains("input BookInput {\n  title: String!\n}")
+        sdl.contains("type Shelf {\n  label: String\n}")
+    }
+
+    void "an inherited member is under the NullMarked of the class that declares it, not of the class that inherits it"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import org.jspecify.annotations.NullMarked;
+
+            class Plain {
+                @Query
+                public String maybe(String text) { return null; }
+            }
+
+            @NullMarked
+            class Marked extends Plain {
+                @Query
+                public String always(String text) { return ""; }
+            }
+
+            @GraphQLApi
+            public class Api extends Marked {
+            }
+            ''')
+
+        then:
+        sdl.contains("  always(text: String!): String!\n")
+        sdl.contains("  maybe(text: String): String\n")
+    }
+
+    void "a Connection of an enum has the enum as its node"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.pagination.Connection;
+
+            enum Color { RED, GREEN }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Connection<Color> colors() { return Connection.empty(); }
+            }
+            ''')
+
+        then:
+        sdl.contains("type ColorEdge {\n  node: Color!\n")
+        sdl.contains("enum Color {\n  RED\n  GREEN\n}")
+    }
+
+    void "the parameters of a class compiled without their names cannot name the arguments and input fields of the schema"() {
+        given:
+        Path library = Files.createTempDirectory(libraryDir, "unnamed-library")
+        Path source = library.resolve("Filter.java")
+        Files.writeString(source, "package lib; @io.micronaut.core.annotation.Introspected public class Filter { private final String title;"
+                + " public Filter(String title) { this.title = title; } public String getTitle() { return title; } }")
+        assert ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-d", library.toString(),
+                "-classpath", System.getProperty("java.class.path"), source.toString()) == 0
+        Files.delete(source)
+        classpath << library
+
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String search(lib.Filter filter) { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("Parameter 1 of the constructor of lib.Filter has no name, as its class was compiled without the names of"
+                + " its parameters. Compile the class with the -parameters option of javac, or name the parameter with @GraphQLName")
     }
 
     void "an ignored record component that cannot be null fails the build"() {
