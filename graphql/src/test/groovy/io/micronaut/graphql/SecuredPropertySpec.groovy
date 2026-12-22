@@ -23,12 +23,14 @@ import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.convert.format.Format
 import io.micronaut.graphql.security.GraphQLRolesResolver
 import io.micronaut.security.annotation.Secured
 import jakarta.annotation.security.PermitAll
 import jakarta.annotation.security.RolesAllowed
 import spock.lang.Specification
 
+import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicInteger
 
 class SecuredPropertySpec extends Specification {
@@ -87,6 +89,27 @@ class SecuredPropertySpec extends Specification {
         result.errors*.errorType == [GraphQLErrorType.UNAUTHORIZED]
     }
 
+    void "a field that the index of the processor binds to a property keeps the property's access rule and format"() {
+        given: "fields named apart from the properties that the index binds them to"
+        RuntimeWiring wiring = RuntimeWiring.newRuntimeWiring()
+                .codeRegistry(GraphQLCodeRegistry.newCodeRegistry().defaultDataFetcher(MicronautBeanPropertyDataFetcher.factory(
+                        [(Statement.name): [holder: "owner", total: "balance", since: "opened"]], null)))
+                .type("Query", builder -> builder.dataFetcher("statements", env -> [new Statement("alice", 1, LocalDate.of(2020, 1, 31))]))
+                .build()
+        GraphQL graphQL = GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(new SchemaParser().parse('''
+                type Query { statements: [Statement] }
+                type Statement { holder: String total: Int since: String }
+                '''), wiring)).build()
+
+        when:
+        ExecutionResult result = graphQL.execute(input("{ statements { holder total since } }"))
+
+        then:
+        result.data == [statements: [[holder: "alice", total: null, since: "31/01/2020"]]]
+        result.errors*.errorType == [GraphQLErrorType.UNAUTHORIZED]
+        result.errors*.path == [["statements", 0, "total"]]
+    }
+
     void "a property with an access annotation whose introspection #description is denied to every user, rather than read unchecked"() {
         given:
         GraphQL graphQL = graphQL({ request, context -> ["USER"] } as GraphQLRolesResolver, [account])
@@ -104,6 +127,7 @@ class SecuredPropertySpec extends Specification {
         "excludes the property"           | new ExcludedAccount("alice", 1)
         "does not exist"                  | new PlainAccount("alice", 1)
         "inherits it from an interface"   | new InheritingAccount("alice", 1)
+        "inherits it, and formats it"     | new FormattedInheritingAccount("alice", 1)
     }
 
     void "a property of a type whose reflection metadata is missing is denied to every user, and its getter is not called"() {
@@ -208,6 +232,29 @@ class SecuredPropertySpec extends Specification {
         }
     }
 
+    @Introspected
+    static class Statement {
+        final String owner
+        private final Integer balance
+        private final LocalDate opened
+
+        Statement(String owner, Integer balance, LocalDate opened) {
+            this.owner = owner
+            this.balance = balance
+            this.opened = opened
+        }
+
+        @RolesAllowed("ADMIN")
+        Integer getBalance() {
+            return balance
+        }
+
+        @Format("dd/MM/yyyy")
+        LocalDate getOpened() {
+            return opened
+        }
+    }
+
     @Introspected(annotationMetadata = false)
     static class BareAccount {
         final String owner
@@ -271,6 +318,23 @@ class SecuredPropertySpec extends Specification {
         }
 
         @Override
+        Integer getBalance() {
+            return balance
+        }
+    }
+
+    @Introspected
+    static class FormattedInheritingAccount implements HasBalance {
+        final String owner
+        private final Integer balance
+
+        FormattedInheritingAccount(String owner, Integer balance) {
+            this.owner = owner
+            this.balance = balance
+        }
+
+        @Override
+        @io.micronaut.core.convert.format.Format("0")
         Integer getBalance() {
             return balance
         }

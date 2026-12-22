@@ -1,0 +1,68 @@
+Multipart file uploads are supported following the https://github.com/jaydenseric/graphql-multipart-request-spec[GraphQL multipart request specification] once enabled via `graphql.http.multipart.enabled: true`.
+
+Requests must use `multipart/form-data` with:
+
+* an `operations` part containing the GraphQL JSON payload
+* a `map` part mapping uploaded file keys to GraphQL variable paths
+* one or more file parts referenced by `map`
+
+Uploaded parts bind to https://docs.micronaut.io/latest/api/io/micronaut/http/multipart/CompletedFileUpload.html[CompletedFileUpload] instances, the values of the `Upload` scalar the module provides, api:graphql.GraphQLUploadScalar[]. Declare the scalar in your schema:
+
+[source,graphql]
+----
+scalar Upload
+
+input UploadInput {
+  files: [Upload!]!
+}
+
+type Mutation {
+  upload(input: UploadInput!): Boolean!
+}
+----
+
+And add `GraphQLUploadScalar.UPLOAD` to the runtime wiring of the `GraphQL` bean. The application builds the schema, so it has to wire the scalar: GraphQL Java rejects a schema that declares a scalar its wiring does not implement.
+
+snippet::io.micronaut.graphql.docs.UploadFactory[project-base="docs-examples/hello-world", source="test", tags="wiring"]
+
+A data fetcher reads an upload from its arguments as a `CompletedFileUpload`, with its file name, content type, size and content. Read a large file with `getInputStream()` rather than `getBytes()`, which copies it into memory. An `Upload` value can only be a file that the multipart request maps to a variable: an `Upload` given as JSON in the variables is a variable coercion failure (`422`), one written in the document fails validation, and a field cannot return one.
+
+Include a preflight header (such as `GraphQL-Require-Preflight: true`) when sending multipart requests:
+
+[source,bash]
+----
+curl "$MICRONAUT_URL/graphql" \
+  -H 'GraphQL-Require-Preflight: true' \
+  -F 'operations={"query":"mutation ($input: UploadInput!) { upload(input: $input) }","variables":{"input":{"files":[null]}}}' \
+  -F 'map={"0":["variables.input.files.0"]}' \
+  -F '0=@upload.txt;type=text/plain'
+----
+
+A file can be mapped to several variables by listing their paths in the `map`. A request larger than `micronaut.server.max-request-size` is rejected with `413`.
+
+[[multipart-preflight]]
+== Preflight headers
+
+Because `multipart/form-data` can be submitted cross-origin by browsers without a CORS preflight, multipart requests require one of these headers with a non-empty value (returning `400 Bad Request` otherwise):
+
+* `GraphQL-Require-Preflight`
+* `Apollo-Require-Preflight`
+* `X-Apollo-Operation-Name`
+
+.src/main/resources/application.yml
+[configuration]
+----
+graphql:
+  http:
+    multipart:
+      enabled: true
+      require-preflight-header: true
+      preflight-headers:
+        - GraphQL-Require-Preflight
+        - Apollo-Require-Preflight
+        - X-Apollo-Operation-Name
+----
+
+`preflight-headers` can be narrowed to a subset of these three headers, but arbitrary header names are rejected at startup because browsers or proxies may send unpreflighted headers. Only set `require-preflight-header: false` if your endpoint is unreachable with ambient browser credentials such as cookies.
+
+include::{includedir}configurationProperties/io.micronaut.graphql.GraphQLHttpConfiguration$MultipartConfiguration.adoc[]

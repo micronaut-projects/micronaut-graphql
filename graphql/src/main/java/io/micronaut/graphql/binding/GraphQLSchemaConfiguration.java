@@ -16,11 +16,17 @@
 package io.micronaut.graphql.binding;
 
 import io.micronaut.context.annotation.ConfigurationProperties;
+import io.micronaut.core.convert.format.MapFormat;
+import io.micronaut.core.naming.conventions.StringConvention;
 import io.micronaut.core.util.Toggleable;
 import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.scheduling.TaskExecutors;
+import org.jspecify.annotations.Nullable;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * Configuration of the schema that is built from {@code @GraphQLApi} beans.
@@ -56,11 +62,25 @@ public class GraphQLSchemaConfiguration {
      */
     public static final boolean DEFAULT_OFFLOAD_BLOCKING = true;
 
+    /**
+     * The default value of whether unwired schema directives fail startup.
+     */
+    public static final boolean DEFAULT_CHECK_UNWIRED_DIRECTIVES = true;
+
+    /**
+     * The default value of whether resolver {@code DataLoader} parameters are verified at startup.
+     */
+    public static final boolean DEFAULT_CHECK_DATA_LOADERS = true;
+
     private List<String> locations = List.of();
     private boolean offloadBlocking = DEFAULT_OFFLOAD_BLOCKING;
     private boolean checkFiles = DEFAULT_CHECK_FILES;
+    private boolean checkUnwiredDirectives = DEFAULT_CHECK_UNWIRED_DIRECTIVES;
+    private Set<String> inertDirectives = Set.of();
+    private boolean checkDataLoaders = DEFAULT_CHECK_DATA_LOADERS;
     private String blockingExecutor = TaskExecutors.BLOCKING;
     private PrinterConfiguration printer = new PrinterConfiguration();
+    private ScalarsConfiguration scalars = new ScalarsConfiguration();
 
     /**
      * @return the locations of the SDL files
@@ -70,9 +90,9 @@ public class GraphQLSchemaConfiguration {
     }
 
     /**
-     * Sets the locations of the SDL files, such as {@code classpath:graphql/schema.graphqls}.
+     * Sets the locations of the SDL files, such as classpath:graphql/schema.graphqls.
      * By default, the files that the annotation processor found under
-     * {@code src/main/resources/graphql} when the application compiled.
+     * src/main/resources/graphql when the application compiled.
      *
      * @param locations the locations of the SDL files
      */
@@ -90,13 +110,72 @@ public class GraphQLSchemaConfiguration {
     /**
      * Sets whether the application fails to start when an SDL file on the classpath is not the
      * one that the application was compiled with: one that changed, was added or was deleted
-     * since, which the application would not load, as it loads the copies of the SDL files that
-     * the annotation processor wrote. Default {@value #DEFAULT_CHECK_FILES}.
+     * since, which the application would not load, as it builds the schema that the annotation
+     * processor compiled into its classes. Default {@value #DEFAULT_CHECK_FILES}.
      *
      * @param checkFiles whether the SDL files on the classpath are checked
      */
     public void setCheckFiles(boolean checkFiles) {
         this.checkFiles = checkFiles;
+    }
+
+    /**
+     * @return whether unwired schema directives fail startup
+     * @since 6.0.0
+     */
+    public boolean isCheckUnwiredDirectives() {
+        return checkUnwiredDirectives;
+    }
+
+    /**
+     * Sets whether startup fails when the schema applies a non-built-in directive that has no
+     * {@code SchemaDirectiveWiring} registered and is not listed in
+     * {@link #getInertDirectives()}. Default {@value #DEFAULT_CHECK_UNWIRED_DIRECTIVES}.
+     *
+     * @param checkUnwiredDirectives whether unwired schema directives fail startup
+     * @since 6.0.0
+     */
+    public void setCheckUnwiredDirectives(boolean checkUnwiredDirectives) {
+        this.checkUnwiredDirectives = checkUnwiredDirectives;
+    }
+
+    /**
+     * @return directive names that are intentionally left unwired
+     * @since 6.0.0
+     */
+    public Set<String> getInertDirectives() {
+        return inertDirectives;
+    }
+
+    /**
+     * Sets directive names (without the leading {@code @}) that are intentionally left without a
+     * {@code SchemaDirectiveWiring}, such as metadata-only directives.
+     *
+     * @param inertDirectives the inert directive names
+     * @since 6.0.0
+     */
+    public void setInertDirectives(@Nullable Set<String> inertDirectives) {
+        this.inertDirectives = inertDirectives == null ? Set.of() : Set.copyOf(inertDirectives);
+    }
+
+    /**
+     * @return whether resolver {@code DataLoader} parameters are verified at startup
+     * @since 6.0.0
+     */
+    public boolean isCheckDataLoaders() {
+        return checkDataLoaders;
+    }
+
+    /**
+     * Sets whether startup verifies that resolver {@code DataLoader} parameters have a matching
+     * {@link io.micronaut.graphql.DataLoaderRegistrar} (or custom {@code DataLoaderRegistry}).
+     * Default {@value #DEFAULT_CHECK_DATA_LOADERS}.
+     *
+     * @param checkDataLoaders whether resolver {@code DataLoader} parameters are verified at startup
+     * @since 6.0.0
+     */
+    public void setCheckDataLoaders(boolean checkDataLoaders) {
+        this.checkDataLoaders = checkDataLoaders;
     }
 
     /**
@@ -107,12 +186,12 @@ public class GraphQLSchemaConfiguration {
     }
 
     /**
-     * Sets whether resolver methods that block run on the {@link #getBlockingExecutor() blocking
-     * executor}, rather than on the thread that executes the request, which is an event loop
+     * Sets whether resolver methods that block run on the blocking
+     * executor, rather than on the thread that executes the request, which is an event loop
      * thread for HTTP and WebSocket requests. A method blocks unless it returns a
-     * {@code CompletionStage} or a reactive type, or is annotated with {@code @NonBlocking}.
-     * A method annotated with {@code @ExecuteOn} runs on the executor it names.
-     * Default {@value #DEFAULT_OFFLOAD_BLOCKING}.
+     * CompletionStage or a reactive type, or is annotated with @NonBlocking.
+     * A method annotated with @ExecuteOn runs on the executor it names.
+     * Default true.
      *
      * @param offloadBlocking whether blocking resolver methods run on an executor
      */
@@ -129,7 +208,7 @@ public class GraphQLSchemaConfiguration {
 
     /**
      * Sets the name of the executor that runs blocking resolver methods.
-     * Default {@value TaskExecutors#BLOCKING}.
+     * Default blocking.
      *
      * @param blockingExecutor the name of the executor
      */
@@ -153,6 +232,78 @@ public class GraphQLSchemaConfiguration {
      */
     public void setPrinter(PrinterConfiguration printer) {
         this.printer = printer;
+    }
+
+    /**
+     * @return the scalar wiring configuration
+     * @since 6.0.0
+     */
+    public ScalarsConfiguration getScalars() {
+        return scalars;
+    }
+
+    /**
+     * Sets the scalar wiring configuration.
+     *
+     * @param scalars the scalar configuration
+     * @since 6.0.0
+     */
+    public void setScalars(ScalarsConfiguration scalars) {
+        this.scalars = Objects.requireNonNull(scalars, "scalars");
+    }
+
+    /**
+     * Configuration for built-in GraphQL scalar wiring.
+     *
+     * @since 6.0.0
+     */
+    @ConfigurationProperties(ScalarsConfiguration.PREFIX)
+    public static class ScalarsConfiguration {
+
+        /**
+         * The prefix of the scalar configuration properties.
+         */
+        public static final String PREFIX = "scalars";
+
+        private Set<String> disabled = Set.of();
+        private Map<String, String> aliases = Map.of();
+
+        /**
+         * @return the names of built-in scalars that must not be wired automatically
+         */
+        public Set<String> getDisabled() {
+            return disabled;
+        }
+
+        /**
+         * Sets the names of built-in scalars ({@code Long}, {@code BigInteger}, {@code BigDecimal},
+         * {@code Date}, {@code Time}, {@code LocalDateTime}, {@code DateTime}) to disable from
+         * automatic wiring, for example when a custom module supplies them instead.
+         *
+         * @param disabled the built-in scalar names to disable
+         */
+        public void setDisabled(Set<String> disabled) {
+            this.disabled = disabled == null ? Set.of() : Set.copyOf(disabled);
+        }
+
+        /**
+         * @return aliases mapping built-in scalar names to alternate SDL scalar names
+         */
+        public Map<String, String> getAliases() {
+            return aliases;
+        }
+
+        /**
+         * Sets aliases mapping built-in scalar names (for example {@code Date} or
+         * {@code DateTime}) to alternate SDL scalar names (for example {@code LocalDate} or
+         * {@code OffsetDateTime}). When a built-in scalar is aliased, it is wired under the alias
+         * name instead of its default name.
+         *
+         * @param aliases the built-in scalar name to SDL alias name map
+         */
+        public void setAliases(@MapFormat(keyFormat = StringConvention.RAW) Map<String, String> aliases) {
+            this.aliases = aliases == null ? Map.of() : Map.copyOf(aliases);
+        }
     }
 
     /**

@@ -17,6 +17,8 @@ package io.micronaut.graphql;
 
 import org.dataloader.DataLoaderRegistry;
 
+import java.util.Set;
+
 /**
  * Adds data loaders to the registry of each request.
  *
@@ -36,4 +38,16 @@ public interface DataLoaderRegistrar {
      * @param request  the request
      */
     void registerDataLoaders(DataLoaderRegistry registry, GraphQLRequest request);
+
+    /**
+     * Returns the names of the data loaders that this registrar registers, when known statically.
+     * When every {@code DataLoaderRegistrar} bean declares its names, Micronaut GraphQL verifies
+     * at startup that every resolver {@code DataLoader} parameter refers to a registered loader.
+     *
+     * @return the registered data loader names, or an empty set if determined dynamically per request
+     * @since 6.0.0
+     */
+    default Set<String> getDataLoaderNames() {
+        return Set.of();
+    }
 }

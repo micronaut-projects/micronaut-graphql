@@ -1,0 +1,10 @@
+# The fields of the guide's pages on testing and errors, which the guide's schema leaves out.
+
+extend type Query {
+    partial: String
+    invalidBook: Book
+}
+
+type Subscription {
+    ticks: Int!
+}

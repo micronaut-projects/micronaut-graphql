@@ -89,12 +89,15 @@ class GroovyGraphQLApiVisitorSpec extends AbstractBeanDefinitionSpec {
 
         then:
         sdl.contains('''type Query {
-  """Lists the books, at most `first`."""
-  books("the number of books" first: Int): [Book]
+  "Lists the books, at most `first`."
+  books(
+    "the number of books"
+    first: Int
+  ): [Book]
 }''') == groovydoc
-        sdl.contains('''"""A published book."""
+        sdl.contains('''"A published book."
 type Book {
-  """The title of the book."""
+  "The title of the book."
   title: String
 }''') == groovydoc
         !groovydoc == !sdl.contains('"')
@@ -164,26 +167,28 @@ type Book {
             ''')
 
         then: "the comment of a record, which Groovy gives to the field of its first component too, describes the record alone"
-        sdl.contains('''"""A published book."""
+        sdl.contains('''"A published book."
 type Book {
-  """the title of the book"""
+  "the title of the book"
   title: String
-  """the number of pages"""
+  "the number of pages"
   pages: Int
 }''')
-        sdl.contains('''"""A filter of books."""
+        sdl.contains('''"A filter of books."
 input BookFilterInput {
-  "the start of the titles" prefix: String
+  "the start of the titles"
+  prefix: String
 }''')
-        sdl.contains('''type Magazine {
+        sdl.contains('''"A magazine, whose comment is not that of its first component."
+type Magazine {
   issue: String @deprecated
 }''')
 
         and: "a property of a Groovy class is described by its own comment alone"
-        sdl.contains('''"""A shelf, a class whose properties have comments of their own."""
+        sdl.contains('''"A shelf, a class whose properties have comments of their own."
 type Shelf {
   name: String
-  """The number of books on the shelf."""
+  "The number of books on the shelf."
   size: Int
 }''')
     }
@@ -319,5 +324,321 @@ type Shelf {
         then:
         def e = thrown(Throwable)
         e.message.contains("The field Query.books is a list in the schema, but test.Book is not a collection")
+    }
+
+    void "a precompiled generic record, such as a connection, is checked through its accessors"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { bookPage(first: Int): BookConnection! }
+            type BookConnection { edges: [BookEdge!]! pageInfo: PageInfo! }
+            type BookEdge { node: Book! cursor: String! }
+            type PageInfo { hasNextPage: Boolean! hasPreviousPage: Boolean! startCursor: String endCursor: String }
+            type Book { title: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.pagination.Connection
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                Connection<Book> bookPage(Integer first) { null }
+            }
+            ''')
+
+        then:
+        definition != null
+    }
+
+    void "a field that a precompiled generic record does not have still fails the compilation"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { bookPage(first: Int): BookConnection! }
+            type BookConnection { edges: [BookEdge!]! pageInfo: PageInfo! totalCount: Int! }
+            type BookEdge { node: Book! cursor: String! }
+            type PageInfo { hasNextPage: Boolean! hasPreviousPage: Boolean! startCursor: String endCursor: String }
+            type Book { title: String! }
+            ''')
+
+        when:
+        buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.pagination.Connection
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                Connection<Book> bookPage(Integer first) { null }
+            }
+            ''')
+
+        then:
+        def e = thrown(Throwable)
+        e.message.contains("No resolver method or property resolves the field BookConnection.totalCount")
+    }
+
+    void "a record component renamed for GraphQL does not resolve a field of its Java name"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books: [Book!]! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            record Book(@GraphQLName("name") String title) {
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<Book> books() { [] }
+            }
+            ''')
+
+        then:
+        def e = thrown(Throwable)
+        e.message.contains("No resolver method or property resolves the field Book.title")
+    }
+
+    void "a record component ignored for output does not resolve a field"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books: [Book!]! }
+            type Book { title: String! secret: String }
+            ''')
+
+        when:
+        buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            record Book(String title, @GraphQLIgnore String secret) {
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<Book> books() { [] }
+            }
+            ''')
+
+        then:
+        def e = thrown(Throwable)
+        e.message.contains("No resolver method or property resolves the field Book.secret")
+    }
+
+    void "the components of a precompiled generic record whose primary constructor is a creator factory are checked"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { page: BookPage! }
+            type BookPage { items: [Book!]! total: Int! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.processor.CreatedPage
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                CreatedPage<Book> page() { CreatedPage.empty() }
+            }
+            ''')
+
+        then:
+        definition != null
+    }
+
+    void "a component of a precompiled generic record that @GraphQLName names for a field is the one checked against it: #page"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { page: BookPage! }
+            type BookPage { items: [Book!]! total: Int! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        buildBeanDefinition('test.GroovyApi', """
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.processor.NamedPages
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                NamedPages.${page}<Book> page() { null }
+            }
+            """)
+
+        then:
+        Throwable failure = thrown()
+        failure.message.contains(message)
+
+        where:
+        page         | message
+        "NamedFirst" | 'BookPage.total'
+        "NamedLast"  | 'BookPage.total'
+        "NamedTwice" | 'The components count and sum of io.micronaut.graphql.processor.NamedPages$NamedTwice are both named total with @GraphQLName, so which of them the field BookPage.total reads would depend on their order'
+    }
+
+    void "a field of a precompiled generic record whose introspection does not read the component named for it is checked against the component of its name: #page"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { page: BookPage! }
+            type BookPage { items: [Book!]! total: Int! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', """
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.processor.NamedPages
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                NamedPages.${page}<Book> page() { null }
+            }
+            """)
+
+        then: "the count, a String, is not read for the field; the int total is"
+        definition != null
+
+        where:
+        page << ["NamedExcluded", "AccessorNamed"]
+    }
+
+    void "a field of a precompiled generic record that another class may introspect is checked against the component named for it, too"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { page: BookPage! }
+            type BookPage { items: [Book!]! total: Int! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', """
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.processor.NamedPages
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                NamedPages.ExternallyNamed<Book> page() { null }
+            }
+            """)
+
+        then: "the String total does not fit the field, but the int count that an introspection of another class reads does"
+        definition != null
+    }
+
+    void "the access annotation of a component of a precompiled generic record is checked as that of a property: #description"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { page: BookPage! }
+            type BookPage { items: [Book!]! total: Int! }
+            type Book { title: String! }
+            ''')
+
+        when:
+        Throwable failure = null
+        BeanDefinition<?> definition = null
+        try {
+            definition = buildBeanDefinition('test.GroovyApi', """
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.processor.SecuredPages
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                SecuredPages.${page}<Book> page() { null }
+                ${resolver}
+            }
+            """)
+        } catch (Throwable e) {
+            failure = e
+        }
+
+        then:
+        message == null ? failure == null && definition != null : failure?.message?.contains(message)
+
+        where:
+        description                         | page              | resolver                                                                      | message
+        "introspected"                      | "Checked"         | ""                                                                            | null
+        "introspected without metadata"     | "WithoutMetadata" | ""                                                                            | 'The component total of io.micronaut.graphql.processor.SecuredPages$WithoutMetadata has an access annotation, which cannot be checked, as the introspection of io.micronaut.graphql.processor.SecuredPages$WithoutMetadata is generated without annotation metadata'
+        "introspected without it"           | "Excluding"       | ""                                                                            | 'The component total of io.micronaut.graphql.processor.SecuredPages$Excluding has an access annotation, which cannot be checked, as the introspection of io.micronaut.graphql.processor.SecuredPages$Excluding does not include the property'
+        "not introspected"                  | "Plain"           | ""                                                                            | 'The component total of io.micronaut.graphql.processor.SecuredPages$Plain has an access annotation, which is checked only for a type whose properties are read through bean introspection'
+        "resolved by a @Field method"       | "Checked"         | '@Field(type = "BookPage") int total(@Source SecuredPages.Checked<Book> page) { 0 }' | 'The component total of io.micronaut.graphql.processor.SecuredPages$Checked has an access annotation, which has no effect, as a @Field method resolves the field BookPage.total'
+        "shadowed, resolved by a @Field method" | "Shadowed"  | '@Field(type = "BookPage") int total(@Source SecuredPages.Shadowed<Book> page) { 0 }' | 'The component total of io.micronaut.graphql.processor.SecuredPages$Shadowed has an access annotation, which has no effect, as a @Field method resolves the field BookPage.total'
+        "third named, resolved by a @Field method" | "ThreeNamed" | '@Field(type = "BookPage") int total(@Source SecuredPages.ThreeNamed<Book> page) { 0 }' | 'The component third of io.micronaut.graphql.processor.SecuredPages$ThreeNamed has an access annotation, which has no effect, as a @Field method resolves the field BookPage.total'
     }
 }

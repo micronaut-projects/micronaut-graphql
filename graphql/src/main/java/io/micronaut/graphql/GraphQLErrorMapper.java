@@ -31,6 +31,7 @@ import reactor.core.publisher.Flux;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -76,6 +77,18 @@ final class GraphQLErrorMapper {
                 .build();
     }
 
+    /**
+     * Builds an execution result for an operation that did not execute, adding
+     * {@code extensions.code} when {@code graphql.execution.errors.code-extension} is enabled.
+     *
+     * @param errorType the classification of the error
+     * @param message   the error message
+     * @return the execution result
+     */
+    ExecutionResult notExecutedResult(GraphQLErrorType errorType, String message) {
+        return withCodeExtension(notExecuted(errorType, message));
+    }
+
     static Throwable unwrap(Throwable e) {
         Throwable cause = e;
         while (cause instanceof CompletionException && cause.getCause() != null) {
@@ -86,10 +99,10 @@ final class GraphQLErrorMapper {
 
     ExecutionResult failed(Throwable e) {
         if (e instanceof AbortExecutionException abort && abort.getUnderlyingErrors() != null && !abort.getUnderlyingErrors().isEmpty()) {
-            return ExecutionResult.newExecutionResult().errors(limit(abort.getUnderlyingErrors(), 0)).build();
+            return withCodeExtension(ExecutionResult.newExecutionResult().errors(limit(abort.getUnderlyingErrors(), 0)).build());
         }
         if (e instanceof GraphQLError graphQLError) {
-            return ExecutionResult.newExecutionResult().addError(graphQLError).build();
+            return withCodeExtension(ExecutionResult.newExecutionResult().addError(graphQLError).build());
         }
         if (e instanceof RuntimeException runtimeException) {
             throw runtimeException;
@@ -150,6 +163,7 @@ final class GraphQLErrorMapper {
                 List<GraphQLError> finalErrors = limit(mappedErrors, dropped);
                 mapped = executionResult.transform(builder -> builder.errors(finalErrors));
             }
+            mapped = withCodeExtension(mapped);
         }
         if (mapped.isDataPresent() && mapped.getData() instanceof Publisher<?> events) {
             // a subscription: map the errors of each event
@@ -315,6 +329,53 @@ final class GraphQLErrorMapper {
                 .path(error.getPath())
                 .locations(error.getLocations())
                 .extensions(Map.of(ERROR_ID, errorId))
+                .build();
+    }
+
+    private ExecutionResult withCodeExtension(ExecutionResult result) {
+        if (!errorsConfiguration.isCodeExtension()) {
+            return result;
+        }
+        List<GraphQLError> errors = result.getErrors();
+        if (errors.isEmpty()) {
+            return result;
+        }
+        List<GraphQLError> updated = null;
+        for (int i = 0; i < errors.size(); i++) {
+            GraphQLError error = errors.get(i);
+            GraphQLError aliased = withCodeExtension(error);
+            if (aliased != error) {
+                if (updated == null) {
+                    updated = new ArrayList<>(errors.subList(0, i));
+                }
+                updated.add(aliased);
+            } else if (updated != null) {
+                updated.add(error);
+            }
+        }
+        if (updated == null) {
+            return result;
+        }
+        List<GraphQLError> finalErrors = updated;
+        return result.transform(builder -> builder.errors(finalErrors));
+    }
+
+    private static GraphQLError withCodeExtension(GraphQLError error) {
+        if (error.getErrorType() == null) {
+            return error;
+        }
+        Map<String, Object> existing = error.getExtensions();
+        if (existing != null && existing.containsKey("code")) {
+            return error;
+        }
+        Map<String, Object> extensions = existing == null ? new LinkedHashMap<>(2) : new LinkedHashMap<>(existing);
+        extensions.put("code", error.getErrorType().toString());
+        return GraphqlErrorBuilder.newError()
+                .message(error.getMessage())
+                .errorType(error.getErrorType())
+                .locations(error.getLocations())
+                .path(error.getPath())
+                .extensions(extensions)
                 .build();
     }
 

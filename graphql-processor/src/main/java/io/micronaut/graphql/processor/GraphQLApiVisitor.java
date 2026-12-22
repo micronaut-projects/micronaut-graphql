@@ -26,7 +26,6 @@ import io.micronaut.graphql.annotation.Field;
 import io.micronaut.graphql.annotation.GraphQLApi;
 import io.micronaut.graphql.annotation.GraphQLDirectiveDefinition;
 import io.micronaut.graphql.annotation.GraphQLDirectiveDefinitions;
-import io.micronaut.graphql.annotation.GraphQLName;
 import io.micronaut.graphql.annotation.Mutation;
 import io.micronaut.graphql.annotation.Query;
 import io.micronaut.graphql.annotation.Source;
@@ -36,7 +35,6 @@ import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
-import io.micronaut.inject.utils.JsonWriter;
 import io.micronaut.inject.visitor.ElementPostponedToNextRoundException;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
@@ -48,12 +46,12 @@ import java.io.Writer;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
@@ -83,6 +81,43 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
     public static final String SCALARS_OPTION = "micronaut.graphql.schema.scalars";
 
     /**
+     * The annotation processor option of Micronaut GraphQL for MicroProfile that picks the scalars
+     * of the types whose scalars Micronaut GraphQL and MicroProfile GraphQL name differently:
+     * {@value #MICRONAUT_SCALARS}, the default, maps {@code long}, {@code Long} and
+     * {@code OptionalLong} to {@code Long}, and {@code LocalDateTime} to {@code LocalDateTime};
+     * {@value #MICROPROFILE_SCALARS_VALUE} maps them as MicroProfile GraphQL does, to
+     * {@code BigInteger} and {@code DateTime}. The scalars that {@link #SCALARS_OPTION} maps take
+     * precedence.
+     */
+    public static final String MICROPROFILE_SCALARS_OPTION = "micronaut.graphql.microprofile.scalars";
+
+    /**
+     * The value of {@link #MICROPROFILE_SCALARS_OPTION} that keeps the scalars of Micronaut GraphQL.
+     */
+    static final String MICRONAUT_SCALARS = "micronaut";
+
+    /**
+     * The value of {@link #MICROPROFILE_SCALARS_OPTION} that maps the scalars as MicroProfile GraphQL does.
+     */
+    static final String MICROPROFILE_SCALARS_VALUE = "microprofile";
+
+    /**
+     * The resource that tells the runtime of Micronaut GraphQL for MicroProfile that a module maps
+     * the scalars as MicroProfile GraphQL does, so that it wires a {@code DateTime} scalar that
+     * takes a {@code LocalDateTime} as well.
+     */
+    static final String MICROPROFILE_SCALARS_RESOURCE = "META-INF/micronaut/graphql/microprofile/spec-scalars";
+
+    /**
+     * The scalars of MicroProfile GraphQL that {@link #MICROPROFILE_SCALARS_OPTION} maps types to.
+     */
+    static final Map<String, String> MICROPROFILE_SCALARS = Map.of(
+            "long", "BigInteger",
+            "java.lang.Long", "BigInteger",
+            JavaTypes.OPTIONAL_LONG, "BigInteger",
+            "java.time.LocalDateTime", "DateTime");
+
+    /**
      * The access annotation of Micronaut Security, whose rules are checked for each field.
      */
     static final String SECURED = "io.micronaut.security.annotation.Secured";
@@ -110,11 +145,6 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
      * by name when the module is checked.
      */
     private final Set<String> apis = new LinkedHashSet<>();
-    /**
-     * The KSP source files of the {@link GraphQLApi} classes visited so far, by class name, in a KSP
-     * compilation.
-     */
-    private final Map<String, Object> kspFiles = new HashMap<>();
     private boolean written;
 
     @Override
@@ -124,29 +154,25 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
 
     @Override
     public Set<String> getSupportedOptions() {
-        return Set.of(SCHEMA_DIR_OPTION, SchemaFiles.MODE_OPTION, ModuleWriter.MODULE_OPTION, SCALARS_OPTION, Descriptions.OPTION);
+        return Set.of(SCHEMA_DIR_OPTION, SchemaFiles.MODE_OPTION, ModuleWriter.MODULE_OPTION, SCALARS_OPTION, Descriptions.OPTION,
+                MICROPROFILE_SCALARS_OPTION);
     }
 
     @Override
     public void start(VisitorContext context) {
         apis.clear();
-        kspFiles.clear();
         written = false;
     }
 
     @Override
     public void visitClass(ClassElement element, VisitorContext context) {
         if (written && !apis.contains(element.getName())) {
-            // another processor generated the class after the module was checked and indexed
+            // another processor generated the class after the module was checked and its classes written
             context.fail("The @GraphQLApi class " + element.getName() + " was generated after the GraphQL schema of the module"
-                    + " was checked and its index written. Generate @GraphQLApi classes in the first round of annotation"
+                    + " was checked and its classes written. Generate @GraphQLApi classes in the first round of annotation"
                     + " processing, or write them by hand", element);
         }
         apis.add(element.getName());
-        Object file = KspSources.file(context, element);
-        if (file != null) {
-            kspFiles.put(element.getName(), file);
-        }
     }
 
     @Override
@@ -156,11 +182,11 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         // the checks of the method on its own, reported once, and the type of a @Field method recorded
         // in its metadata before the bean definition is written
-        binding(method, context, context::fail);
+        bindings(method, context, context::fail);
     }
 
     /**
-     * Checks the module against its schema, and writes its indexes, once every {@link GraphQLApi}
+     * Checks the module against its schema, and writes its classes, once every {@link GraphQLApi}
      * class can be resolved. A class that refers to a type that another annotation processor
      * generates is postponed by the compiler to a later round, in which this method is called again:
      * until then the module is not complete, and nothing is checked or written.
@@ -170,15 +196,22 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (written) {
             return;
         }
+        // an incremental KSP compilation visits only the classes of the files that changed
+        apis.addAll(KspSources.apiClasses(context));
         if (apis.isEmpty()) {
             return;
         }
         Element[] originating;
         String id;
         List<ResolverBinding> bindings = new ArrayList<>();
+        // the @GraphQLApi class of each binding, whose bean definition the runtime looks up
+        List<String> beanTypes = new ArrayList<>();
         SchemaValidator validator;
         SchemaFiles schema;
         String generated = null;
+        // the object type of each class, by binary class name, for the runtime's type resolver
+        Map<String, String> typeNames = new TreeMap<>();
+        boolean microProfileScalars;
         try {
             List<ClassElement> classes = new ArrayList<>(apis.size());
             // in the order of their names, which does not depend on the order the compiler visits them in
@@ -192,9 +225,9 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 for (MethodElement method : api.getEnclosedElements(ElementQuery.ALL_METHODS)) {
                     if (method.getOwningType().hasStereotype(GraphQLApi.class)) {
                         // the errors were reported when the method was visited
-                        ResolverBinding binding = binding(method, context, (message, element) -> { });
-                        if (binding != null) {
+                        for (ResolverBinding binding : bindings(method, context, (message, element) -> { })) {
                             bindings.add(binding);
+                            beanTypes.add(api.getName());
                         }
                     }
                 }
@@ -202,9 +235,19 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             originating = classes.toArray(Element[]::new);
             id = ModuleWriter.id(context, apis);
             schema = SchemaFiles.load(context, ModuleWriter.className(id));
+            Boolean mapped = microProfileScalars(context, classes.get(0));
+            if (mapped == null) {
+                written = true;
+                return;
+            }
+            microProfileScalars = mapped;
             if (schema.mode() == SchemaFiles.Mode.CODE_FIRST) {
                 // the schema is derived from the resolver methods and the types they reach
-                Map<String, String> scalars = configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, classes.get(0));
+                Map<String, String> scalars = new LinkedHashMap<>(ScalarDescriptors.load(context, classes.get(0)));
+                if (microProfileScalars) {
+                    MICROPROFILE_SCALARS.forEach(scalars::putIfAbsent);
+                }
+                scalars.putAll(configuredScalars(ProcessorOptions.get(context, SCALARS_OPTION), context, classes.get(0)));
                 String descriptionsOption = ProcessorOptions.get(context, Descriptions.OPTION);
                 Descriptions descriptions = Descriptions.of(context, descriptionsOption);
                 if (descriptions == null) {
@@ -213,7 +256,9 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                             + Descriptions.JAVADOC + " and " + Descriptions.NONE, classes.get(0));
                     return;
                 }
-                generated = new SchemaGenerator(context, bindings, schema, scalars, classes, descriptions, classes.get(0)).generate();
+                SchemaGenerator generator = new SchemaGenerator(context, bindings, schema, scalars, classes, descriptions, classes.get(0));
+                generated = generator.generate();
+                typeNames.putAll(generator.typeNames());
                 if (generated == null) {
                     // a type could not be mapped, which was reported
                     written = true;
@@ -226,6 +271,8 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             validator = schema.isEmpty() ? null : new SchemaValidator(context, schema, bindings);
             if (validator != null) {
                 validator.validate();
+                // the classes the generator mapped stay mapped as it mapped them
+                validator.typeNames().forEach(typeNames::putIfAbsent);
             }
         } catch (SchemaFiles.SchemaLocationException e) {
             written = true;
@@ -240,6 +287,14 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         written = true;
         if (schema.mode() != SchemaFiles.Mode.CODE_FIRST) {
+            for (ResolverBinding binding : bindings) {
+                for (ResolverBinding.ArgumentBinding argument : binding.arguments()) {
+                    if (argument.parameter().stringValue(Argument.class, "defaultValue").filter(s -> !s.isBlank()).isPresent()) {
+                        context.fail("A default value of @Argument applies to a generated schema. Give the default of the argument "
+                                + argument.name() + " in the schema file", argument.parameter());
+                    }
+                }
+            }
             for (Element api : originating) {
                 if (api.hasAnnotation(GraphQLDirectiveDefinition.class) || api.hasAnnotation(GraphQLDirectiveDefinitions.class)) {
                     context.fail("@GraphQLDirectiveDefinition defines a directive of the schema that the processor generates for"
@@ -253,27 +308,62 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
         String option = ProcessorOptions.get(context, ModuleWriter.MODULE_OPTION);
         String name = option != null && !option.isBlank() ? "the module " + option : "the module of " + new TreeSet<>(apis).first();
-        ModuleWriter.write(context, id, name, schema.mode(), schema.root(), schema.ownFiles(), schema.externalModules(), bindingCoordinates(bindings),
+        ModuleWriter.write(context, id, name, schema.ownFiles(), schema.externalModules(), bindingCoordinates(bindings),
                 validator != null ? validator.enumValues() : Set.of(), originating);
         if (generated != null && !generated.isEmpty()) {
             // the generated schema, at a path of the module's own, to read, diff or publish
             ModuleWriter.writeResource(context, ModuleWriter.generatedSchema(id), generated, originating);
         }
-        if (KspSources.isKsp(context)) {
-            // an incremental KSP compilation deletes the module after any change, and processes again
-            // the files of the classes it is generated from only if they are associated with it
-            List<Object> files = new ArrayList<>(originating.length);
-            for (Element api : originating) {
-                Object file = kspFiles.get(api.getName());
-                if (file == null) {
-                    file = KspSources.file(context, (ClassElement) api);
-                }
-                if (file != null) {
-                    files.add(file);
-                }
-            }
-            KspSources.associate(context, ModuleWriter.className(id), files);
+        if (microProfileScalars) {
+            // the runtime of Micronaut GraphQL for MicroProfile then wires a DateTime that takes a LocalDateTime too
+            ModuleWriter.writeResource(context, MICROPROFILE_SCALARS_RESOURCE, id + "\n", originating);
         }
+        Map<String, String> hashes = new LinkedHashMap<>();
+        schema.ownFiles().forEach((path, content) -> hashes.put(path, ModuleWriter.sha256(content)));
+        GeneratedModuleWriter.write(context, id, schema.ownFiles().isEmpty() ? null : schema.root(), schema.ownFiles(), hashes,
+                resolvers(bindings, beanTypes),
+                validator != null ? validator.enumValues() : Set.of(), typeNames,
+                validator != null ? validator.fieldProperties() : Set.of(),
+                validator != null ? validator.inputProperties() : Set.of(), new TreeSet<>(apis), originating);
+    }
+
+    /**
+     * @return the resolver methods, as the generated class of the module gives them to the runtime
+     */
+    private static List<GeneratedModuleWriter.Resolver> resolvers(List<ResolverBinding> bindings, List<String> beanTypes) {
+        List<GeneratedModuleWriter.Resolver> resolvers = new ArrayList<>(bindings.size());
+        for (int i = 0; i < bindings.size(); i++) {
+            ResolverBinding binding = bindings.get(i);
+            boolean field = binding.kind() == ResolverBinding.Kind.FIELD;
+            resolvers.add(new GeneratedModuleWriter.Resolver(beanTypes.get(i), binding.method().getName(),
+                    GeneratedModuleWriter.parameterTypes(binding.method()), field ? null : binding.typeName(),
+                    field ? binding.typeName() : null, binding.fieldName(), binding.batched(),
+                    !field && binding.method().hasStereotype(Field.class)));
+        }
+        return resolvers;
+    }
+
+    /**
+     * @return whether {@link #MICROPROFILE_SCALARS_OPTION} maps the scalars as MicroProfile GraphQL
+     * does, or {@code null} if its value is not valid, or Micronaut GraphQL for MicroProfile, which
+     * wires them at runtime, is not on the annotation processor path, which has been reported
+     */
+    private static @Nullable Boolean microProfileScalars(VisitorContext context, Element fallback) {
+        String option = ProcessorOptions.get(context, MICROPROFILE_SCALARS_OPTION);
+        if (option == null || option.isBlank() || option.trim().equals(MICRONAUT_SCALARS)) {
+            return false;
+        }
+        if (!option.trim().equals(MICROPROFILE_SCALARS_VALUE)) {
+            context.fail("The annotation processor option " + MICROPROFILE_SCALARS_OPTION + " is " + option
+                    + ", which is none of " + MICRONAUT_SCALARS + " and " + MICROPROFILE_SCALARS_VALUE, fallback);
+            return null;
+        }
+        if (!JavaTypes.isMicroProfileMapped()) {
+            context.fail("The annotation processor option " + MICROPROFILE_SCALARS_OPTION + " maps the scalars as MicroProfile"
+                    + " GraphQL does, which needs micronaut-graphql-microprofile on the annotation processor path", fallback);
+            return null;
+        }
+        return true;
     }
 
     private static Map<String, String> configuredScalars(@Nullable String option, VisitorContext context, Element fallback) {
@@ -329,15 +419,17 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (classes.isEmpty()) {
             return;
         }
-        JsonWriter json = JsonWriter.indented("  ").beginArray();
+        StringBuilder json = new StringBuilder("[\n");
         for (String type : classes) {
-            json.beginObject()
-                    .name("name").value(type)
-                    .name("queryAllDeclaredConstructors").value(true)
-                    .name("allDeclaredConstructors").value(true)
-                    .endObject();
+            if (json.length() > 2) {
+                json.append(",\n");
+            }
+            json.append("  {\n    \"name\": \"").append(type).append("\",\n")
+                    .append("    \"queryAllDeclaredConstructors\": true,\n")
+                    .append("    \"allDeclaredConstructors\": true\n  }");
         }
-        String content = json.endArray() + "\n";
+        json.append("\n]\n");
+        String content = json.toString();
         String path = INPUTS_REFLECT_CONFIG + id + "/reflect-config.json";
         GeneratedFile file = context.visitMetaInfFile(path, originating).orElse(null);
         if (file == null) {
@@ -350,17 +442,37 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         }
     }
 
-    private static @Nullable ResolverBinding binding(MethodElement method, VisitorContext context, Reporter reporter) {
-        Class<? extends Annotation> annotation = null;
-        for (Class<? extends Annotation> candidate : KINDS.keySet()) {
+    /**
+     * @return the bindings of a method: none, one, or, for a {@code @Query} or {@code @Mutation}
+     * that is also a {@code @Field}, a root field that takes the {@code @Source} as an argument
+     * and the field of the source's type
+     */
+    private static List<ResolverBinding> bindings(MethodElement method, VisitorContext context, Reporter reporter) {
+        List<Class<? extends Annotation>> annotations = new ArrayList<>(2);
+        for (Class<? extends Annotation> candidate : List.of(Query.class, Mutation.class, Subscription.class, Field.class)) {
             if (method.hasStereotype(candidate)) {
-                if (annotation != null) {
-                    reporter.fail("A method can have only one of @Query, @Mutation, @Subscription and @Field", method);
-                    return null;
-                }
-                annotation = candidate;
+                annotations.add(candidate);
             }
         }
+        if (annotations.size() == 2 && annotations.get(1) == Field.class && annotations.get(0) != Subscription.class) {
+            ResolverBinding field = binding(method, Field.class, context, reporter);
+            if (field == null) {
+                return List.of();
+            }
+            ResolverBinding root = binding(method, annotations.get(0), context, reporter);
+            return root == null ? List.of(field) : List.of(root, field);
+        }
+        if (annotations.size() > 1) {
+            reporter.fail("A method can have only one of @Query, @Mutation, @Subscription and @Field, or both @Query or"
+                    + " @Mutation and @Field", method);
+            return List.of();
+        }
+        ResolverBinding binding = binding(method, annotations.isEmpty() ? null : annotations.get(0), context, reporter);
+        return binding == null ? List.of() : List.of(binding);
+    }
+
+    private static @Nullable ResolverBinding binding(MethodElement method, @Nullable Class<? extends Annotation> annotation,
+                                                     VisitorContext context, Reporter reporter) {
         if (annotation == null) {
             if (method.hasAnnotation(Batched.class)) {
                 reporter.fail("@Batched applies only to @Field methods", method);
@@ -396,6 +508,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     + " without blocking. Return a CompletionStage, or the value itself", method);
             return null;
         }
+        boolean sourceArgument = kind != ResolverBinding.Kind.FIELD && method.hasStereotype(Field.class);
         ClassElement returned = method.getGenericReturnType();
         ClassElement inner = JavaTypes.singleValue(returned);
         if (inner != null && (JavaTypes.isSingle(inner) || JavaTypes.isMulti(inner))) {
@@ -404,7 +517,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                     + ", as only the outer one is awaited. Return the value in one CompletionStage or Publisher", method);
             return null;
         }
-        boolean batched = method.hasAnnotation(Batched.class);
+        boolean batched = method.hasAnnotation(Batched.class) && !sourceArgument;
         if (batched && kind != ResolverBinding.Kind.FIELD) {
             reporter.fail("@Batched applies only to @Field methods", method);
             return null;
@@ -412,7 +525,10 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         ParameterElement source = null;
         List<ResolverBinding.ArgumentBinding> arguments = new ArrayList<>();
         for (ParameterElement parameter : method.getParameters()) {
-            if (parameter.hasAnnotation(Source.class)) {
+            if (parameter.hasAnnotation(Source.class) && sourceArgument) {
+                // named as any argument is, as the runtime reads it
+                arguments.add(new ResolverBinding.ArgumentBinding(parameter, argumentName(parameter)));
+            } else if (parameter.hasAnnotation(Source.class)) {
                 if (kind != ResolverBinding.Kind.FIELD) {
                     reporter.fail("@Source applies only to parameters of @Field methods", parameter);
                     return null;
@@ -432,9 +548,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
                 reporter.fail("Only a @Batched method can take a BatchLoaderEnvironment", parameter);
                 return null;
             } else if (!parameter.hasAnnotation(ContextValue.class) && !JavaTypes.isEnvironment(parameter.getGenericType())) {
-                String name = parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
-                        .orElseGet(() -> parameter.stringValue(GraphQLName.class).orElse(parameter.getName()));
-                arguments.add(new ResolverBinding.ArgumentBinding(parameter, name));
+                arguments.add(new ResolverBinding.ArgumentBinding(parameter, argumentName(parameter)));
             }
         }
         ClassElement owner = method.getOwningType();
@@ -492,6 +606,15 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
             method.annotate(Field.class, builder -> builder.member("type", typeName));
         }
         return new ResolverBinding(kind, owner, method, typeName, fieldName, source, sourceType, batched, arguments);
+    }
+
+    /**
+     * @param parameter a parameter that is an argument of a field
+     * @return the name of the argument: that of {@code @Argument}, else of {@code @GraphQLName}, else the parameter's
+     */
+    private static String argumentName(ParameterElement parameter) {
+        return parameter.stringValue(Argument.class).filter(s -> !s.isEmpty())
+                .orElseGet(() -> JavaTypes.graphQLName(parameter, parameter.getName()));
     }
 
     /**

@@ -1,0 +1,25 @@
+plugins {
+    id("io.micronaut.build.internal.graphql.test-suite-serialization")
+}
+
+application {
+    mainClass = "example.microprofile.Application"
+}
+
+dependencies {
+    annotationProcessor(projects.micronautGraphqlProcessor)
+    annotationProcessor(projects.micronautGraphqlMicroprofile)
+    annotationProcessor(mnSerde.micronaut.serde.processor)
+    testAnnotationProcessor(mnSerde.micronaut.serde.processor)
+    implementation(libs.managed.microprofile.graphql.api)
+    // the runtime support for MicroProfile GraphQL: its configuration, exceptions and partial results
+    implementation(projects.micronautGraphqlMicroprofile)
+    implementation(mnSerde.micronaut.serde.jackson)
+    testImplementation(projects.micronautGraphqlTest)
+    runtimeOnly(mn.snakeyaml)
+}
+
+tasks.named("compileJava", JavaCompile) {
+    // names the module, and so the path of the schema that the processor generates, which the tests read
+    options.compilerArgs += "-Amicronaut.graphql.module=microprofile"
+}

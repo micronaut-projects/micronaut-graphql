@@ -21,6 +21,7 @@ import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.convert.format.Format
 import io.micronaut.graphql.GraphQLExecutor
 import io.micronaut.graphql.GraphQLRequest
 import io.micronaut.graphql.annotation.Batched
@@ -34,6 +35,7 @@ import spock.lang.AutoCleanup
 import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
+import java.time.LocalDate
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -68,6 +70,8 @@ class ResolverRequestCancellationSpec extends Specification {
         "times out"    | "300ms" | "{ blocking }"
         "is cancelled" | null    | "{ items { batched } }"
         "times out"    | "300ms" | "{ items { batched } }"
+        "is cancelled" | null    | "{ formatted }"
+        "times out"    | "300ms" | "{ formatted }"
     }
 
     void "the CompletableFuture that a resolver returned is cancelled when the operation #description"() {
@@ -135,7 +139,7 @@ class ResolverRequestCancellationSpec extends Specification {
         @Override
         void configure(TypeDefinitionRegistry registry) {
             registry.merge(new SchemaParser().parse("""
-                type Query { blocking: String, async: String, reactive: String, items: [Item] }
+                type Query { blocking: String, async: String, reactive: String, items: [Item], formatted: String }
                 type Item { id: ID, batched: String }
             """))
         }
@@ -152,6 +156,13 @@ class ResolverRequestCancellationSpec extends Specification {
         @Query
         String blocking() {
             return block()
+        }
+
+        @Query
+        @Format("yyyy")
+        LocalDate formatted() {
+            block()
+            return LocalDate.now()
         }
 
         @Query

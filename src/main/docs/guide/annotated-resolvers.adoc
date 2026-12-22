@@ -1,0 +1,337 @@
+Instead of writing data fetchers and runtime wiring by hand, you can resolve the fields of an SDL schema with the methods of annotated beans, or derive the schema directly from your code as described in <<code-first, Code-first Schemas>>. The `micronaut-graphql-processor` annotation processor validates and binds methods at compile time, failing the build on mismatches and invoking resolvers at runtime without reflection.
+
+Add the annotation processor:
+
+dependency:micronaut-graphql-processor[groupId="io.micronaut.graphql", scope="annotationProcessor"]
+
+In Kotlin, add it to the `ksp` configuration with KSP, or to the `kapt` configuration with kapt. With KSP, pass the processor options with `ksp { arg(...) }`, and declare the schema directory as an input of `kspKotlin`, as <<recompiling-sdl, below>>.
+
+The processor supports incremental compilation: with Gradle, pass `-Amicronaut.processing.incremental=true` to `javac`, or `kapt { arguments { arg("micronaut.processing.incremental", "true") } }` to kapt, as the Micronaut Gradle plugin does; KSP compiles incrementally with `ksp.incremental=true`, its default. An incremental compilation reads the resolvers of all the `@GraphQLApi` classes, the unchanged ones included, and compiles a module again when the GraphQL module of a dependency changes. When a dependency that had no `@GraphQLApi` classes gets some, compile the modules that depend on it again from clean: Gradle does not tell the processor about a class that is new on the classpath.
+
+Place `.graphqls` schema files under `src/main/resources/graphql`:
+
+.src/main/resources/graphql/schema.graphqls
+[source,graphql]
+----
+type Query {
+    books(first: Int): [Book!]!
+    book(id: ID!): Book
+}
+
+type Mutation {
+    addBook(input: BookInput!): Book!
+    updateBook(id: ID!, patch: BookPatch!): Book!
+}
+
+type Book {
+    id: ID!
+    title: String!
+    pages: Int!
+    author: Author!
+}
+
+type Author {
+    name: String!
+}
+
+input BookInput {
+    title: String!
+    pages: Int!
+    authorId: ID!
+}
+
+input BookPatch {
+    title: String
+    pages: Int
+}
+
+scalar Url
+----
+
+Then bind fields using methods on a `@GraphQLApi` singleton bean:
+
+snippet::io.micronaut.graphql.docs.LibraryApi[project-base="docs-examples/guide", tags="clazz"]
+<1> A `@GraphQLApi` class is registered as a singleton bean.
+<2> `@Query`, `@Mutation`, and `@Subscription` bind a method to a field of the matching root type (`Query`, `Mutation`, `Subscription`, or the types declared in `schema` / `extend schema`). The field name is the method name, or the annotation's value. Use `@GraphQLQuery` as an alias when sharing a class with Micronaut Data's `@Query`.
+<3> Method parameters bind to field arguments by name. Input objects are instantiated from arguments via bean introspection.
+<4> `@Field` binds a method to a field on an object type. The `@Source` parameter receives the parent object and determines the target GraphQL type (its `@GraphQLName` or simple class name). Specify `@Field(type = "...")` to target a different GraphQL object type explicitly, such as when `@Source` is a shared supertype. The type must be an object type: the processor rejects an interface, so resolve a field that an interface declares with a method for each object type that implements it.
+
+Any schema field without a `@Field` method is read directly from the matching property on the returned type (such as `Book#title()`). Annotate returned types with `@Introspected` or `@Serdeable` so property lookup avoids reflection:
+
+snippet::io.micronaut.graphql.docs.Book[project-base="docs-examples/guide", tags="clazz"]
+
+Input types are constructed via bean introspection in the same way:
+
+snippet::io.micronaut.graphql.docs.BookInput[project-base="docs-examples/guide", tags="clazz"]
+
+When an application defines `@GraphQLApi` beans and no custom `graphql.GraphQL` bean, Micronaut GraphQL builds the `GraphQL` bean automatically. Any `GraphQL` bean you declare takes precedence (see <<graphql-bean, Configuring the GraphQL Bean>>).
+
+== Build-time validation
+
+During compilation, the annotation processor parses your SDL files and validates every `@GraphQLApi` method and referenced Java type against the schema, reporting compilation errors on mismatched elements:
+
+* a resolver method or parameter whose field or argument does not exist in the schema;
+* an unresolved root field, or an object field lacking both a `@Field` method and a matching property;
+* a nullable return type (`@Nullable` or `Optional`) bound to a non-null field;
+* a list field bound to a non-collection type, or vice versa;
+* an incompatible scalar mapping (for example `Int` bound to `String`);
+* a nullable schema argument bound to a primitive Java parameter;
+* enums whose Java constants and GraphQL enum values disagree, or two enums bound to the same GraphQL enum that disagree across modules;
+* non-introspected input types or schema input fields with no matching constructor parameter or writable property;
+* a sealed type whose permitted subtypes do not cover the GraphQL union or interface it maps to;
+* invalid SDL syntax or invalid schema definitions.
+
+A message that concerns an SDL definition starts with where the definition is: the path of the SDL file on the classpath, such as `graphql/schema.graphqls`, its line and its column. An error that a Java element causes is still reported on that element, so that the compiler shows both. An error that only the SDL causes, such as a root field that no method resolves, a file that does not parse, or a schema that GraphQL Java rejects, is reported with its SDL location alone. With javac:
+
+[source,text]
+----
+src/main/java/example/BookApi.java:14: error: graphql/schema.graphqls:3:5: The field Query.book has no argument isbn. Its arguments are id
+    Book book(String isbn) {
+                     ^
+error: graphql/schema.graphqls:4:5: No resolver method resolves the field Query.count. Add a @Query method named count to a @GraphQLApi bean
+----
+
+KSP and the Groovy compiler report the same messages. When two modules define the same type or field, the message names the module, file, line and column of each definition.
+
+The processor reads the SDL files from `src/main/resources/graphql`, which it finds from the project directory. To read them from another directory, pass the `micronaut.graphql.schema.dir` annotation processor option, with a path that is absolute or relative to the project directory.
+
+The processor never guesses which SDL files a module has. When it cannot find the project directory, which some compilers do not give, such as the Groovy compiler on a compilation that is not clean, an IDE's compiler, or a build whose output directory is not named `build` or `target`, and no option names the schema directory, the build fails and names the option to set. The `micronaut.graphql.schema.mode` option states how the module defines its schema:
+
+[cols="1,3"]
+|===
+| Value | Meaning
+
+| `schema-first` | The module has SDL files: the build fails when the schema directory does not exist or has none.
+| `code-first` | The module has no SDL files of its own, and the processor reads no schema directory: its resolvers bind to the schema of the modules it depends on, or to types that a `TypeDefinitionRegistryConfigurer` adds.
+|===
+
+Without the option, a module whose schema directory does not exist, or has no SDL file, is compiled as `code-first`, unless `micronaut.graphql.schema.dir` names the directory. The class that the processor generates for the module records the SDL files that the compilation read, with a hash of their content.
+
+The Groovy compiler has no annotation processor options: Micronaut reads them from the system properties of the compiler, which for Gradle are the JVM arguments of its Groovy compiler daemon:
+
+.build.gradle
+[source,groovy]
+----
+tasks.named("compileGroovy") {
+    groovyOptions.forkOptions.jvmArgs += "-Dmicronaut.graphql.schema.dir=${file("src/main/resources/graphql")}".toString()
+}
+----
+
+[[recompiling-sdl]]
+== Recompiling when an SDL file changes
+
+The SDL files are not sources, and an annotation processor has no way to tell the build tool that it reads other files: declare them as an input of the compilation, so that a change to them recompiles the classes. With Gradle, pass the schema directory to the processor with an argument provider, which makes the directory an input of the compilation:
+
+.build.gradle
+[source,groovy]
+----
+abstract class GraphQLSchemaDir implements CommandLineArgumentProvider {
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getDir()
+
+    @Override
+    Iterable<String> asArguments() {
+        ["-Amicronaut.graphql.schema.dir=${dir.get().asFile.absolutePath}".toString()]
+    }
+}
+
+tasks.named("compileJava") {
+    options.compilerArgumentProviders.add(objects.newInstance(GraphQLSchemaDir).tap {
+        dir = layout.projectDirectory.dir("src/main/resources/graphql")
+    })
+}
+----
+
+Or only declare the directory as an input, and let the processor find it from the project directory:
+
+.build.gradle
+[source,groovy]
+----
+tasks.named("compileJava") {
+    // a file tree, rather than inputs.dir, which fails a module that has no such directory
+    inputs.files(fileTree("src/main/resources/graphql")).withPropertyName("graphqlSchema").withPathSensitivity(PathSensitivity.RELATIVE)
+}
+----
+
+Declare it for `kaptKotlin` with kapt, and for `compileGroovy` with Groovy as well. With KSP, pass the argument provider to KSP, which makes the directory an input of `kspKotlin`, without the `-A`:
+
+.build.gradle
+[source,groovy]
+----
+ksp {
+    arg(objects.newInstance(GraphQLSchemaDir).tap {
+        dir = layout.projectDirectory.dir("src/main/resources/graphql")
+    })
+}
+----
+
+where the provider returns `micronaut.graphql.schema.dir=<path>`. A change to an SDL file then recompiles the whole module, as Gradle recompiles a module whose inputs other than its sources change.
+
+The runtime builds the schema that the module was compiled with, so an application whose classes were not recompiled would run with the schema it was compiled with. To catch that, the application fails to start when an SDL file on the classpath changed, was added or was deleted since its module compiled, and names the file. A deletion is found only while the classpath still has another of the files that the module compiled with: when every file is deleted, as when the module had a single SDL file, the start does not fail, and the application runs with the schema the module was compiled with. The check compares a hash of each file with the hash that the compilation recorded, and parses nothing. Recompile the module, or set `graphql.schema.check-files` to `false` to skip the check.
+
+An added file is found by scanning the classpath directory that holds the module's SDL files. When several classpath entries hold as many of them, as when another module packages a copy of the module's only file, the check cannot tell which entry is the module's, and does not look for added files there: a changed file still fails the start, but an added one does not, nor a deleted one whose path another entry still has a copy at. Declare the schema directory as an input of the compilation, as above, so that adding or deleting a file recompiles the module.
+
+== How the schema is loaded
+
+For each module, the processor generates a class, `io.micronaut.graphql.generated.GraphQLSchema_<module>`, that builds the definitions of the module's SDL files, as GraphQL Java parses them, and lists the resolver methods of its `@GraphQLApi` classes with the fields they resolve. When the application starts, it merges the definitions of every module's class, without parsing any SDL file, and binds the listed methods by looking up their beans and finding each listed signature among their executable methods. That skips the discovery of the resolver methods from their annotations: which methods resolve which fields is read from the generated class, rather than worked out from the annotations of every method of every `@GraphQLApi` bean. A large schema is split over several methods and classes, so that a schema of any size compiles.
+
+The application parses SDL files only when:
+
+* `graphql.schema.locations` names them: the named files are parsed, and the resolver methods are still bound from the generated classes;
+* no module that was compiled with the processor lists an SDL file, as when none was, or each only has resolver methods for the schema of another: the application parses `graphql/schema.graphqls`, if the classpath has it.
+
+The processor writes no other resource for the runtime: the classes of a module are all that the application reads of it.
+
+A `@GraphQLApi` bean that no module's class lists, such as one compiled without the processor, has its methods found by scanning them, as does a bean one of whose listed resolver methods it no longer has, or has with other parameter types, since its module compiled. A bean that still has every method its module's class lists is bound from that list alone: a resolver method added since the module compiled is bound only once the module is compiled again. `TypeDefinitionRegistryConfigurer`, `RuntimeWiringConfigurer` and `ExecutableSchemaFactory` beans apply on every path. The definitions that the generated classes build have no source location: `getSourceLocation()` returns `null` for their types and fields, in a `TypeDefinitionRegistryConfigurer` too, as no file was parsed. An application that needs the line and column of a definition in its SDL file, for example to report it, sets `graphql.schema.locations` so that the files are parsed.
+
+Building the definitions from the generated class takes a fraction of the time that parsing the files takes. GraphQL Java then builds the executable schema from the definitions, which is the same work on every path, and which is now most of the time it takes to create the `GraphQL` bean. The medians of runs in a fresh JVM:
+
+[cols="2,1,1"]
+|===
+| | Parsed | Generated
+
+| Definitions of the binding test suite's schema (13 types) | 115 ms | 20 ms
+| Definitions of a schema of 300 types and 3,000 fields | 124 ms | 20 ms
+| Executable schema of the 300 types (the same work on both paths) | 280–580 ms | 250–280 ms
+| The `GraphQL` bean of the binding test suite | 168 ms | 129 ms
+|===
+
+== Modules
+
+A library can contribute SDL files and resolvers. The processor describes each module it compiles in a class that it generates in the package `io.micronaut.graphql.generated`, with the module's SDL and the fields its methods resolve, and the compilation of a module that depends on the library reads that class from its classpath: an application validates its own resolvers against the whole schema, and counts the library's resolvers when it checks that every root field is resolved. The processor also writes the class that the runtime builds the module's schema from, see <<annotated-resolvers, How the schema is loaded>>. As the classes of every module are named after it, two modules can both have a `graphql/schema.graphqls`, and an application packaged as a single jar keeps the schema of every module.
+
+Define each type, and each field, in one module, and add to a type of another module with `extend type`: the build fails when two modules define the same type, field or `schema` definition. A module is named by a hash of the names of its `@GraphQLApi` classes. To give it a name of your own, pass the `micronaut.graphql.module` annotation processor option.
+
+== Resolver methods
+
+Alongside GraphQL field arguments, resolver methods can inject context and request objects:
+
+[cols="1,3"]
+|===
+|Parameter |Injected value
+
+|`DataFetchingEnvironment`
+|The GraphQL Java execution environment for the field
+
+|`GraphQLContext`
+|The per-request GraphQL context
+
+|`DataFetchingFieldSelectionSet`
+|The sub-selection set requested by the client
+
+|`Locale`
+|The request locale
+
+|`HttpRequest`
+|The HTTP request (or WebSocket upgrade request)
+
+|`Authentication`, or another `Principal`
+|The user of the HTTP request (or WebSocket upgrade request), see <<security-user, The user of a request>>
+
+|`GraphQLRequest`
+|The request wrapper seen by <<interceptors, interceptors>>
+
+|`DataLoader<K, V>`
+|The `DataLoader` registered under the parameter's name (or `@Argument` name)
+
+|`@ContextValue`
+|The entry in `GraphQLContext` under the parameter name (or `@ContextValue("key")`)
+|===
+
+Use `@Argument` to map a parameter to a differently named GraphQL argument (or to set a schema default value with `@Argument(defaultValue = "...")` in <<code-first, code-first schemas>>).
+
+Wrap partial-update arguments or input fields in api:graphql.InputValue[] to distinguish between an omitted field and an explicit `null`:
+
+snippet::io.micronaut.graphql.docs.BookPatch[project-base="docs-examples/guide", tags="clazz"]
+
+Your mutation can then preserve omitted fields while rejecting or clearing explicit `null` values:
+
+snippet::io.micronaut.graphql.docs.LibraryApi[project-base="docs-examples/guide", tags="patch"]
+
+An `InputValue<List<T>>` tells an omitted list from `null` and from a list. In a `List<InputValue<T>>`, each element is a value or an explicit `null`, as the elements of a list cannot be omitted.
+
+An argument value that cannot be converted to the type of its parameter, such as `"nope"` for a `UUID`, is the client's error. The method is not called, and the field has an error classified `BAD_REQUEST` that names the argument, or the input field or list element within it, and the type expected. The `argument` and `expectedType` extensions hold them. The error is logged at `DEBUG` only:
+
+[source,json]
+----
+{
+  "message": "Invalid value for input.authors[1].id: expected UUID",
+  "path": ["addBook"],
+  "extensions": {"classification": "BAD_REQUEST", "argument": "input.authors[1].id", "expectedType": "UUID"}
+}
+----
+
+Resolver methods can return values directly, a `CompletionStage`, `DataFetcherResult<T>` (for attaching per-field errors or local context, also inside lists as `List<DataFetcherResult<T>>`), or reactive types (`Mono`, `Flux`, etc.). Single-value reactive publishers provide the field result (or a list element), while multi-value publishers (`Flux`) are collected for list fields and streamed directly for `@Subscription` methods (which also accept `java.util.concurrent.Flow.Publisher` and Kotlin `Flow`, provided `kotlinx-coroutines-reactive` is on the classpath). Kotlin `suspend` resolvers are supported natively. Returning a non-`CompletionStage` `java.util.concurrent.Future` is rejected at compile time because it cannot be awaited without blocking.
+
+With https://micronaut-projects.github.io/micronaut-validation/latest/guide/[Micronaut Validation] on the classpath, `@Valid` and Jakarta Validation constraints on resolver parameters and `InputValue<@NotBlank ...>` / `@Valid InputValue<...>` wrappers are checked when present (omitted `InputValue` fields skip validation) before the method runs. Constraint violations produce a `BAD_REQUEST` error with a structured `violations` extension, which holds the `path` of each violation from the argument, such as `input.title` or `input.chapters[0].title` for an element of a list, and its `message`:
+
+[source,json]
+----
+{
+  "message": "Invalid arguments: input.title: must not be blank",
+  "path": ["addBook"],
+  "extensions": {
+    "classification": "BAD_REQUEST",
+    "violations": [{"path": "input.title", "message": "must not be blank"}]
+  }
+}
+----
+
+Synchronous resolver methods run on the `blocking` executor by default so event-loop threads are never blocked. Methods returning `CompletionStage` or reactive publishers, or annotated with `@NonBlocking`, run on the calling thread; methods annotated with `@ExecuteOn` run on the named executor. Whichever thread a method runs on, such as the one that completed the value of the parent field, it runs within the Micronaut propagated context the operation started in, so that `ServerRequestContext.currentRequest()` and the security context give the request that sent the operation. When the value of a field is cancelled, a method running on an executor is interrupted, or does not run if it has not started, the coroutine of a `suspend` function is cancelled, and the subscription to a reactive result is cancelled.
+
+== Configuration
+
+.src/main/resources/application.yml
+[configuration]
+----
+graphql:
+  schema:
+    offload-blocking: true
+    blocking-executor: blocking
+    locations:
+      - classpath:graphql/schema.graphqls
+----
+
+include::{includedir}configurationProperties/io.micronaut.graphql.binding.GraphQLSchemaConfiguration.adoc[]
+
+== Batched fields and DataLoaders
+
+Annotating a `@Field` method with api:graphql.annotation.Batched[] resolves the field once per selection level for all parent objects instead of once per object. The `@Source` parameter must be a `List` or `Set`, and the method returns either a `Map` keyed by source object or an aligned `List` (directly or wrapped in a `CompletionStage`, `Mono`, or `Flux`). `BatchLoaderEnvironment` is only available on `@Batched` methods. Set `@Batched(maxBatchSize = 50)` to chunk large batches into smaller calls (`0` means no limit). In a subscription, which executes each event with the same data loader, an object is cached only until its value is loaded, so that the cache does not grow while the subscription lasts and each event loads the values of its own objects.
+
+To register named `DataLoader` instances explicitly per request instead of using `@Batched`, implement a api:graphql.DataLoaderRegistrar[] bean:
+
+snippet::io.micronaut.graphql.docs.AuthorDataLoaderRegistrar[project-base="docs-examples/guide", tags="imports,clazz"]
+
+By default (`graphql.schema.check-data-loaders=true`), startup fails if a resolver declares a `DataLoader` parameter when no `DataLoaderRegistrar` or `DataLoaderRegistry` bean exists. Override `DataLoaderRegistrar#getDataLoaderNames()` to declare static loader names so startup also catches renamed or missing loaders (if any registrar leaves `getDataLoaderNames()` empty, the name check is skipped for dynamic registrars).
+
+See <<data-loaders, Using DataLoaders>> for all batching and `DataLoaderRegistry` options.
+
+== Interfaces and unions
+
+Returned objects for GraphQL interfaces and unions are resolved first using the module-recorded object type table (`GeneratedGraphQLModule.typeNames()`), then using the class's `@GraphQLName` or simple class name (walking superclasses and the interfaces they implement if needed), or via a `__typename` entry when returning a `Map`. A class that two modules bind to different types is resolved from its own names. The types of the JDK and of the languages, such as `Record`, `Enum` or `Serializable`, are not searched, so a value does not resolve to a schema type that shares their name. Register a custom `TypeResolver` via `RuntimeWiringConfigurer` if you need custom resolution.
+
+== Schema extension hooks
+
+Customize the generated schema and wiring without replacing the whole `GraphQL` bean using four extension interfaces:
+
+* api:graphql.binding.TypeDefinitionRegistryConfigurer[] — runs in `Ordered` order to transform or merge additional SDL definitions into `TypeDefinitionRegistry` before wiring.
+* api:graphql.binding.RuntimeWiringConfigurer[] — registers custom scalars, schema directives, type resolvers, or fallback data fetchers.
+* api:graphql.binding.GraphQLFieldDecorator[] — wraps each annotated resolver field's `DataFetcher` once at startup with access to api:graphql.binding.GraphQLFieldDescriptor[] (coordinate, `ExecutableMethod`, and annotation metadata). Decorators run in `Ordered` order (lowest `getOrder()` wraps outermost) inside any `SchemaDirectiveWiring` and inside `@Secured`/`@RolesAllowed` access checks.
+* api:graphql.binding.ExecutableSchemaFactory[] — customizes `SchemaGenerator#makeExecutableSchema` (for instance, applying Apollo Federation subgraph transformations) while retaining all compiled `@GraphQLApi` resolvers.
+
+By default (`graphql.schema.check-unwired-directives=true`), startup fails when the schema applies any non-built-in directive (outside `@deprecated`, `@specifiedBy`, `@oneOf`, `@skip`, `@include`) that has no `SchemaDirectiveWiring` registered. List metadata-only directives under `graphql.schema.inert-directives`, register a `SchemaDirectiveWiring` via `RuntimeWiringConfigurer`, or disable the check with `graphql.schema.check-unwired-directives=false`. The check is skipped when a custom `ExecutableSchemaFactory`, a global `SchemaDirectiveWiring`, or a custom `WiringFactory` is registered.
+
+For example, register a custom scalar from `graphql-java-extended-scalars`:
+
+snippet::io.micronaut.graphql.docs.ScalarsConfigurer[project-base="docs-examples/guide", tags="clazz"]
+
+Built-in scalars (`Date`, `Time`, `LocalDateTime`, `DateTime`, `Long`, `BigInteger`, `BigDecimal`) are wired automatically unless overridden by a `RuntimeWiringConfigurer`.
+
+== Printing the schema
+
+Set `graphql.schema.printer.enabled` to `true` to expose the executable schema as plain-text SDL at `/graphql/schema` or `/graphql/schema.graphql` (relative to `graphql.path`):
+
+include::{includedir}configurationProperties/io.micronaut.graphql.binding.GraphQLSchemaConfiguration$PrinterConfiguration.adoc[]
+
+NOTE: `/graphql/schema` (and `/graphql/schema.graphql`) enforces the same `graphql.execution.introspection.enabled` and `graphql.execution.introspection.roles` settings as runtime introspection (`__schema` and `__type`), returning `403 Forbidden` (or `401 Unauthorized` when unauthenticated) when disallowed.

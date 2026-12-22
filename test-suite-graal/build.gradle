@@ -7,7 +7,6 @@ application {
 }
 
 dependencies {
-    // marks the introspected types whose introspections carry their access annotations
     annotationProcessor(projects.micronautGraphqlProcessor)
     implementation(projects.micronautGraphql)
 
