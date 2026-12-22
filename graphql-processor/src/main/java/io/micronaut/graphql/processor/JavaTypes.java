@@ -58,6 +58,15 @@ final class JavaTypes {
 
     static final String BATCH_LOADER_ENVIRONMENT = "org.dataloader.BatchLoaderEnvironment";
 
+    private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
+
+    private static final String REACTIVE_PUBLISHER = "org.reactivestreams.Publisher";
+    private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
+    /**
+     * {@link #FLOW_PUBLISHER} by its binary name.
+     */
+    private static final String FLOW_PUBLISHER_BINARY = "java.util.concurrent.Flow$Publisher";
+
     /**
      * Types that give one value later.
      */
@@ -74,9 +83,9 @@ final class JavaTypes {
      * Types that give any number of values.
      */
     private static final Set<String> MULTI = Set.of(
-            "org.reactivestreams.Publisher",
-            "java.util.concurrent.Flow.Publisher",
-            "java.util.concurrent.Flow$Publisher",
+            REACTIVE_PUBLISHER,
+            FLOW_PUBLISHER,
+            FLOW_PUBLISHER_BINARY,
             "reactor.core.publisher.Flux",
             "io.reactivex.rxjava3.core.Flowable",
             "io.reactivex.rxjava3.core.Observable",
@@ -101,20 +110,16 @@ final class JavaTypes {
     private static final Set<String> BATCH_ENVIRONMENT = Set.of(
             "io.micronaut.graphql.GraphQLRequest",
             "java.util.Locale",
-            "org.dataloader.BatchLoaderEnvironment",
+            BATCH_LOADER_ENVIRONMENT,
             CONTINUATION);
-
-    private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
-
-    private static final String FLOW_PUBLISHER = "java.util.concurrent.Flow.Publisher";
 
     /**
      * The types that declare the elements of the collections and multi-value types that implement them.
      */
     private static final List<String> ELEMENT_SUPERTYPES = List.of(
-            "org.reactivestreams.Publisher",
+            REACTIVE_PUBLISHER,
             FLOW_PUBLISHER,
-            "java.util.concurrent.Flow$Publisher",
+            FLOW_PUBLISHER_BINARY,
             "kotlinx.coroutines.flow.Flow",
             "java.lang.Iterable");
 
@@ -137,8 +142,8 @@ final class JavaTypes {
      */
     static boolean isMulti(ClassElement type) {
         return MULTI.contains(type.getName())
-                || (type.isAssignable("org.reactivestreams.Publisher") || type.isAssignable(FLOW_PUBLISHER)
-                        || type.isAssignable("java.util.concurrent.Flow$Publisher"))
+                || (type.isAssignable(REACTIVE_PUBLISHER) || type.isAssignable(FLOW_PUBLISHER)
+                        || type.isAssignable(FLOW_PUBLISHER_BINARY))
                 && !isSingle(type);
     }
 
