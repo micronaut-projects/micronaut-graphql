@@ -88,6 +88,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         .forName("io.netty.util.concurrent.FastThreadLocalThread", GraphQLClientIntroductionAdvice.class.getClassLoader())
         .orElse(null);
     private static final Argument<Map<String, Object>> MAP = Argument.mapOf(String.class, Object.class);
+    private static final String EXTENSIONS = "extensions";
     private static final String PERSISTED_QUERY_NOT_FOUND = "PersistedQueryNotFound";
     // the codes of a document that the service does not have: that of this repository's server, and Apollo's
     private static final Set<String> PERSISTED_QUERY_NOT_FOUND_CODES = Set.of("PERSISTED_QUERY_NOT_FOUND", PERSISTED_QUERY_NOT_FOUND);
@@ -273,24 +274,26 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             return false;
         }
         for (JsonNode error : errors.values()) {
-            if (!error.isObject() || error.get("path") != null) {
-                // the error of a field, which only an execution has
-                continue;
-            }
-            JsonNode msg = error.get("message");
-            if (msg != null && msg.isString() && PERSISTED_QUERY_NOT_FOUND.equals(msg.getStringValue())) {
+            if (isPersistedQueryNotFoundError(error)) {
                 return true;
-            }
-            JsonNode ext = error.get("extensions");
-            if (ext != null && ext.isObject()) {
-                JsonNode code = ext.get("code");
-                // the code decides, whatever the message says
-                if (code != null && code.isString() && PERSISTED_QUERY_NOT_FOUND_CODES.contains(code.getStringValue())) {
-                    return true;
-                }
             }
         }
         return false;
+    }
+
+    private static boolean isPersistedQueryNotFoundError(JsonNode error) {
+        if (!error.isObject() || error.get("path") != null) {
+            // the error of a field, which only an execution has
+            return false;
+        }
+        JsonNode message = error.get("message");
+        if (message != null && message.isString() && PERSISTED_QUERY_NOT_FOUND.equals(message.getStringValue())) {
+            return true;
+        }
+        JsonNode extensions = error.get(EXTENSIONS);
+        JsonNode code = extensions != null && extensions.isObject() ? extensions.get("code") : null;
+        // the code decides, whatever the message says
+        return code != null && code.isString() && PERSISTED_QUERY_NOT_FOUND_CODES.contains(code.getStringValue());
     }
 
     private Mono<Map<String, String>> resolveAllHeaders(String clientId, Map<String, String> staticHeaders) {
@@ -483,7 +486,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         if (type.getType() == GraphQLResponse.class) {
             Argument<?> dataType = type.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
             Object value = read(operation, select(data, operation.path()), dataType);
-            return List.of(new GraphQLResponse<>(value, errors, extensions(response.get("extensions"))));
+            return List.of(new GraphQLResponse<>(value, errors, extensions(response.get(EXTENSIONS))));
         }
         if (!errors.isEmpty()) {
             throw new GraphQLClientException(operation.name(), errors, data == null || !data.isObject() ? null : readTree(data, MAP));
@@ -494,21 +497,25 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         JsonNode value = select(data, operation.path());
         // without a schema the processor cannot tell a list from a single value, which is then given as one
         if (operation.elements() && value != null && value.isArray()) {
-            List<Object> elements = new ArrayList<>();
-            int index = 0;
-            for (JsonNode element : value.values()) {
-                if (index++ < firstElement) {
-                    continue;
-                }
-                Object converted = read(operation, element, type);
-                if (converted != null) {
-                    elements.add(converted);
-                }
-            }
-            return elements;
+            return elements(operation, value, type, firstElement);
         }
         Object converted = read(operation, value, type);
         return converted == null ? List.of() : List.of(converted);
+    }
+
+    private List<Object> elements(Operation operation, JsonNode list, Argument<?> type, int firstElement) {
+        List<Object> elements = new ArrayList<>();
+        int index = 0;
+        for (JsonNode element : list.values()) {
+            if (index++ < firstElement) {
+                continue;
+            }
+            Object converted = read(operation, element, type);
+            if (converted != null) {
+                elements.add(converted);
+            }
+        }
+        return elements;
     }
 
     private static @Nullable JsonNode select(@Nullable JsonNode data, String[] path) {
@@ -555,32 +562,42 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         }
         List<GraphQLResponseError> list = new ArrayList<>(errors.size());
         for (JsonNode error : errors.values()) {
-            if (!error.isObject()) {
-                continue;
+            if (error.isObject()) {
+                list.add(error(error));
             }
-            JsonNode message = error.get("message");
-            List<GraphQLResponseError.Location> locations = new ArrayList<>();
-            JsonNode locationsNode = error.get("locations");
-            if (locationsNode != null && locationsNode.isArray()) {
-                for (JsonNode location : locationsNode.values()) {
-                    JsonNode line = location.get("line");
-                    JsonNode column = location.get("column");
-                    if (line != null && line.isNumber() && column != null && column.isNumber()) {
-                        locations.add(new GraphQLResponseError.Location(line.getIntValue(), column.getIntValue()));
-                    }
+        }
+        return list;
+    }
+
+    private GraphQLResponseError error(JsonNode error) {
+        JsonNode message = error.get("message");
+        JsonNode extensions = error.get(EXTENSIONS);
+        return new GraphQLResponseError(message != null && message.isString() ? message.getStringValue() : String.valueOf(message),
+            locations(error.get("locations")), path(error.get("path")),
+            extensions == null || !extensions.isObject() ? new HashMap<>() : readTree(extensions, MAP));
+    }
+
+    private static List<GraphQLResponseError.Location> locations(@Nullable JsonNode locations) {
+        List<GraphQLResponseError.Location> list = new ArrayList<>();
+        if (locations != null && locations.isArray()) {
+            for (JsonNode location : locations.values()) {
+                JsonNode line = location.get("line");
+                JsonNode column = location.get("column");
+                if (line != null && line.isNumber() && column != null && column.isNumber()) {
+                    list.add(new GraphQLResponseError.Location(line.getIntValue(), column.getIntValue()));
                 }
             }
-            List<Object> path = null;
-            JsonNode pathNode = error.get("path");
-            if (pathNode != null && pathNode.isArray()) {
-                path = new ArrayList<>(pathNode.size());
-                for (JsonNode segment : pathNode.values()) {
-                    path.add(segment.isNumber() ? (Object) segment.getIntValue() : segment.coerceStringValue());
-                }
-            }
-            JsonNode extensions = error.get("extensions");
-            list.add(new GraphQLResponseError(message != null && message.isString() ? message.getStringValue() : String.valueOf(message),
-                locations, path, extensions == null || !extensions.isObject() ? new HashMap<>() : readTree(extensions, MAP)));
+        }
+        return list;
+    }
+
+    private static @Nullable List<Object> path(@Nullable JsonNode path) {
+        if (path == null || !path.isArray()) {
+            return null;
+        }
+        List<Object> list = new ArrayList<>(path.size());
+        for (JsonNode segment : path.values()) {
+            list.add(segment.isNumber() ? (Object) segment.getIntValue() : segment.coerceStringValue());
         }
         return list;
     }
