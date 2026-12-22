@@ -20,4 +20,5 @@ dependencies {
 tasks.named("compileJava", JavaCompile) {
     // names the module, and so the path of the schema that the processor generates, which the tests read
     options.compilerArgs += "-Amicronaut.graphql.module=codefirst"
+    options.compilerArgs += "-Amicronaut.graphql.schema.scalars=example.codefirst.Sizes=String"
 }

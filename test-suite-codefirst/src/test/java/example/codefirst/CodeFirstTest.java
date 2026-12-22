@@ -91,6 +91,34 @@ class CodeFirstTest {
     }
 
     @Test
+    void anIterableOrAMapMappedToABuiltInScalarIsOneValue() throws IOException {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
+            assertNotNull(in);
+            String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(sdl.contains("keywords(words: String!): String!"), sdl);
+            assertTrue(sdl.contains("sizes(of: String!): String!"), sdl);
+            assertTrue(sdl.contains("reversed(all: [String!]!): [String!]!"), sdl);
+            // each field has a description, from the Javadoc of the record
+            assertTrue(sdl.matches("(?s).*input EditionInput \\{[^}]* keywords: String\\s[^}]* sizes: String\\s.*"), sdl);
+        }
+
+        // the separator and the unit are no elements or entries, so a copy of those would lose them
+        assertEquals(Map.of("keywords", "desert;spice", "sizes", "width=12,height=20 cm"),
+                data("{ keywords(words: \"desert;spice\") sizes(of: \"width=12,height=20 cm\") }"));
+        assertEquals(Map.of("reversed", List.of("c-d", "a;b")), data("{ reversed(all: [\"a;b\", \"c-d\"]) }"));
+        assertEquals(Map.of("edition", "; cm"), data("{ edition(input: {keywords: \"a;b\", sizes: \"width=12 cm\"}) }"));
+    }
+
+    @Test
+    void aBatchedMethodGivesEachObjectAnIterableOrAMapAsOneValue() {
+        Map<String, Object> data = data("{ books(genre: SCIENCE_FICTION) { keywords sizes } }");
+
+        assertEquals(List.of(
+                Map.of("keywords", "classic|desert", "sizes", "title=4 letters"),
+                Map.of("keywords", "pilgrimage", "sizes", "title=8 letters")), data.get("books"));
+    }
+
+    @Test
     void anIterableMappedToAScalarIsOneValue() throws IOException {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
             assertNotNull(in);

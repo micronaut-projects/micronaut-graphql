@@ -590,6 +590,128 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, a code-first module declares the result of a suspend function as nullable as #tool gives it"() {
+        given:
+        sample(tool)
+        Files.delete(projectDir.resolve("src/main/resources/graphql/schema.graphqls"))
+        Path buildFile = projectDir.resolve("build.gradle")
+        Files.writeString(buildFile, Files.readString(buildFile) + (tool == "ksp"
+                ? "\nksp { arg('micronaut.graphql.schema.mode', 'code-first') }\n"
+                : "\nkapt { arguments { arg('micronaut.graphql.schema.mode', 'code-first') } }\n"))
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+            import org.jspecify.annotations.NullMarked
+
+            @GraphQLApi
+            open class BookApi {
+                @Query
+                open fun book(): Book = Book("a")
+
+                @Query
+                open suspend fun later(): Book = Book("a")
+
+                @Query
+                open suspend fun maybe(): Book? = null
+
+                @Query
+                open suspend fun pages(): Long = 1
+
+                @Query
+                open suspend fun maybePages(): Long? = null
+
+                @Query
+                @NullMarked
+                open suspend fun marked(): Book = Book("a")
+
+                @Query
+                @NullMarked
+                open suspend fun maybeMarked(): Book? = null
+            }
+            """)
+        annotatedApi()
+
+        when:
+        report(build("compileKotlin", "--info"))
+        Map<String, String> types = generatedSchema().readLines()*.trim()*.split(": ").findAll { it.length == 2 }.collectEntries()
+
+        then: "KSP gives the function as it is declared, and kapt a Java signature that does not tell"
+        types.subMap(expected.keySet()) == expected
+
+        where:
+        tool << ["ksp", "kapt"]
+        expected << [
+                [book: "Book!", later: "Book!", maybe: "Book", pages: "Long!", maybePages: "Long", marked: "Book!", maybeMarked: "Book",
+                 plain: "Book!", annotated: "Book!", maybeAnnotated: "Book"],
+                [book: "Book!", later: "Book", maybe: "Book", pages: "Long", maybePages: "Long", marked: "Book!", maybeMarked: "Book!",
+                 plain: "Book!", annotated: "Book", maybeAnnotated: "Book"]
+        ]
+    }
+
+    void "with KSP, a suspend function whose result is nullable does not resolve a field that is not nullable"() {
+        given:
+        sample("ksp")
+        file("src/main/resources/graphql/schema.graphqls", """
+            type Query { later: Book! maybe: Book! plain: Book! annotated: Book! maybeAnnotated: Book! count: Int! }
+            type Book { title: String! }
+            """)
+        file("src/main/kotlin/app/BookApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            @GraphQLApi
+            open class BookApi {
+                @Query
+                open suspend fun later(): Book = Book("a")
+
+                @Query
+                open suspend fun maybe(): Book? = null
+            }
+            """)
+        annotatedApi()
+
+        when:
+        def result = fail("compileKotlin")
+        report(result)
+
+        then:
+        result.output.contains("The field Query.maybe is non-null in the schema, but app.Book is declared nullable")
+        !result.output.contains("The field Query.later")
+
+        and: "an annotation of the class is not one of its functions"
+        result.output.contains("The field Query.maybeAnnotated is non-null in the schema, but app.Book is declared nullable")
+        !result.output.contains("The field Query.annotated")
+        !result.output.contains("The field Query.plain")
+    }
+
+    /**
+     * A resolver class whose own annotation is one that marks a result as nullable.
+     */
+    void annotatedApi() {
+        file("src/main/kotlin/app/AnnotatedApi.kt", """
+            package app
+
+            import io.micronaut.graphql.annotation.*
+
+            annotation class Nullable
+
+            @Nullable
+            @GraphQLApi
+            open class AnnotatedApi {
+                @Query
+                open fun plain(): Book = Book("a")
+
+                @Query
+                open suspend fun annotated(): Book = Book("a")
+
+                @Query
+                open suspend fun maybeAnnotated(): Book? = null
+            }
+            """)
+    }
+
     /**
      * @return the schema that the processor generated for the module
      */

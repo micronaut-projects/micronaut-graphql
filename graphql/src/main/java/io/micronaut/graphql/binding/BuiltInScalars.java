@@ -119,7 +119,12 @@ final class BuiltInScalars {
         return integer.longValue();
     }
 
-    private static @Nullable BigInteger toBigInteger(Object value) {
+    /**
+     * @param value a number, or its text
+     * @return the integer that it is, or null if it is not one, or has more digits than
+     * {@link #MAX_DIGITS}
+     */
+    static @Nullable BigInteger toBigInteger(Object value) {
         BigDecimal decimal = toBigDecimal(value);
         // an exponent such as 1e999999999 would otherwise be expanded to a billion digits
         if (decimal == null || integerDigits(decimal) > MAX_DIGITS) {
