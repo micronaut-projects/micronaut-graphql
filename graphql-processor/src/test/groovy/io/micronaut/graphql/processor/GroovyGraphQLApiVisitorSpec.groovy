@@ -190,6 +190,35 @@ type Shelf {
 }''')
     }
 
+    void "a wildcard of a Groovy resolver is generated as its upper bound"() {
+        given:
+        System.setProperty(SchemaFiles.MODE_OPTION, SchemaFiles.CODE_FIRST)
+
+        when:
+        String sdl = generatedSchema('''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            enum Genre { FICTION, HISTORY }
+
+            @Introspected
+            class Shelf {
+                String name
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<? extends Shelf> shelves(List<? extends Genre> genres, List<? extends Shelf> like) { [] }
+            }
+            ''')
+
+        then:
+        sdl.contains("shelves(genres: [Genre], like: [ShelfInput]): [Shelf]")
+    }
+
     /**
      * @return the schema that the processor generates for the Groovy source, compiled with its Groovydoc
      */

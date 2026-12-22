@@ -40,6 +40,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
@@ -96,6 +98,17 @@ public class CatalogApi {
     @Query
     public @NonNull List<@NonNull Book> publishedSince(@NonNull LocalDate date) {
         return books.stream().filter(book -> !book.published().isBefore(date)).toList();
+    }
+
+    /**
+     * Declares the lists as kapt writes those of Kotlin, whose elements are wildcards.
+     */
+    @Query
+    public @NonNull CompletionStage<? extends @NonNull List<? extends @NonNull Book>> filtered(
+            @NonNull List<? extends @NonNull BookFilter> filters, @NonNull Optional<? extends Genre> except) {
+        return CompletableFuture.completedFuture(books.stream()
+                .filter(book -> filters.stream().anyMatch(filter -> filter.accepts(book)))
+                .filter(book -> except.isEmpty() || book.genre() != except.get()).toList());
     }
 
     @Mutation
