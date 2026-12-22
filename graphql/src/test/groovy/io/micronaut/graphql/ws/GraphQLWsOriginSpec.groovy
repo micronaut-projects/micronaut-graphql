@@ -120,6 +120,36 @@ class GraphQLWsOriginSpec extends Specification {
         proxyHeader << [["X-Forwarded-Proto": "https"], ["Forwarded": 'for=192.0.2.1;proto="https";host=app.example']]
     }
 
+    @Unroll
+    void "an http origin that matches the Host header is the server's only on a loopback host: #host"() {
+        given:
+        start([:])
+
+        expect:
+        upgrade("http://" + host, host).startsWith(status)
+
+        where:
+        host                 || status
+        "localhost"          || "HTTP/1.1 101"
+        "app.localhost:8080" || "HTTP/1.1 101"
+        "127.0.0.1:8080"     || "HTTP/1.1 101"
+        "[::1]:8080"         || "HTTP/1.1 101"
+        "app.example"        || "HTTP/1.1 403"
+        "app.example:8080"   || "HTTP/1.1 403"
+        "192.168.1.10:8080"  || "HTTP/1.1 403"
+        "127.0.0.1.example"  || "HTTP/1.1 403"
+        "localhost.example"  || "HTTP/1.1 403"
+    }
+
+    void "an http origin that is listed is allowed"() {
+        given:
+        start(["graphql.graphql-ws.allowed-origins": ["http://app.example:8080"]])
+
+        expect:
+        upgrade("http://app.example:8080", "app.example:8080").startsWith("HTTP/1.1 101")
+        upgrade("http://app.example", "app.example").startsWith("HTTP/1.1 403")
+    }
+
     void "a listed origin is allowed besides the server's"() {
         given:
         start(["graphql.graphql-ws.allowed-origins": ["https://App.example/"]])

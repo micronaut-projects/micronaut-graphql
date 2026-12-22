@@ -38,6 +38,7 @@ import org.dataloader.MappedBatchLoaderWithContext;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -156,11 +157,11 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         if (result instanceof CompletionStage<?> stage) {
             return mapped
                     ? stage.thenApply(v -> v == null ? Map.of() : v)
-                    : stage.thenApply(v -> normalizePositional(v, size));
+                    : stage.thenApply(v -> normalizePositional(v, keys, size));
         }
         return CompletableFuture.completedFuture(mapped
                 ? (result == null ? Map.of() : result)
-                : normalizePositional(result, size));
+                : normalizePositional(result, keys, size));
     }
 
     private @Nullable Object format(@Nullable Object value) {
@@ -170,9 +171,19 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
         return FormattedValues.format(value, method.method().getAnnotationMetadata(), formatter);
     }
 
-    private static Object normalizePositional(@Nullable Object result, int size) {
+    private static Object normalizePositional(@Nullable Object result, Object keys, int size) {
         if (result == null) {
             return size == 0 ? List.of() : Collections.nCopies(size, null);
+        }
+        if (result instanceof Map<?, ?> map) {
+            // the declared result does not say that it is a map, such as that of a class of its own
+            // that extends CompletableFuture<Map<Book, String>>: the values are looked up by each
+            // object, as a mapped data loader does
+            List<@Nullable Object> values = new ArrayList<>(size);
+            for (Object key : (Collection<?>) keys) {
+                values.add(map.get(key));
+            }
+            return values;
         }
         if (result instanceof List<?> list && list.isEmpty() && size > 0) {
             return Collections.nCopies(size, null);
@@ -182,7 +193,8 @@ final class BatchedDataFetcher implements DataFetcher<CompletableFuture<Object>>
 
     /**
      * @param method a batch method
-     * @return the type of the values the method gives, past any async or reactive wrapper
+     * @return the type of the values the method gives, past any async or reactive wrapper, or
+     * {@code Object} if the wrapper is a class that does not declare it as its own type argument
      */
     static Class<?> valueType(ResolverMethod method) {
         Argument<?> returnType = ResolverMethod.declaredResultArgument(method.method());

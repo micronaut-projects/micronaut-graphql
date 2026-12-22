@@ -66,6 +66,14 @@ class ServerSentEventParserSpec extends Specification {
                 .collect { [it.name(), it.data()] } == [["next", "a\n\nb"]]
     }
 
+    void "a complete event is dispatched without data"() {
+        given:
+        def parser = new ServerSentEventParser()
+
+        expect:
+        parser.feed("event: complete\n\n".getBytes(StandardCharsets.UTF_8)).collect { [it.name(), it.data()] } == [["complete", ""]]
+    }
+
     void "an event that the stream ends in the middle of is discarded"() {
         given:
         def parser = new ServerSentEventParser()

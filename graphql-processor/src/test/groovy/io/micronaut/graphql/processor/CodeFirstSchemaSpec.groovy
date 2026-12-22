@@ -1314,6 +1314,56 @@ enum Genre {
         sdl.contains('type Ranked {')
     }
 
+    void "the elements of a list can be wrapped, and are then nullable, at each level"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.InputValue;
+            import org.jspecify.annotations.NullMarked;
+            import java.util.List;
+            import java.util.Optional;
+            import java.util.OptionalInt;
+
+            @NullMarked
+            @Introspected
+            record Filter(List<InputValue<String>> words) {}
+
+            @NullMarked
+            @GraphQLApi
+            class Api {
+                @Query
+                String values(List<InputValue<Integer>> values) { return ""; }
+
+                @Query
+                String nested(List<List<InputValue<Integer>>> values) { return ""; }
+
+                @Query
+                String wrapped(InputValue<List<Optional<Integer>>> values) { return ""; }
+
+                @Query
+                String primitives(List<OptionalInt> values) { return ""; }
+
+                @Query
+                String ids(List<InputValue<@GraphQLId String>> values) { return ""; }
+
+                @Query
+                String objects(List<InputValue<Filter>> values) { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.contains('values(values: [Int]!): String!')
+        sdl.contains('nested(values: [[Int]!]!): String!')
+        sdl.contains('wrapped(values: [Int]): String!')
+        sdl.contains('primitives(values: [Int]!): String!')
+        sdl.contains('ids(values: [ID]!): String!')
+        sdl.contains('objects(values: [FilterInput]!): String!')
+        sdl.contains('input FilterInput {\n  words: [String]!\n}')
+    }
+
     void "an ignored InputValue component need not be nullable"() {
         when:
         String sdl = generate('''
