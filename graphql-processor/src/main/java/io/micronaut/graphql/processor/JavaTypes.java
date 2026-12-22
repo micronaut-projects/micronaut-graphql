@@ -578,8 +578,9 @@ final class JavaTypes {
     }
 
     /**
-     * Whether a nullable annotation marks the result of a Kotlin {@code suspend} function. Its Java
-     * signature returns {@code Object}, which Kotlin annotates {@code @Nullable} whatever the
+     * Whether a nullable annotation marks the result of a Kotlin {@code suspend} function. KSP gives
+     * the function as it is declared, so its annotations are those of its result. Kapt gives its
+     * Java signature instead, whose {@code Object} Kotlin annotates {@code @Nullable} whatever the
      * result, so the annotations of the function say nothing of its result, and kapt keeps no
      * nullability in the type argument of its {@code Continuation}: a result is then nullable
      * unless it falls under {@code @NullMarked}, whether the function declares {@code String} or
@@ -590,7 +591,7 @@ final class JavaTypes {
      * @return whether a nullable annotation marks its result
      */
     static boolean isNullableSuspendResult(MethodElement method, ClassElement result) {
-        return isNullableType(result);
+        return KspSources.isKsp(method) ? isNullable(method, result) : isNullableType(result);
     }
 
     /**

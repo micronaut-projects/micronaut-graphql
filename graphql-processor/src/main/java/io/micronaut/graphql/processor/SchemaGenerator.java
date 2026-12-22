@@ -478,7 +478,8 @@ final class SchemaGenerator {
         MethodElement method = binding.method();
         boolean nullMarked = JavaTypes.isNullMarked(method);
         ResultType result;
-        if (method.isSuspend()) {
+        if (method.isSuspend() && !KspSources.isKsp(method)) {
+            // the annotations of its Java signature are not those of its result
             ClassElement type = suspendResult(method);
             result = new ResultType(type, !JavaTypes.isNullableSuspendResult(method, type) && (JavaTypes.isNonNullType(type) || nullMarked));
         } else {
