@@ -154,6 +154,20 @@ class CodeFirstTest {
     }
 
     @Test
+    void aWildcardHasTheTypeOfItsBound() throws IOException {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
+            assertNotNull(in);
+            String sdl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(sdl.contains("filtered(filters: [BookFilterInput!]!, except: Genre): [Book!]!"), sdl);
+            assertTrue(sdl.contains("input BookFilterInput {\n  genres: [Genre]\n  since: Date\n}"), sdl);
+        }
+
+        assertEquals(Map.of("filtered", List.of(Map.of("title", "SPQR", "genre", "HISTORY"), Map.of("title", "Hyperion", "genre", "SCIENCE_FICTION"))),
+                data("{ filtered(filters: [{genres: [SCIENCE_FICTION], since: \"1980-01-01\"}, {genres: [HISTORY, FICTION]}], except: FICTION)"
+                        + " { title genre } }"));
+    }
+
+    @Test
     void aCollectionMappedToAScalarIsTheValueItsCoercerGives() throws IOException {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream("META-INF/micronaut/graphql/generated/codefirst/schema.graphqls")) {
             assertNotNull(in);
