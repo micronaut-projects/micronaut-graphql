@@ -443,7 +443,7 @@ final class SchemaGenerator {
     }
 
     private @Nullable FieldDefinition bindingField(String typeName, ResolverBinding binding) {
-        MethodElement method = binding.method();
+        MethodElement method = JavaTypes.withoutClassAnnotations(binding.method());
         String what = describeField(typeName, binding.fieldName());
         ResultType result = resultType(binding);
         ClassElement type = result.type();
@@ -483,7 +483,8 @@ final class SchemaGenerator {
             result = new ResultType(type, !JavaTypes.isNullableSuspendResult(method, type) && (JavaTypes.isNonNullType(type) || nullMarked));
         } else {
             ClassElement type = method.getGenericReturnType();
-            result = new ResultType(type, isNonNull(method, type));
+            // the annotations of its @GraphQLApi class say nothing of its result
+            result = new ResultType(type, isNonNull(JavaTypes.withoutClassAnnotations(method), type));
         }
         if (binding.kind() == ResolverBinding.Kind.SUBSCRIPTION) {
             result = ResultType.ofWrapped(JavaTypes.elementType(result.type()), nullMarked);

@@ -136,7 +136,8 @@ public final class MicroProfilePropertySourceLoader implements PropertySourceLoa
         Properties properties = new Properties();
         try (input) {
             properties.load(input);
-        } catch (IOException e) {
+        } catch (IOException | IllegalArgumentException e) {
+            // an unreadable file, or one with a malformed Unicode escape
             throw new ConfigurationException("Unable to read " + name + ": " + e.getMessage(), e);
         }
         Map<String, Object> values = new LinkedHashMap<>();

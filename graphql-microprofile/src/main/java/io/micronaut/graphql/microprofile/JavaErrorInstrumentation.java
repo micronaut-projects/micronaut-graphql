@@ -23,6 +23,7 @@ import graphql.execution.instrumentation.InstrumentationState;
 import graphql.execution.instrumentation.parameters.InstrumentationExecutionParameters;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.graphql.StreamErrors;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
@@ -47,7 +48,7 @@ final class JavaErrorInstrumentation implements Instrumentation {
                                                                         InstrumentationExecutionParameters parameters,
                                                                         @Nullable InstrumentationState state) {
         for (GraphQLError error : executionResult.getErrors()) {
-            if (error instanceof ExceptionWhileDataFetching fetchError && WrappedExceptions.unwrap(fetchError.getException()) instanceof Error javaError) {
+            if (error instanceof ExceptionWhileDataFetching fetchError && StreamErrors.unwrap(fetchError.getException()) instanceof Error javaError) {
                 return CompletableFuture.failedFuture(javaError);
             }
         }

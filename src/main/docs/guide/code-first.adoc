@@ -288,7 +288,7 @@ type Product @key(fields: "id") {
 }
 ----
 
-A `@GraphQLApi` class is not a type of the schema, so `@GraphQLDirective`, `@GraphQLDescription` and `@GraphQLName` on it have no effect, which the processor warns of: describe and apply directives to its methods, and name their fields in `@Query`, `@Mutation`, `@Subscription` or `@Field`.
+A `@GraphQLApi` class is not a type of the schema, so `@GraphQLDirective`, `@GraphQLDescription`, `@GraphQLScalar` and `@GraphQLName` on it have no effect, which the processor warns of: put the first three on its methods, and name their fields in `@Query`, `@Mutation`, `@Subscription` or `@Field`.
 
 A schema needs the definition of every directive it applies, so a directive that neither the module nor a module it compiles against defines fails the build. A module that compiles against a library whose schema defines a directive applies it without defining it again, and the build fails if it defines it again. A schema-first module defines its directives in its SDL files, and fails the build if a `@GraphQLApi` class has a `@GraphQLDirectiveDefinition`.
 

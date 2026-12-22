@@ -63,6 +63,18 @@ public final class SecuredPages {
     }
 
     /**
+     * Annotated itself, and introspected without one of its components.
+     *
+     * @param items the items of the page
+     * @param total how many items there are in all
+     * @param <T>   the type of the items
+     */
+    @Introspected(excludes = "total")
+    @RolesAllowed("ADMIN")
+    public record RecordExcluding<T>(List<T> items, int total) {
+    }
+
+    /**
      * Not introspected.
      *
      * @param items the items of the page

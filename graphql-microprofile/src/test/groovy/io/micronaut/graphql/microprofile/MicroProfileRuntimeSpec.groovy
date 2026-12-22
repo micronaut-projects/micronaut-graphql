@@ -18,12 +18,19 @@ package io.micronaut.graphql.microprofile
 import graphql.ErrorType
 import graphql.ExecutionResult
 import graphql.GraphQL
+import graphql.execution.ExecutionStepInfo
+import graphql.execution.MergedField
+import graphql.execution.ResultPath
 import graphql.execution.instrumentation.parameters.InstrumentationFieldFetchParameters
+import graphql.language.Field
+import graphql.schema.DataFetchingEnvironment
+import graphql.schema.DataFetchingEnvironmentImpl
 import graphql.schema.GraphQLSchema
 import graphql.schema.idl.RuntimeWiring
 import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.exceptions.ConfigurationException
 import io.micronaut.graphql.GraphQLErrorType
 import io.micronaut.graphql.GraphQLExecutionConfiguration
 import io.micronaut.graphql.GraphQLExecutor
@@ -37,6 +44,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+
+import static graphql.Scalars.GraphQLString
 
 /**
  * The runtime support for MicroProfile GraphQL: its configuration, its rule for the messages of
@@ -360,6 +370,18 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         "config_ordinal=x\n"   | "config_ordinal=99\n"  | "application"
     }
 
+    void "a file of MicroProfile Config that cannot be read is named by the error"() {
+        given:
+        Path config = configFile("first=1\nbroken=\\u12\n")
+
+        when:
+        start([:], api, config).close()
+
+        then:
+        def e = thrown(ConfigurationException)
+        e.message == "Unable to read " + config.resolve("META-INF/microprofile-config.properties").toUri().toURL() + ": Malformed \\uxxxx encoding."
+    }
+
     private static Path configFile(String content) {
         Path root = Files.createTempDirectory("config")
         Files.createDirectories(root.resolve("META-INF"))
@@ -406,6 +428,51 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         then:
         result.data == [partial: ["Iron Man", null], none: null]
         result.errors*.path == [["partial"], ["none"]]
+    }
+
+    void "a GraphQLException whose partial results cannot be read fails its field with its error: #field, #failure"() {
+        given:
+        Path heroes = compile("test.UnreadableApi", UNREADABLE)
+        ApplicationContext context = start([:], heroes)
+        GraphQLRequest request = GraphQLRequest.builder("{ villains(failure: \"$failure\") { name $field } }").build()
+
+        when:
+        ExecutionResult result = context.getBean(GraphQLExecutor).execute(request).toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        result.data == [villains: [[name: "Loki", (field): null]]]
+        result.errors*.message == ["No lair of Loki"]
+        result.errors*.path == [["villains", 0, field]]
+
+        cleanup:
+        context.close()
+
+        where:
+        [field, failure] << [["lair", "lairLater", "lairs", "lairsLater"], ["exception", "error"]].combinations()
+    }
+
+    void "a field ends when the message of its GraphQLException cannot be read"() {
+        given:
+        GraphQLException exception = new GraphQLException("Failed", ["Iron Man"]) {
+            @Override
+            String getMessage() {
+                throw new IllegalStateException("No message")
+            }
+        }
+        InstrumentationFieldFetchParameters parameters = new InstrumentationFieldFetchParameters(null, { null }, null, false)
+        DataFetchingEnvironment environment = DataFetchingEnvironmentImpl.newDataFetchingEnvironment()
+            .executionStepInfo(ExecutionStepInfo.newExecutionStepInfo().type(GraphQLString).path(ResultPath.parse("/partial")).build())
+            .mergedField(MergedField.newMergedField(Field.newField("partial").build()).build())
+            .build()
+
+        when:
+        CompletableFuture<?> value = (CompletableFuture<?>) new PartialResultsInstrumentation()
+            .instrumentDataFetcher({ CompletableFuture.failedFuture(exception) }, parameters, null).get(environment)
+        value.get(2, TimeUnit.SECONDS)
+
+        then:
+        ExecutionException e = thrown()
+        e.cause.message == "No message"
     }
 
     void "cancelling the value of a field cancels what its data fetcher returned"() {
@@ -521,6 +588,56 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
 
             public List<String> none(@Source List<Hero> heroes) throws GraphQLException {
                 throw new GraphQLException("No teams");
+            }
+        }
+        '''
+
+    private static final String UNREADABLE = '''
+        package test;
+
+        import java.util.List;
+        import java.util.concurrent.CompletableFuture;
+        import java.util.concurrent.CompletionStage;
+        import org.eclipse.microprofile.graphql.*;
+
+        @io.micronaut.core.annotation.Introspected
+        record Villain(String name, @Ignore String failure) { }
+
+        class UnreadableException extends GraphQLException {
+            private final String failure;
+
+            UnreadableException(Villain villain) {
+                super("No lair of " + villain.name());
+                this.failure = villain.failure();
+            }
+
+            @Override
+            public Object getPartialResults() {
+                if (failure.equals("error")) {
+                    throw new NoClassDefFoundError("example/Missing");
+                }
+                throw new IllegalStateException("The session is closed");
+            }
+        }
+
+        @GraphQLApi
+        public class UnreadableApi {
+
+            @Query
+            public List<Villain> villains(String failure) { return List.of(new Villain("Loki", failure)); }
+
+            public String lair(@Source Villain villain) throws GraphQLException { throw new UnreadableException(villain); }
+
+            public CompletionStage<String> lairLater(@Source Villain villain) {
+                return CompletableFuture.failedFuture(new UnreadableException(villain));
+            }
+
+            public List<String> lairs(@Source List<Villain> villains) throws GraphQLException {
+                throw new UnreadableException(villains.get(0));
+            }
+
+            public CompletionStage<List<String>> lairsLater(@Source List<Villain> villains) {
+                return CompletableFuture.failedFuture(new UnreadableException(villains.get(0)));
             }
         }
         '''
