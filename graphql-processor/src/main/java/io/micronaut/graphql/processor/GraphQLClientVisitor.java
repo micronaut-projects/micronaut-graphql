@@ -48,6 +48,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -211,51 +212,17 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
                 + "@GraphQLOperation(\"{ books { title } }\"), or @GraphQLOperation(documentName = \"books\")", method);
             return;
         }
-        String inline = operationAnnotation.stringValue().orElse("");
-        String documentName = operationAnnotation.stringValue("documentName").orElse("");
-        String document;
-        if (!inline.isBlank() && !documentName.isBlank()) {
-            context.fail("@GraphQLOperation gives a document, or the name of a document file, not both", method);
-            return;
-        } else if (!documentName.isBlank()) {
-            Path directory = directory(method, context);
-            if (directory == null) {
-                return;
-            }
-            Path file = ClientFiles.document(directory, documentName.strip());
-            if (file == null) {
-                context.fail("The GraphQL document " + documentName + " does not exist: there is no " + documentName + ".graphql or "
-                    + documentName + ".gql in " + directory, method);
-                return;
-            }
-            document = ClientFiles.read(file);
-        } else if (!inline.isBlank()) {
-            document = inline;
-        } else {
-            context.fail("@GraphQLOperation needs a document, or the name of a document file", method);
-            return;
-        }
-        Document parsed;
-        try {
-            parsed = ClientDocuments.parse(document);
-        } catch (IllegalArgumentException e) {
-            context.fail("The GraphQL document of " + describe(method) + " is not valid: " + e.getMessage(), method);
+        String document = document(method, operationAnnotation, context);
+        Document parsed = document == null ? null : parse(method, document, context);
+        if (parsed == null) {
             return;
         }
         String operationName = operationAnnotation.stringValue("operationName").filter(s -> !s.isBlank()).map(String::strip)
             .orElse(null);
         List<OperationDefinition> operations = parsed.getDefinitionsOfType(OperationDefinition.class);
         OperationDefinition operation = operation(operations, operationName, method, context);
-        if (operation == null) {
+        if (operation == null || schema != null && !isValid(method, parsed, schema, context)) {
             return;
-        }
-        if (schema != null) {
-            List<ValidationError> errors = ParseAndValidate.validate(schema, parsed, Locale.ENGLISH);
-            if (!errors.isEmpty()) {
-                context.fail("The GraphQL document of " + describe(method) + " is not valid against the schema of the service: "
-                    + errors.stream().map(GraphQLClientVisitor::message).collect(Collectors.joining("; ")), method);
-                return;
-            }
         }
         boolean useGet = operationAnnotation.booleanValue("useGet").orElse(false);
         if (useGet && operation.getOperation() != OperationDefinition.Operation.QUERY) {
@@ -270,21 +237,7 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         }
         // a document of several operations names the one to run
         String sentName = operations.size() > 1 ? operation.getName() : null;
-        java.util.Map<String, String> mergedHeaders = new java.util.LinkedHashMap<>();
-        for (String entry : classHeaders) {
-            int sep = entry.indexOf('\0');
-            if (sep > 0) {
-                mergedHeaders.put(entry.substring(0, sep), entry.substring(sep + 1));
-            }
-        }
-        for (String entry : collectHeaders(method)) {
-            int sep = entry.indexOf('\0');
-            if (sep > 0) {
-                mergedHeaders.put(entry.substring(0, sep), entry.substring(sep + 1));
-            }
-        }
-        List<String> allHeaders = new ArrayList<>(mergedHeaders.size());
-        mergedHeaders.forEach((k, v) -> allHeaders.add(k + '\0' + v));
+        List<String> allHeaders = mergeHeaders(classHeaders, collectHeaders(method));
         String sha256 = sha256(document);
         boolean defer = hasIncrementalDirective(parsed, operation, List.of());
         boolean streamsElements = defer && result.elements() && !hasIncrementalDirective(parsed, operation, List.of(result.path()));
@@ -307,6 +260,67 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
             }
             builder.member("headerParameters", result.headerParameters());
         });
+    }
+
+    /**
+     * @return the text of the document that an operation gives or names, or null if it has none
+     */
+    private @Nullable String document(MethodElement method, AnnotationValue<Annotation> operation, VisitorContext context) {
+        String inline = operation.stringValue().orElse("");
+        String documentName = operation.stringValue("documentName").orElse("");
+        if (!inline.isBlank() && !documentName.isBlank()) {
+            context.fail("@GraphQLOperation gives a document, or the name of a document file, not both", method);
+            return null;
+        }
+        if (!inline.isBlank()) {
+            return inline;
+        }
+        if (documentName.isBlank()) {
+            context.fail("@GraphQLOperation needs a document, or the name of a document file", method);
+            return null;
+        }
+        Path directory = directory(method, context);
+        if (directory == null) {
+            return null;
+        }
+        Path file = ClientFiles.document(directory, documentName.strip());
+        if (file == null) {
+            context.fail("The GraphQL document " + documentName + " does not exist: there is no " + documentName + ".graphql or "
+                + documentName + ".gql in " + directory, method);
+            return null;
+        }
+        return ClientFiles.read(file);
+    }
+
+    private static @Nullable Document parse(MethodElement method, String document, VisitorContext context) {
+        try {
+            return ClientDocuments.parse(document);
+        } catch (IllegalArgumentException e) {
+            context.fail(documentOf(method) + " is not valid: " + e.getMessage(), method);
+            return null;
+        }
+    }
+
+    private static boolean isValid(MethodElement method, Document document, GraphQLSchema schema, VisitorContext context) {
+        List<ValidationError> errors = ParseAndValidate.validate(schema, document, Locale.ENGLISH);
+        if (!errors.isEmpty()) {
+            context.fail(documentOf(method) + " is not valid against the schema of the service: "
+                + errors.stream().map(GraphQLClientVisitor::message).collect(Collectors.joining("; ")), method);
+        }
+        return errors.isEmpty();
+    }
+
+    /**
+     * @return the headers of a method, and those of its class that it does not give itself
+     */
+    private static List<String> mergeHeaders(List<String> classHeaders, List<String> methodHeaders) {
+        Map<String, String> merged = new LinkedHashMap<>();
+        for (List<String> headers : List.of(classHeaders, methodHeaders)) {
+            for (String header : headers) {
+                merged.put(header.substring(0, header.indexOf('\0')), header);
+            }
+        }
+        return List.copyOf(merged.values());
     }
 
     private static String sha256(String document) {
@@ -339,32 +353,35 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
         for (Selection<?> selection : selectionSet.getSelections()) {
             boolean onPath = selection instanceof Field field && !streamed.isEmpty() && streamed.get(0).equals(field.getResultKey());
             List<String> below = onPath ? streamed.subList(1, streamed.size()) : List.of();
-            if (selection instanceof DirectivesContainer<?> container) {
-                for (Directive directive : container.getDirectives()) {
-                    if ("defer".equals(directive.getName())
-                        || "stream".equals(directive.getName()) && !(onPath && below.isEmpty())) {
-                        return true;
-                    }
-                }
+            if (isIncremental(selection, onPath && below.isEmpty())) {
+                return true;
             }
-            if (selection instanceof Field field && hasIncrementalSelection(field.getSelectionSet(), fragments, spread, below)) {
-                return true;
-            } else if (selection instanceof InlineFragment inline && hasIncrementalSelection(inline.getSelectionSet(), fragments, spread, streamed)) {
-                return true;
-            } else if (selection instanceof FragmentSpread fragmentSpread && spread.add(fragmentSpread.getName() + streamed)) {
-                FragmentDefinition fragment = fragments.get(fragmentSpread.getName());
-                if (fragment != null && hasIncrementalSelection(fragment.getSelectionSet(), fragments, spread, streamed)) {
-                    return true;
+            boolean nested = switch (selection) {
+                case Field field -> hasIncrementalSelection(field.getSelectionSet(), fragments, spread, below);
+                case InlineFragment inline -> hasIncrementalSelection(inline.getSelectionSet(), fragments, spread, streamed);
+                case FragmentSpread fragmentSpread when spread.add(fragmentSpread.getName() + streamed) -> {
+                    FragmentDefinition fragment = fragments.get(fragmentSpread.getName());
+                    yield fragment != null && hasIncrementalSelection(fragment.getSelectionSet(), fragments, spread, streamed);
                 }
+                default -> false;
+            };
+            if (nested) {
+                return true;
             }
         }
         return false;
     }
 
+    private static boolean isIncremental(Selection<?> selection, boolean streamed) {
+        return selection instanceof DirectivesContainer<?> container && container.getDirectives().stream()
+            .map(Directive::getName)
+            .anyMatch(name -> "defer".equals(name) || "stream".equals(name) && !streamed);
+    }
+
     private static @Nullable OperationDefinition operation(List<OperationDefinition> operations, @Nullable String name,
                                                            MethodElement method, VisitorContext context) {
         if (operations.isEmpty()) {
-            context.fail("The GraphQL document of " + describe(method) + " has no operation", method);
+            context.fail(documentOf(method) + " has no operation", method);
             return null;
         }
         if (name != null) {
@@ -373,12 +390,12 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
                     return operation;
                 }
             }
-            context.fail("The GraphQL document of " + describe(method) + " has no operation " + name + ". Its operations are "
+            context.fail(documentOf(method) + " has no operation " + name + ". Its operations are "
                 + names(operations), method);
             return null;
         }
         if (operations.size() > 1) {
-            context.fail("The GraphQL document of " + describe(method) + " has several operations, " + names(operations)
+            context.fail(documentOf(method) + " has several operations, " + names(operations)
                 + ". Name the one to run with @GraphQLOperation(operationName = ...)", method);
             return null;
         }
@@ -409,6 +426,10 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
                 .append("line ").append(location.getLine()).append(", column ").append(location.getColumn()).append(')');
         }
         return message.toString();
+    }
+
+    private static String documentOf(MethodElement method) {
+        return "The GraphQL document of " + describe(method);
     }
 
     static String describe(MethodElement method) {
