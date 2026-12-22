@@ -926,6 +926,36 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "bound to another type"   | "section: Section" | "@Query Part section() { return null; }"  | ["test.Book=Book", "test.Opening=Chapter", "test.Part=Section"]       | ["test.Part#pages=pages"]
     }
 
+    void "a field is read from the getter renamed for it when the getter of its name does not fit it"() {
+        given:
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        List<String> index = moduleIndex("field", '''
+            package test;
+
+            class Book {
+                @io.micronaut.graphql.annotation.GraphQLName("label")
+                public String getTitle() {
+                    return null;
+                }
+
+                public java.util.List<String> getLabel() {
+                    return null;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            ''')
+
+        then: "as the index decides which of them an introspection that another class declares is read by"
+        index == ["test.Book#label=title"]
+    }
+
     void "a field that a renamed getter names needs an introspection that carries the name: #description"() {
         given:
         schema("type Query { book: Book }\ntype Book { label: String }")
@@ -1028,6 +1058,51 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
                 ["test.Api", "addBook", ["test.BookInput"], "mutation", null, "addBook", false],
                 ["test.Api", "author", ["test.Book"], null, "Book", "author", false],
                 ["test.Api", "excerpt", ["java.util.List"], null, "Book", "excerpt", true]]
+    }
+
+    void "a field of a record of whose components only some are bean properties is read from the one that fits it: #description"() {
+        given: "a record whose accessors are properties only if they are annotated"
+        schema("type Query { book: Book }\ntype Book { label: String }")
+
+        when:
+        List<String> index = moduleIndex("field", """
+            package test;
+
+            import io.micronaut.context.annotation.BeanProperties;
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.GraphQLName;
+
+            @BeanProperties(accessKind = BeanProperties.AccessKind.FIELD)
+            record Book(String title, ${type} label) {
+                @GraphQLName("label")
+                ${titleAnnotation}
+                public String title() {
+                    return title;
+                }
+
+                ${labelAnnotation}
+                public ${type} label() {
+                    return label;
+                }
+            }
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api {
+                @io.micronaut.graphql.annotation.Query
+                Book book() { return null; }
+            }
+            """)
+
+        then:
+        index == ["test.Book#label=" + read]
+        warnings().any { it.contains("The field Book.label is read as the ") } == (read == "title")
+
+        where:
+        description                                                | type                     | titleAnnotation           | labelAnnotation                                   | read
+        "a property of the field's name"                           | "String"                 | ""                        | '@GraphQLName("caption") @Introspected.Property'  | "label"
+        "a property of the field's name that does not fit"         | "java.util.List<String>" | ""                        | '@GraphQLName("caption") @Introspected.Property'  | "title"
+        "a component of the field's name"                          | "String"                 | "@Introspected.Property"  | ""                                                | "label"
+        "a component of the field's name that does not fit"        | "java.util.List<String>" | "@Introspected.Property"  | ""                                                | "title"
     }
 
     void "the class generated for the module lists the object type of each class the schema's object types are bound to"() {

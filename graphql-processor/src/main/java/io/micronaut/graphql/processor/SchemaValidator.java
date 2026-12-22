@@ -530,19 +530,15 @@ final class SchemaValidator {
         if (read.hasAccessAnnotation()) {
             checkAccess(read, field, properties.introspection());
         }
-        // whether a component is read as the property of the field's name in Java
-        boolean replaced = named.isComponent() && !read.isComponent();
-        if (replaced || properties.introspection().present() || read.name().equals(named.name())) {
+        if (properties.introspection().present() || read.name().equals(named.name())) {
             checkValue(field, coordinate, read);
         } else {
             // an introspection that another class declares reads what @GraphQLName names for the
             // field, in place of the property or component of the field's name in Java
-            checkEither(field, coordinate, read, named);
+            read = checkEither(field, coordinate, read, named);
         }
-        if (!replaced) {
-            // a component, by the name that the introspection of the record gives its accessor in Java
-            readFrom(type, field.getName(), read.name());
-        }
+        // a component, by the name that the introspection of the record gives its accessor in Java
+        readFrom(type, field.getName(), read.name());
     }
 
     /**
@@ -595,9 +591,12 @@ final class SchemaValidator {
      * Checks a field that the fetcher reads as the property of its name in Java, unless an
      * introspection that another class declares reads the property that {@code @GraphQLName}
      * names for it: the field is wrong only if neither fits it.
+     *
+     * @return the one that such an introspection is to read the field from: the property of the
+     * field's name, unless only the other fits
      */
-    private void checkEither(FieldDefinition field, String coordinate, ReadableProperties.Property byName,
-                             ReadableProperties.Property named) {
+    private ReadableProperties.Property checkEither(FieldDefinition field, String coordinate, ReadableProperties.Property byName,
+                                                    ReadableProperties.Property named) {
         Outputs before = outputs;
         boolean byNameFits = fits(field, coordinate, byName);
         Outputs withByName = outputs;
@@ -617,13 +616,15 @@ final class SchemaValidator {
             String type = named.owner().getName();
             context.warn(THE_FIELD + coordinate + " is read as the " + describe(named)
                     + ", which @GraphQLName names " + field.getName() + ", only if another class introspects " + type
-                    + " with @Introspected(classes = ...): otherwise the " + named.kind() + " " + byName.name()
+                    + " with @Introspected(classes = ...): otherwise the " + byName.kind() + " " + byName.name()
                     + " is read, which does not fit the field", byName.element());
+            return named;
         } else {
             // neither fits: the error is that of the element read without an introspection
             outputs = before;
             checkValue(field, coordinate, byName);
         }
+        return byName;
     }
 
     /**
@@ -1063,7 +1064,8 @@ final class SchemaValidator {
      *                        this name rather than by the GraphQL name its introspection gives it,
      *                        which the annotation processors of the module that compiled the class
      *                        decided. A class names the property of a field the same way whatever
-     *                        type it is checked against, so the type is not part of the key
+     *                        type it is checked against, so the type is not part of the key: when
+     *                        a different property fits for another type, the field is ambiguous
      * @param ambiguousFields the fields of a class read from properties of different names
      * @param enums           the enum values that were bound, by input types too
      * @param objectTypes     the object types that classes were bound to
