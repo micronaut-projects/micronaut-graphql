@@ -17,6 +17,7 @@ package io.micronaut.graphql;
 
 import graphql.ExecutionResult;
 import graphql.language.OperationDefinition;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpMethod;
 import io.micronaut.http.HttpRequest;
@@ -51,9 +52,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -315,7 +318,8 @@ public class GraphQLController {
                 return CompletableFuture.completedFuture(statusMapper.requestError(e, responseType));
             }
         }, blockingExecutor);
-        CompletableFuture<MutableHttpResponse<byte[]>> response = execution.exceptionally(e -> statusMapper.failed(HttpResponse.ok(), e));
+        CompletableFuture<MutableHttpResponse<byte[]>> response = handleInContext(execution,
+                (r, e) -> e == null ? r : statusMapper.failed(HttpResponse.ok(), e));
         propagateCancellation(response, execution);
         return response;
     }
@@ -325,10 +329,24 @@ public class GraphQLController {
      * {@link CompletionStage#thenCompose} does, but so that cancelling the result cancels the stage that
      * is active: the first, or else the one the function returned. A result cancelled before the first
      * stage completes, or before the function runs on the executor, never runs the function.
+     *
+     * <p>The function runs in the context that is current now, that of the request, whatever thread
+     * runs it: the executor, or the one that completes the first stage, such as the event loop that
+     * reads the end of a body that arrives after its headers.</p>
      */
     private static <T, U> CompletableFuture<U> composeCancellable(CompletionStage<T> first,
                                                                 Function<T, CompletionStage<U>> then,
                                                                 @Nullable Executor executor) {
+        if (executor == null && first instanceof CompletableFuture<T> ready && ready.state() == Future.State.SUCCESS) {
+            // e.g. a body that arrived with its headers: the function runs now, in this context,
+            // and its stage is the only one to cancel
+            try {
+                return then.apply(ready.resultNow()).toCompletableFuture();
+            } catch (RuntimeException e) {
+                return CompletableFuture.failedFuture(e);
+            }
+        }
+        PropagatedContext context = PropagatedContext.getOrEmpty();
         CompletableFuture<U> result = new CompletableFuture<>();
         AtomicReference<CompletionStage<?>> active = new AtomicReference<>(first);
         BiConsumer<T, @Nullable Throwable> next = (value, error) -> {
@@ -336,7 +354,7 @@ public class GraphQLController {
                 result.completeExceptionally(error);
             } else if (!result.isDone()) {
                 // otherwise cancelled before the function ran
-                completeWith(result, active, () -> then.apply(value));
+                completeWith(result, active, () -> context.propagate(() -> then.apply(value)));
             }
         };
         if (executor == null) {
@@ -380,6 +398,16 @@ public class GraphQLController {
         });
     }
 
+    /**
+     * Handles the outcome of a stage, as {@link CompletionStage#handle} does, but in the context that
+     * is current now, that of the request, whatever thread completes the stage.
+     */
+    private static <T, U> CompletableFuture<U> handleInContext(CompletionStage<T> stage,
+                                                               BiFunction<T, @Nullable Throwable, U> handler) {
+        PropagatedContext context = PropagatedContext.getOrEmpty();
+        return stage.<U>handle((value, error) -> context.propagate(() -> handler.apply(value, error))).toCompletableFuture();
+    }
+
     private CompletionStage<MutableHttpResponse<byte[]>> executeJson(byte[] body, HttpRequest<?> httpRequest, MediaType responseType) {
         Object json;
         try {
@@ -401,7 +429,7 @@ public class GraphQLController {
                                                                  MutableHttpResponse<byte[]> httpResponse,
                                                                  MediaType responseType) {
         CompletionStage<ExecutionResult> stage = executeSafely(request);
-        CompletableFuture<MutableHttpResponse<byte[]>> response = stage.handle((result, e) -> {
+        CompletableFuture<MutableHttpResponse<byte[]>> response = handleInContext(stage, (result, e) -> {
             if (e != null) {
                 return statusMapper.failed(httpResponse, e);
             }
@@ -410,7 +438,7 @@ public class GraphQLController {
                 httpResponse.header(HttpHeaders.ALLOW, HttpMethod.POST.name());
             }
             return statusMapper.respond(httpResponse, status, responseType, result.toSpecification());
-        }).toCompletableFuture();
+        });
         propagateCancellation(response, stage);
         return response;
     }
@@ -436,22 +464,24 @@ public class GraphQLController {
         List<Map<String, Object>> results = new ArrayList<>(batch.size());
         AtomicBoolean cancelled = new AtomicBoolean();
         AtomicReference<@Nullable CompletionStage<?>> currentItem = new AtomicReference<>();
-        // the operations run one after another, in order, since a later one may depend on an earlier mutation
+        // the operations run one after another, in order, since a later one may depend on an earlier
+        // mutation, and each on the thread that completed the one before it
+        PropagatedContext context = PropagatedContext.getOrEmpty();
         CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
         for (Object item : batch) {
             chain = chain.thenCompose(ignored -> {
                 if (cancelled.get()) {
                     return CompletableFuture.failedFuture(new CancellationException());
                 }
-                return executeBatchItem(item, httpRequest, httpResponse, currentItem, cancelled);
+                return context.propagate(() -> executeBatchItem(item, httpRequest, httpResponse, currentItem, cancelled));
             }).thenAccept(results::add);
         }
-        CompletableFuture<MutableHttpResponse<byte[]>> response = chain.handle((ignored, e) -> {
+        CompletableFuture<MutableHttpResponse<byte[]>> response = handleInContext(chain, (ignored, e) -> {
             if (e != null) {
                 return statusMapper.failed(httpResponse, e);
             }
             return statusMapper.respond(httpResponse, HttpStatus.OK.getCode(), responseType, results);
-        }).toCompletableFuture();
+        });
         response.whenComplete((r, e) -> {
             if (e instanceof CancellationException) {
                 cancelled.set(true);
@@ -486,7 +516,7 @@ public class GraphQLController {
             // an operation that fails, e.g. that an interceptor refuses, gets an error result in its
             // place, so that the results of the operations before it, perhaps committed mutations,
             // are kept and the operations after it still run
-            return execution.handle((result, e) -> {
+            return handleInContext(execution, (result, e) -> {
                 if (e == null) {
                     return result.toSpecification();
                 }

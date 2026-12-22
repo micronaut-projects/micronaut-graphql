@@ -38,6 +38,8 @@ public class TenantInterceptor implements GraphQLInterceptor {
 }
 ----
 
+An interceptor that waits for a value, such as a lookup of the tenant, can call `chain.proceed` on the thread that completes it. The rest of the request still runs in the Micronaut propagated context that the interceptor was called in, so that `ServerRequestContext.currentRequest()` and `@RequestScope` beans work. Elements that the interceptor adds to that context are kept.
+
 The `GraphQLContext` of every request also holds the api:graphql.GraphQLRequest[] under the `GraphQLRequest` class, and the HTTP request under the `HttpRequest` class.
 
 NOTE: A `GraphQLExecutionInputCustomizer` bean still runs, after the interceptors, but interceptors replace it. A customizer whose publisher completes empty stops the request: it is not executed, and the result has a `BAD_REQUEST` error.
