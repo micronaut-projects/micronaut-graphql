@@ -134,6 +134,11 @@ public class CatalogApi {
     }
 
     @Query
+    public Shelf.Mark nextMark(Shelf.Mark mark) {
+        return new Shelf.Mark(mark.aisle(), mark.number() + 1);
+    }
+
+    @Query
     public @NonNull String ratings(@NonNull List<InputValue<Integer>> values) {
         return values.stream().map(value -> value.isNull() ? "none" : String.valueOf(value.get())).collect(Collectors.joining(","));
     }

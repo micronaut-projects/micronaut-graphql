@@ -26,7 +26,6 @@ import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.graphql.annotation.GraphQLDeprecated;
 import io.micronaut.graphql.annotation.GraphQLDirective;
 import io.micronaut.inject.ast.Element;
-import io.micronaut.inject.visitor.VisitorContext;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -61,24 +60,24 @@ final class SchemaFormatting {
      * The directives of a field, an argument, an input field or an enum value: those that
      * {@code @GraphQLDirective} names, and {@code @deprecated} for an element that is deprecated.
      */
-    static List<Directive> directives(Element element, VisitorContext context) {
-        return directives(element, context, null);
+    static List<Directive> directives(Element element, InvalidDirectives invalid) {
+        return directives(element, invalid, null);
     }
 
     /**
      * @param element       an element of the schema
-     * @param context       the visitor context
+     * @param invalid       reports the directives that are invalid
      * @param javadocReason the reason that the {@code @deprecated} tag of its documentation comment
      *                      gives, which {@link Deprecated} has none of its own for, if any
-     * @return the directives of the element, as {@link #directives(Element, VisitorContext)}
+     * @return the directives of the element, as {@link #directives(Element, InvalidDirectives)}
      */
-    static List<Directive> directives(Element element, VisitorContext context, @Nullable String javadocReason) {
+    static List<Directive> directives(Element element, InvalidDirectives invalid, @Nullable String javadocReason) {
         List<Directive> directives = new ArrayList<>();
         Directive deprecated = deprecatedDirective(element, javadocReason);
         if (deprecated != null) {
             directives.add(deprecated);
         }
-        directives.addAll(declaredDirectives(element, context));
+        directives.addAll(declaredDirectives(element, invalid));
         return directives;
     }
 
@@ -87,14 +86,22 @@ final class SchemaFormatting {
      * type gives no {@code @deprecated}, which GraphQL allows only on fields, arguments, input
      * fields and enum values.
      */
-    static List<Directive> typeDirectives(Element type, VisitorContext context) {
-        return declaredDirectives(type, context);
+    static List<Directive> typeDirectives(Element type, InvalidDirectives invalid) {
+        return declaredDirectives(type, invalid);
     }
 
-    private static List<Directive> declaredDirectives(Element element, VisitorContext context) {
+    /**
+     * @param directive a directive
+     * @return its text, without the white space around it
+     */
+    static String text(AnnotationValue<GraphQLDirective> directive) {
+        return directive.stringValue().orElse("").trim();
+    }
+
+    private static List<Directive> declaredDirectives(Element element, InvalidDirectives invalid) {
         List<Directive> directives = new ArrayList<>();
         for (AnnotationValue<GraphQLDirective> value : element.getAnnotationValuesByType(GraphQLDirective.class)) {
-            String text = value.stringValue().orElse("").trim();
+            String text = text(value);
             if (text.isEmpty()) {
                 continue;
             }
@@ -103,12 +110,12 @@ final class SchemaFormatting {
             try {
                 definitions = Parser.parse("scalar _ " + normalized).getDefinitions();
             } catch (RuntimeException e) {
-                context.fail("Invalid @GraphQLDirective '" + text + "': " + e.getMessage(), element);
+                invalid.report(text, e.getMessage(), element);
                 continue;
             }
             if (definitions.size() != 1 || !(definitions.get(0) instanceof ScalarTypeDefinition scalar)) {
                 // text after the directives, such as "tag scalar Extra", parses as further definitions
-                context.fail("Invalid @GraphQLDirective '" + text + "': it may contain only directives", element);
+                invalid.report(text, "it may contain only directives", element);
                 continue;
             }
             directives.addAll(scalar.getDirectives());
