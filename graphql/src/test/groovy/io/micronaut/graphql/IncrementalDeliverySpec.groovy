@@ -1038,6 +1038,45 @@ class IncrementalDeliverySpec extends Specification {
         state?.release?.countDown()
     }
 
+    void "payloads of an interceptor's own give the request its outcome, not those of the execution that end meanwhile: #end"() {
+        given:
+        start(true, ["spec.incremental-replacing-independent": "true", "spec.incremental-tracing": "true", "spec.incremental-metrics": "true",
+                "graphql.execution.timeout": timeout])
+        InMemorySpanExporter spans = embeddedServer.applicationContext.getBean(InMemorySpanExporter)
+        MeterRegistry meters = embeddedServer.applicationContext.getBean(MeterRegistry)
+        state.release = new CountDownLatch(1)
+        DefaultGraphQLExecutor executor = embeddedServer.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+
+        when: "the caller holds the initial result while the execution's payloads end"
+        IncrementalExecutionResult result = executor.execute(GraphQLRequest.builder(DEFERRED).incrementalDelivery(true).build())
+                .toCompletableFuture().join() as IncrementalExecutionResult
+        if (end == "the executor closes") {
+            executor.close()
+        }
+
+        then:
+        eventually { state.inputs[0].isCancelled() && state.registries[0].closed && executor.inFlight.isEmpty() }
+        meters.find(GraphQLMetrics.REQUEST).timers().isEmpty()
+        !spans.finishedSpanItems.any { it.name == "query" }
+
+        when: "it subscribes to the interceptor's"
+        List<Object> payloads = Flux.from(result.incrementalItemPublisher).collectList().block(Duration.ofSeconds(5))
+
+        then: "the request succeeds, and is recorded so once"
+        payloads.isEmpty()
+        meters.find(GraphQLMetrics.REQUEST).timers().sum { it.count() } == 1
+        meters.find(GraphQLMetrics.REQUEST).tag(GraphQLMetrics.OUTCOME_TAG, "SUCCESS").timer().count() == 1
+        spans.finishedSpanItems.findAll { it.name == "query" }*.attributes*.get(io.opentelemetry.api.common.AttributeKey.stringKey("graphql.outcome")) == ["SUCCESS"]
+
+        cleanup:
+        state?.release?.countDown()
+
+        where:
+        end                   | timeout
+        "the deadline passes" | "300ms"
+        "the executor closes" | "30s"
+    }
+
     void "closing the executor cancels active incremental operations"() {
         given:
         start()

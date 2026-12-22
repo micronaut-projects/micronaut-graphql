@@ -64,6 +64,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -925,10 +926,12 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
         AtomicBoolean cancelled = new AtomicBoolean();
         StopSignal stop = new StopSignal();
         Observations observing = executionInput.getGraphQLContext().get(Observations.class);
+        // the payloads as the caller gets them, unless an interceptor gives others
+        AtomicReference<@Nullable Publisher<?>> given = new AtomicReference<>();
         Runnable endOnShutdown = once(() -> {
             end.run();
             if (observing != null) {
-                observing.end(errorMapper.mapErrors(shutDown(fragments), environments));
+                observing.end(given.get(), errorMapper.mapErrors(shutDown(fragments), environments));
             }
         });
         Flux<DelayedIncrementalPartialResult> payloads = stop.end(
@@ -949,6 +952,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                     cancel(executionInput);
                 })
                 .doFinally(signal -> end.run());
+        given.set(payloads);
         // payloads that no one subscribes to, because an interceptor replaced the result, are
         // discarded once the request completes
         Flux<DelayedIncrementalPartialResult> discarded = payloads;
@@ -967,7 +971,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
             endUnsubscribed(source, executionInput, threads, unsubscribed, () -> {
                 end.run();
                 if (observing != null) {
-                    observing.endUnsubscribed(errorMapper.mapErrors(timedOut(fragments, threads), environments));
+                    observing.endUnsubscribed(given.get(), errorMapper.mapErrors(timedOut(fragments, threads), environments));
                 }
             }, shutDown);
         }
@@ -1655,9 +1659,9 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
          */
         private volatile boolean subscribed;
         // guarded by this: the initial result, once there is one
-        private @Nullable ExecutionResult initial;
-        // guarded by this: what ended the payloads before there was an initial result
-        private @Nullable DelayedIncrementalPartialResult endedEarly;
+        private @Nullable IncrementalExecutionResult initial;
+        // guarded by this: what ended the payloads of each execution before there was an initial result
+        private final Map<Publisher<?>, DelayedIncrementalPartialResult> endedEarly = new IdentityHashMap<>(1);
 
         Observations(List<GraphQLRequestObserver.Observation> observations) {
             this.observations = observations;
@@ -1687,30 +1691,33 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
          * Completes the observations of a request whose payloads ended before the caller
          * subscribed to them.
          *
-         * @param last what the caller gets if it subscribes
+         * @param payloads the payloads of an execution of the request
+         * @param last     what the caller gets if it subscribes
          */
-        void endUnsubscribed(DelayedIncrementalPartialResult last) {
+        void endUnsubscribed(Publisher<?> payloads, DelayedIncrementalPartialResult last) {
             if (!subscribed) {
-                end(last);
+                end(payloads, last);
             }
         }
 
         /**
          * Completes the observations of a request whose payloads ended, whether or not the caller
-         * subscribed to them or asks for the last.
+         * subscribed to them or asks for the last. The payloads that an interceptor replaced with
+         * its own do not end the request: those the caller got complete the observations.
          *
-         * @param last the last payload
+         * @param payloads the payloads of an execution of the request
+         * @param last     the last payload
          */
-        void end(DelayedIncrementalPartialResult last) {
-            ExecutionResult first;
+        void end(Publisher<?> payloads, DelayedIncrementalPartialResult last) {
+            IncrementalExecutionResult first;
             synchronized (this) {
                 first = initial;
                 if (first == null) {
-                    endedEarly = last;
+                    endedEarly.put(payloads, last);
                     return;
                 }
             }
-            if (!completed.get()) {
+            if (first.getIncrementalItemPublisher() == payloads && !completed.get()) {
                 addErrors(last);
                 completeWith(first);
             }
@@ -1741,13 +1748,15 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
          * are cancelled or fail
          */
         ExecutionResult untilLastPayload(IncrementalExecutionResult initial) {
+            Publisher<?> delivered = initial.getIncrementalItemPublisher();
             DelayedIncrementalPartialResult ended;
             synchronized (this) {
                 this.initial = initial;
-                ended = endedEarly;
+                ended = endedEarly.remove(delivered);
+                endedEarly.clear();
             }
             if (ended != null) {
-                end(ended);
+                end(delivered, ended);
             }
             Flux<DelayedIncrementalPartialResult> payloads = Flux.from(initial.getIncrementalItemPublisher())
                     .doOnSubscribe(subscription -> subscribed = true)
