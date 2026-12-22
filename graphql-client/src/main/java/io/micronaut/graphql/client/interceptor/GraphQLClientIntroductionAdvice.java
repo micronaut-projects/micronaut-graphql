@@ -249,7 +249,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             return Mono.just(staticHeaders);
         }
         return Flux.fromIterable(headerProviders)
-            .concatMap(provider -> provider.headers(clientId))
+            .concatMap(provider -> headers(provider, clientId))
             .collectList()
             .map(maps -> {
                 Map<String, String> merged = headers();
@@ -262,6 +262,22 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
                 staticHeaders.forEach((name, value) -> putHeader(merged, name, value));
                 return merged;
             });
+    }
+
+    /**
+     * An error of a provider is given as an exception, as Reactor throws some, such as a
+     * {@link LinkageError}, to the source rather than to the subscriber, which would wait forever.
+     */
+    private static Flux<Map<String, String>> headers(GraphQLClientHeaderProvider provider, String clientId) {
+        try {
+            return Flux.from(provider.headers(clientId)).onErrorMap(Error.class, e -> headersFailed(clientId, e));
+        } catch (Error e) {
+            throw headersFailed(clientId, e);
+        }
+    }
+
+    private static IllegalStateException headersFailed(String clientId, Error error) {
+        return new IllegalStateException("The headers of the GraphQL client of " + clientId + " cannot be resolved", error);
     }
 
     private static Map<String, String> resolveCallHeaders(Operation operation, @Nullable Object[] arguments) {
@@ -490,11 +506,21 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         try {
             return jsonMapper.readValueFromTree(value, type);
         } catch (IOException e) {
-            // the value is the service's data, which is left out of the message
-            throw new UncheckedIOException("The value at " + (operation.path().length == 0 ? "data" : String.join(".", operation.path()))
-                + " of the response of the GraphQL operation of " + operation.name() + " cannot be converted to "
-                + type.getTypeString(false), e);
+            throw new UncheckedIOException(unreadable(operation, type), e);
+        } catch (Error e) {
+            // as an exception: Reactor throws some errors, such as a LinkageError, to the source
+            // rather than to the subscriber, which would wait forever
+            throw new IllegalStateException(unreadable(operation, type), e);
         }
+    }
+
+    /**
+     * @return the message, which leaves out the value, the service's data
+     */
+    private static String unreadable(Operation operation, Argument<?> type) {
+        return "The value at " + (operation.path().length == 0 ? "data" : String.join(".", operation.path()))
+            + " of the response of the GraphQL operation of " + operation.name() + " cannot be converted to "
+            + type.getTypeString(false);
     }
 
     private Map<String, Object> extensions(@Nullable JsonNode extensions) {
