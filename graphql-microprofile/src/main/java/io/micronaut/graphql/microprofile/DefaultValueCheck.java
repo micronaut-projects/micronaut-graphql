@@ -30,18 +30,30 @@ import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.text.NumberFormat;
 import java.text.ParsePosition;
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.OffsetTime;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.TemporalQuery;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
  * Checks that the application can read a default value as the type of its argument or input field:
  * that a number is in the range of its Java type, which GraphQL has no scalar for a {@code byte}
- * or a {@code short} to check. A value that a custom scalar reads is left alone, as only the
+ * or a {@code short} to check, and that a date, a time or a UUID parses, in its format if it has
+ * one, or else as its scalar and Micronaut's conversion service read it. A value that a custom scalar reads is left alone, as only the
  * application knows what the scalar takes, and so is a formatted value that the default locale of
  * the application decides about.
  *
@@ -70,6 +82,23 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
      * The most digits of an integer, as the scalars of Micronaut GraphQL limit them.
      */
     private static final int MAX_DIGITS = 1000;
+    /**
+     * The dates and times that the scalars of Micronaut GraphQL read. All those with a zone or an
+     * offset have the {@code DateTime} scalar, which takes an offset and no name of a zone.
+     */
+    private static final Map<String, Temporal> TEMPORALS = Map.of(
+        "java.time.LocalDate", new Temporal(DateTimeFormatter.ISO_LOCAL_DATE, LocalDate::from),
+        "java.time.LocalTime", new Temporal(DateTimeFormatter.ISO_LOCAL_TIME, LocalTime::from),
+        "java.time.OffsetTime", new Temporal(DateTimeFormatter.ISO_OFFSET_TIME, OffsetTime::from),
+        "java.time.LocalDateTime", new Temporal(DateTimeFormatter.ISO_LOCAL_DATE_TIME, LocalDateTime::from),
+        "java.time.OffsetDateTime", new Temporal(DateTimeFormatter.ISO_OFFSET_DATE_TIME, OffsetDateTime::from),
+        "java.time.ZonedDateTime", new Temporal(DateTimeFormatter.ISO_OFFSET_DATE_TIME, ZonedDateTime::from),
+        "java.time.Instant", new Temporal(DateTimeFormatter.ISO_OFFSET_DATE_TIME, Instant::from));
+    /**
+     * What a locale decides about in the pattern of a date or a time: the names of its months, days,
+     * eras, times of day and zones, and its weeks.
+     */
+    private static final Pattern LOCALIZED_DATE = Pattern.compile("[GEecaBYwWvzOQq]|[ML]{3,}|Z{4}");
     /**
      * A text with one run of digits, which is the same number in every locale.
      */
@@ -102,12 +131,30 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
     /**
      * @param text the text of a value
      * @param type the type of the value
-     * @return the text
+     * @return the text, without the whitespace around a date, a time or a UUID that has no format
      * @throws IllegalArgumentException if the application cannot read it, with the reason
      */
     String text(String text, ClassElement type) {
-        if (format != null && DefaultValueConverter.isNumberScalar(type)) {
-            checkFormattedNumber(text, type, format);
+        Temporal temporal = TEMPORALS.get(type.getName());
+        if (format != null) {
+            if (temporal != null) {
+                checkFormattedDate(text, type, temporal, format);
+            } else if (DefaultValueConverter.isNumberScalar(type)) {
+                checkFormattedNumber(text, type, format);
+            }
+            return text;
+        }
+        if (isCustom(type)) {
+            return text;
+        }
+        String stripped = text.strip();
+        if (temporal != null) {
+            parse(stripped, temporal.iso(), temporal.query(), " is not an ISO-8601 " + type.getSimpleName());
+            return stripped;
+        }
+        if ("java.util.UUID".equals(type.getName())) {
+            checkUuid(stripped);
+            return stripped;
         }
         return text;
     }
@@ -139,6 +186,41 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
             || type.getTypeAnnotationMetadata().hasAnnotation(GraphQLScalar.class);
     }
 
+    private static void checkUuid(String text) {
+        try {
+            UUID.fromString(text);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(text + " is not a UUID", e);
+        }
+    }
+
+    /**
+     * Reads a date or a time as the application does, with the pattern and the locale of its
+     * format, unless the default locale of the application, which is not known here, decides about it.
+     */
+    private static void checkFormattedDate(String text, ClassElement type, Temporal temporal, FormatMapping.ValueFormat format) {
+        Locale locale = format.locale();
+        if (locale == null && LOCALIZED_DATE.matcher(format.pattern().replaceAll("'[^']*'", "")).find()) {
+            return;
+        }
+        String reason = " does not parse as " + type.getSimpleName() + " in the format '" + format.pattern() + "'";
+        DateTimeFormatter formatter;
+        try {
+            formatter = DateTimeFormatter.ofPattern(format.pattern(), locale == null ? Locale.ROOT : locale);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(text + reason + ": " + e.getMessage(), e);
+        }
+        parse(text, formatter, temporal.query(), reason);
+    }
+
+    private static void parse(String text, DateTimeFormatter formatter, TemporalQuery<?> query, String reason) {
+        try {
+            formatter.parse(text, query);
+        } catch (DateTimeException e) {
+            throw new IllegalArgumentException(text + reason, e);
+        }
+    }
+
     /**
      * Reads a number as the application does, with the pattern and the locale of its format. In
      * the default locale of the application, which is not known here, only a text with one run of
@@ -162,6 +244,8 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
             } else {
                 checkDecimal(text, decimal, type);
             }
+        } else if (locale != null) {
+            throw new IllegalArgumentException(text + " does not match the number format '" + format.pattern() + "'");
         }
     }
 
@@ -206,6 +290,15 @@ record DefaultValueCheck(boolean strings, boolean custom, FormatMapping.@Nullabl
             return Set.of();
         }
         return Arrays.stream(option.split(",")).map(entry -> entry.split("=", 2)[0].strip()).collect(Collectors.toSet());
+    }
+
+    /**
+     * How a date or a time without a format is read.
+     *
+     * @param iso   the format of its scalar
+     * @param query the type of the date or the time
+     */
+    private record Temporal(DateTimeFormatter iso, TemporalQuery<?> query) {
     }
 
     /**

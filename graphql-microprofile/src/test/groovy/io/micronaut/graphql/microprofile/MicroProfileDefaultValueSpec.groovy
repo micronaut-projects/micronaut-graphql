@@ -513,15 +513,86 @@ class MicroProfileDefaultValueSpec extends CompilingSpec {
         '@NumberFormat("#,##0") short' | '40,000'  | '"40,000"'
     }
 
+    void "the default #value of #type does not parse, which fails the build"() {
+        when:
+        compile("test.Api", api(type, value))
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@DefaultValue of MicroProfile GraphQL " + message)
+
+        where:
+        type                                         | value                    | message
+        "LocalDate"                                  | '31.01.2020'             | "is not valid for parameter value: 31.01.2020 is not an ISO-8601 LocalDate"
+        "LocalTime"                                  | '10:15:30Z'              | "is not valid for parameter value: 10:15:30Z is not an ISO-8601 LocalTime"
+        "OffsetTime"                                 | '10:15:30'               | "is not valid for parameter value: 10:15:30 is not an ISO-8601 OffsetTime"
+        "LocalDateTime"                              | '2020-01-31T10:15Z'      | "is not valid for parameter value: 2020-01-31T10:15Z is not an ISO-8601 LocalDateTime"
+        "Optional<OffsetDateTime>"                   | '2020-01-31T10:15'       | "is not valid for parameter value: 2020-01-31T10:15 is not an ISO-8601 OffsetDateTime"
+        "ZonedDateTime"                              | '2020-01-31T10:15+01:00[Europe/Paris]' | "is not valid for parameter value: 2020-01-31T10:15+01:00[Europe/Paris] is not an ISO-8601 ZonedDateTime"
+        "Instant"                                    | '2020-01-31'             | "is not valid for parameter value: 2020-01-31 is not an ISO-8601 Instant"
+        "UUID"                                       | '7'                      | "is not valid for parameter value: 7 is not a UUID"
+        "@Id UUID"                                   | '7'                      | "is not valid for parameter value: 7 is not a UUID"
+        "List<LocalDate>"                            | '["2020-01-31", "2020"]' | "has invalid JSON for parameter value: 2020 is not an ISO-8601 LocalDate"
+        "Trip"                                       | '{"start": "Monday"}'    | "has invalid JSON for parameter value: Monday is not an ISO-8601 LocalDate"
+        "Trip"                                       | '{"end": "2020-01-31"}'  | "has invalid JSON for parameter value: 2020-01-31 does not parse as LocalDate in the format 'dd.MM.yyyy'"
+        '@DateFormat("dd.MM.yyyy") LocalDate'        | '2020-01-31'             | "is not valid for parameter value: 2020-01-31 does not parse as LocalDate in the format 'dd.MM.yyyy'"
+        '@DateFormat("HH:mm") LocalDate'             | '10:15'                  | "is not valid for parameter value: 10:15 does not parse as LocalDate in the format 'HH:mm'"
+        '@DateFormat(value = "d MMMM yyyy", locale = "de") LocalDate' | '31 January 2020' | "is not valid for parameter value: 31 January 2020 does not parse as LocalDate in the format 'd MMMM yyyy'"
+        '@DateFormat("dd.MM.yyyy") List<LocalDate>'  | '["31.01.2020", "x"]'    | "has invalid JSON for parameter value: x does not parse as LocalDate in the format 'dd.MM.yyyy'"
+        '@jakarta.json.bind.annotation.JsonbDateFormat("HH.mm") LocalTime' | '10:15' | "is not valid for parameter value: 10:15 does not parse as LocalTime in the format 'HH.mm'"
+        '@jakarta.json.bind.annotation.JsonbDateFormat LocalDate' | '31.01.2020' | "is not valid for parameter value: 31.01.2020 is not an ISO-8601 LocalDate"
+        '@NumberFormat(value = "0 pages", locale = "en") int' | '12'             | "is not valid for parameter value: 12 does not match the number format '0 pages'"
+    }
+
+    void "a default of #type that parses is its value: #value"() {
+        expect:
+        query("{ find }", compile("test.Api", api(type, value))) == [find: result]
+
+        where:
+        type                                  | value                                    | result
+        "LocalDate"                           | ' 2020-01-31 '                           | "2020-01-31"
+        "LocalTime"                           | '10:15'                                  | "10:15"
+        "OffsetTime"                          | '10:15:30+01:00'                         | "10:15:30+01:00"
+        "LocalDateTime"                       | '2020-01-31T10:15'                       | "2020-01-31T10:15"
+        "OffsetDateTime"                      | '2020-01-31T10:15Z'                      | "2020-01-31T10:15Z"
+        "Instant"                             | '2020-01-31T10:15+01:00'                 | "2020-01-31T09:15:00Z"
+        "UUID"                                | ' 123e4567-e89b-12d3-a456-426614174000 ' | "123e4567-e89b-12d3-a456-426614174000"
+        "Trip"                                | '{"start": "2020-01-31", "end": "01.02.2020"}' | "Trip[start=2020-01-31, end=2020-02-01]"
+        '@DateFormat("dd.MM.yyyy") LocalDate' | '31.01.2020'                             | "2020-01-31"
+        '@DateFormat(value = "d MMMM yyyy", locale = "de") LocalDate' | '31 Januar 2020' | "2020-01-31"
+    }
+
+    void "a date that the application may read otherwise is left to it: #value for #type"() {
+        when:
+        Path api = compileWithOptions("test.Api", api(type, value), ["-Amicronaut.graphql.schema.scalars=java.time.LocalTime=Clock, java.net.URI=Url"])
+
+        then:
+        AstPrinter.printAst(argument(new SchemaParser().parse(schema(api)), "find", "value").defaultValue) == literal
+
+        where:
+        type                                                              | value         | literal
+        '@io.micronaut.graphql.annotation.GraphQLScalar("Day") LocalDate' | 'Monday'      | '"Monday"'
+        "LocalTime"                                                       | ' noon '      | '" noon "'
+        "List<LocalTime>"                                                 | '["noon"]'    | '["noon"]'
+        '@DateFormat("d MMMM yyyy") LocalDate'                            | '1 Mai 2020'  | '"1 Mai 2020"'
+        '@NumberFormat("0 pages") int'                                    | '12'          | '"12"'
+        "java.net.URI"                                                    | ' a b '       | '" a b "'
+    }
+
     private static String api(String type, String value, String filter = "Integer limit") {
         return """
             package test;
 
+            import java.time.*;
             import java.util.*;
             import org.eclipse.microprofile.graphql.*;
 
             @io.micronaut.core.annotation.Introspected
             record Page(byte size, @NumberFormat("0 pages") Byte code) {
+            }
+
+            @io.micronaut.core.annotation.Introspected
+            record Trip(LocalDate start, @DateFormat("dd.MM.yyyy") LocalDate end) {
             }
 
             @io.micronaut.core.annotation.Introspected
