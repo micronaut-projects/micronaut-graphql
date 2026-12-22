@@ -88,46 +88,7 @@ final class BuiltInScalars {
         return GraphQLScalarType.newScalar()
                 .name(name)
                 .description(description)
-                .coercing(new Coercing<Object, Object>() {
-                    @Override
-                    public Object serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
-                        Object value = convert.apply(dataFetcherResult);
-                        if (value == null) {
-                            throw new CoercingSerializeException("Expected a " + name + " but was " + describe(dataFetcherResult));
-                        }
-                        return value;
-                    }
-
-                    @Override
-                    public Object parseValue(Object input, GraphQLContext context, Locale locale) {
-                        Object value = input instanceof Number || input instanceof String ? convert.apply(input) : null;
-                        if (value == null) {
-                            throw new CoercingParseValueException("Expected a " + name + " but was " + describe(input));
-                        }
-                        return value;
-                    }
-
-                    @Override
-                    public Object parseLiteral(Value<?> input, CoercedVariables variables, GraphQLContext context, Locale locale) {
-                        Object literal = switch (input) {
-                            case IntValue intValue -> intValue.getValue();
-                            case FloatValue floatValue -> allowFloatLiteral ? floatValue.getValue() : null;
-                            case StringValue stringValue -> stringValue.getValue();
-                            default -> null;
-                        };
-                        Object value = literal == null ? null : convert.apply(literal);
-                        if (value == null) {
-                            throw new CoercingParseLiteralException("Expected a " + name + " but was " + describe(input));
-                        }
-                        return value;
-                    }
-
-                    @Override
-                    public Value<?> valueToLiteral(Object input, GraphQLContext context, Locale locale) {
-                        Object value = serialize(input, context, locale);
-                        return value instanceof BigDecimal decimal ? new FloatValue(decimal) : new IntValue(new BigInteger(value.toString()));
-                    }
-                })
+                .coercing(new NumberCoercing(name, convert, allowFloatLiteral))
                 .build();
     }
 
@@ -136,56 +97,7 @@ final class BuiltInScalars {
         return GraphQLScalarType.newScalar()
                 .name(name)
                 .description(description)
-                .coercing(new Coercing<Object, String>() {
-                    @Override
-                    public String serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
-                        for (Class<?> type : types) {
-                            if (type.isInstance(dataFetcherResult)) {
-                                Object value = dataFetcherResult instanceof Instant instant ? instant.atOffset(ZoneOffset.UTC) : dataFetcherResult;
-                                return value instanceof ZonedDateTime zoned ? zoned.toOffsetDateTime().toString() : value.toString();
-                            }
-                        }
-                        if (dataFetcherResult instanceof String string) {
-                            return parse(string, CoercingSerializeException::new).toString();
-                        }
-                        throw new CoercingSerializeException("Expected a " + name + " but was " + describe(dataFetcherResult));
-                    }
-
-                    @Override
-                    public Object parseValue(Object input, GraphQLContext context, Locale locale) {
-                        for (Class<?> type : types) {
-                            if (type.isInstance(input)) {
-                                return input;
-                            }
-                        }
-                        if (input instanceof String string) {
-                            return parse(string, CoercingParseValueException::new);
-                        }
-                        throw new CoercingParseValueException("Expected a " + name + " string but was " + describe(input));
-                    }
-
-                    @Override
-                    public Object parseLiteral(Value<?> input, CoercedVariables variables, GraphQLContext context, Locale locale) {
-                        if (input instanceof StringValue string) {
-                            return parse(string.getValue(), CoercingParseLiteralException::new);
-                        }
-                        throw new CoercingParseLiteralException("Expected a " + name + " string but was " + describe(input));
-                    }
-
-                    @Override
-                    public Value<?> valueToLiteral(Object input, GraphQLContext context, Locale locale) {
-                        return new StringValue(serialize(input, context, locale));
-                    }
-
-                    private TemporalAccessor parse(String value, Function<String, RuntimeException> error) {
-                        try {
-                            return parse.apply(value);
-                        } catch (DateTimeParseException e) {
-                            String snippet = value.length() > MAX_DESCRIBED ? value.substring(0, MAX_DESCRIBED) + "..." : value;
-                            throw error.apply("Expected an ISO-8601 " + name + " but was " + snippet);
-                        }
-                    }
-                })
+                .coercing(new TemporalCoercing(name, parse, types))
                 .build();
     }
 
@@ -253,8 +165,140 @@ final class BuiltInScalars {
         }
     }
 
+    private static String expected(String what, Object actual) {
+        return "Expected a " + what + " but was " + describe(actual);
+    }
+
     private static String describe(Object value) {
         String text = String.valueOf(value);
         return value.getClass().getSimpleName() + " " + (text.length() > MAX_DESCRIBED ? text.substring(0, MAX_DESCRIBED) + "..." : text);
+    }
+
+    /**
+     * Converts numbers, which are written as JSON numbers.
+     */
+    private static final class NumberCoercing implements Coercing<Object, Object> {
+
+        private final String name;
+        private final Function<Object, @Nullable Object> convert;
+        private final boolean allowFloatLiteral;
+
+        private NumberCoercing(String name, Function<Object, @Nullable Object> convert, boolean allowFloatLiteral) {
+            this.name = name;
+            this.convert = convert;
+            this.allowFloatLiteral = allowFloatLiteral;
+        }
+
+        @Override
+        public Object serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
+            Object value = convert.apply(dataFetcherResult);
+            if (value == null) {
+                throw new CoercingSerializeException(expected(name, dataFetcherResult));
+            }
+            return value;
+        }
+
+        @Override
+        public Object parseValue(Object input, GraphQLContext context, Locale locale) {
+            Object value = input instanceof Number || input instanceof String ? convert.apply(input) : null;
+            if (value == null) {
+                throw new CoercingParseValueException(expected(name, input));
+            }
+            return value;
+        }
+
+        @Override
+        public Object parseLiteral(Value<?> input, CoercedVariables variables, GraphQLContext context, Locale locale) {
+            Object literal = switch (input) {
+                case IntValue intValue -> intValue.getValue();
+                case FloatValue floatValue -> allowFloatLiteral ? floatValue.getValue() : null;
+                case StringValue stringValue -> stringValue.getValue();
+                default -> null;
+            };
+            Object value = literal == null ? null : convert.apply(literal);
+            if (value == null) {
+                throw new CoercingParseLiteralException(expected(name, input));
+            }
+            return value;
+        }
+
+        @Override
+        public Value<?> valueToLiteral(Object input, GraphQLContext context, Locale locale) {
+            Object value = serialize(input, context, locale);
+            return value instanceof BigDecimal decimal ? new FloatValue(decimal) : new IntValue(new BigInteger(value.toString()));
+        }
+    }
+
+    /**
+     * Converts dates and times, which are written as ISO-8601 strings.
+     */
+    private static final class TemporalCoercing implements Coercing<Object, String> {
+
+        private final String name;
+        private final Function<String, TemporalAccessor> parser;
+        private final Class<?>[] types;
+
+        private TemporalCoercing(String name, Function<String, TemporalAccessor> parser, Class<?>[] types) {
+            this.name = name;
+            this.parser = parser;
+            this.types = types;
+        }
+
+        @Override
+        public String serialize(Object dataFetcherResult, GraphQLContext context, Locale locale) {
+            if (isTemporal(dataFetcherResult)) {
+                Object value = dataFetcherResult instanceof Instant instant ? instant.atOffset(ZoneOffset.UTC) : dataFetcherResult;
+                return value instanceof ZonedDateTime zoned ? zoned.toOffsetDateTime().toString() : value.toString();
+            }
+            if (dataFetcherResult instanceof String string) {
+                return parse(string, CoercingSerializeException::new).toString();
+            }
+            throw new CoercingSerializeException(expected(name, dataFetcherResult));
+        }
+
+        @Override
+        public Object parseValue(Object input, GraphQLContext context, Locale locale) {
+            if (isTemporal(input)) {
+                return input;
+            }
+            if (input instanceof String string) {
+                return parse(string, CoercingParseValueException::new);
+            }
+            throw new CoercingParseValueException(expected(name + " string", input));
+        }
+
+        @Override
+        public Object parseLiteral(Value<?> input, CoercedVariables variables, GraphQLContext context, Locale locale) {
+            if (input instanceof StringValue string) {
+                return parse(string.getValue(), CoercingParseLiteralException::new);
+            }
+            throw new CoercingParseLiteralException(expected(name + " string", input));
+        }
+
+        @Override
+        public Value<?> valueToLiteral(Object input, GraphQLContext context, Locale locale) {
+            return new StringValue(serialize(input, context, locale));
+        }
+
+        /**
+         * @return whether the value has one of the Java types of the scalar
+         */
+        private boolean isTemporal(Object value) {
+            for (Class<?> type : types) {
+                if (type.isInstance(value)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private TemporalAccessor parse(String value, Function<String, RuntimeException> error) {
+            try {
+                return parser.apply(value);
+            } catch (DateTimeParseException e) {
+                String snippet = value.length() > MAX_DESCRIBED ? value.substring(0, MAX_DESCRIBED) + "..." : value;
+                throw error.apply("Expected an ISO-8601 " + name + " but was " + snippet);
+            }
+        }
     }
 }
