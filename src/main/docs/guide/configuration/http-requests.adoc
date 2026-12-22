@@ -3,7 +3,7 @@ The GraphQL endpoint follows the https://graphql.github.io/graphql-over-http/dra
 [[http-media-types]]
 === Response media types
 
-The endpoint answers with `application/graphql-response+json`, or with `application/json` when the request's `Accept` header prefers it. A request without an `Accept` header, or one that accepts both equally, such as `Accept: \*/*`, gets `application/graphql-response+json`, unless <<http-legacy-status-codes, legacy status codes>> are configured. A request that accepts neither is rejected with `406 Not Acceptable`. Responses declare `charset=utf-8`.
+The endpoint answers with `application/graphql-response+json`, or with `application/json` when the request's `Accept` header prefers it. A request without an `Accept` header, or one that accepts both equally, such as `+Accept: */*+`, gets `application/graphql-response+json`, unless <<http-legacy-status-codes, legacy status codes>> are configured. A request that accepts neither is rejected with `406 Not Acceptable`. Responses declare `charset=utf-8`.
 
 The `application/json` label is used only on a success; an error status keeps `application/graphql-response+json`, as the specification requires.
 
@@ -79,7 +79,7 @@ Since the `Accept` header picks the media type of a response, every response car
 
 With `graphql.http.legacy-status-codes: true`, the endpoint answers as versions before 6.0 did:
 
-* A request without an `Accept` header, or whose `Accept` header does not name `application/graphql-response+json` and accepts `application/json` at least as much, such as `Accept: \*/*` or `Accept: application/*`, is answered with `application/json`, as it was in 5.x. Most clients written for 5.x send such a header, or none. A request that names `application/graphql-response+json`, such as `Accept: application/graphql-response+json, \*/*`, still gets it, with the status codes above.
+* A request without an `Accept` header, or whose `Accept` header does not name `application/graphql-response+json` and accepts `application/json` at least as much, such as `+Accept: */*+` or `+Accept: application/*+`, is answered with `application/json`, as it was in 5.x. Most clients written for 5.x send such a header, or none. A request that names `application/graphql-response+json`, such as `+Accept: application/graphql-response+json, */*+`, still gets it, with the status codes above.
 * A request answered with `application/json` gets status `200`, with its errors in the body, when it fails once it is executed: its document does not parse, has too many tokens, fails validation or is too deep or complex, the operation cannot be determined, its variables cannot be coerced, a `POST` request is for a subscription, or the operation times out.
 * A `POST` request without a `query`, or with a `null` one, gets `200` and the error `The query parameter is required`, where 5.x executed it as an empty document. This applies to the `operations` of a multipart request too.
 

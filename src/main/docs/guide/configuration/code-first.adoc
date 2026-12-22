@@ -31,7 +31,20 @@ public record Book(@GraphQLId @NonNull String id, @NonNull String title, @Nullab
 public record BookInput(@NonNull String title, @Nullable Genre genre) { }
 ----
 
-The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the module's id. With the `micronaut.graphql.module` annotation processor option, the id is the name it gives the module if that has only ASCII letters and digits, and otherwise the name with `_` for each other character, followed by `_` and the first 8 hexadecimal digits of the name's SHA-256 digest, so `books-api` becomes `books_api_` and 8 hexadecimal digits. Without the option, the id is the first 16 hexadecimal digits of a SHA-256 digest of the names of the module's `@GraphQLApi` classes. The exact path is the one the module's index lists. The module's index lists the file as its SDL, which the runtime loads like any other:
+A value is nullable unless its type is primitive, it is annotated non-null, as with `@NonNull` above, or it is in a class or package annotated with JSpecify `@NullMarked`. To annotate only what can be `null`, mark the package:
+
+.src/main/java/example/package-info.java
+[source,java]
+----
+@NullMarked
+package example;
+
+import org.jspecify.annotations.NullMarked;
+----
+
+There, `List<Book> books(@Nullable Genre genre)` gives the same field as the `books` method above. See <<code-first-nullability, Nullability>> for the details.
+
+The processor writes the schema to `META-INF/micronaut/graphql/generated/<module>/schema.graphqls`, where `<module>` is the module's id. With the `micronaut.graphql.module` annotation processor option, the id is the name it gives the module if that has only ASCII letters and digits, and otherwise the name with an underscore for each other character, followed by an underscore and the first 8 hexadecimal digits of the name's SHA-256 digest, so `books-api` becomes `books_api_` and 8 hexadecimal digits. Without the option, the id is the first 16 hexadecimal digits of a SHA-256 digest of the names of the module's `@GraphQLApi` classes. The exact path is the one the module's index lists. The module's index lists the file as its SDL, which the runtime loads like any other:
 
 .META-INF/micronaut/graphql/generated/<module>/schema.graphqls
 [source,graphql]
@@ -71,6 +84,9 @@ The file is a build output that you can diff in review, publish to a schema regi
 [cols="1,1"]
 |===
 |Java type |GraphQL type
+
+|A primitive, a type annotated non-null, or in `@NullMarked` code a type not annotated `@Nullable`
+|The GraphQL type of the rows below, non-null, such as `Int!`. Any other type is <<code-first-nullability, nullable>>.
 
 |A class or record
 |An object type of its readable properties, and the fields of the `@Field` methods whose `@Source` it is. The class must be annotated with `@Introspected` or `@Serdeable`, so that its properties are read without reflection.
@@ -131,6 +147,7 @@ The module provides the scalars in the last five rows. A `RuntimeWiringConfigure
 
 `BigInteger` and `BigDecimal` accept at most 1000 digits, and an exponent of at most 1000, so that a value such as `1e999999999` is rejected rather than expanded. A temporal scalar returns only the Java types of its row, or an ISO-8601 string of its own type: a `LocalDateTime` returned for a `Date` field is an error rather than a value of another format.
 
+[[code-first-nullability]]
 A value is nullable unless it is primitive or annotated non-null: with `@NonNull`, `@NotNull` or `@Nonnull` of any package, which includes the annotations Kotlin compiles its non-null types to. Annotate the type arguments of a list to make its elements non-null, as in `List<@NonNull Book>`.
 
 In a class or package annotated with JSpecify `@NullMarked`, values and list elements are non-null unless annotated `@Nullable`. There an unannotated `List<String>` gives `[String!]!`, and `List<@Nullable String>` gives `[String]!`.

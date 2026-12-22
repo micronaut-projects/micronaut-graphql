@@ -19,8 +19,10 @@ Graph__i__QL runs queries and mutations over HTTP, and subscriptions over <<grap
 subscriptions from the page, which connects to `graphql.graphql-ws.path`. While graphql-ws is off, Graph__i__QL reports an error for a subscription.
 
 If further customisations are required, a custom Graph__i__QL
-https://github.com/micronaut-projects/micronaut-graphql/blob/serving-over-http/graphql/src/main/resources/graphiql/index.html[template]
-can be provided. Either by providing the custom template at `src/main/resources/graphiql/index.html` or via the `graphiql.template-path`
+https://github.com/{githubSlug}/blob/master/graphql/src/main/resources/graphiql/index.html[template]
+can be provided. Either by providing the custom template at `src/main/resources/graphiql/index.html` or via the `graphql.graphiql.template-path`
 application property pointing to a different template location.
 In that case it could also be useful to dynamically replace additional parameters in the template via the `graphql.graphiql.template-parameters`
 application property. Every `${...}` placeholder in the template must be resolved by one of these parameters, or the page fails to render with an error that names the placeholder.
+The values of these parameters are inserted as they are, so escape them for the place in the template that uses them. Of the values that the module provides,
+`${pageTitle}` is escaped for HTML, and `${graphqlPath}`, `${graphqlWsPath}` and `${graphiqlPath}` for a JavaScript string.
