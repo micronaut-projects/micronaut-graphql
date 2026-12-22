@@ -37,7 +37,8 @@ class GraphQLWsHandlerSendSpec extends Specification {
         execute(_) >> { CompletableFuture.completedFuture(ExecutionResult.newExecutionResult().data([foo: "bar"]).build()) }
     }
 
-    GraphQLWsHandler handler = new GraphQLWsHandler(Stub(ScheduledExecutorTaskScheduler), executor, new GraphQLWsConfiguration())
+    GraphQLWsHandler handler = new GraphQLWsHandler(Stub(ScheduledExecutorTaskScheduler), executor,
+            new GraphQLWsConfiguration(), [], new GraphQLExecutionConfiguration())
 
     private Mono<Message> send(Message message) {
         sent << message
@@ -245,7 +246,8 @@ class GraphQLWsHandlerSendSpec extends Specification {
                 return result
             }
         }
-        starting = new GraphQLWsHandler(Stub(ScheduledExecutorTaskScheduler), synchronous, new GraphQLWsConfiguration())
+        starting = new GraphQLWsHandler(Stub(ScheduledExecutorTaskScheduler), synchronous,
+                new GraphQLWsConfiguration(), [], new GraphQLExecutionConfiguration())
         starting.onOpen(session, HttpRequest.GET("/graphql-ws"))
         Mono.from(starting.onMessage(new ConnectionInitMessage(), session)).block()
         sent.clear()

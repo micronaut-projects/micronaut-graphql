@@ -124,37 +124,6 @@ public class GraphQLWsHandler {
     /**
      * Constructor for the graphql-ws WebSocket handler.
      *
-     * @param scheduler The task scheduler for handling connection initialisation timeouts.
-     * @param executor The executor of GraphQL operations.
-     * @param configuration The configuration of the graphql-ws support.
-     * @deprecated Use {@link #GraphQLWsHandler(ScheduledExecutorTaskScheduler, GraphQLExecutor, GraphQLWsConfiguration, List, GraphQLExecutionConfiguration)}
-     */
-    @Deprecated(since = "6.0.0", forRemoval = true)
-    public GraphQLWsHandler(ScheduledExecutorTaskScheduler scheduler, GraphQLExecutor executor, GraphQLWsConfiguration configuration) {
-        this(scheduler, executor, configuration, List.of());
-    }
-
-    /**
-     * Constructor for the graphql-ws WebSocket handler.
-     *
-     * @param scheduler The task scheduler for timeouts and keep-alive pings.
-     * @param executor The executor of GraphQL operations.
-     * @param configuration The configuration of the graphql-ws support.
-     * @param interceptors The handlers of {@code connection_init} messages.
-     * @since 6.0.0
-     * @deprecated Use {@link #GraphQLWsHandler(ScheduledExecutorTaskScheduler, GraphQLExecutor, GraphQLWsConfiguration, List, GraphQLExecutionConfiguration)}
-     */
-    @Deprecated(since = "6.0.0", forRemoval = true)
-    public GraphQLWsHandler(ScheduledExecutorTaskScheduler scheduler,
-                            GraphQLExecutor executor,
-                            GraphQLWsConfiguration configuration,
-                            List<GraphQLWsConnectionInterceptor> interceptors) {
-        this(scheduler, executor, configuration, interceptors, new GraphQLExecutionConfiguration());
-    }
-
-    /**
-     * Constructor for the graphql-ws WebSocket handler.
-     *
      * @param scheduler              The task scheduler for timeouts and keep-alive pings.
      * @param executor               The executor of GraphQL operations.
      * @param configuration          The configuration of the graphql-ws support.
