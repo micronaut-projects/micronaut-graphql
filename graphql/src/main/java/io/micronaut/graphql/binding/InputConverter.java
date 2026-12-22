@@ -47,6 +47,7 @@ import java.util.Collection;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -54,6 +55,7 @@ import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Converts the coerced value of an argument, as GraphQL Java gives it, to the type of the
@@ -296,42 +298,79 @@ final class InputConverter {
         checkDepth(depth);
         Class<?> type = target.getType();
         if (type.isArray()) {
-            Argument<?> component = Argument.of(type.getComponentType());
-            Object array = Array.newInstance(type.getComponentType(), values.size());
-            int i = 0;
-            for (Object value : values) {
-                Array.set(array, i, element(value, component, element, depth, i));
-                i++;
-            }
-            return array;
+            return convertArray(values, target, element, depth);
         }
         Argument<?> elementArgument = typeArgument(target);
         Collection<Object> converted = Set.class.isAssignableFrom(type)
-                ? (type.isAssignableFrom(LinkedHashSet.class) ? LinkedHashSet.newLinkedHashSet(values.size()) : HashSet.newHashSet(values.size()))
+                ? LinkedHashSet.newLinkedHashSet(values.size())
                 : new ArrayList<>(values.size());
         int i = 0;
         for (Object value : values) {
             converted.add(element(value, elementArgument, element, depth, i++));
         }
-        if (type.isInstance(converted)) {
-            return converted;
+        return type.isInstance(converted) ? converted : copyTo(converted, target);
+    }
+
+    private Object convertArray(Collection<?> values, Argument<?> target, @Nullable GraphQLInputType element, int depth) {
+        Class<?> componentType = target.getType().getComponentType();
+        // has the type arguments of the component, such as those of List<Long>[], which its class
+        // does not. A wildcard bounded by an array names no component
+        Argument<?> component = target.componentType();
+        if (component == null) {
+            component = Argument.of(componentType);
         }
-        return convertRequired(converted, target);
+        Object array = Array.newInstance(componentType, values.size());
+        int i = 0;
+        for (Object value : values) {
+            Array.set(array, i, element(value, component, element, depth, i));
+            i++;
+        }
+        return array;
+    }
+
+    /**
+     * Copies the elements of a list to a collection type that neither a list nor a hash set is.
+     * The conversion service has no converter to a {@link java.util.SortedSet} or a {@link Deque}.
+     */
+    private Object copyTo(Collection<Object> elements, Argument<?> target) {
+        Class<?> type = target.getType();
+        if (type.isAssignableFrom(TreeSet.class)) {
+            try {
+                return new TreeSet<>(elements);
+            } catch (ClassCastException | NullPointerException e) {
+                // an element without an order: a value that is not Comparable, or null
+                throw new InvalidInputException(target, e);
+            }
+        }
+        if (type.isAssignableFrom(LinkedList.class)) {
+            // has the null elements of the list, which an ArrayDeque refuses
+            return new LinkedList<>(elements);
+        }
+        return convertRequired(elements, target);
     }
 
     private @Nullable Object element(@Nullable Object value, Argument<?> target, @Nullable GraphQLInputType graphQLType,
                                      int depth, int index) {
         try {
-            return convert(value, target, graphQLType, depth);
+            Object converted = convert(value, target, graphQLType, depth);
+            if (converted == null && target.isPrimitive()) {
+                throw new InvalidInputException(target, new IllegalArgumentException("An array of " + target.getTypeName() + " has no null element"));
+            }
+            return converted;
         } catch (InvalidInputException e) {
             throw e.at("[" + index + "]");
         }
     }
 
+    /**
+     * Converts the value of a field that was sent. A primitive that the field sets, through the
+     * constructor or a property, has the default value of its type when the field is null.
+     */
     private @Nullable Object field(String name, @Nullable Object value, Argument<?> target,
                                    @Nullable GraphQLInputType graphQLType, int depth) {
         try {
-            return convert(true, value, target, graphQLType, depth);
+            Object converted = convert(true, value, target, graphQLType, depth);
+            return converted == null && target.isPrimitive() ? defaultPrimitiveValue(target.getType()) : converted;
         } catch (InvalidInputException e) {
             throw e.at("." + name);
         }
@@ -349,9 +388,8 @@ final class InputConverter {
             ConstructorArgPlan argPlan = plan.constructorArguments[i];
             Argument<?> argType = resolveArgument(argPlan.argument, typeVariables);
             if (argPlan.isPresent(values)) {
-                Object converted = field(argPlan.graphQLName, values.get(argPlan.graphQLName), argType,
+                arguments[i] = field(argPlan.graphQLName, values.get(argPlan.graphQLName), argType,
                         fieldType(objectType, argPlan.graphQLName), depth);
-                arguments[i] = converted == null ? nullConstructorValue(argType) : converted;
             } else {
                 arguments[i] = omittedConstructorValue(argType);
                 KotlinDefaultConstructor.omit(masks, i);
@@ -427,13 +465,6 @@ final class InputConverter {
             return defaultPrimitiveValue(type);
         }
         return null;
-    }
-
-    /**
-     * @return the value of a constructor parameter whose field is explicitly null
-     */
-    private static @Nullable Object nullConstructorValue(Argument<?> argument) {
-        return argument.isPrimitive() ? defaultPrimitiveValue(argument.getType()) : null;
     }
 
     private static Object defaultPrimitiveValue(Class<?> primitive) {

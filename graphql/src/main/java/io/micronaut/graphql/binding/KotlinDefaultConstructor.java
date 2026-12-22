@@ -15,31 +15,21 @@
  */
 package io.micronaut.graphql.binding;
 
-import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.type.Argument;
+import kotlin.jvm.internal.DefaultConstructorMarker;
 import org.jspecify.annotations.Nullable;
 
-import java.lang.annotation.Annotation;
 import java.lang.reflect.Constructor;
 
 /**
  * The synthetic constructor of a Kotlin class that applies the defaults of the parameters that a
  * bit mask marks as omitted, and only those. Only a Kotlin class has one; the processor registers
- * the constructors of each input type for native images. Kotlin is optional, so its types are
- * looked up by name.
+ * the constructors of each input type for native images.
  *
  * @param <T> the Kotlin class
  * @since 6.0.0
  */
 final class KotlinDefaultConstructor<T> {
-
-    /**
-     * The annotation that the Kotlin compiler puts on every class, or {@code null} without Kotlin.
-     */
-    private static final @Nullable Class<? extends Annotation> METADATA =
-            ClassUtils.forName("kotlin.Metadata", KotlinDefaultConstructor.class.getClassLoader())
-                    .<Class<? extends Annotation>>map(type -> type.asSubclass(Annotation.class))
-                    .orElse(null);
 
     private final Constructor<T> constructor;
     private final int maskCount;
@@ -54,11 +44,11 @@ final class KotlinDefaultConstructor<T> {
      * @param parameters the parameters of its constructor
      * @param <T>        the class
      * @return the synthetic constructor that applies the defaults of the parameters, or
-     * {@code null} if the class is not a Kotlin class, or no parameter has a default
+     * {@code null} if there is none, as the class is not a Kotlin class or no parameter has a default
      */
     @SuppressWarnings("unchecked")
     static <T> @Nullable KotlinDefaultConstructor<T> find(Class<T> type, Argument<?>[] parameters) {
-        if (METADATA == null || parameters.length == 0 || !type.isAnnotationPresent(METADATA)) {
+        if (parameters.length == 0) {
             return null;
         }
         int maskCount = ((parameters.length - 1) / Integer.SIZE) + 1;
@@ -77,8 +67,7 @@ final class KotlinDefaultConstructor<T> {
      * marker that tells the constructor from another
      */
     private static boolean appliesDefaults(Class<?>[] types, Argument<?>[] parameters, int maskCount) {
-        if (types.length != parameters.length + maskCount + 1
-                || !"kotlin.jvm.internal.DefaultConstructorMarker".equals(types[types.length - 1].getName())) {
+        if (types.length != parameters.length + maskCount + 1) {
             return false;
         }
         for (int i = 0; i < parameters.length; i++) {
@@ -91,7 +80,8 @@ final class KotlinDefaultConstructor<T> {
                 return false;
             }
         }
-        return true;
+        // last, as this needs Kotlin, which is optional: a class with such a constructor has it
+        return types[types.length - 1] == DefaultConstructorMarker.class;
     }
 
     /**

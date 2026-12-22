@@ -116,9 +116,25 @@ class InputConverterSpec extends Specification {
         LinkedHashSet | [3, 1]
         HashSet       | [3, 1]
         SequencedSet  | [3, 1]
+        SortedSet     | [1, 3]
+        NavigableSet  | [1, 3]
         TreeSet       | [1, 3]
         LinkedList    | [3, 1, 3]
+        Deque         | [3, 1, 3]
+        ArrayDeque    | [3, 1, 3]
         Queue         | [3, 1, 3]
+    }
+
+    void "the elements of an array of a generic type convert to the type it was written with"() {
+        when:
+        GenericArrays arrays = (GenericArrays) converter.convert(
+                [optionals: ["1", null], lists: [["2"], ["3", "4"]], values: ["5", null], nested: [[["6"]], []]], Argument.of(GenericArrays))
+
+        then:
+        arrays.optionals() as List == [Optional.of(1L), Optional.empty()]
+        arrays.lists() as List == [[2L], [3L, 4L]]
+        arrays.values() as List == [InputValue.of(5L), InputValue.of(null)]
+        arrays.nested()*.toList() == [[[6L]], []]
     }
 
     void "a collection is one value for a scalar, and a list of elements to convert otherwise: #description"() {
@@ -187,6 +203,20 @@ class InputConverterSpec extends Specification {
         [colour: "DARK"]                                              || 10   | Shade.LIGHT | InputValue.omitted()
     }
 
+    void "a primitive property whose field is null has the default value of its type, as a constructor parameter has"() {
+        when:
+        PrimitiveProperties properties = (PrimitiveProperties) converter.convert(values, Argument.of(PrimitiveProperties))
+
+        then:
+        [properties.b, properties.i, properties.l, properties.d, properties.f, properties.s, properties.y, properties.c] == expected
+
+        where:
+        values                                                                   | expected
+        [b: null, i: null, l: null, d: null, f: null, s: null, y: null, c: null] | [false, 0, 0L, 0d, 0f, (short) 0, (byte) 0, (char) 0]
+        [i: null, l: "2"]                                                        | [true, 0, 2L, 1d, 1f, (short) 1, (byte) 1, "a" as char]
+        [:]                                                                      | [true, 1, 1L, 1d, 1f, (short) 1, (byte) 1, "a" as char]
+    }
+
     void "an input object is built by the static method that creates it, or by its builder: #type.simpleName"() {
         expect:
         converter.convert([name: "a"], Argument.of(type)).name == expected
@@ -222,6 +252,12 @@ class InputConverterSpec extends Specification {
         Argument.of(Shade)                                  | "PURPLE"                 | "input"         | "Shade"
         Argument.of(int[])                                  | [1, "x"]                 | "input[1]"      | "int"
         Argument.setOf(Shade)                               | ["PURPLE"]               | "input[0]"      | "Shade"
+        // a primitive array has no null, and a sorted set neither null nor a value without an order
+        Argument.of(int[])                                  | [1, null]                | "input[1]"      | "int"
+        Argument.of(boolean[][])                            | [[true], [false, null]]  | "input[1][1]"   | "boolean"
+        Argument.of(SortedSet, Integer)                     | [1, null]                | "input"         | "SortedSet"
+        Argument.of(NavigableSet, Wrappers)                 | [[value: 1]]             | "input"         | "NavigableSet"
+        Argument.of(TreeSet, Wrappers)                      | [[value: 1]]             | "input"         | "TreeSet"
         Argument.of(Optional, Argument.listOf(Integer))     | [1, 2, "x"]              | "input[2]"      | "Integer"
         Argument.of(OptionalInt)                            | "x"                      | "input"         | "int"
         Argument.of(Settings)                               | [size: "x"]              | "input.size"    | "int"
@@ -289,6 +325,22 @@ class InputConverterSpec extends Specification {
 
     @Introspected
     static record Wrappers(InputValue<Integer> value, Optional<Integer> optional, @Nullable Integer plain) {
+    }
+
+    @Introspected
+    static record GenericArrays(Optional<Long>[] optionals, List<Long>[] lists, InputValue<Long>[] values, List<Long>[][] nested) {
+    }
+
+    @Introspected
+    static class PrimitiveProperties {
+        boolean b = true
+        int i = 1
+        long l = 1
+        double d = 1
+        float f = 1
+        short s = 1
+        byte y = 1
+        char c = 'a'
     }
 
     @Introspected

@@ -33,7 +33,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletionException;
 
 import static io.micronaut.graphql.GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON;
 import static io.micronaut.graphql.GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON_UTF8;
@@ -179,7 +178,7 @@ final class GraphQLHttpStatusMapper {
     }
 
     MutableHttpResponse<byte[]> failed(MutableHttpResponse<byte[]> httpResponse, Throwable e) {
-        Throwable cause = unwrap(e);
+        Throwable cause = GraphQLErrorMapper.unwrap(e);
         if (cause instanceof GraphQLRequestException requestException) {
             return requestError(httpResponse, requestException.getStatus(), requestException.getMessage());
         }
@@ -200,7 +199,7 @@ final class GraphQLHttpStatusMapper {
      * @return the result
      */
     Map<String, Object> failedItem(Throwable e) {
-        Throwable cause = unwrap(e);
+        Throwable cause = GraphQLErrorMapper.unwrap(e);
         String defaultMessage = executionConfiguration.getErrors().getDefaultMessage();
         if (cause instanceof HttpStatusException statusException) {
             return errors(message(statusException));
@@ -215,14 +214,6 @@ final class GraphQLHttpStatusMapper {
 
     private static String message(HttpStatusException statusException) {
         return HttpStatusMessages.message(statusException);
-    }
-
-    private static Throwable unwrap(Throwable e) {
-        Throwable cause = e;
-        while (cause instanceof CompletionException && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        return cause;
     }
 
     static Map<String, Object> errors(String message) {

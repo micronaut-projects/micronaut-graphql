@@ -65,7 +65,8 @@ import java.util.TreeSet;
  *     GraphQL Cursor Connections specification.</li>
  *     <li>Java types the built-in scalars do not cover map to the scalars of
  *     {@code BuiltInScalars}: {@code Long}, {@code BigInteger}, {@code BigDecimal}, {@code Date},
- *     {@code Time}, {@code LocalDateTime} and {@code DateTime}.</li>
+ *     {@code Time}, {@code LocalDateTime} and {@code DateTime}, and a file of a multipart request
+ *     to {@code Upload}.</li>
  *     <li>A value is nullable unless it is primitive or annotated non-null ({@code @NonNull},
  *     {@code @NotNull} or {@code @Nonnull}, of any package).</li>
  * </ul>
@@ -114,29 +115,25 @@ final class SchemaGenerator {
     private final Descriptions descriptions;
     private boolean failed;
 
-    SchemaGenerator(VisitorContext context, List<ResolverBinding> bindings, SchemaFiles files, Element fallback) {
-        this(context, bindings, files, Map.of(), List.of(), new Descriptions(context, true), fallback);
-    }
-
     /**
      * @param context           the visitor context
      * @param bindings          the resolver methods of the module
      * @param files             the SDL files of the classpath, which the generated schema extends
-     * @param configuredScalars custom scalar mappings from build options
+     * @param scalars           the scalars that annotations and build options map Java types to
      * @param apis              the {@link io.micronaut.graphql.annotation.GraphQLApi} classes of the module,
      *                          whose {@link GraphQLDirectiveDefinition} annotations define directives
      * @param descriptions      the descriptions of the types, fields, arguments and enum values
      * @param fallback          the element to report errors on that no Java element causes
      */
     SchemaGenerator(VisitorContext context, List<ResolverBinding> bindings, SchemaFiles files,
-                    Map<String, String> configuredScalars, List<ClassElement> apis, Descriptions descriptions, Element fallback) {
+                    ScalarTypes scalars, List<ClassElement> apis, Descriptions descriptions, Element fallback) {
         this.context = context;
         this.descriptions = descriptions;
         this.bindings = bindings;
         this.apis = apis;
         this.fallback = fallback;
         this.external = new ExternalSchema(files);
-        this.scalars = new ScalarTypes(context, configuredScalars);
+        this.scalars = scalars;
         for (String root : external.rootTypes().values()) {
             owners.put(root, "the root type " + root);
         }

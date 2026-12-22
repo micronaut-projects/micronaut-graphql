@@ -54,7 +54,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -766,7 +765,7 @@ public class GraphQLController {
                 if (e == null) {
                     return result.toSpecification();
                 }
-                Throwable cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+                Throwable cause = GraphQLErrorMapper.unwrap(e);
                 if (cause instanceof CancellationException cancellation) {
                     throw cancellation;
                 }

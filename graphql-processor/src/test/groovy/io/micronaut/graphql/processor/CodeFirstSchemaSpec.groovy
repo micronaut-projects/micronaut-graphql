@@ -1337,6 +1337,113 @@ enum Genre {
 
     }
 
+    void "a file of a multipart request maps to Upload, as an argument, an element of a list and an input field"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.core.annotation.NonNull;
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.graphql.binding.InputValue;
+            import io.micronaut.http.multipart.CompletedFileUpload;
+            import java.util.List;
+
+            @Introspected
+            record Album(@NonNull String title, CompletedFileUpload cover, @NonNull List<@NonNull CompletedFileUpload> photos) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+
+                @Mutation
+                String one(@NonNull CompletedFileUpload file) { return ""; }
+
+                @Mutation
+                String optional(InputValue<CompletedFileUpload> file) { return ""; }
+
+                @Mutation
+                String many(@NonNull List<@NonNull CompletedFileUpload> files) { return ""; }
+
+                @Mutation
+                String album(@NonNull Album album) { return ""; }
+            }
+            ''')
+
+        then:
+        sdl.count("scalar Upload\n") == 1
+        sdl.contains("  one(file: Upload!): String\n")
+        sdl.contains("  optional(file: Upload): String\n")
+        sdl.contains("  many(files: [Upload!]!): String\n")
+        sdl.contains("input AlbumInput {\n  title: String!\n  cover: Upload\n  photos: [Upload!]!\n}")
+    }
+
+    void "the Upload scalar is not declared by a module that does not use it"() {
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                String version() { return ""; }
+            }
+            ''')
+
+        then:
+        !sdl.contains("Upload")
+    }
+
+    void "a field cannot return a file of a multipart request"() {
+        when:
+        generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.http.multipart.CompletedFileUpload;
+
+            @GraphQLApi
+            class Api {
+                @Query
+                CompletedFileUpload cover() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The field Query.cover has the type Upload in the schema, a file of a multipart request, which a field cannot return")
+    }
+
+    void "the mapping of the application wins over that of a file to Upload, and can name its own scalar Upload"() {
+        given:
+        options[GraphQLApiVisitor.SCALARS_OPTION] = "io.micronaut.http.multipart.CompletedFileUpload=File"
+
+        when:
+        String sdl = generate('''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import io.micronaut.http.multipart.CompletedFileUpload;
+
+            @GraphQLScalar("Upload")
+            record Asset(String url) {}
+
+            @GraphQLApi
+            class Api {
+                @Query
+                Asset asset(Asset like, CompletedFileUpload file) { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains("scalar File\n")
+        sdl.contains("scalar Upload\n")
+        sdl.contains("  asset(like: Upload, file: File): Upload\n")
+    }
+
     void "a module with no dependency declares the directives it applies"() {
         when: "the example of @GraphQLDirective, in a module of its own"
         String sdl = generate('''

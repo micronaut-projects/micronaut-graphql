@@ -91,7 +91,8 @@ class BatchedDataFetcherSpec extends Specification {
         ExecutionResult result = execute("{ items { id value: $field } }")
 
         then:
-        result.errors*.path == [["items", 0, "value"], ["items", 1, "value"], ["items", 2, "value"]]
+        result.errors*.path as Set == [["items", 0, "value"], ["items", 1, "value"], ["items", 2, "value"]] as Set
+        result.errors.size() == 3
         result.getData() == [items: [[id: "1", value: null], [id: "2", value: null], [id: "3", value: null]]]
 
         where:
@@ -103,8 +104,8 @@ class BatchedDataFetcherSpec extends Specification {
         ExecutionResult result = execute("subscription { changes { id value: failed } }")
         List<ExecutionResult> events = Flux.from((Publisher<ExecutionResult>) result.getData()).collectList().block()
 
-        then:
-        events*.getData() == [[changes: [id: "1", value: null]], [changes: [id: "2", value: null]]]
+        then: "in any order, as the batch of each event is loaded on its own"
+        events*.getData() as Set == [[changes: [id: "1", value: null]], [changes: [id: "2", value: null]]] as Set
         events*.errors*.path == [[["changes", "value"]], [["changes", "value"]]]
     }
 
