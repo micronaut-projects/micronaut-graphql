@@ -134,6 +134,14 @@ public abstract class AbstractGraphQLMojo extends AbstractMojo {
     }
 
     /**
+     * @param files the files and directories of a parameter, or {@code null}
+     * @return their paths
+     */
+    static List<Path> paths(List<File> files) {
+        return files == null ? List.of() : files.stream().map(File::toPath).toList();
+    }
+
+    /**
      * @param sources files and directories
      * @return whether they contain SDL files
      */

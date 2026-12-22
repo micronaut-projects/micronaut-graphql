@@ -43,7 +43,7 @@ The plugin adds these tasks:
 |Task |Purpose
 
 |`graphqlValidate`
-|Validates the schema, and the client operations against the schema the client calls (`client.schemaFiles`, or the schema when `client.schemaFiles` has no files). `check` depends on it. Skipped (`NO-SOURCE`) when neither schema has files.
+|Validates the schema, and the client operations against the schema the client calls (`client.schemaFiles`, or the schema when `client.schemaFiles` is empty). `check` depends on it. Skipped (`NO-SOURCE`) when neither schema has files.
 
 |`graphqlDiff`
 |Compares the schema with the baseline, writes `build/reports/graphql/diff/schema-diff.txt` and `schema-diff.json`, and fails on breaking changes. `check` depends on it, and it is skipped while the baseline does not exist. Once the baseline exists, a schema without files is reported as the removal of every type: delete the baseline when the API is removed on purpose.
@@ -52,7 +52,7 @@ The plugin adds these tasks:
 |Writes the baseline from the current schema, to create it or to accept changes.
 
 |`graphqlGenerateClient`
-|Generates Java records for the client operations into `build/generated/sources/graphql-client`, a source directory of the `main` source set, so `compileJava` runs it first. When the operations or the client schema files are removed, it deletes the sources it generated before and keeps the other files of the directory.
+|Generates Java records for the client operations into `build/generated/sources/graphql-client`, a source directory of the `main` source set, so `compileJava` runs it first. When the operations or the client schema files are removed, it deletes the sources it generated before and keeps the other files of the directory; operations without client schema files are reported with a warning. A file or directory that `client.schemaFiles` names but that has no SDL file, such as a mistyped path, fails this task and `graphqlValidate`.
 |===
 
 All the tasks are lazily configured, declare their inputs and outputs (so they are up to date when nothing changed), support the configuration cache, and are cacheable except `graphqlUpdateBaseline`, which writes into the source tree. `graphqlGenerateClient` owns its `outputDirectory` and refuses to run if it overlaps the project root, `src`, schema inputs, or operation inputs. They run the generator in an isolated worker: see <<build-plugins-generator-classpath, the generator class path>>.
@@ -212,7 +212,7 @@ As with Gradle, the records that `generate-client` writes use the JSpecify annot
 
 |`validate`
 |`process-classes`
-|Validates the schema and the client operations, after the compilation so that it can read a code-first schema.
+|Validates the schema, and the client operations against `clientSchemaFiles` or else the schema, after the compilation so that it can read a code-first schema. Skipped when there is no schema file and no `clientSchemaFiles`.
 
 |`diff`
 |`verify`
@@ -224,7 +224,7 @@ As with Gradle, the records that `generate-client` writes use the JSpecify annot
 
 |`generate-client`
 |`generate-sources`
-|Generates Java records for the client operations into `target/generated-sources/graphql` and adds that directory to the compile source roots. Without operations, it only deletes the sources it generated before. Executions may share the output directory when each generates its own `packageName`: each deletes only the sources it generated, which it lists in `.micronaut-graphql-client-<execution id>-<digest>.files` there, and keeps those that another execution generates now, such as a package that execution took over.
+|Generates Java records for the client operations into `target/generated-sources/graphql` and adds that directory to the compile source roots. Without operations, it only deletes the sources it generated before; operations without a schema fail the build. Executions may share the output directory when each generates its own `packageName`: each deletes only the sources it generated, which it lists in `.micronaut-graphql-client-<execution id>-<digest>.files` there, and keeps those that another execution generates now, such as a package that execution took over.
 |===
 
 The parameters mirror the Gradle extension, with Maven paths:
@@ -240,6 +240,10 @@ The parameters mirror the Gradle extension, with Maven paths:
 |`schemaFiles`
 |none: SDL files or directories that replace `schemaDirectory`
 |all
+
+|`clientSchemaFiles`
+|none: SDL files or directories of the schema of the API that the client operations call, when it is not the schema of the application. The operations are then validated against it, and the client generated from it. The goals fail when it has no SDL file
+|`validate`, `generate-client`
 
 |`codeFirst` (`graphql.codeFirst`)
 |`false`: when `true`, read the schema the annotation processor generates in `target/classes`
