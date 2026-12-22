@@ -79,6 +79,7 @@ final class DefaultValueConverter {
         "java.time.LocalTime",
         "java.time.LocalDateTime",
         "java.time.OffsetDateTime",
+        "java.time.OffsetTime",
         "java.time.ZonedDateTime",
         "java.time.Instant"
     );

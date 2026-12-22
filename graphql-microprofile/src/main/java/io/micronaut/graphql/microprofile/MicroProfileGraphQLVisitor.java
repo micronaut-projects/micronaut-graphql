@@ -80,7 +80,8 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
     private static final Map<String, Class<? extends Annotation>> OPERATIONS = Map.of(
         PACKAGE + "Query", Query.class,
         PACKAGE + "Mutation", Mutation.class,
-        "io.smallrye.graphql.api.Subscription", Subscription.class);
+        PACKAGE + "Subscription", Subscription.class,
+        SmallRyeSubscriptionMapper.SUBSCRIPTION, Subscription.class);
 
     private static final String DEFAULT_VALUE = PACKAGE + "DefaultValue";
     /**

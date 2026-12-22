@@ -1,0 +1,9 @@
+{
+  "resources": {
+    "includes": [
+      {
+        "pattern": "\\QMETA-INF/microprofile-config.properties\\E"
+      }
+    ]
+  }
+}

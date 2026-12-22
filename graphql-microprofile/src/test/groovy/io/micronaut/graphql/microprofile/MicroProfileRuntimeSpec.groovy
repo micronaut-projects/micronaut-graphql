@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.microprofile
 
+import graphql.ErrorType
 import graphql.ExecutionResult
 import io.micronaut.context.ApplicationContext
 import io.micronaut.graphql.GraphQLErrorType
@@ -61,6 +62,16 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
             PublicException(String message) { super(message); }
         }
 
+        class ClassifiedException extends Exception implements graphql.GraphQLError {
+            ClassifiedException(String message) { super(message); }
+            @Override
+            public List<graphql.language.SourceLocation> getLocations() { return null; }
+            @Override
+            public graphql.ErrorClassification getErrorType() { return graphql.ErrorType.ValidationError; }
+            @Override
+            public java.util.Map<String, Object> getExtensions() { return java.util.Map.of("reason", "retired"); }
+        }
+
         @GraphQLApi
         public class Api {
 
@@ -72,6 +83,26 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
 
             @Query
             public String hidden() throws SecretException { throw new TransitiveSecretException("Secret plan"); }
+
+            @Query
+            public String wrappedChecked() throws Exception { return failed(new UnknownHeroException("No such hero")).get(); }
+
+            @Query
+            public String wrappedUnchecked() throws Exception { return failed(new IllegalStateException("Database password is 1234")).get(); }
+
+            @Query
+            public String wrappedHidden() throws Exception { return failed(new SecretException("Secret plan")).get(); }
+
+            @Query
+            public String classified() throws ClassifiedException { throw new ClassifiedException("The hero retired"); }
+
+            @Query
+            public String wrappedClassified() throws Exception { return failed(new ClassifiedException("The hero retired")).get(); }
+
+            @Query
+            public String wrappedShown() throws Exception { return failed(new PublicException("Try again later")).get(); }
+
+            private static CompletableFuture<String> failed(Throwable error) { return CompletableFuture.failedFuture(error); }
 
             @Query
             public String shown() { throw new PublicException("Try again later"); }
@@ -132,6 +163,63 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
             showMessagesFor == ['test.PublicException', "java.io.UncheckedIOException"]
             hideMessagesFor == ['test.SecretException']
         }
+
+        cleanup:
+        context.close()
+    }
+
+    void "an exception that a future wraps shows its message as the one that the future failed with does: #field"() {
+        given:
+        ApplicationContext context = start([
+            "mp.graphql.defaultErrorMessage": "Something went wrong",
+            "mp.graphql.exceptionsBlackList": 'test.SecretException',
+            "mp.graphql.exceptionsWhiteList": 'test.PublicException'], api)
+
+        expect:
+        message(context, field) == expected
+
+        cleanup:
+        context.close()
+
+        where:
+        field              | expected
+        "wrappedChecked"   | "No such hero"
+        "wrappedUnchecked" | "Something went wrong"
+        "wrappedHidden"    | "Something went wrong"
+        "wrappedShown"     | "Try again later"
+    }
+
+    void "a checked exception that is a GraphQLError keeps its classification and extensions, #description"() {
+        given:
+        ApplicationContext context = start([:], api)
+
+        when:
+        ExecutionResult result = execute(context, "{ $field }")
+
+        then:
+        result.errors.size() == 1
+        with(result.errors[0]) {
+            message == "The hero retired"
+            errorType == ErrorType.ValidationError
+            extensions == [reason: "retired"]
+            path == [field]
+        }
+
+        cleanup:
+        context.close()
+
+        where:
+        description           | field
+        "thrown"              | "classified"
+        "wrapped by a future" | "wrappedClassified"
+    }
+
+    void "the message of an unchecked exception is that of MicroProfile GraphQL by default"() {
+        given:
+        ApplicationContext context = start([:], api)
+
+        expect:
+        message(context, "unchecked") == "Server Error"
 
         cleanup:
         context.close()
@@ -249,6 +337,109 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         context.close()
     }
 
+    void "the partial results of a batch method are those of each object, with its error once: #field"() {
+        given:
+        Path heroes = compile("test.HeroApi", HEROES)
+        ApplicationContext context = start([:], heroes)
+
+        when:
+        ExecutionResult result = execute(context, "{ heroes { name $field } }")
+
+        then: "each object has its own, and the first the error"
+        result.data == [heroes: [[name: "Iron Man", (field): values[0]], [name: "Thor", (field): values[1]], [name: "Hulk", (field): values[2]]]]
+        result.errors*.message == ["No team for Thor"]
+        result.errors*.path == [["heroes", 0, field]]
+
+        cleanup:
+        context.close()
+
+        where:
+        field        | values
+        "team"       | ["Avengers", null, "Defenders"]
+        "teamLater"  | ["Avengers", null, "Defenders"]
+        "teamByHero" | ["Avengers", null, "Defenders"]
+        "allies"     | [["Thor"], null, []]
+        "joined"     | ["04/05/2012", null, "13/06/2008"]
+    }
+
+    void "the partial results of a batch method that are not one for each object are left out: #field"() {
+        given:
+        Path heroes = compile("test.HeroApi", HEROES)
+        ApplicationContext context = start([:], heroes)
+
+        when:
+        ExecutionResult result = execute(context, "{ heroes { $field } }")
+
+        then: "as those of a batch method that fails without any"
+        result.data == [heroes: [[(field): null], [(field): null], [(field): null]]]
+        result.errors*.message == ["No teams"] * 3
+        result.errors*.path == [["heroes", 0, field], ["heroes", 1, field], ["heroes", 2, field]]
+
+        cleanup:
+        context.close()
+
+        where:
+        field << ["short", "notAList", "none"]
+    }
+
+    private static final String HEROES = '''
+        package test;
+
+        import java.time.LocalDate;
+        import java.util.Arrays;
+        import java.util.List;
+        import java.util.Map;
+        import java.util.concurrent.CompletableFuture;
+        import java.util.concurrent.CompletionStage;
+        import org.eclipse.microprofile.graphql.*;
+
+        @io.micronaut.core.annotation.Introspected
+        record Hero(String name) { }
+
+        @GraphQLApi
+        public class HeroApi {
+
+            private static final List<String> TEAMS = Arrays.asList("Avengers", null, "Defenders");
+
+            @Query
+            public List<Hero> heroes() { return List.of(new Hero("Iron Man"), new Hero("Thor"), new Hero("Hulk")); }
+
+            public List<String> team(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No team for Thor", TEAMS);
+            }
+
+            public CompletionStage<List<String>> teamLater(@Source List<Hero> heroes) {
+                return CompletableFuture.failedFuture(new GraphQLException("No team for Thor", TEAMS));
+            }
+
+            public Map<Hero, String> teamByHero(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No team for Thor", Map.of(new Hero("Hulk"), "Defenders", new Hero("Iron Man"), "Avengers"));
+            }
+
+            public List<List<String>> allies(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No team for Thor", Arrays.asList(List.of("Thor"), null, List.of()));
+            }
+
+            @DateFormat("dd/MM/yyyy")
+            public List<LocalDate> joined(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No team for Thor", Arrays.asList(LocalDate.of(2012, 5, 4), null, LocalDate.of(2008, 6, 13)));
+            }
+
+            @Name("short")
+            public List<String> tooShort(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No teams", List.of("Avengers"));
+            }
+
+            public List<String> notAList(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No teams", "Avengers");
+            }
+
+            public List<String> none(@Source List<Hero> heroes) throws GraphQLException {
+                throw new GraphQLException("No teams");
+            }
+        }
+        '''
+
     void "a date that does not parse is reported with the argument it is the value of"() {
         given:
         ApplicationContext context = start([:], api)
@@ -313,7 +504,7 @@ class MicroProfileRuntimeSpec extends CompilingSpec {
         e.cause instanceof StackOverflowError
 
         and: "another exception is still an error of its field"
-        message(context, "unchecked") == GraphQLExecutionConfiguration.ErrorsConfiguration.DEFAULT_MESSAGE
+        message(context, "unchecked") == "Server Error"
 
         cleanup:
         context.close()

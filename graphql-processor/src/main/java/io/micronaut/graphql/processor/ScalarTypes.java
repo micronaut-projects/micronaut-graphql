@@ -67,6 +67,7 @@ final class ScalarTypes {
             entry("java.math.BigDecimal", "BigDecimal"),
             entry("java.time.LocalDate", "Date"),
             entry("java.time.LocalTime", "Time"),
+            entry("java.time.OffsetTime", "Time"),
             entry("java.time.LocalDateTime", "LocalDateTime"),
             entry("java.time.OffsetDateTime", DATE_TIME),
             entry("java.time.ZonedDateTime", DATE_TIME),

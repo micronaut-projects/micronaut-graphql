@@ -27,8 +27,6 @@ import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutionException;
 
 /**
  * Fails the execution of an operation with a {@link java.lang.Error}, such as an
@@ -49,18 +47,10 @@ final class JavaErrorInstrumentation implements Instrumentation {
                                                                         InstrumentationExecutionParameters parameters,
                                                                         @Nullable InstrumentationState state) {
         for (GraphQLError error : executionResult.getErrors()) {
-            if (error instanceof ExceptionWhileDataFetching fetchError && unwrap(fetchError.getException()) instanceof Error javaError) {
+            if (error instanceof ExceptionWhileDataFetching fetchError && WrappedExceptions.unwrap(fetchError.getException()) instanceof Error javaError) {
                 return CompletableFuture.failedFuture(javaError);
             }
         }
         return CompletableFuture.completedFuture(executionResult);
-    }
-
-    private static @Nullable Throwable unwrap(@Nullable Throwable error) {
-        Throwable cause = error;
-        while ((cause instanceof CompletionException || cause instanceof ExecutionException) && cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        return cause;
     }
 }

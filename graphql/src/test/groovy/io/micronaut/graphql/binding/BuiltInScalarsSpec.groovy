@@ -30,6 +30,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.OffsetDateTime
+import java.time.OffsetTime
 import java.time.ZoneOffset
 
 class BuiltInScalarsSpec extends Specification {
@@ -90,6 +91,8 @@ class BuiltInScalarsSpec extends Specification {
         name            | value                                                  | expected
         'Date'          | LocalDate.of(2026, 12, 11)                             | '2026-12-11'
         'Time'          | LocalTime.of(10, 15, 30)                               | '10:15:30'
+        'Time'          | OffsetTime.parse('10:15:30+01:00')                     | '10:15:30+01:00'
+        'Time'          | '10:15:30+01:00'                                       | '10:15:30+01:00'
         'LocalDateTime' | LocalDateTime.of(2026, 12, 11, 10, 15, 30)             | '2026-12-11T10:15:30'
         'DateTime'      | OffsetDateTime.of(2026, 12, 11, 10, 15, 30, 0, ZoneOffset.UTC) | '2026-12-11T10:15:30Z'
         'DateTime'      | Instant.parse('2026-12-11T10:15:30Z')                  | '2026-12-11T10:15:30Z'
@@ -112,6 +115,21 @@ class BuiltInScalarsSpec extends Specification {
         'LocalDateTime' | OffsetDateTime.of(2026, 12, 11, 10, 15, 30, 0, ZoneOffset.UTC)
         'DateTime'      | LocalDateTime.of(2026, 12, 11, 10, 15, 30)
         'DateTime'      | LocalDate.of(2026, 12, 11)
+    }
+
+    void "the Time scalar reads #text as a #expected.class.simpleName"() {
+        expect:
+        BuiltInScalars.SCALARS['Time'].coercing.parseValue(text, CONTEXT, Locale.ROOT) == expected
+        BuiltInScalars.SCALARS['Time'].coercing.parseValue(expected, CONTEXT, Locale.ROOT) === expected
+        BuiltInScalars.SCALARS['Time'].coercing.parseLiteral(
+                new StringValue(text), CoercedVariables.emptyVariables(), CONTEXT, Locale.ROOT) == expected
+
+        where:
+        text             | expected
+        '10:15:30'       | LocalTime.of(10, 15, 30)
+        '10:15'          | LocalTime.of(10, 15)
+        '10:15:30+01:00' | OffsetTime.parse('10:15:30+01:00')
+        '10:15:30Z'      | OffsetTime.parse('10:15:30Z')
     }
 
     void "a temporal literal is parsed"() {

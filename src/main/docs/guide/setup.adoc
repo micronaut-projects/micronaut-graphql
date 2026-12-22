@@ -13,8 +13,8 @@ Optional modules add build-time resolver binding, MicroProfile GraphQL compatibi
 |Validates schemas and binds `@GraphQLApi` methods at compile time without reflection
 |<<annotated-resolvers, Annotated Resolvers>>, <<code-first, Code-first Schemas>>
 
-|`micronaut-graphql-microprofile` (`annotationProcessor`)
-|Maps MicroProfile GraphQL annotations onto Micronaut GraphQL at compile time
+|`micronaut-graphql-microprofile` (`annotationProcessor` and `implementation`)
+|Maps MicroProfile GraphQL annotations onto Micronaut GraphQL at compile time, and its configuration and exceptions at runtime
 |<<microprofile, MicroProfile GraphQL>>
 
 |`micronaut-graphql-test` (`testImplementation`)

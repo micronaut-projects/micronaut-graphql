@@ -45,7 +45,7 @@ class MicroProfileRuntimeTest {
         tester.document("{ villain(name: \"Loki\") { name } }").execute()
             .errors().expect(error -> "Loki is not a hero".equals(error.message()));
         tester.document("{ sidekick(name: \"Robin\") { name } }").execute()
-            .errors().expect(error -> "Server error".equals(error.message()));
+            .errors().expect(error -> "Something went wrong".equals(error.message()));
     }
 
     @Test

@@ -41,6 +41,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.OffsetTime;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.TemporalAccessor;
@@ -121,7 +122,7 @@ final class BindableDefaults {
                 case "Float", "BigDecimal" -> new FloatValue(decimal(stripped, javaType));
                 case "Boolean" -> bool(stripped);
                 case "Date" -> temporal(stripped, LocalDate::parse);
-                case "Time" -> temporal(stripped, LocalTime::parse);
+                case "Time" -> temporal(stripped, javaType.getName().equals("java.time.OffsetTime") ? OffsetTime::parse : LocalTime::parse);
                 case "LocalDateTime" -> temporal(stripped, LocalDateTime::parse);
                 case "DateTime" -> temporal(stripped, dateTime(javaType));
                 default -> {

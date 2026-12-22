@@ -1074,6 +1074,58 @@ class MicroProfileGraphQLVisitorSpec extends CompilingSpec {
         sdl.contains('filter: Secondary = {title : "Hi", kind : B}')
     }
 
+    void "@Interface and @Enum name their types, whatever @Name says, and whatever @Input names"() {
+        when:
+        String sdl = buildAndReadResourceAsString(GENERATED, '''
+            package test;
+
+            import org.eclipse.microprofile.graphql.*;
+
+            @org.eclipse.microprofile.graphql.Enum("Kind") @Name("Ignored")
+            enum HeroKind { HUMAN, GOD }
+
+            @org.eclipse.microprofile.graphql.Enum @Name("Rank")
+            enum HeroRank { FIRST, SECOND }
+
+            @io.micronaut.core.annotation.Introspected
+            @Interface("Character") @Name("IgnoredToo")
+            sealed interface HeroCharacter permits Hero { String getName(); }
+
+            @io.micronaut.core.annotation.Introspected
+            @Interface("Place") @Input("PlaceInput")
+            sealed interface HeroPlace permits City { String getName(); }
+
+            @io.micronaut.core.annotation.Introspected
+            record City(String name) implements HeroPlace {
+                @Override
+                public String getName() { return name; }
+            }
+
+            @io.micronaut.core.annotation.Introspected
+            record Hero(String name, HeroKind kind, HeroRank rank) implements HeroCharacter {
+                @Override
+                public String getName() { return name; }
+            }
+
+            @GraphQLApi
+            class Api {
+                @Query
+                public HeroCharacter character(HeroKind kind, HeroRank rank) { return null; }
+
+                @Query
+                public HeroPlace place() { return null; }
+            }
+            ''')
+
+        then:
+        sdl.contains("enum Kind {")
+        sdl.contains("enum Rank {")
+        sdl.contains("interface Character {")
+        sdl.contains("interface Place {")
+        sdl.contains("character(kind: Kind, rank: Rank): Character")
+        !sdl.contains("Ignored")
+    }
+
     void "a string default is the value itself, even one that starts as JSON does, and a JSON default may escape a control character or a unicode character"() {
         given:
 

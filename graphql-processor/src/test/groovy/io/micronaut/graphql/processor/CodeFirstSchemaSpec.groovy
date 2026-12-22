@@ -466,6 +466,8 @@ enum Genre {
         "not a boolean"       | "boolean"      | "yes"        | "Boolean!: not true or false"
         "not a constant"      | "Genre"        | "SCIFI"      | "Genre: not a constant of test.Genre, whose constants are FICTION, HISTORY"
         "not a date"          | "LocalDate"    | "2020-13-01" | "Date: not a Date"
+        "a time without its offset" | "java.time.OffsetTime" | "10:15" | "Time: not a Time"
+        "a time with an offset" | "java.time.LocalTime" | "10:15Z" | "Time: not a Time"
         "not one character"   | "char"         | "ab"         | "String!: not one character for a char"
         "a list"              | "List<String>" | "a"          | "[String]: a list has no default value from @Bindable"
         "an input object"     | "Tag"          | "a"          | "TagInput: the type TagInput has no default value from @Bindable"
