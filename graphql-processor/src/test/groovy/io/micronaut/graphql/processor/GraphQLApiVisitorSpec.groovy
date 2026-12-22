@@ -1266,6 +1266,37 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         definition.getExecutableMethods().size() == 2
     }
 
+    void "the access annotations are checked for each use of a generic class, and a problem of two uses is reported once"() {
+        given:
+        schema("type Query { open: Page secret: Page } type Page { item: Item cursor: String } type Item { code: String }")
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+            import jakarta.annotation.security.RolesAllowed;
+
+            class Page<T> {
+                public T getItem() { return null; }
+                @RolesAllowed("ADMIN") public String getCursor() { return ""; }
+            }
+            class Open { public String getCode() { return ""; } }
+            class Secret { @RolesAllowed("ADMIN") public String getCode() { return ""; } }
+
+            @GraphQLApi
+            class Api {
+                @Query Page<Open> open() { return null; }
+                @Query Page<Secret> secret() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The property code of test.Secret has an access annotation, which is checked only for a type")
+        e.message.count("The property cursor of test.Page has an access annotation") == 1
+    }
+
     void "the user of the request is bound from the request, not from a field argument"() {
         given:
         schema("type Query { me: String } type Book { id: ID! title: String! genre: Genre! author: String! } enum Genre { FICTION HISTORY }")
@@ -1686,6 +1717,24 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         noExceptionThrown()
     }
 
+    void "a parameter that is bound from the request needs no name"() {
+        given:
+        classpath << unnamedLibrary()
+        schema("type Query { me: String }")
+
+        when:
+        newJavaParser().generate('test.Api', '''
+            package test;
+
+            @io.micronaut.graphql.annotation.GraphQLApi
+            class Api extends lib.User {
+            }
+            ''')
+
+        then:
+        noExceptionThrown()
+    }
+
     /**
      * Compiles classes that name no parameter in their class files.
      */
@@ -1694,6 +1743,7 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         Map<String, String> sources = [
                 Finder: "public class Finder { @io.micronaut.graphql.annotation.Query public String find(String title) { return title; } }",
                 Named : "public class Named { @io.micronaut.graphql.annotation.Query public String named(@io.micronaut.graphql.annotation.GraphQLName(\"title\") String title) { return title; } }",
+                User  : "public class User { @io.micronaut.graphql.annotation.Query public String me(java.security.Principal principal) { return null; } }",
                 Filter: "@io.micronaut.core.annotation.Introspected public class Filter { private final String title; public Filter(String title) { this.title = title; } public String getTitle() { return title; } }"
         ]
         List<String> files = sources.collect { name, source ->
