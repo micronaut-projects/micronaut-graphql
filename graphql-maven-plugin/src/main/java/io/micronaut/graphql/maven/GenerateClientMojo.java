@@ -39,8 +39,8 @@ import java.util.stream.Stream;
 /**
  * Generates Java records for the client operations and adds them to the compile source roots: a record per
  * operation with nested records for its selections, plus the enums and input objects the operations use. It
- * reads the schema of {@code schemaDirectory} (or {@code schemaFiles}) even in code-first projects, because
- * it runs before the compilation.
+ * reads the schema of {@code clientSchemaFiles}, or of {@code schemaDirectory} (or {@code schemaFiles}) even in
+ * code-first projects, because it runs before the compilation.
  *
  * <p>Executions may share an output directory when each generates its own package. An execution deletes
  * only the sources it generated before, which it lists in a file of the output directory named after the
@@ -54,6 +54,13 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
 
     private static final String GENERATED_LIST_PREFIX = ".micronaut-graphql-client-";
     private static final String GENERATED_LIST_SUFFIX = ".files";
+
+    /**
+     * SDL files or directories of the schema of the API the client operations call, when it is not the schema of
+     * the application ({@code schemaFiles} or {@code schemaDirectory}).
+     */
+    @Parameter
+    List<File> clientSchemaFiles = List.of();
 
     /**
      * The directory of the client operation documents ({@code .graphql} and {@code .gql}).
@@ -135,9 +142,10 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
                 + (deleted.isEmpty() ? "" : " and deleting the " + deleted.size() + " source file(s) generated before"));
             return;
         }
-        List<Path> schema = schemaFiles != null && !schemaFiles.isEmpty()
-            ? schemaFiles.stream().map(File::toPath).toList()
-            : List.of(schemaDirectory.toPath());
+        List<Path> schema = Stream.of(paths(clientSchemaFiles), paths(schemaFiles), List.of(schemaDirectory.toPath()))
+            .filter(sources -> !sources.isEmpty())
+            .findFirst()
+            .orElseThrow();
         ClientGenerator.Result result;
         try {
             result = ClientGenerator.generate(new ClientGeneratorConfig(schema, List.of(operationsDirectory.toPath()),
@@ -225,6 +233,14 @@ public class GenerateClientMojo extends AbstractGraphQLMojo {
         } catch (IOException e) {
             throw new UncheckedIOException("Unable to delete " + generatedList + ": " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * @return the SDL files of the schema the client operations are written for, empty for the schema of the
+     * application
+     */
+    public List<File> getClientSchemaFiles() {
+        return clientSchemaFiles;
     }
 
     /**

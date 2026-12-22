@@ -115,11 +115,16 @@ final class GeneratorRunner {
         Path outputDirectory = parameters.getOutputDirectory().get().getAsFile().toPath();
         List<Path> schema = paths(parameters.getSchemaFiles());
         List<Path> operations = paths(parameters.getOperationFiles());
-        if (SourceFiles.expand(schema, SourceFiles.SCHEMA_EXTENSIONS).isEmpty()
-            || SourceFiles.expand(operations, SourceFiles.OPERATION_EXTENSIONS).isEmpty()) {
+        int operationFiles = SourceFiles.expand(operations, SourceFiles.OPERATION_EXTENSIONS).size();
+        // a configured schema that does not exist is not an empty collection: the generation fails, as with Maven
+        if (schema.isEmpty() || operationFiles == 0) {
             // the schema or the operations were removed: the sources generated from them must not stay in the
             // source set, while the files of the output directory that the generator did not write are kept
             List<Path> deleted = ClientGenerator.clean(outputDirectory);
+            if (operationFiles > 0) {
+                LOG.warn("No GraphQL client schema files for the {} operation file(s), no client is generated: "
+                    + "set graphql.client.schemaFiles to the schema of the API they call", operationFiles);
+            }
             LOG.info("No GraphQL client schema or operation files: deleted {} previously generated source file(s)", deleted.size());
             return;
         }

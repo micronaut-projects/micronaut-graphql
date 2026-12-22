@@ -88,7 +88,7 @@ public abstract class GraphQLWsClientEndpoint implements AutoCloseable {
      * @param message a message
      * @return a stage that completes when the message is sent
      */
-    CompletableFuture<?> send(String message) {
+    CompletableFuture<String> send(String message) {
         WebSocketSession current = session;
         if (current == null || !current.isOpen()) {
             return CompletableFuture.failedFuture(new IllegalStateException("The WebSocket connection is closed"));

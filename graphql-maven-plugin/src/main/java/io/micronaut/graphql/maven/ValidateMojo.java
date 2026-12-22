@@ -31,8 +31,8 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Validates the SDL files of the schema and the client operations against the schema, failing with the
- * {@code file:line:column} of every problem. Bound to {@code process-classes}, so it also validates the schema
+ * Validates the SDL files of the schema and the client operations against the client schema, or the schema when
+ * no {@code clientSchemaFiles} are configured, failing with the {@code file:line:column} of every problem. Bound to {@code process-classes}, so it also validates the schema
  * the annotation processor generates in code-first projects.
  *
  * @since 6.0.0
@@ -41,6 +41,13 @@ import java.util.Set;
 public class ValidateMojo extends AbstractGraphQLMojo {
 
     private static final Set<String> MAVEN_EXECUTION_IDS = Set.of("default", "default-cli", "default-validate");
+
+    /**
+     * SDL files or directories of the schema of the API the client operations call, when it is not the schema of
+     * the application ({@code schemaFiles} or {@code schemaDirectory}).
+     */
+    @Parameter
+    List<File> clientSchemaFiles = List.of();
 
     /**
      * The directory of the client operation documents ({@code .graphql} and {@code .gql}).
@@ -77,7 +84,8 @@ public class ValidateMojo extends AbstractGraphQLMojo {
             return;
         }
         List<Path> schema = schemaSources();
-        if (!hasSchemaFiles(schema)) {
+        List<Path> clientSchema = paths(clientSchemaFiles);
+        if (clientSchema.isEmpty() && !hasSchemaFiles(schema)) {
             getLog().info("No GraphQL schema files in " + schema + ", skipping the validation");
             // the report of a previous run, without clean, would show the counts and problems of the removed schema
             try {
@@ -87,7 +95,7 @@ public class ValidateMojo extends AbstractGraphQLMojo {
             }
             return;
         }
-        GraphQLValidator.Result result = GraphQLValidator.validate(schema, List.of(operationsDirectory.toPath()), baseDirectory());
+        GraphQLValidator.Result result = GraphQLValidator.validate(schema, clientSchema, List.of(operationsDirectory.toPath()), baseDirectory());
         try {
             Files.createDirectories(report.toPath().toAbsolutePath().getParent());
             Files.writeString(report.toPath(), result.toReport());
@@ -101,6 +109,14 @@ public class ValidateMojo extends AbstractGraphQLMojo {
         }
         getLog().info("GraphQL validation: " + result.schemaFiles().size() + " schema file(s), "
             + result.operationFiles().size() + " operation file(s), no problem");
+    }
+
+    /**
+     * @return the SDL files of the schema the client operations are written for, empty for the schema of the
+     * application
+     */
+    public List<File> getClientSchemaFiles() {
+        return clientSchemaFiles;
     }
 
     /**

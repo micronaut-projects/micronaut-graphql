@@ -276,6 +276,7 @@ class GraphQLGradlePluginFunctionalTest {
         assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
         assertFalse(Files.exists(generated));
         assertFalse(Files.exists(projectDir.resolve("build/classes/java/main/example/client/GetBookQuery.class")));
+        assertTrue(result.getOutput().contains("No GraphQL client schema files for the 1 operation file(s)"), result.getOutput());
 
         // the same when the operations are removed
         write("src/main/resources/graphql/schema.graphqls", SCHEMA);
@@ -285,6 +286,7 @@ class GraphQLGradlePluginFunctionalTest {
         result = run("compileJava");
         assertEquals(TaskOutcome.SUCCESS, result.task(":graphqlGenerateClient").getOutcome());
         assertFalse(Files.exists(generated));
+        assertFalse(result.getOutput().contains("No GraphQL client schema files"), result.getOutput());
 
         // a source that replaces a generated file is the developer's: removing the last operation and the
         // schema deletes only what the generator wrote
@@ -302,6 +304,27 @@ class GraphQLGradlePluginFunctionalTest {
         assertTrue(Files.isRegularFile(generated));
         assertTrue(read("build/generated/sources/graphql-client/example/client/GetBookQuery.java").startsWith("package example.client;"));
         assertFalse(Files.exists(other));
+    }
+
+    @Test
+    void aConfiguredClientSchemaThatDoesNotExistFails() {
+        write("build.gradle", BUILD + """
+
+            graphql {
+                client {
+                    schemaFiles.setFrom(file('remote/wether.graphqls'))
+                }
+            }
+            """);
+        // the operation is valid against the schema of the server, which it does not target
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+
+        BuildResult result = runAndFail("--continue", "graphqlValidate", "graphqlGenerateClient");
+
+        assertEquals(TaskOutcome.FAILED, result.task(":graphqlValidate").getOutcome());
+        assertEquals(TaskOutcome.FAILED, result.task(":graphqlGenerateClient").getOutcome());
+        assertEquals(2, result.getOutput().split("> [^\n]*\n[^\n]*No GraphQL schema files found in \\[[^\n]*wether.graphqls\\]", -1).length - 1, result.getOutput());
     }
 
     @Test

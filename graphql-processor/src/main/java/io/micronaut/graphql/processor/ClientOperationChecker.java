@@ -29,11 +29,13 @@ import graphql.schema.GraphQLInputObjectField;
 import graphql.schema.GraphQLInputObjectType;
 import graphql.schema.GraphQLInputType;
 import graphql.schema.GraphQLList;
+import graphql.schema.GraphQLNamedType;
 import graphql.schema.GraphQLNonNull;
 import graphql.schema.GraphQLScalarType;
 import graphql.schema.GraphQLSchema;
 import graphql.schema.GraphQLType;
 import graphql.schema.GraphQLTypeUtil;
+import graphql.schema.idl.ScalarInfo;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.Element;
@@ -76,7 +78,8 @@ final class ClientOperationChecker {
     private static final String JSON_PROPERTY = "com.fasterxml.jackson.annotation.JsonProperty";
     private static final String JSON_IGNORE = "com.fasterxml.jackson.annotation.JsonIgnore";
     private static final String JSON_VALUE = "com.fasterxml.jackson.annotation.JsonValue";
-    private static final Set<String> BUILT_IN_SCALARS = Set.of("Int", "Float", "String", "Boolean", "ID");
+    private static final String JSON_INCLUDE = "com.fasterxml.jackson.annotation.JsonInclude";
+    private static final Set<String> INCLUSIONS_WITHOUT_ABSENT = Set.of("NON_ABSENT", "NON_EMPTY", "NON_DEFAULT");
     private static final String JSON_NODE = "io.micronaut.json.tree.JsonNode";
     private static final int MAX_GENERIC_DEPTH = 2;
 
@@ -122,13 +125,13 @@ final class ClientOperationChecker {
         }
         Variables variables = checkVariables();
         String[] path = selectionChecker.checkResult();
-        if (failed || variables == null || path == null) {
+        if (failed || path == null) {
             return null;
         }
         return new Result(variables.names(), variables.defaulted(), variables.headerParameters(), path, selectionChecker.isElements());
     }
 
-    private @Nullable Variables checkVariables() {
+    private Variables checkVariables() {
         Map<String, VariableDefinition> definitions = new LinkedHashMap<>();
         for (VariableDefinition definition : operation.getVariableDefinitions()) {
             definitions.put(definition.getName(), definition);
@@ -138,56 +141,64 @@ final class ClientOperationChecker {
         String[] headerParameters = new String[parameters.length];
         Map<String, ParameterElement> bound = new HashMap<>();
         for (int i = 0; i < parameters.length; i++) {
-            ParameterElement parameter = parameters[i];
-            var headerAnnotations = parameter.getAnnotationMetadata().getAnnotationValuesByName(GraphQLClientVisitor.HTTP_HEADER);
-            if (!headerAnnotations.isEmpty()) {
-                var av = headerAnnotations.get(0);
-                String headerName = av.stringValue("name").filter(s -> !s.isBlank())
-                    .or(() -> av.stringValue().filter(s -> !s.isBlank()))
-                    .orElse(parameter.getName());
-                headerParameters[i] = headerName;
-                names[i] = "";
-                continue;
-            }
-            headerParameters[i] = "";
-            String name = parameter.stringValue(GraphQLClientVisitor.GRAPHQL_VARIABLE).filter(s -> !s.isBlank())
-                .map(s -> s.startsWith("$") ? s.substring(1) : s)
-                .orElse(parameter.getName());
-            VariableDefinition definition = definitions.get(name);
-            if (definition == null) {
-                fail("The parameter " + parameter.getName() + " of " + describe() + " binds the variable $" + name
-                    + ", which the operation does not declare. " + (definitions.isEmpty() ? "The operation has no variables"
-                    : "Its variables are $" + String.join(", $", definitions.keySet())) + ". Rename the parameter, or annotate it"
-                    + " with @GraphQLVariable");
-                continue;
-            }
-            ParameterElement previous = bound.put(name, parameter);
-            if (previous != null) {
-                fail("The parameters " + previous.getName() + " and " + parameter.getName() + " of " + describe()
-                    + " both bind the variable $" + name);
-                continue;
-            }
-            names[i] = name;
-            checkVariable(definition, parameter);
+            String headerName = headerName(parameters[i]);
+            String name = headerName == null ? bind(parameters[i], definitions, bound) : null;
+            headerParameters[i] = headerName == null ? "" : headerName;
+            names[i] = name == null ? "" : name;
         }
         List<String> defaulted = new ArrayList<>();
         for (VariableDefinition definition : definitions.values()) {
             if (definition.getDefaultValue() != null) {
                 defaulted.add(definition.getName());
-            }
-            if (!bound.containsKey(definition.getName()) && definition.getType() instanceof NonNullType
-                && definition.getDefaultValue() == null) {
+            } else if (definition.getType() instanceof NonNullType && !bound.containsKey(definition.getName())) {
                 fail("The variable $" + definition.getName() + " of the operation of " + describe() + " is required, but no"
                     + " parameter binds it. Add a parameter named " + definition.getName() + ", or annotated with @GraphQLVariable(\""
                     + definition.getName() + "\")");
             }
         }
-        for (int i = 0; i < names.length; i++) {
-            if (names[i] == null) {
-                names[i] = "";
-            }
-        }
         return new Variables(names, defaulted.toArray(String[]::new), headerParameters);
+    }
+
+    /**
+     * @return the name of the header that a parameter gives, or null if it is not annotated with {@code @Header}
+     */
+    private static @Nullable String headerName(ParameterElement parameter) {
+        var annotations = parameter.getAnnotationMetadata().getAnnotationValuesByName(GraphQLClientVisitor.HTTP_HEADER);
+        if (annotations.isEmpty()) {
+            return null;
+        }
+        var annotation = annotations.get(0);
+        return annotation.stringValue("name").filter(s -> !s.isBlank())
+            .or(() -> annotation.stringValue().filter(s -> !s.isBlank()))
+            .orElse(parameter.getName());
+    }
+
+    /**
+     * Binds a parameter to the variable it is named after, and checks its type.
+     *
+     * @return the name of the variable, or null if there is none to bind
+     */
+    private @Nullable String bind(ParameterElement parameter, Map<String, VariableDefinition> definitions,
+                                  Map<String, ParameterElement> bound) {
+        String name = parameter.stringValue(GraphQLClientVisitor.GRAPHQL_VARIABLE).filter(s -> !s.isBlank())
+            .map(s -> s.startsWith("$") ? s.substring(1) : s)
+            .orElse(parameter.getName());
+        VariableDefinition definition = definitions.get(name);
+        if (definition == null) {
+            fail("The parameter " + parameter.getName() + " of " + describe() + " binds the variable $" + name
+                + ", which the operation does not declare. " + (definitions.isEmpty() ? "The operation has no variables"
+                : "Its variables are $" + String.join(", $", definitions.keySet())) + ". Rename the parameter, or annotate it"
+                + " with @GraphQLVariable");
+            return null;
+        }
+        ParameterElement previous = bound.put(name, parameter);
+        if (previous != null) {
+            fail("The parameters " + previous.getName() + " and " + parameter.getName() + " of " + describe()
+                + " both bind the variable $" + name);
+            return null;
+        }
+        checkVariable(definition, parameter);
+        return name;
     }
 
     private void checkVariable(VariableDefinition definition, ParameterElement parameter) {
@@ -227,83 +238,102 @@ final class ClientOperationChecker {
     }
 
     private void checkInput(GraphQLInputType schemaType, ClassElement type, boolean nullable, String what, String javaWhat) {
-        // an optional is written as its value, or null when it is empty, and a type with a
-        // @JsonValue member as the value of that member, which may be null
+        Written written = written(type, nullable, javaWhat);
+        if (!(schemaType instanceof GraphQLNonNull nonNull)) {
+            checkInputValue(schemaType, written.type(), what, written.what());
+        } else if (written.nullable()) {
+            fail(what + " is non-null in the schema, but " + written.what() + " of " + describe() + " is declared nullable");
+        } else {
+            checkInput((GraphQLInputType) nonNull.getWrappedType(), written.type(), false, what, written.what());
+        }
+    }
+
+    /**
+     * An optional is written as its value, or null when it is empty, and a type with a
+     * {@code @JsonValue} member as the value of that member, which may be null.
+     */
+    private static Written written(ClassElement type, boolean nullable, String what) {
         Set<String> seen = new HashSet<>();
-        Element member;
-        while (true) {
-            ClassElement present = presentType(type);
-            if (present != null) {
-                type = present;
-                nullable = true;
-                continue;
-            }
-            member = (isBean(type) || type.isEnum() && !type.isArray()) && seen.add(type.getName()) ? jsonValue(type) : null;
-            if (member != null) {
-                javaWhat = "the @JsonValue " + member.getName() + " of " + javaWhat;
-                type = member instanceof MethodElement methodElement ? methodElement.getGenericReturnType()
-                    : ((FieldElement) member).getGenericType();
-                nullable = nullable || JavaTypes.isNullable(member, type);
-            } else {
-                break;
-            }
+        Written written = new Written(type, nullable, what);
+        for (Written next = written; next != null; next = unwrapped(written, seen)) {
+            written = next;
         }
-        if (schemaType instanceof GraphQLNonNull nonNull) {
-            if (nullable) {
-                fail(what + " is non-null in the schema, but " + javaWhat + " of " + describe() + " is declared nullable");
-                return;
-            }
-            checkInput((GraphQLInputType) nonNull.getWrappedType(), type, false, what, javaWhat);
-            return;
+        return written;
+    }
+
+    private static @Nullable Written unwrapped(Written value, Set<String> seen) {
+        ClassElement type = value.type();
+        ClassElement present = presentType(type);
+        if (present != null) {
+            return new Written(present, true, value.what());
         }
+        boolean mayHaveMember = isBean(type) || type.isEnum() && !type.isArray();
+        Element member = mayHaveMember && seen.add(type.getName()) ? jsonValue(type) : null;
+        if (member == null) {
+            return null;
+        }
+        ClassElement memberType = member instanceof MethodElement method ? method.getGenericReturnType()
+            : ((FieldElement) member).getGenericType();
+        return new Written(memberType, value.nullable() || JavaTypes.isNullable(member, memberType),
+            "the @JsonValue " + member.getName() + " of " + value.what());
+    }
+
+    private void checkInputValue(GraphQLInputType schemaType, ClassElement type, String what, String javaWhat) {
         if (isUntyped(type)) {
             return;
         }
-        if (schemaType instanceof GraphQLList list) {
-            if (!JavaTypes.isCollection(type)) {
-                fail(what + " is a list in the schema, but " + javaWhat + " of " + describe() + " is a " + type.getName()
-                    + ", which is not a collection");
-                return;
-            }
-            ClassElement element = JavaTypes.elementType(type);
-            checkInput((GraphQLInputType) list.getWrappedType(), element, JavaTypes.isNullableType(element), what + " element",
-                javaWhat + " element");
-            return;
-        }
-        if (JavaTypes.isCollection(type)) {
+        boolean collection = JavaTypes.isCollection(type);
+        if (collection && !(schemaType instanceof GraphQLList)) {
             fail(what + " is not a list in the schema, but " + javaWhat + " of " + describe() + " is a collection, "
                 + type.getName());
             return;
         }
-        if (schemaType instanceof GraphQLScalarType scalar) {
-            if (BUILT_IN_SCALARS.contains(scalar.getName()) && isBean(type)) {
-                fail(what + " has the type " + scalar.getName() + " in the schema, but " + javaWhat + " of " + describe() + " is "
-                    + type.getName() + ", which the client writes as an object. Pass a scalar value, or a type with a @JsonValue");
-                return;
+        switch (schemaType) {
+            case GraphQLList list when collection -> {
+                ClassElement element = JavaTypes.elementType(type);
+                checkInput((GraphQLInputType) list.getWrappedType(), element, JavaTypes.isNullableType(element), what + " element",
+                    javaWhat + " element");
             }
-            checkScalarInput(scalar, type, what, javaWhat);
-        } else if (schemaType instanceof GraphQLEnumType enumType) {
-            if (type.isEnum()) {
-                Set<String> values = enumValues(enumType);
-                for (String constant : enumConstants(type)) {
-                    if (!values.contains(constant)) {
-                        fail(what + " is the enum " + enumType.getName() + ", which has no value " + constant + " for the constant "
-                            + constant + " of " + type.getName());
-                    }
-                }
-            } else if (!type.getName().equals("java.lang.String")) {
-                fail(what + " is the enum " + enumType.getName() + " in the schema, but " + javaWhat + " of " + describe()
-                    + " is a " + type.getName() + ", which is neither an enum nor a String");
+            case GraphQLList ignored -> fail(what + " is a list in the schema, but " + javaWhat + " of " + describe() + " is a "
+                + type.getName() + ", which is not a collection");
+            case GraphQLScalarType scalar -> checkScalarInput(scalar, type, what, javaWhat);
+            case GraphQLEnumType enumType -> checkEnumInput(enumType, type, what, javaWhat);
+            case GraphQLInputObjectType inputType when !JavaTypes.isMap(type) -> checkInputObject(inputType, type, what);
+            default -> {
+                // the keys of a map are only known when it is sent
             }
-        } else if (schemaType instanceof GraphQLInputObjectType inputType && !JavaTypes.isMap(type)) {
-            checkInputObject(inputType, type, what);
         }
+    }
+
+    private void checkEnumInput(GraphQLEnumType enumType, ClassElement type, String what, String javaWhat) {
+        if (type.isEnum()) {
+            Set<String> values = enumValues(enumType);
+            for (String constant : enumConstants(type)) {
+                if (!values.contains(constant)) {
+                    fail(what + " is the enum " + enumType.getName() + ", which has no value " + constant + " for the constant "
+                        + constant + " of " + type.getName());
+                }
+            }
+        } else if (!type.getName().equals("java.lang.String")) {
+            fail(mismatch(what + " is the enum ", enumType, javaWhat) + " of " + describe()
+                + " is a " + type.getName() + ", which is neither an enum nor a String");
+        }
+    }
+
+    /**
+     * @return the start of the message about a Java type that does not match the type of the schema
+     */
+    private static String mismatch(String whatIs, GraphQLNamedType schemaType, String javaWhat) {
+        return whatIs + schemaType.getName() + " in the schema, but " + javaWhat;
+    }
+
+    private static String scalarMismatch(String what, GraphQLScalarType scalar, String javaWhat) {
+        return mismatch(what + " has the type ", scalar, javaWhat);
     }
 
     private void checkInputObject(GraphQLInputObjectType inputType, ClassElement type, String what) {
         if (!isBean(type)) {
-            fail(what + " is the input type " + inputType.getName() + " in the schema, but " + type.getName()
-                + " is not a class with properties");
+            fail(mismatch(what + " is the input type ", inputType, type.getName()) + " is not a class with properties");
             return;
         }
         String described = JavaTypes.describe(type);
@@ -373,6 +403,7 @@ final class ClientOperationChecker {
                 + " the client writes with Micronaut Serialization, but it is not annotated with @Serdeable");
         }
         Set<String> written = new HashSet<>();
+        Map<String, Boolean> alwaysWritten = new LinkedHashMap<>();
         for (PropertyElement property : JavaTypes.beanProperties(type)) {
             if (property.isWriteOnly() || isIgnored(property)) {
                 continue;
@@ -389,13 +420,50 @@ final class ClientOperationChecker {
             boolean nullable = JavaTypes.isNullable(property, propertyType);
             checkInput(field.getType(), propertyType, nullable, "The input field " + inputType.getName() + "." + name,
                 "the property " + property.getName() + " of " + type.getSimpleName());
+            if (!isLeftOutWithoutValue(property, propertyType, type)) {
+                alwaysWritten.put(property.getName(), nullable || presentType(propertyType) != null);
+            }
         }
+        if (inputType.isOneOf() && serde) {
+            checkOneOf(inputType, type, written.size() > 1, alwaysWritten);
+        }
+        checkRequiredFields(inputType, type, written);
+    }
+
+    /**
+     * @param several       whether the type has several properties
+     * @param alwaysWritten the properties that are written without a value too, and whether they may have none
+     */
+    private void checkOneOf(GraphQLInputObjectType inputType, ClassElement type, boolean several, Map<String, Boolean> alwaysWritten) {
+        alwaysWritten.forEach((property, mayHaveNoValue) -> {
+            // the only property of a class is the one field, unless it may have no value
+            if (several || mayHaveNoValue) {
+                fail("The property " + property + " of " + type.getName() + " is written even when it has no value,"
+                    + " but the input type " + inputType.getName() + " is a @oneOf type, which takes exactly one field, not null."
+                    + " Leave out the properties without a value with @JsonInclude(JsonInclude.Include.NON_NULL), or with NON_ABSENT"
+                    + " for an Optional, and use no primitive type");
+            }
+        });
+    }
+
+    private void checkRequiredFields(GraphQLInputObjectType inputType, ClassElement type, Set<String> written) {
         for (GraphQLInputObjectField field : inputType.getFieldDefinitions()) {
             if (GraphQLTypeUtil.isNonNull(field.getType()) && !field.hasSetDefaultValue() && !written.contains(field.getName())) {
                 fail("The input type " + inputType.getName() + " has the required field " + field.getName() + ", which "
                     + type.getName() + " has no property for");
             }
         }
+    }
+
+    /**
+     * @return whether Micronaut Serialization leaves out a property that has no value, by its own
+     * inclusion or that of its class, rather than write a null
+     */
+    private static boolean isLeftOutWithoutValue(PropertyElement property, ClassElement propertyType, ClassElement owner) {
+        String inclusion = property.stringValue(JSON_INCLUDE).or(() -> owner.stringValue(JSON_INCLUDE)).orElse("ALWAYS");
+        return !propertyType.isPrimitive()
+            // NON_NULL writes an empty Optional, which is not null, as null
+            && (INCLUSIONS_WITHOUT_ABSENT.contains(inclusion) || "NON_NULL".equals(inclusion) && presentType(propertyType) == null);
     }
 
     /**
@@ -470,8 +538,7 @@ final class ClientOperationChecker {
 
     void checkScalar(GraphQLScalarType scalar, ClassElement type, String what, String javaWhat) {
         if (!SchemaValidator.isScalarCompatible(scalar.getName(), type)) {
-            fail(what + " has the type " + scalar.getName() + " in the schema, but " + javaWhat + " is " + type.getName()
-                + ", which it does not map to");
+            fail(scalarMismatch(what, scalar, javaWhat) + " is " + type.getName() + ", which it does not map to");
         }
     }
 
@@ -489,88 +556,73 @@ final class ClientOperationChecker {
     void checkScalarOutput(GraphQLScalarType scalar, ClassElement type, String what, String javaWhat) {
         String name = type.isArray() ? "" : type.getName();
         OutputKind kind = OutputKind.of(name);
-        String problem = null;
-        boolean warning = false;
-        switch (scalar.getName()) {
-            case "Int" -> {
-                if (kind == OutputKind.SMALL) {
-                    problem = "which cannot hold every Int, a 32-bit integer. Use int or Integer";
-                } else if (kind == OutputKind.FLOAT) {
-                    problem = "which holds integers exactly only up to 2^24, so a larger Int is rounded. Use int, long or double";
-                    warning = true;
-                } else if (kind == OutputKind.DOUBLE) {
-                    // a double, as each type of its kind, holds every 32-bit integer exactly
-                    return;
-                }
-            }
-            case "Float" -> {
-                if (kind == OutputKind.SMALL || kind == OutputKind.INT || kind == OutputKind.LONG) {
-                    problem = "which cannot hold a Float with a fraction. Use double, Double or BigDecimal";
-                } else if (kind == OutputKind.FLOAT) {
-                    problem = "which rounds a Float, a double-precision number. Use double, Double or BigDecimal";
-                    warning = true;
-                }
-            }
-            case "ID" -> {
-                if (kind == OutputKind.SMALL || kind == OutputKind.INT || kind == OutputKind.FLOAT || kind == OutputKind.DOUBLE) {
-                    problem = "which cannot hold every ID: the service writes an ID as a string, which may be any text, or an"
-                        + " integer beyond 32 bits. Use String";
-                } else if (kind == OutputKind.LONG) {
-                    problem = "which reads an ID only when it is an integer: the service writes an ID as a string, which may be"
-                        + " any text. Use String";
-                    warning = true;
-                } else if (kind == OutputKind.CHAR) {
-                    problem = "which reads an ID only when it is one character. Use String";
-                    warning = true;
-                }
-            }
-            case "String" -> {
-                if (kind == OutputKind.CHAR) {
-                    problem = "which reads a String only when it is one character. Use String";
-                    warning = true;
-                } else if (kind != null) {
-                    problem = "which reads a String only when it is a number. Use String";
-                    warning = true;
-                }
-            }
-            default -> {
-            }
+        if (kind == OutputKind.DOUBLE && "Int".equals(scalar.getName())) {
+            // a double, as each type of its kind, holds every 32-bit integer exactly
+            return;
         }
-        if (problem == null) {
+        Misfit misfit = kind == null ? null : misfit(scalar.getName(), kind);
+        if (misfit == null) {
             checkScalar(scalar, type, what, javaWhat);
             return;
         }
-        String message = what + " has the type " + scalar.getName() + " in the schema, but " + javaWhat + " is " + type.getName()
-            + ", " + problem;
-        if (warning) {
+        String message = scalarMismatch(what, scalar, javaWhat) + " is " + type.getName() + ", " + misfit.problem();
+        if (misfit.holdsSome()) {
             warn(message);
         } else {
             fail(message);
         }
     }
 
+    private static @Nullable Misfit misfit(String scalar, OutputKind kind) {
+        return switch (scalar) {
+            case "Int" -> switch (kind) {
+                case SMALL -> new Misfit("which cannot hold every Int, a 32-bit integer. Use int or Integer", false);
+                case FLOAT -> new Misfit("which holds integers exactly only up to 2^24, so a larger Int is rounded. Use int, long"
+                    + " or double", true);
+                default -> null;
+            };
+            case "Float" -> switch (kind) {
+                case SMALL, INT, LONG -> new Misfit("which cannot hold a Float with a fraction. Use double, Double or BigDecimal", false);
+                case FLOAT -> new Misfit("which rounds a Float, a double-precision number. Use double, Double or BigDecimal", true);
+                default -> null;
+            };
+            case "ID" -> switch (kind) {
+                case SMALL, INT, FLOAT, DOUBLE -> new Misfit("which cannot hold every ID: the service writes an ID as a string,"
+                    + " which may be any text, or an integer beyond 32 bits. Use String", false);
+                case LONG -> new Misfit("which reads an ID only when it is an integer: the service writes an ID as a string,"
+                    + " which may be any text. Use String", true);
+                case CHAR -> new Misfit("which reads an ID only when it is one character. Use String", true);
+            };
+            case "String" -> kind == OutputKind.CHAR
+                ? new Misfit("which reads a String only when it is one character. Use String", true)
+                : new Misfit("which reads a String only when it is a number. Use String", true);
+            default -> null;
+        };
+    }
+
     private void checkScalarInput(GraphQLScalarType scalar, ClassElement type, String what, String javaWhat) {
+        boolean builtIn = ScalarInfo.isGraphqlSpecifiedScalar(scalar);
+        if (builtIn && isBean(type)) {
+            fail(scalarMismatch(what, scalar, javaWhat) + " of " + describe() + " is " + type.getName()
+                + ", which the client writes as an object. Pass a scalar value, or a type with a @JsonValue");
+            return;
+        }
         JsonKind kind = JsonKind.of(type);
-        if (kind == null || !BUILT_IN_SCALARS.contains(scalar.getName())) {
+        if (kind == null || !builtIn) {
             checkScalar(scalar, type, what, javaWhat);
             return;
         }
-        boolean takes = switch (scalar.getName()) {
-            case "String" -> kind == JsonKind.STRING;
-            case "Int" -> kind == JsonKind.INT;
-            case "Float" -> kind == JsonKind.INT || kind == JsonKind.INTEGER || kind == JsonKind.NUMBER;
-            case "Boolean" -> kind == JsonKind.BOOLEAN;
-            default -> kind == JsonKind.STRING || kind == JsonKind.INT || kind == JsonKind.INTEGER;
+        ScalarInput input = switch (scalar.getName()) {
+            case "String" -> new ScalarInput("A String takes a JSON string", Set.of(JsonKind.STRING));
+            case "Int" -> new ScalarInput("An Int takes an integral number within 32 bits", Set.of(JsonKind.INT));
+            case "Float" -> new ScalarInput("A Float takes a JSON number", Set.of(JsonKind.INT, JsonKind.INTEGER, JsonKind.NUMBER));
+            case "Boolean" -> new ScalarInput("A Boolean takes true or false", Set.of(JsonKind.BOOLEAN));
+            default -> new ScalarInput("An ID takes a JSON string or an integral number",
+                Set.of(JsonKind.STRING, JsonKind.INT, JsonKind.INTEGER));
         };
-        if (!takes) {
-            fail(what + " has the type " + scalar.getName() + " in the schema, but " + javaWhat + " of " + describe() + " is "
-                + type.getName() + ", which the client writes as " + kind.description + ". " + switch (scalar.getName()) {
-                    case "String" -> "A String takes a JSON string";
-                    case "Int" -> "An Int takes an integral number within 32 bits";
-                    case "Float" -> "A Float takes a JSON number";
-                    case "Boolean" -> "A Boolean takes true or false";
-                    default -> "An ID takes a JSON string or an integral number";
-                });
+        if (!input.kinds().contains(kind)) {
+            fail(scalarMismatch(what, scalar, javaWhat) + " of " + describe() + " is " + type.getName()
+                + ", which the client writes as " + kind.description + ". " + input.description());
         }
     }
 
@@ -703,6 +755,34 @@ final class ClientOperationChecker {
     record Result(String[] variables, String[] defaulted, String[] headerParameters, String[] path, boolean elements) {
     }
 
+    /**
+     * The JSON values that a built-in scalar takes.
+     *
+     * @param description the values, for messages
+     * @param kinds       the kinds of the values
+     */
+    private record ScalarInput(String description, Set<JsonKind> kinds) {
+    }
+
+    /**
+     * Why a type does not hold every value of a scalar.
+     *
+     * @param problem   the problem, for messages
+     * @param holdsSome whether it holds some of the values, which is worth a warning only
+     */
+    private record Misfit(String problem, boolean holdsSome) {
+    }
+
+    /**
+     * What the client writes a value as.
+     *
+     * @param type     the type
+     * @param nullable whether it may be null
+     * @param what     what has the type, for messages
+     */
+    private record Written(ClassElement type, boolean nullable, String what) {
+    }
+
     private record Variables(String[] names, String[] defaulted, String[] headerParameters) {
     }
 
@@ -778,24 +858,29 @@ final class ClientOperationChecker {
                 component.put(member.getName(), id);
                 members.add(member);
             } while (member != inputType);
+            depths.add(depth(members, id));
+        }
+
+        /**
+         * @return the bound of the input types of a component, whose fields lead within it or to the components before it
+         */
+        private int depth(List<GraphQLInputObjectType> members, int id) {
             int within = 0;
             int out = 0;
-            for (GraphQLInputObjectType each : members) {
-                for (GraphQLInputObjectField field : each.getFieldDefinitions()) {
+            for (GraphQLInputObjectType member : members) {
+                for (GraphQLInputObjectField field : member.getFieldDefinitions()) {
                     int lists = lists(field);
-                    if (held(field) instanceof GraphQLInputObjectType nested) {
-                        Integer target = component.get(nested.getName());
-                        if (target == id) {
-                            within += lists;
-                        } else {
-                            out = Math.max(out, lists + depths.get(target));
-                        }
-                    } else {
+                    Integer target = held(field) instanceof GraphQLInputObjectType nested ? component.get(nested.getName()) : null;
+                    if (target == null) {
                         out = Math.max(out, lists);
+                    } else if (target == id) {
+                        within += lists;
+                    } else {
+                        out = Math.max(out, lists + depths.get(target));
                     }
                 }
             }
-            depths.add(within + out);
+            return within + out;
         }
 
         private static int lists(GraphQLInputObjectField field) {

@@ -24,6 +24,7 @@ import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.QueryValue;
+import io.micronaut.http.sse.Event;
 import io.micronaut.json.JsonMapper;
 import reactor.core.publisher.Flux;
 
@@ -49,6 +50,7 @@ public class CannedApi {
     private final Set<String> registeredHashes = ConcurrentHashMap.newKeySet();
     private final AtomicInteger apqRequests = new AtomicInteger();
     private final List<String> apqLog = new CopyOnWriteArrayList<>();
+    private final AtomicInteger cancelledStreams = new AtomicInteger();
 
     CannedApi(JsonMapper jsonMapper) {
         this.jsonMapper = jsonMapper;
@@ -90,6 +92,13 @@ public class CannedApi {
      */
     List<String> getApqLog() {
         return apqLog;
+    }
+
+    /**
+     * @return the event streams whose client closed the connection
+     */
+    int getCancelledStreams() {
+        return cancelledStreams.get();
     }
 
     private HttpResponse<?> handle(Map<String, Object> body, HttpHeaders headers, String httpMethod) {
@@ -144,6 +153,11 @@ public class CannedApi {
                 "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
                     + "event: next\ndata: {\"incremental\":[{\"data\":{\"detail\":\"Deferred\"},\"path\":[]}],\"hasNext\":false}\n\n"
                     + "event: complete\ndata:\n\n");
+            case "defer-sse-truncated" -> events(
+                "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n");
+            case "defer-sse-without-complete" -> events(
+                "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
+                    + "event: next\ndata: {\"incremental\":[{\"data\":{\"detail\":\"Deferred\"},\"path\":[]}],\"hasNext\":false}\n\n");
             case "defer-sse-error" -> events(
                 "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
                     + "event: next\ndata: {\"incremental\":[{\"data\":null,\"path\":[],\"errors\":[{\"message\":\"late\"}]}],\"hasNext\":false}\n\n"
@@ -196,6 +210,14 @@ public class CannedApi {
             case "empty-event" -> events("event: next\ndata: {}\n\n");
             case "empty-errors-event" -> events("event: next\ndata: {\"errors\":[]}\n\n");
             case "data-not-an-object-event" -> events("event: next\ndata: {\"data\":[]}\n\n");
+            case "truncated-events" -> events("event: next\ndata: {\"data\":{\"value\":\"a\"}}\n\n");
+            case "quiet-events" -> HttpResponse.ok(Flux.concat(
+                    Flux.just(next("a")),
+                    Flux.just(next("b"), Event.of("").name("complete")).delaySequence(Duration.ofSeconds(3))))
+                .contentType(MediaType.TEXT_EVENT_STREAM_TYPE);
+            case "endless-events" -> HttpResponse.ok(Flux.concat(Flux.just(next("a")), Flux.never())
+                    .doOnCancel(cancelledStreams::incrementAndGet))
+                .contentType(MediaType.TEXT_EVENT_STREAM_TYPE);
             case "oversized-event" -> events("event: next\ndata: " + "x".repeat(200_000));
             default -> HttpResponse.badRequest();
         };
@@ -237,6 +259,10 @@ public class CannedApi {
 
     private static byte[] slice(byte[] bytes, int from, int to) {
         return java.util.Arrays.copyOfRange(bytes, from, to);
+    }
+
+    private static Event<?> next(String value) {
+        return Event.of(Map.of("data", Map.of("value", value))).name("next");
     }
 
     private static HttpResponse<String> events(String events) {

@@ -46,17 +46,23 @@ public class GraphQLClientConfiguration {
     public static final int DEFAULT_MAX_EVENT_SIZE = 16 * 1024 * 1024;
 
     /**
+     * The default time that a subscription over server-sent events may be quiet: 24 hours.
+     */
+    public static final Duration DEFAULT_SSE_IDLE_TIMEOUT = Duration.ofHours(24);
+
+    /**
      * The default maximum of events that a subscription over a WebSocket buffers for its subscriber.
      */
     public static final int DEFAULT_MAX_BUFFERED_EVENTS = 1024;
 
     /**
-     * The default initial delay before attempting to reconnect a dropped WebSocket connection.
+     * The default delay before the first attempt to reconnect a dropped WebSocket connection.
      */
     public static final Duration DEFAULT_WEBSOCKET_RECONNECT_DELAY = Duration.ofSeconds(1);
 
     private Duration connectionAckTimeout = DEFAULT_CONNECTION_ACK_TIMEOUT;
     private int maxEventSize = DEFAULT_MAX_EVENT_SIZE;
+    private Duration sseIdleTimeout = DEFAULT_SSE_IDLE_TIMEOUT;
     private int maxBufferedEvents = DEFAULT_MAX_BUFFERED_EVENTS;
     private boolean useGetForQueries;
     private boolean automaticPersistedQueries;
@@ -98,6 +104,25 @@ public class GraphQLClientConfiguration {
      */
     public void setMaxEventSize(int maxEventSize) {
         this.maxEventSize = positive("max-event-size", maxEventSize);
+    }
+
+    /**
+     * @return how long a subscription over server-sent events may be quiet
+     */
+    public Duration getSseIdleTimeout() {
+        return sseIdleTimeout;
+    }
+
+    /**
+     * How long a subscription over server-sent events may receive nothing, not even a comment that
+     * keeps the connection alive, before it fails. It applies instead of the {@code read-timeout} of
+     * the HTTP client, if the client supports a timeout of its own for a request, as the Netty client
+     * does. Default 24 hours.
+     *
+     * @param sseIdleTimeout a positive duration
+     */
+    public void setSseIdleTimeout(Duration sseIdleTimeout) {
+        this.sseIdleTimeout = positive("sse-idle-timeout", sseIdleTimeout);
     }
 
     /**
@@ -178,8 +203,10 @@ public class GraphQLClientConfiguration {
     }
 
     /**
-     * Maximum number of reconnect attempts when an active WebSocket connection closes
-     * unexpectedly. {@code 0} disables automatic reconnect. Default {@code 0}.
+     * Maximum number of consecutive reconnect attempts when an active WebSocket connection closes
+     * unexpectedly. A connection on which the service sent a message after it acknowledged the
+     * connection, such as an event or the answer to a keep-alive ping, starts the count again.
+     * {@code 0} disables automatic reconnect. Default {@code 0}.
      *
      * @param webSocketReconnectAttempts non-negative attempt count
      */
@@ -192,27 +219,33 @@ public class GraphQLClientConfiguration {
     }
 
     /**
-     * @return the delay before attempting a WebSocket reconnect
+     * @return the delay before the first attempt of a WebSocket reconnect
      */
     public Duration getWebSocketReconnectDelay() {
         return webSocketReconnectDelay;
     }
 
     /**
-     * Delay before attempting a WebSocket reconnect after an unexpected disconnect. Default 1 second.
+     * Delay before the first attempt of a WebSocket reconnect after an unexpected disconnect. It
+     * doubles with each further attempt, up to 30 seconds, or this delay if it is longer. Each attempt
+     * waits for a random time between half of its delay and all of it, so that the clients of a
+     * service that restarts do not all reconnect at once. Default 1 second.
      *
      * @param webSocketReconnectDelay a positive duration
      */
     public void setWebSocketReconnectDelay(Duration webSocketReconnectDelay) {
-        if (webSocketReconnectDelay.isZero() || webSocketReconnectDelay.isNegative()) {
-            throw new IllegalArgumentException(PREFIX + ".web-socket-reconnect-delay must be positive: "
-                + webSocketReconnectDelay);
-        }
-        this.webSocketReconnectDelay = webSocketReconnectDelay;
+        this.webSocketReconnectDelay = positive("web-socket-reconnect-delay", webSocketReconnectDelay);
     }
 
     private static int positive(String property, int value) {
         if (value < 1) {
+            throw new IllegalArgumentException(PREFIX + "." + property + " must be positive: " + value);
+        }
+        return value;
+    }
+
+    private static Duration positive(String property, Duration value) {
+        if (value.isZero() || value.isNegative()) {
             throw new IllegalArgumentException(PREFIX + "." + property + " must be positive: " + value);
         }
         return value;

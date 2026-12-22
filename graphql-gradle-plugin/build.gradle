@@ -57,12 +57,6 @@ gradlePlugin {
     }
 }
 
-micronautBuild {
-    resolutionStrategy {
-        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java.get()}"
-    }
-}
-
 def writePluginVersion = tasks.register("writePluginVersion", WriteProperties) {
     destinationFile = layout.buildDirectory.file("generated/resources/plugin-version/META-INF/micronaut-graphql-gradle-plugin.properties")
     property("version", project.version.toString())

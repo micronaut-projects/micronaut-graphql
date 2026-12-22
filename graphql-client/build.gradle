@@ -34,9 +34,3 @@ tasks.named("compileTestJava") {
             "-Amicronaut.graphql.client.dir=${file("src/test/resources/graphql-client")}".toString()
     ]
 }
-
-micronautBuild {
-    resolutionStrategy {
-        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java}"
-    }
-}

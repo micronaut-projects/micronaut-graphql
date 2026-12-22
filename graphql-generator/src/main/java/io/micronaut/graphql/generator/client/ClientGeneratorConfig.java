@@ -15,6 +15,7 @@
  */
 package io.micronaut.graphql.generator.client;
 
+import graphql.Scalars;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
@@ -69,11 +70,11 @@ public record ClientGeneratorConfig(
      * The Java types of the built-in scalars.
      */
     public static final Map<String, String> DEFAULT_SCALARS = Map.of(
-        "ID", "String",
-        "Int", "Integer",
-        "Float", "Double",
-        "Boolean", "Boolean",
-        "String", "String"
+        Scalars.GraphQLID.getName(), "String",
+        Scalars.GraphQLInt.getName(), "Integer",
+        Scalars.GraphQLFloat.getName(), "Double",
+        Scalars.GraphQLBoolean.getName(), "Boolean",
+        Scalars.GraphQLString.getName(), "String"
     );
 
     /**
@@ -211,6 +212,12 @@ public record ClientGeneratorConfig(
         if (classLoader == null) {
             return Map.of();
         }
+        Map<String, String> scalars = new LinkedHashMap<>();
+        scalarResources(classLoader).forEach((location, url) -> readScalars(location, url, scalars));
+        return scalars.isEmpty() ? Map.of() : Map.copyOf(scalars);
+    }
+
+    private static Map<String, URL> scalarResources(ClassLoader classLoader) {
         Map<String, URL> urls = new TreeMap<>();
         try {
             Enumeration<URL> resources = classLoader.getResources(SCALARS_RESOURCE);
@@ -221,38 +228,33 @@ public record ClientGeneratorConfig(
         } catch (IOException e) {
             throw new UncheckedIOException("Unable to scan classpath for " + SCALARS_RESOURCE + ": " + e.getMessage(), e);
         }
-        if (urls.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, String> scalars = new LinkedHashMap<>();
-        for (Map.Entry<String, URL> entry : urls.entrySet()) {
-            String location = entry.getKey();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(entry.getValue().openStream(), StandardCharsets.UTF_8))) {
-                String line;
-                int lineNumber = 0;
-                while ((line = reader.readLine()) != null) {
-                    lineNumber++;
-                    String trimmed = line.strip();
-                    if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")) {
-                        continue;
-                    }
-                    int equals = trimmed.indexOf('=');
-                    if (equals <= 0 || equals == trimmed.length() - 1) {
-                        throw new IllegalArgumentException("Invalid entry in " + location + " at line " + lineNumber
-                            + ": '" + trimmed + "'. Expected fully.qualified.Type=ScalarName");
-                    }
-                    String javaType = trimmed.substring(0, equals).strip();
-                    String scalarName = trimmed.substring(equals + 1).strip();
-                    if (javaType.isEmpty() || scalarName.isEmpty()) {
-                        throw new IllegalArgumentException("Invalid entry in " + location + " at line " + lineNumber
-                            + ": '" + trimmed + "'. Expected fully.qualified.Type=ScalarName");
-                    }
-                    scalars.putIfAbsent(scalarName, javaType);
+        return urls;
+    }
+
+    private static void readScalars(String location, URL url, Map<String, String> scalars) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(url.openStream(), StandardCharsets.UTF_8))) {
+            String line;
+            int lineNumber = 0;
+            while ((line = reader.readLine()) != null) {
+                lineNumber++;
+                String entry = line.strip();
+                if (!entry.isEmpty() && !entry.startsWith("#") && !entry.startsWith("!")) {
+                    readScalar(entry, location, lineNumber, scalars);
                 }
-            } catch (IOException e) {
-                throw new UncheckedIOException("Unable to read " + location + ": " + e.getMessage(), e);
             }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to read " + location + ": " + e.getMessage(), e);
         }
-        return scalars.isEmpty() ? Map.of() : Map.copyOf(scalars);
+    }
+
+    private static void readScalar(String entry, String location, int lineNumber, Map<String, String> scalars) {
+        int equals = entry.indexOf('=');
+        String javaType = equals < 0 ? "" : entry.substring(0, equals).strip();
+        String scalarName = entry.substring(equals + 1).strip();
+        if (javaType.isEmpty() || scalarName.isEmpty()) {
+            throw new IllegalArgumentException("Invalid entry in " + location + " at line " + lineNumber
+                + ": '" + entry + "'. Expected fully.qualified.Type=ScalarName");
+        }
+        scalars.putIfAbsent(scalarName, javaType);
     }
 }

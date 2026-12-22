@@ -41,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -68,6 +69,9 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
     public static final String PROTOCOL = "graphql-transport-ws";
 
     private static final Argument<JsonNode> MESSAGE = Argument.of(JsonNode.class);
+    private static final long MAX_RECONNECT_DELAY_MILLIS = 30_000;
+    private static final String PAYLOAD = "payload";
+    private static final String INVALID_MESSAGE = "Invalid message";
 
     private final WebSocketClient client;
     private final String path;
@@ -108,8 +112,8 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      * @param connectionParams  gives the payload of {@code connection_init} for each subscription,
      *                          and again for each reconnection
      * @param keepAlive         client ping interval, or null / zero to disable
-     * @param reconnectAttempts max reconnect attempts after unexpected disconnect
-     * @param reconnectDelay    delay before attempting reconnect
+     * @param reconnectAttempts max consecutive reconnect attempts after unexpected disconnect
+     * @param reconnectDelay    delay before the first reconnect attempt, which doubles with each further one
      */
     public WebSocketGraphQLClientTransport(WebSocketClient client, String path, JsonMapper jsonMapper, Duration ackTimeout,
                                            Supplier<Publisher<Map<String, Object>>> connectionParams,
@@ -191,9 +195,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
             }
         }
         for (ActiveSubscription sub : remaining) {
-            if (sub.done.compareAndSet(false, true)) {
-                sub.sink.error(new IllegalStateException("The GraphQL WebSocket client transport was closed"));
-            }
+            sub.fail(new IllegalStateException("The GraphQL WebSocket client transport was closed"));
             sub.disposeResolution();
         }
         for (SessionConnection connection : toClose) {
@@ -212,53 +214,67 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      */
     private void attach(ActiveSubscription subscription, ConnectionKey key, @Nullable SessionConnection from) {
         SessionConnection connection;
-        boolean needNew = false;
-        Throwable exhausted = null;
+        boolean opens;
         synchronized (connectionLock) {
-            if (from != null) {
-                if (subscription.connection != from) {
-                    return;
-                }
-                from.operations.remove(subscription.id, subscription);
+            if (from != null && !leave(from, subscription)) {
+                return;
             }
             if (closed || subscription.done.get()) {
                 operations.remove(subscription.id, subscription);
-                if (subscription.done.compareAndSet(false, true)) {
-                    subscription.sink.error(new IllegalStateException("The GraphQL WebSocket transport has been closed"));
-                }
+                subscription.fail(new IllegalStateException("The GraphQL WebSocket transport has been closed"));
                 return;
             }
             subscription.key = key;
             connection = connections.get(key);
-            if ((connection == null || connection.isClosed()) && from != null && from.reconnects > reconnectAttempts) {
-                // a subscription of a connection that dropped joins one that is open, but opens no
-                // connection of its own once the reconnect attempts are spent
+            opens = connection == null || connection.isClosed();
+            if (opens) {
+                connection = open(key, from);
+            }
+            subscription.connection = connection;
+            if (connection == null) {
                 operations.remove(subscription.id, subscription);
-                subscription.connection = null;
-                Throwable dropped = from.dropped;
-                exhausted = dropped != null ? dropped
-                    : new IllegalStateException("The GraphQL WebSocket connection closed, and no reconnect attempt is left");
             } else {
-                if (connection == null || connection.isClosed()) {
-                    connection = new SessionConnection(key, from == null ? 0 : from.reconnects);
-                    connections.put(key, connection);
-                    needNew = true;
-                }
-                subscription.connection = connection;
                 connection.operations.put(subscription.id, subscription);
             }
         }
-        if (exhausted != null) {
-            if (subscription.done.compareAndSet(false, true)) {
-                subscription.sink.error(exhausted);
-            }
-            return;
-        }
-        if (needNew) {
+        if (connection == null) {
+            Throwable dropped = from == null ? null : from.dropped;
+            subscription.fail(dropped != null ? dropped
+                : new IllegalStateException("The GraphQL WebSocket connection closed, and no reconnect attempt is left"));
+        } else if (opens) {
             connection.connect();
         } else {
             connection.subscribe(subscription);
         }
+    }
+
+    /**
+     * Takes a subscription off the connection it leaves, under the lock.
+     *
+     * @return whether it was still on that connection
+     */
+    private static boolean leave(SessionConnection from, ActiveSubscription subscription) {
+        if (subscription.connection != from) {
+            return false;
+        }
+        from.operations.remove(subscription.id, subscription);
+        return true;
+    }
+
+    /**
+     * Registers the connection a subscription opens, under the lock.
+     *
+     * @return the connection, or null if the subscription comes from one that dropped once the
+     * reconnect attempts are spent: it joins a connection that is open, but opens none of its own
+     */
+    private @Nullable SessionConnection open(ConnectionKey key, @Nullable SessionConnection from) {
+        int reconnects = from == null ? 0 : from.reconnects;
+        if (from != null && reconnects > reconnectAttempts) {
+            return null;
+        }
+        SessionConnection connection = new SessionConnection(key, reconnects);
+        connections.put(key, connection);
+        return connection;
     }
 
     private void cancelOperation(String opId) {
@@ -309,9 +325,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
     private void failOperation(SessionConnection connection, ActiveSubscription subscription, Throwable error) {
         connection.operations.remove(subscription.id, subscription);
         operations.remove(subscription.id, subscription);
-        if (subscription.done.compareAndSet(false, true)) {
-            subscription.sink.error(error);
-        }
+        subscription.fail(error);
         maybeCloseIdleConnection(connection);
     }
 
@@ -365,7 +379,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 }
                 failedConnection.operations.clear();
                 connections.put(reconnecting.key, reconnecting);
-                long delayMs = reconnectDelay.toMillis() * attempt;
+                long delayMs = reconnectDelayMillis(reconnectDelay, attempt, ThreadLocalRandom.current().nextDouble());
                 reconnecting.reconnectTask = Schedulers.parallel().schedule(() -> reconnect(reconnecting), delayMs,
                     TimeUnit.MILLISECONDS);
                 return;
@@ -379,10 +393,20 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         }
         for (ActiveSubscription sub : toFail) {
             operations.remove(sub.id);
-            if (sub.done.compareAndSet(false, true)) {
-                sub.sink.error(error);
-            }
+            sub.fail(error);
         }
+    }
+
+    /**
+     * @param initial the delay of the first attempt
+     * @param attempt the number of the attempt, from 1
+     * @param random  a random number from 0 to 1
+     * @return how long the attempt waits: from half to all of a delay that doubles with each attempt
+     */
+    static long reconnectDelayMillis(Duration initial, int attempt, double random) {
+        long first = initial.toMillis();
+        long delay = Math.max(first, (long) Math.min(MAX_RECONNECT_DELAY_MILLIS, first * Math.pow(2, attempt - 1)));
+        return delay / 2 + Math.round((delay - delay / 2) * random);
     }
 
     /**
@@ -467,6 +491,12 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
             this.key = key;
         }
 
+        void fail(Throwable error) {
+            if (done.compareAndSet(false, true)) {
+                sink.error(error);
+            }
+        }
+
         void disposeResolution() {
             Disposable pending = resolution;
             if (pending != null) {
@@ -478,7 +508,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
     private final class SessionConnection implements GraphQLWsClientEndpoint.Listener {
 
         private final ConnectionKey key;
-        // the reconnections that led to this connection since the last acknowledged one
+        // the reconnections that led to this connection since the last one that carried a message
         private volatile int reconnects;
         // why the connection whose subscriptions this one carries dropped, for those that cannot reconnect
         private volatile @Nullable Throwable dropped;
@@ -513,16 +543,18 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         }
 
         private void openWith(GraphQLWsClientEndpoint ep, Map<String, Object> params) {
+            // set before the check: a connection that closes meanwhile either finds the endpoint and
+            // closes it, or is found closed here
+            this.endpoint = ep;
             if (connectionClosed.get() || closed) {
                 ep.close(CloseReason.NORMAL);
                 return;
             }
-            this.endpoint = ep;
             ep.listen(this);
             Map<String, Object> init = new LinkedHashMap<>();
             init.put("type", "connection_init");
             if (!params.isEmpty()) {
-                init.put("payload", params);
+                init.put(PAYLOAD, params);
             }
             send(init);
             scheduleAckTimeout();
@@ -558,7 +590,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 Map<String, Object> msg = new LinkedHashMap<>();
                 msg.put("id", subscription.id);
                 msg.put("type", "subscribe");
-                msg.put("payload", subscription.request.toBody());
+                msg.put(PAYLOAD, subscription.request.toBody());
                 String json;
                 try {
                     json = jsonMapper.writeValueAsString(msg);
@@ -617,60 +649,68 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
             try {
                 message = jsonMapper.readValue(text, MESSAGE);
             } catch (IOException | RuntimeException e) {
-                handleDrop(new IllegalStateException("The GraphQL service sent a message that is not JSON: " + text, e),
-                    new CloseReason(4400, "Invalid message"),
-                    false);
+                refuse(new IllegalStateException("The GraphQL service sent a message that is not JSON: " + text, e), INVALID_MESSAGE);
                 return;
             }
-            JsonNode type = message.isObject() ? message.get("type") : null;
-            String typeName = type != null && type.isString() ? type.getStringValue() : "";
-            switch (typeName) {
-                case "connection_ack" -> {
-                    if (acknowledged.compareAndSet(false, true)) {
-                        cancelAckTimeout();
-                        reconnects = 0;
-                        scheduleKeepAlive();
-                        for (ActiveSubscription sub : this.operations.values()) {
-                            sendSubscribe(sub);
-                        }
-                    }
-                }
+            if (acknowledged.get()) {
+                // not at the acknowledgement: a service that fails right after it would be reconnected
+                // to forever
+                reconnects = 0;
+            }
+            switch (messageType(message)) {
+                case "connection_ack" -> onAcknowledged();
                 case "ping" -> send(Map.of("type", "pong"));
                 case "pong" -> awaitingPong.set(false);
-                case "next" -> {
-                    String id = messageId(message);
-                    JsonNode payload = message.get("payload");
-                    if (!GraphQLResponses.isResponse(payload)) {
-                        handleDrop(new IllegalStateException("The GraphQL service sent a next message whose payload is not a GraphQL"
-                            + " response: " + GraphQLResponses.REQUIREMENTS), new CloseReason(4400, "Invalid message"), false);
-                    } else if (id != null && payload != null) {
-                        ActiveSubscription sub = this.operations.get(id);
-                        if (sub != null && !sub.done.get()) {
-                            sub.sink.next(payload);
-                        }
-                    }
-                }
-                case "error" -> {
-                    String id = messageId(message);
-                    JsonNode payload = message.get("payload");
-                    JsonNode response = JsonNode.createObjectNode(Map.of("errors", payload == null ? JsonNode.nullNode() : payload));
-                    if (!GraphQLResponses.isErrorResponse(response)) {
-                        handleDrop(new IllegalStateException("The GraphQL service sent an error message whose payload is not a GraphQL"
-                            + " error list: it needs a non-empty list of errors with messages"),
-                            new CloseReason(4400, "Invalid message"), false);
-                    } else if (id != null) {
-                        deliverOperationError(this, id, response);
-                    }
-                }
+                case "next" -> onNext(messageId(message), message.get(PAYLOAD));
+                case "error" -> onError(messageId(message), message.get(PAYLOAD));
                 case "complete" -> {
                     String id = messageId(message);
                     if (id != null) {
                         completeOperation(this, id);
                     }
                 }
-                default -> handleDrop(new IllegalStateException("The GraphQL service sent an unexpected message: " + text),
-                    new CloseReason(4400, "Unexpected message"), false);
+                default -> refuse(new IllegalStateException("The GraphQL service sent an unexpected message: " + text),
+                    "Unexpected message");
             }
+        }
+
+        private void onAcknowledged() {
+            if (acknowledged.compareAndSet(false, true)) {
+                cancelAckTimeout();
+                scheduleKeepAlive();
+                for (ActiveSubscription sub : this.operations.values()) {
+                    sendSubscribe(sub);
+                }
+            }
+        }
+
+        private void onNext(@Nullable String id, @Nullable JsonNode payload) {
+            if (!GraphQLResponses.isResponse(payload)) {
+                refuse(new IllegalStateException("The GraphQL service sent a next message whose payload is not a GraphQL"
+                    + " response: " + GraphQLResponses.REQUIREMENTS), INVALID_MESSAGE);
+            } else if (id != null && payload != null) {
+                ActiveSubscription sub = this.operations.get(id);
+                if (sub != null && !sub.done.get()) {
+                    sub.sink.next(payload);
+                }
+            }
+        }
+
+        private void onError(@Nullable String id, @Nullable JsonNode payload) {
+            JsonNode response = JsonNode.createObjectNode(Map.of("errors", payload == null ? JsonNode.nullNode() : payload));
+            if (!GraphQLResponses.isErrorResponse(response)) {
+                refuse(new IllegalStateException("The GraphQL service sent an error message whose payload is not a GraphQL"
+                    + " error list: it needs a non-empty list of errors with messages"), INVALID_MESSAGE);
+            } else if (id != null) {
+                deliverOperationError(this, id, response);
+            }
+        }
+
+        /**
+         * Closes the connection over a message that breaks the protocol, which a reconnection would not mend.
+         */
+        private void refuse(IllegalStateException error, String reason) {
+            handleDrop(error, new CloseReason(4400, reason), false);
         }
 
         @Override
@@ -678,6 +718,11 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
             boolean reconnectable = reason.getCode() < 4400 || reason.getCode() >= 4500;
             handleDrop(new IllegalStateException("The GraphQL service closed the WebSocket connection: " + reason.getCode()
                 + " " + reason.getReason()), reason, reconnectable);
+        }
+
+        private static String messageType(JsonNode message) {
+            JsonNode type = message.isObject() ? message.get("type") : null;
+            return type != null && type.isString() ? type.getStringValue() : "";
         }
 
         private static @Nullable String messageId(JsonNode message) {

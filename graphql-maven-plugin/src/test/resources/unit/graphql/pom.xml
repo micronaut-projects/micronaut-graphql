@@ -15,6 +15,9 @@
           <schemaFiles>
             <schemaFile>api/schema.graphqls</schemaFile>
           </schemaFiles>
+          <clientSchemaFiles>
+            <clientSchemaFile>remote/weather.graphqls</clientSchemaFile>
+          </clientSchemaFiles>
           <codeFirst>true</codeFirst>
           <moduleId>books-api</moduleId>
           <operationsDirectory>src/main/operations</operationsDirectory>

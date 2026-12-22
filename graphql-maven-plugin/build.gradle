@@ -19,12 +19,6 @@ dependencies {
     testRuntimeOnly(mnTest.junit.platform.launcher)
 }
 
-micronautBuild {
-    resolutionStrategy {
-        force "com.graphql-java:graphql-java:${libs.versions.managed.graphql.java.get()}"
-    }
-}
-
 tasks.named("processResources") {
     inputs.property("projectVersion", project.version.toString())
     filesMatching("META-INF/maven/plugin.xml") {

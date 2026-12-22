@@ -100,53 +100,14 @@ final class ClientSelectionChecker {
     }
 
     String @Nullable [] checkResult() {
-        boolean subscription = operation.getOperation() == OperationDefinition.Operation.SUBSCRIPTION;
-        ClassElement type = method.getGenericReturnType();
-        boolean nonNull = method.isSuspend() ? JavaTypes.isNonNullType(type) : JavaTypes.isNonNull(method, type);
-        boolean multi = false;
-        if (JavaTypes.isBlockingFuture(type)) {
-            parent.fail("A method of a @GraphQLClient cannot return a Future that is not a CompletionStage. Return a CompletionStage, a"
-                + " Publisher, or the value itself");
-            return null;
-        }
-        if (subscription) {
-            if (!JavaTypes.isMulti(type)) {
-                parent.fail("The operation of " + parent.describe() + " is a subscription, so the method returns a Publisher of the values of its"
-                    + " events, such as a Flux, not " + type.getName());
-                return null;
-            }
-            type = JavaTypes.elementType(type);
-            nonNull = false;
-        } else if (JavaTypes.isMulti(type)) {
-            multi = true;
-            type = JavaTypes.elementType(type);
-            nonNull = false;
-        } else if (JavaTypes.isSingle(type)) {
-            type = GraphQLApiVisitor.unwrapSingle(type);
-            // an empty publisher, or a stage completed with null
-            nonNull = false;
-        }
-        boolean returnsVoid = !type.isArray() && ClientOperationChecker.VOID.contains(type.getName());
-        if (returnsVoid && subscription) {
-            parent.fail("The subscription of " + parent.describe() + " returns a Publisher of the values of its events, not of " + type.getName());
-            return null;
-        }
-        boolean response = !type.isArray() && type.getName().equals(GraphQLClientVisitor.GRAPHQL_RESPONSE);
-        if (response) {
-            type = type.getFirstTypeArgument().orElse(ClassElement.of(Object.class));
-            nonNull = false;
-        }
-        if (!type.isArray() && type.getName().equals(JavaTypes.OPTIONAL)) {
-            type = JavaTypes.elementType(type);
-            nonNull = false;
-        }
-        Selected selected = select();
+        Returned returned = returned();
+        Selected selected = returned == null ? null : select();
         if (selected == null) {
             return null;
         }
-        elements = multi && !response && !returnsVoid && !JavaTypes.isCollection(type)
+        elements = returned.mayGiveElements() && !JavaTypes.isCollection(returned.type())
             && (selected.type() == null || GraphQLTypeUtil.unwrapNonNull(selected.type()) instanceof GraphQLList);
-        if (returnsVoid || schema == null || selected.type() == null) {
+        if (returned.isVoid() || schema == null || selected.type() == null) {
             return selected.path();
         }
         GraphQLOutputType resultType = selected.type();
@@ -156,26 +117,60 @@ final class ClientSelectionChecker {
         if (elements) {
             resultType = (GraphQLOutputType) ((GraphQLList) GraphQLTypeUtil.unwrapNonNull(resultType)).getWrappedType();
         }
-        checkOutput(resultType, selected.selections(), type, nonNull, selected.what(), "the return type of " + parent.describe());
+        checkOutput(resultType, selected.selections(), returned.type(), returned.nonNull(), selected.what(),
+            "the return type of " + parent.describe());
         return selected.path();
     }
 
+    /**
+     * @return the type of the value that the method returns, or null if it cannot return it that way
+     */
+    private @Nullable Returned returned() {
+        boolean subscription = operation.getOperation() == OperationDefinition.Operation.SUBSCRIPTION;
+        ClassElement type = method.getGenericReturnType();
+        if (JavaTypes.isBlockingFuture(type)) {
+            parent.fail("A method of a @GraphQLClient cannot return a Future that is not a CompletionStage. Return a CompletionStage, a"
+                + " Publisher, or the value itself");
+            return null;
+        }
+        boolean multi = JavaTypes.isMulti(type);
+        if (subscription && !multi) {
+            parent.fail("The operation of " + parent.describe() + " is a subscription, so the method returns a Publisher of the values of its"
+                + " events, such as a Flux, not " + type.getName());
+            return null;
+        }
+        // an empty publisher, or a stage completed with null, gives no value
+        boolean nonNull = false;
+        if (multi) {
+            type = JavaTypes.elementType(type);
+        } else if (JavaTypes.isSingle(type)) {
+            type = GraphQLApiVisitor.unwrapSingle(type);
+        } else {
+            nonNull = method.isSuspend() ? JavaTypes.isNonNullType(type) : JavaTypes.isNonNull(method, type);
+        }
+        boolean isVoid = !type.isArray() && ClientOperationChecker.VOID.contains(type.getName());
+        if (isVoid && subscription) {
+            parent.fail("The subscription of " + parent.describe() + " returns a Publisher of the values of its events, not of " + type.getName());
+            return null;
+        }
+        boolean response = isNamed(type, GraphQLClientVisitor.GRAPHQL_RESPONSE);
+        if (response) {
+            type = type.getFirstTypeArgument().orElse(ClassElement.of(Object.class));
+        }
+        boolean optional = isNamed(type, JavaTypes.OPTIONAL);
+        return new Returned(optional ? JavaTypes.elementType(type) : type, nonNull && !response && !optional, isVoid,
+            multi && !subscription && !response && !isVoid);
+    }
+
+    private static boolean isNamed(ClassElement type, String name) {
+        return !type.isArray() && type.getName().equals(name);
+    }
+
     private @Nullable Selected select() {
-        String explicit = method.stringValue(GraphQLClientVisitor.GRAPHQL_PATH).orElse(null);
         boolean hasPath = method.hasAnnotation(GraphQLClientVisitor.GRAPHQL_PATH);
-        List<String> path = new ArrayList<>();
-        if (hasPath) {
-            String value = explicit == null ? "" : explicit.strip();
-            if (!value.isEmpty()) {
-                for (String key : value.split("\\.", -1)) {
-                    if (!key.matches("[_A-Za-z][_0-9A-Za-z]*")) {
-                        parent.fail("The @GraphQLPath " + value + " of " + parent.describe() + " is not a path of response keys separated by dots,"
-                            + " such as book.author");
-                        return null;
-                    }
-                    path.add(key);
-                }
-            }
+        List<String> path = hasPath ? explicitPath() : List.of();
+        if (path == null) {
+            return null;
         }
         GraphQLObjectType root = schema == null ? null : rootType();
         if (schema != null && root == null) {
@@ -184,63 +179,99 @@ final class ClientSelectionChecker {
             return null;
         }
         if (!hasPath) {
-            Set<String> keys = schema == null ? syntacticKeys(operation.getSelectionSet())
+            Set<String> keys = root == null ? syntacticKeys(operation.getSelectionSet())
                 : collect(root, rootSelections()).keySet();
             if (keys.size() == 1) {
-                path.add(keys.iterator().next());
+                path = List.copyOf(keys);
             }
         }
-        GraphQLOutputType type = root == null ? null : GraphQLNonNull.nonNull(root);
-        List<SelectionSet> selections = List.of(operation.getSelectionSet());
-        Selections branches = rootSelections();
-        String what = "The data of the operation of " + parent.describe();
-        boolean nullable = false;
-        List<String> walked = new ArrayList<>();
-        for (int i = 0; i < path.size(); i++) {
-            String key = path.get(i);
-            if (type == null) {
-                // without a schema, the keys are only looked up in the document
-                if (!syntacticKeys(selections).contains(key)) {
-                    parent.fail("The operation of " + parent.describe() + " selects no field " + key + (walked.isEmpty() ? "" : " in "
-                        + String.join(".", walked)) + " for the path of the value it returns");
-                    return null;
-                }
-                selections = syntacticSelections(selections, key);
-                walked.add(key);
-                continue;
-            }
-            if (i > 0 && !GraphQLTypeUtil.isNonNull(type)) {
-                nullable = true;
-            }
-            GraphQLType unwrapped = GraphQLTypeUtil.unwrapNonNull(type);
-            if (unwrapped instanceof GraphQLList) {
-                parent.fail("The path " + String.join(".", path) + " of " + parent.describe() + " goes through the list " + String.join(".", walked)
-                    + ". A path selects the fields of objects");
+        return root == null ? selectWithoutSchema(path) : select(root, path);
+    }
+
+    /**
+     * @return the response keys of the {@code @GraphQLPath} of the method, or null if it is not valid
+     */
+    private @Nullable List<String> explicitPath() {
+        String value = method.stringValue(GraphQLClientVisitor.GRAPHQL_PATH).orElse("").strip();
+        if (value.isEmpty()) {
+            return List.of();
+        }
+        List<String> path = List.of(value.split("\\.", -1));
+        for (String key : path) {
+            if (!key.matches("[_A-Za-z][_0-9A-Za-z]*")) {
+                parent.fail("The @GraphQLPath " + value + " of " + parent.describe() + " is not a path of response keys separated by dots,"
+                    + " such as book.author");
                 return null;
             }
-            if (!(unwrapped instanceof GraphQLCompositeType composite)) {
-                parent.fail("The path " + String.join(".", path) + " of " + parent.describe() + " goes through " + String.join(".", walked)
-                    + ", which has no fields");
+        }
+        return path;
+    }
+
+    /**
+     * Without a schema, the keys of the path are only looked up in the document.
+     */
+    private @Nullable Selected selectWithoutSchema(List<String> path) {
+        List<SelectionSet> selections = List.of(operation.getSelectionSet());
+        for (int i = 0; i < path.size(); i++) {
+            if (!syntacticKeys(selections).contains(path.get(i))) {
+                parent.fail(notSelected(path, i));
+                return null;
+            }
+            selections = syntacticSelections(selections, path.get(i));
+        }
+        return new Selected(path.toArray(String[]::new), null, rootSelections(), false, describeData());
+    }
+
+    private @Nullable Selected select(GraphQLObjectType root, List<String> path) {
+        GraphQLOutputType type = GraphQLNonNull.nonNull(root);
+        Selections branches = rootSelections();
+        String what = describeData();
+        boolean nullable = false;
+        for (int i = 0; i < path.size(); i++) {
+            String key = path.get(i);
+            GraphQLCompositeType composite = compositeType(type, path, i);
+            if (composite == null) {
                 return null;
             }
             Map<String, Selection> fields = collect(composite, branches);
             Selection selection = fields.get(key);
             if (selection == null) {
-                parent.fail("The operation of " + parent.describe() + " selects no field " + key + (walked.isEmpty() ? "" : " in "
-                    + String.join(".", walked)) + " for the path of the value it returns. It selects " + String.join(", ",
-                    fields.keySet()));
+                parent.fail(notSelected(path, i) + ". It selects " + String.join(", ", fields.keySet()));
                 return null;
             }
-            nullable = nullable || selection.conditional();
-            what = "The field " + composite.getName() + "." + selection.name() + (key.equals(selection.name()) ? "" : " (" + key + ")");
+            what = describe(composite, key, selection);
             type = selection.type();
+            nullable = nullable || selection.conditional() || !GraphQLTypeUtil.isNonNull(type);
             branches = selection.selections();
-            walked.add(key);
-        }
-        if (!path.isEmpty() && type != null && !GraphQLTypeUtil.isNonNull(type)) {
-            nullable = true;
         }
         return new Selected(path.toArray(String[]::new), type, branches, nullable, what);
+    }
+
+    /**
+     * @return the type whose field the key of a path at an index selects, or null if it has no fields
+     */
+    private @Nullable GraphQLCompositeType compositeType(GraphQLOutputType type, List<String> path, int index) {
+        GraphQLType unwrapped = GraphQLTypeUtil.unwrapNonNull(type);
+        if (unwrapped instanceof GraphQLCompositeType composite) {
+            return composite;
+        }
+        String walked = String.join(".", path.subList(0, index));
+        parent.fail("The path " + String.join(".", path) + " of " + parent.describe() + " goes through " + (unwrapped instanceof GraphQLList
+            ? "the list " + walked + ". A path selects the fields of objects" : walked + ", which has no fields"));
+        return null;
+    }
+
+    private String notSelected(List<String> path, int index) {
+        return "The operation of " + parent.describe() + " selects no field " + path.get(index)
+            + (index == 0 ? "" : " in " + String.join(".", path.subList(0, index))) + " for the path of the value it returns";
+    }
+
+    private String describeData() {
+        return "The data of the operation of " + parent.describe();
+    }
+
+    private static String describe(GraphQLCompositeType type, String key, Selection selection) {
+        return "The field " + type.getName() + "." + selection.name() + (key.equals(selection.name()) ? "" : " (" + key + ")");
     }
 
     private @Nullable GraphQLObjectType rootType() {
@@ -255,56 +286,62 @@ final class ClientSelectionChecker {
                              String what, String javaWhat) {
         ClassElement javaType = declaredType;
         boolean javaNonNull = nonNull;
-        if (!javaType.isArray() && javaType.getName().equals(JavaTypes.OPTIONAL)) {
+        if (isNamed(javaType, JavaTypes.OPTIONAL)) {
             javaType = JavaTypes.elementType(javaType);
             javaNonNull = false;
         }
-        GraphQLOutputType schemaType = type;
         if (type instanceof GraphQLNonNull nonNullType) {
-            schemaType = (GraphQLOutputType) nonNullType.getWrappedType();
+            checkOutputValue((GraphQLOutputType) nonNullType.getWrappedType(), selections, javaType, what, javaWhat);
         } else if (javaType.isPrimitive() && !javaType.isArray()) {
             parent.fail(what + " is nullable in the schema, but " + javaWhat + " is the primitive type " + javaType.getName()
                 + ", which cannot be null. Use its wrapper type");
-            return;
         } else if (javaNonNull) {
             parent.fail(what + " is nullable in the schema, but " + javaWhat + " is declared non-null");
-            return;
+        } else {
+            checkOutputValue(type, selections, javaType, what, javaWhat);
         }
+    }
+
+    private void checkOutputValue(GraphQLOutputType schemaType, Selections selections, ClassElement javaType, String what,
+                                  String javaWhat) {
         if (ClientOperationChecker.isUntyped(javaType) || !javaType.isArray() && JavaTypes.isMap(javaType) && schemaType instanceof GraphQLCompositeType) {
             // the value of an object, as a map of its fields
             return;
         }
-        if (schemaType instanceof GraphQLList list) {
-            if (!JavaTypes.isCollection(javaType)) {
-                parent.fail(what + " is a list in the schema, but " + javaWhat + " is " + javaType.getName() + ", which is not a collection");
-                return;
-            }
-            ClassElement element = JavaTypes.elementType(javaType);
-            checkOutput((GraphQLOutputType) list.getWrappedType(), selections, element,
-                JavaTypes.isNonNullType(element), what + " element", javaWhat + " element");
-            return;
-        }
-        if (JavaTypes.isCollection(javaType)) {
+        boolean collection = JavaTypes.isCollection(javaType);
+        if (collection && !(schemaType instanceof GraphQLList)) {
             parent.fail(what + " is not a list in the schema, but " + javaWhat + " is a collection, " + javaType.getName());
             return;
         }
-        if (schemaType instanceof GraphQLScalarType scalar) {
-            parent.checkScalarOutput(scalar, javaType, what, javaWhat);
-        } else if (schemaType instanceof GraphQLEnumType enumType) {
-            if (javaType.isEnum()) {
-                Set<String> constants = new HashSet<>(ClientOperationChecker.enumConstants(javaType));
-                for (String value : ClientOperationChecker.enumValues(enumType)) {
-                    if (!constants.contains(value)) {
-                        parent.fail(what + " is the enum " + enumType.getName() + ", whose value " + value + " " + javaType.getName()
-                            + " has no constant for");
-                    }
-                }
-            } else if (!javaType.getName().equals("java.lang.String")) {
-                parent.fail(what + " is the enum " + enumType.getName() + " in the schema, but " + javaWhat + " is " + javaType.getName()
-                    + ", which is neither an enum nor a String");
+        switch (schemaType) {
+            case GraphQLList list when collection -> {
+                ClassElement element = JavaTypes.elementType(javaType);
+                checkOutput((GraphQLOutputType) list.getWrappedType(), selections, element,
+                    JavaTypes.isNonNullType(element), what + " element", javaWhat + " element");
             }
-        } else if (schemaType instanceof GraphQLCompositeType composite) {
-            checkObject(composite, selections, javaType, what, javaWhat);
+            case GraphQLList ignored -> parent.fail(what + " is a list in the schema, but " + javaWhat + " is " + javaType.getName()
+                + ", which is not a collection");
+            case GraphQLScalarType scalar -> parent.checkScalarOutput(scalar, javaType, what, javaWhat);
+            case GraphQLEnumType enumType -> checkEnum(enumType, javaType, what, javaWhat);
+            case GraphQLCompositeType composite -> checkObject(composite, selections, javaType, what, javaWhat);
+            default -> {
+                // a schema has no other output type
+            }
+        }
+    }
+
+    private void checkEnum(GraphQLEnumType enumType, ClassElement javaType, String what, String javaWhat) {
+        if (javaType.isEnum()) {
+            Set<String> constants = new HashSet<>(ClientOperationChecker.enumConstants(javaType));
+            for (String value : ClientOperationChecker.enumValues(enumType)) {
+                if (!constants.contains(value)) {
+                    parent.fail(what + " is the enum " + enumType.getName() + ", whose value " + value + " " + javaType.getName()
+                        + " has no constant for");
+                }
+            }
+        } else if (!javaType.getName().equals("java.lang.String")) {
+            parent.fail(what + " is the enum " + enumType.getName() + " in the schema, but " + javaWhat + " is " + javaType.getName()
+                + ", which is neither an enum nor a String");
         }
     }
 
@@ -324,39 +361,39 @@ final class ClientSelectionChecker {
                 + type.getName() + " with Micronaut Serialization, but it is not annotated with @Serdeable");
         }
         Map<String, Selection> selected = collect(schemaType, selections);
-        for (Map.Entry<String, Element> property : readProperties(type).entrySet()) {
-            String name = property.getKey();
-            Element element = property.getValue();
+        readProperties(type).forEach((name, property) -> {
             Selection selection = selected.get(name);
             if (selection == null) {
-                parent.fail("The property " + element.getName() + " of " + type.getName() + " is not selected: the operation of " + parent.describe()
+                parent.fail("The property " + property.getName() + " of " + type.getName() + " is not selected: the operation of " + parent.describe()
                     + " selects no field " + name + " of " + schemaType.getName() + (selected.isEmpty() ? ""
                     : ", only " + String.join(", ", selected.keySet())) + ". Select it, or remove the property");
-                continue;
+            } else {
+                checkProperty(selection, describe(schemaType, name, selection), property,
+                    "the property " + property.getName() + " of " + type.getSimpleName());
             }
-            ClassElement propertyType = element instanceof ParameterElement parameter ? parameter.getGenericType()
-                : ((PropertyElement) element).getGenericType();
-            boolean nonNull = JavaTypes.isNonNull(element, propertyType);
-            GraphQLOutputType fieldType = selection.type();
-            String fieldWhat = "The field " + schemaType.getName() + "." + selection.name() + (name.equals(selection.name()) ? ""
-                : " (" + name + ")");
-            String propertyWhat = "the property " + element.getName() + " of " + type.getSimpleName();
-            if (selection.conditional() && fieldType instanceof GraphQLNonNull nonNullType) {
-                // a field of a fragment on another type, or under @skip, @include, or @defer, can be missing
-                String missing = fieldWhat + " may be left out of the response, as it is selected under @skip, @include, or @defer, or in a"
-                    + " fragment on another type, but " + propertyWhat;
-                if (propertyType.isPrimitive() && !propertyType.isArray()) {
-                    parent.fail(missing + " is the primitive type " + propertyType.getName() + ", which cannot be null. Use its wrapper type");
-                    continue;
-                }
-                if (nonNull) {
-                    parent.fail(missing + " is declared non-null");
-                    continue;
-                }
-                fieldType = (GraphQLOutputType) nonNullType.getWrappedType();
+        });
+    }
+
+    private void checkProperty(Selection selection, String fieldWhat, Element property, String propertyWhat) {
+        ClassElement propertyType = property instanceof ParameterElement parameter ? parameter.getGenericType()
+            : ((PropertyElement) property).getGenericType();
+        boolean nonNull = JavaTypes.isNonNull(property, propertyType);
+        GraphQLOutputType fieldType = selection.type();
+        if (selection.conditional() && fieldType instanceof GraphQLNonNull nonNullType) {
+            // a field of a fragment on another type, or under @skip, @include, or @defer, can be missing
+            String missing = fieldWhat + " may be left out of the response, as it is selected under @skip, @include, or @defer, or in a"
+                + " fragment on another type, but " + propertyWhat;
+            if (propertyType.isPrimitive() && !propertyType.isArray()) {
+                parent.fail(missing + " is the primitive type " + propertyType.getName() + ", which cannot be null. Use its wrapper type");
+                return;
             }
-            checkOutput(fieldType, selection.selections(), propertyType, nonNull, fieldWhat, propertyWhat);
+            if (nonNull) {
+                parent.fail(missing + " is declared non-null");
+                return;
+            }
+            fieldType = (GraphQLOutputType) nonNullType.getWrappedType();
         }
+        checkOutput(fieldType, selection.selections(), propertyType, nonNull, fieldWhat, propertyWhat);
     }
 
     private static Map<String, Element> readProperties(ClassElement type) {
@@ -455,34 +492,19 @@ final class ClientSelectionChecker {
         for (graphql.language.Selection<?> selection : selectionSet.getSelections()) {
             Set<Condition> here = withDirectives(conditions, selection);
             if (selection instanceof Field field) {
-                GraphQLOutputType type;
-                if (field.getName().equals(Introspection.TypeNameMetaFieldDef.getName())) {
-                    type = Introspection.TypeNameMetaFieldDef.getType();
-                } else if (field.getName().equals(Introspection.SchemaMetaFieldDef.getName()) && isQueryType(parentType)) {
-                    type = Introspection.SchemaMetaFieldDef.getType();
-                } else if (field.getName().equals(Introspection.TypeMetaFieldDef.getName()) && isQueryType(parentType)) {
-                    type = Introspection.TypeMetaFieldDef.getType();
-                } else if (parentType instanceof GraphQLFieldsContainer container) {
-                    GraphQLFieldDefinition definition = container.getFieldDefinition(field.getName());
-                    if (definition == null) {
-                        continue;
-                    }
-                    type = definition.getType();
-                } else {
-                    continue;
+                GraphQLOutputType type = fieldType(parentType, field.getName());
+                if (type != null) {
+                    fields.computeIfAbsent(field.getResultKey(), key -> new Gathered(field.getName(), type, new ArrayList<>()))
+                        .occurrences().add(new Occurrence(field.getSelectionSet(), here));
                 }
-                fields.computeIfAbsent(field.getResultKey(), key -> new Gathered(field.getName(), type, new ArrayList<>()))
-                    .occurrences().add(new Occurrence(field.getSelectionSet(), here));
             } else if (selection instanceof InlineFragment fragment) {
                 TypeName condition = fragment.getTypeCondition();
                 GraphQLCompositeType fragmentType = condition == null ? parentType : compositeType(condition.getName(), parentType);
                 gather(fragmentType, fragment.getSelectionSet(), withTypeCondition(here, fragmentType, parentType, depth), depth, fields,
                     visited);
-            } else if (selection instanceof FragmentSpread spread) {
+            } else if (selection instanceof FragmentSpread spread && fragments.containsKey(spread.getName())
+                && visited.add(spread.getName())) {
                 FragmentDefinition fragment = fragments.get(spread.getName());
-                if (fragment == null || !visited.add(spread.getName())) {
-                    continue;
-                }
                 GraphQLCompositeType fragmentType = compositeType(fragment.getTypeCondition().getName(), parentType);
                 gather(fragmentType, fragment.getSelectionSet(), withTypeCondition(here, fragmentType, parentType, depth), depth, fields,
                     visited);
@@ -491,41 +513,64 @@ final class ClientSelectionChecker {
         }
     }
 
+    /**
+     * @return the type of a field, one of introspection included, or null if the type has no such field
+     */
+    private @Nullable GraphQLOutputType fieldType(GraphQLCompositeType parentType, String name) {
+        if (name.equals(Introspection.TypeNameMetaFieldDef.getName())) {
+            return Introspection.TypeNameMetaFieldDef.getType();
+        }
+        if (name.equals(Introspection.SchemaMetaFieldDef.getName()) && isQueryType(parentType)) {
+            return Introspection.SchemaMetaFieldDef.getType();
+        }
+        if (name.equals(Introspection.TypeMetaFieldDef.getName()) && isQueryType(parentType)) {
+            return Introspection.TypeMetaFieldDef.getType();
+        }
+        GraphQLFieldDefinition definition = parentType instanceof GraphQLFieldsContainer container
+            ? container.getFieldDefinition(name) : null;
+        return definition == null ? null : definition.getType();
+    }
+
     private static Set<Condition> withDirectives(Set<Condition> conditions, graphql.language.Selection<?> selection) {
+        if (!(selection instanceof DirectivesContainer<?> container)) {
+            return conditions;
+        }
         Set<Condition> here = conditions;
-        if (selection instanceof DirectivesContainer<?> container) {
-            for (Directive directive : container.getDirectives()) {
-                if ("defer".equals(directive.getName())) {
-                    Argument argument = directive.getArgument("if");
-                    Value<?> value = argument == null ? null : argument.getValue();
-                    if (value instanceof BooleanValue constant && !constant.isValue()) {
-                        continue;
-                    }
-                    here = here == conditions ? new HashSet<>(conditions) : here;
-                    // each deferred fragment arrives on its own, so each is a condition of its own: a
-                    // fragment deferred in another one is not there when the outer one arrives
-                    here.add(new Atom("@defer " + location(selection)));
-                    continue;
-                }
-                boolean include = directive.getName().equals("include");
-                if (!include && !directive.getName().equals("skip")) {
-                    continue;
-                }
-                Argument argument = directive.getArgument("if");
-                Value<?> value = argument == null ? null : argument.getValue();
-                Condition condition;
-                if (value instanceof VariableReference variable) {
-                    condition = new Literal(variable.getName(), include);
-                } else if (value instanceof BooleanValue constant && constant.isValue() == include) {
-                    continue;
-                } else {
-                    condition = new Atom(AstPrinter.printAstCompact(directive));
-                }
+        for (Directive directive : container.getDirectives()) {
+            Condition condition = condition(directive, selection);
+            if (condition != null) {
                 here = here == conditions ? new HashSet<>(conditions) : here;
                 here.add(condition);
             }
         }
         return here;
+    }
+
+    /**
+     * @return the condition under which a directive leaves a selection in the response, or null if it always does
+     */
+    private static @Nullable Condition condition(Directive directive, graphql.language.Selection<?> selection) {
+        Argument argument = directive.getArgument("if");
+        Value<?> value = argument == null ? null : argument.getValue();
+        return switch (directive.getName()) {
+            case "include" -> condition(directive, value, true);
+            case "skip" -> condition(directive, value, false);
+            // each deferred fragment arrives on its own, so each is a condition of its own: a
+            // fragment deferred in another one is not there when the outer one arrives
+            case "defer" -> value instanceof BooleanValue constant && !constant.isValue() ? null
+                : new Atom("@defer " + location(selection));
+            default -> null;
+        };
+    }
+
+    private static @Nullable Condition condition(Directive directive, @Nullable Value<?> value, boolean include) {
+        if (value instanceof VariableReference variable) {
+            return new Literal(variable.getName(), include);
+        }
+        if (value instanceof BooleanValue constant && constant.isValue() == include) {
+            return null;
+        }
+        return new Atom(AstPrinter.printAstCompact(directive));
     }
 
     private static String location(graphql.language.Selection<?> selection) {
@@ -652,6 +697,17 @@ final class ClientSelectionChecker {
                 + ", which GraphQL does not allow");
         }
         return false;
+    }
+
+    /**
+     * What the method returns.
+     *
+     * @param type            the type of the value, without the publisher, response or optional that gives it
+     * @param nonNull         whether it is declared non-null
+     * @param isVoid          whether there is no value
+     * @param mayGiveElements whether a publisher may give the elements of a list
+     */
+    private record Returned(ClassElement type, boolean nonNull, boolean isVoid, boolean mayGiveElements) {
     }
 
     private record Selected(String[] path, @Nullable GraphQLOutputType type, Selections selections, boolean nullable,
