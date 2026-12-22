@@ -233,6 +233,18 @@ final class JavaTypes {
         };
     }
 
+    /**
+     * @param type the type of an argument, an input field, or an element of a list of either
+     * @return the type that an {@code Optional}, an {@code InputValue} or an {@code OptionalInt},
+     * {@code OptionalLong} or {@code OptionalDouble} wraps, whose value is nullable, or the type
+     * itself if it is none of them
+     */
+    static ClassElement unwrapInput(ClassElement type) {
+        ClassElement unwrapped = isNamed(type, OPTIONAL) || isNamed(type, INPUT_VALUE)
+                ? elementType(type) : type;
+        return unwrapOptional(unwrapped);
+    }
+
     static boolean isMap(ClassElement type) {
         return type.isAssignable("java.util.Map");
     }
@@ -359,22 +371,25 @@ final class JavaTypes {
         }
         for (PropertyElement property : properties) {
             ParameterElement parameter = parameters.get(property.getName());
-            if (parameter == null) {
-                continue;
-            }
-            for (String annotation : parameter.getAnnotationNames()) {
-                if (annotation.startsWith(GRAPHQL_ANNOTATIONS) && !property.hasAnnotation(annotation)) {
-                    parameter.findAnnotation(annotation).ifPresent(value -> {
-                        try {
-                            property.annotate(value);
-                        } catch (IllegalStateException | UnsupportedOperationException ignored) {
-                            // Some compiler backends (such as Python/Pyronaut) do not support mutating property annotations.
-                        }
-                    });
-                }
+            if (parameter != null) {
+                addGraphQLAnnotations(property, parameter);
             }
         }
         return properties;
+    }
+
+    private static void addGraphQLAnnotations(PropertyElement property, ParameterElement parameter) {
+        for (String annotation : parameter.getAnnotationNames()) {
+            if (annotation.startsWith(GRAPHQL_ANNOTATIONS) && !property.hasAnnotation(annotation)) {
+                parameter.findAnnotation(annotation).ifPresent(value -> {
+                    try {
+                        property.annotate(value);
+                    } catch (IllegalStateException | UnsupportedOperationException ignored) {
+                        // Some compiler backends (such as Python/Pyronaut) do not support mutating property annotations.
+                    }
+                });
+            }
+        }
     }
 
     /**
