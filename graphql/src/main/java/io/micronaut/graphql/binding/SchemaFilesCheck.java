@@ -81,39 +81,15 @@ final class SchemaFilesCheck {
                 owners.computeIfAbsent(file.path(), path -> new TreeSet<>()).add(module.id());
             }
         }
-        List<String> problems = new ArrayList<>();
         Map<String, List<URL>> resources = new LinkedHashMap<>();
-        for (Map.Entry<String, Set<String>> entry : hashes.entrySet()) {
-            String path = entry.getKey();
-            List<URL> urls = resources(classLoader, path);
-            resources.put(path, urls);
-            for (URL url : urls) {
-                if (!entry.getValue().contains(sha256(url))) {
-                    problems.add(path + ", at " + url + ", has changed since " + modules(owners.get(path)) + " compiled");
-                }
-            }
+        for (String path : hashes.keySet()) {
+            resources.put(path, resources(classLoader, path));
         }
-        for (GraphQLModules module : modules) {
-            boolean present = module.files().stream().anyMatch(file -> !resources.get(file.path()).isEmpty());
-            for (GraphQLModules.SchemaFile file : module.files()) {
-                if (present && resources.get(file.path()).isEmpty()) {
-                    problems.add(file.path() + " was deleted since " + modules(Set.of(module.id())) + " compiled");
-                }
-            }
-        }
+        List<String> problems = new ArrayList<>(changedFiles(hashes, owners, resources));
         Set<String> added = new LinkedHashSet<>();
         for (GraphQLModules module : modules) {
-            List<String> own = module.files().stream().map(GraphQLModules.SchemaFile::path).toList();
-            for (String dir : directories(own, module.root())) {
-                for (Path root : ownEntries(classLoader, module, dir)) {
-                    for (String path : sdlFiles(root, dir)) {
-                        // the copies that the processor wrote are not the module's files
-                        if (!hashes.containsKey(path) && !path.startsWith(GraphQLModule.RESOURCES)) {
-                            added.add(path + ", at " + root.resolve(relative(path, dir)).toUri() + ", was added since the module compiled");
-                        }
-                    }
-                }
-            }
+            problems.addAll(deletedFiles(module, resources));
+            added.addAll(addedFiles(classLoader, module, hashes.keySet()));
         }
         problems.addAll(added);
         if (!problems.isEmpty()) {
@@ -123,6 +99,49 @@ final class SchemaFilesCheck {
                     + " of the compilation, as the guide shows), or set " + GraphQLSchemaConfiguration.CHECK_FILES_CONFIG
                     + " to false to load the copies regardless");
         }
+    }
+
+    private static List<String> changedFiles(Map<String, Set<String>> hashes, Map<String, Set<String>> owners, Map<String, List<URL>> resources) {
+        List<String> problems = new ArrayList<>();
+        for (Map.Entry<String, Set<String>> entry : hashes.entrySet()) {
+            String path = entry.getKey();
+            for (URL url : resources.get(path)) {
+                if (!entry.getValue().contains(sha256(url))) {
+                    problems.add(path + ", at " + url + ", has changed since " + modules(owners.get(path)) + " compiled");
+                }
+            }
+        }
+        return problems;
+    }
+
+    private static List<String> deletedFiles(GraphQLModules module, Map<String, List<URL>> resources) {
+        List<String> problems = new ArrayList<>();
+        boolean present = module.files().stream().anyMatch(file -> !resources.get(file.path()).isEmpty());
+        for (GraphQLModules.SchemaFile file : module.files()) {
+            if (present && resources.get(file.path()).isEmpty()) {
+                problems.add(file.path() + " was deleted since " + modules(Set.of(module.id())) + " compiled");
+            }
+        }
+        return problems;
+    }
+
+    /**
+     * @param indexed the paths of the files of every module
+     */
+    private static List<String> addedFiles(ClassLoader classLoader, GraphQLModules module, Set<String> indexed) {
+        List<String> problems = new ArrayList<>();
+        List<String> own = module.files().stream().map(GraphQLModules.SchemaFile::path).toList();
+        for (String dir : directories(own, module.root())) {
+            for (Path root : ownEntries(classLoader, module, dir)) {
+                for (String path : sdlFiles(root, dir)) {
+                    // the copies that the processor wrote are not the module's files
+                    if (!indexed.contains(path) && !path.startsWith(GraphQLModule.RESOURCES)) {
+                        problems.add(path + ", at " + root.resolve(relative(path, dir)).toUri() + ", was added since the module compiled");
+                    }
+                }
+            }
+        }
+        return problems;
     }
 
     /**
@@ -142,15 +161,7 @@ final class SchemaFilesCheck {
             if (root == null) {
                 continue;
             }
-            int held = 0;
-            for (GraphQLModules.SchemaFile file : module.files()) {
-                if (isIn(file.path(), dir)) {
-                    Path path = root.resolve(relative(file.path(), dir));
-                    if (Files.isRegularFile(path) && file.sha256().equals(sha256(path))) {
-                        held++;
-                    }
-                }
-            }
+            int held = heldFiles(root, module, dir);
             if (held > 0 && held >= most) {
                 if (held > most) {
                     entries.clear();
@@ -160,6 +171,22 @@ final class SchemaFilesCheck {
             }
         }
         return entries.size() == 1 ? entries : List.of();
+    }
+
+    /**
+     * @return how many files of a module, as it compiled them, a classpath entry holds in a directory
+     */
+    private static int heldFiles(Path root, GraphQLModules module, String dir) {
+        int held = 0;
+        for (GraphQLModules.SchemaFile file : module.files()) {
+            if (isIn(file.path(), dir)) {
+                Path path = root.resolve(relative(file.path(), dir));
+                if (Files.isRegularFile(path) && file.sha256().equals(sha256(path))) {
+                    held++;
+                }
+            }
+        }
+        return held;
     }
 
     private static String modules(Set<String> ids) {

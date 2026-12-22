@@ -115,7 +115,7 @@ final class KotlinSupport {
      * @return the flow as a publisher
      */
     @SuppressWarnings("unchecked")
-    static Publisher<?> publisher(Object flow) {
+    static Publisher<Object> publisher(Object flow) {
         if (!REACTIVE_FLOW) {
             throw new IllegalStateException("A resolver method that returns a Kotlin Flow needs kotlinx-coroutines-reactive on the classpath");
         }
