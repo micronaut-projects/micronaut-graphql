@@ -24,6 +24,7 @@ import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.graphql.StreamErrors;
 import io.micronaut.graphql.binding.BatchPartialResults;
 import jakarta.inject.Singleton;
 import org.eclipse.microprofile.graphql.GraphQLException;
@@ -71,7 +72,7 @@ final class PartialResultsInstrumentation implements Instrumentation, BatchParti
     private static CompletableFuture<Object> withPartialResults(CompletionStage<?> stage, DataFetchingEnvironment environment) {
         CompletableFuture<Object> future = new CompletableFuture<>();
         stage.whenComplete((value, error) -> {
-            if (error != null && WrappedExceptions.unwrap(error) instanceof GraphQLException exception && exception.getPartialResults() != null) {
+            if (error != null && StreamErrors.unwrap(error) instanceof GraphQLException exception && exception.getPartialResults() != null) {
                 future.complete(partialResults(exception, environment));
             } else if (error != null) {
                 future.completeExceptionally(error);
@@ -97,6 +98,6 @@ final class PartialResultsInstrumentation implements Instrumentation, BatchParti
 
     @Override
     public @Nullable Object read(Throwable exception) {
-        return WrappedExceptions.unwrap(exception) instanceof GraphQLException graphQLException ? graphQLException.getPartialResults() : null;
+        return StreamErrors.unwrap(exception) instanceof GraphQLException graphQLException ? graphQLException.getPartialResults() : null;
     }
 }
