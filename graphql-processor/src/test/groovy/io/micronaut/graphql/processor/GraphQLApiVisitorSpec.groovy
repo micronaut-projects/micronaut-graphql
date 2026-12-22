@@ -1363,6 +1363,73 @@ class GraphQLApiVisitorSpec extends AbstractTypeElementSpec {
         "a sealed type of some of its values"           | "Written"      | "sealed interface Written permits Book, Author {} @Introspected record Book(String id) implements Written {} @Introspected record Author(String id) implements Written {}"
     }
 
+    void "an enum given to a generic class as its type argument is bound: #description"() {
+        given:
+        schema(sdl + " enum Genre { FICTION HISTORY }")
+
+        when:
+        def files = newJavaParser().generate('test.Api', """
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.List;
+
+            enum Genre { @GraphQLName("FICTION") NOVEL, HISTORY }
+
+            @Introspected record Box<T>(T value) {}
+            @Introspected record Boxes<T>(List<T> values) {}
+
+            class Genres<T> {
+                @Query T first() { return null; }
+            }
+
+            class Counts<T> {
+                @Query int count(T genre) { return 0; }
+            }
+
+            @GraphQLApi
+            class Api ${api}
+            """)
+
+        then:
+        module(files).enumValues() as Set == ["Genre.FICTION=NOVEL", "Genre.HISTORY=HISTORY"] as Set
+
+        where:
+        description                        | sdl                                                                           | api
+        "a field of an object type"        | "type Query { box: Box } type Box { value: Genre }"                           | "{ @Query Box<Genre> box() { return null; } }"
+        "a list field of an object type"   | "type Query { box: Box } type Box { values: [Genre] }"                        | "{ @Query Boxes<Genre> box() { return null; } }"
+        "a field of an input type"         | "type Query { count(box: BoxInput): Int } input BoxInput { value: Genre }"    | "{ @Query int count(Box<Genre> box) { return 0; } }"
+        "a list field of an input type"    | "type Query { count(box: BoxInput): Int } input BoxInput { values: [Genre] }" | "{ @Query int count(Boxes<Genre> box) { return 0; } }"
+        "the result of a resolver method"  | "type Query { first: Genre }"                                                 | "extends Genres<Genre> {}"
+        "an argument of a resolver method" | "type Query { count(genre: Genre): Int }"                                     | "extends Counts<Genre> {}"
+    }
+
+    void "an enum given to a generic class as its type argument needs a constant for each value"() {
+        given:
+        schema("type Query { box: Box } type Box { value: Genre } enum Genre { FICTION HISTORY }")
+
+        when:
+        buildBeanDefinition('test.Api', '''
+            package test;
+
+            import io.micronaut.graphql.annotation.*;
+
+            enum Genre { FICTION }
+
+            @io.micronaut.core.annotation.Introspected record Box<T>(T value) {}
+
+            @GraphQLApi
+            class Api {
+                @Query Box<Genre> box() { return null; }
+            }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The enum Genre has the value HISTORY, which test.Genre has no constant for")
+    }
+
     void "each use of a generic class is checked with its type arguments"() {
         given:
         schema('''

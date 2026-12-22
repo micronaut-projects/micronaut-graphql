@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Introspected
 import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
+import io.micronaut.graphql.annotation.GraphQLName
 import io.micronaut.graphql.annotation.Mutation
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Source
@@ -46,6 +47,27 @@ data class Book(val title: String, val subtitle: String?)
 
 @Introspected
 data class ShelfFilter(val prefix: String, val suffix: String? = " (default)", val limit: Int? = 10, val unit: String = "x")
+
+/**
+ * An enum that the module uses only as the type argument of a class of its own.
+ */
+enum class Mark {
+    @GraphQLName("READ")
+    DONE,
+    UNREAD
+}
+
+@Introspected
+data class Marked<T>(val mark: T?)
+
+/**
+ * An enum that the module uses only as the element of a list.
+ */
+enum class Shade {
+    @GraphQLName("LIGHT")
+    PALE,
+    DARK
+}
 
 @GraphQLApi
 open class KotlinApi {
@@ -76,6 +98,13 @@ open class KotlinApi {
 
     @Query
     open fun filtered(filter: ShelfFilter): String = "${filter.prefix}${filter.suffix ?: " (null)"} ${filter.unit}${filter.limit}"
+
+    @Query
+    open fun opposite(marked: Marked<Mark>): Marked<Mark> =
+        Marked(if (marked.mark == Mark.DONE) Mark.UNREAD else Mark.DONE)
+
+    @Query
+    open fun reversed(shades: List<Shade>): List<Shade> = shades.map { if (it == Shade.PALE) Shade.DARK else Shade.PALE }
 
     @Query
     open fun shelf(): List<Book> = listOf(Book("Dune", null), Book("Dune Messiah", "Book two"))
