@@ -872,6 +872,35 @@ class GraphQLClientSpec extends Specification {
         wsServer?.close()
     }
 
+    @Unroll
+    void "answering the pings of the service keeps a quiet subscription open: keep-alive #keepAlive of the service"() {
+        given: "a server that closes a connection from which it reads nothing for a second"
+        EmbeddedServer wsServer = ApplicationContext.run(EmbeddedServer, [
+            "graphql.graphql-ws.keep-alive": keepAlive,
+            "micronaut.server.read-idle-timeout": "1s"
+        ])
+        SchemalessClient wsClient = wsServer.applicationContext.getBean(SchemalessClient)
+        def events = new java.util.concurrent.CopyOnWriteArrayList<Integer>()
+        def ended = new java.util.concurrent.CountDownLatch(1)
+
+        when: "the only event of the subscription arrives, and nothing after it"
+        def subscription = wsClient.burst(1).subscribe({ events << it }, { ended.countDown() })
+        boolean closed = ended.await(3, java.util.concurrent.TimeUnit.SECONDS)
+
+        then:
+        events == [1]
+        closed == !open
+
+        cleanup:
+        subscription?.dispose()
+        wsServer?.close()
+
+        where:
+        keepAlive | open
+        "200ms"   | true
+        "0s"      | false
+    }
+
     /**
      * A raw client of before the options of an exchange, which it does not support.
      */

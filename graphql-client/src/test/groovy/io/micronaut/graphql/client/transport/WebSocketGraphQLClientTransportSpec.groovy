@@ -382,7 +382,7 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
         transport.close()
 
         where:
-        message << ['{"type":"next","id":"1","payload":{"data":{"a":1}}}', '{"type":"pong"}']
+        message << ['{"type":"next","id":"1","payload":{"data":{"a":1}}}', '{"type":"pong"}', '{"type":"ping"}']
     }
 
     @Unroll
