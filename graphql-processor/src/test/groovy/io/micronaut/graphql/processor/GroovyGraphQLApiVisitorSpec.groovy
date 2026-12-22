@@ -1,0 +1,323 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.graphql.processor
+
+import io.micronaut.ast.transform.test.AbstractBeanDefinitionSpec
+import io.micronaut.core.type.Argument
+import io.micronaut.graphql.annotation.Field
+import io.micronaut.inject.BeanDefinition
+import io.micronaut.json.JsonMapper
+import org.codehaus.groovy.control.CompilationUnit
+import org.codehaus.groovy.control.CompilerConfiguration
+import spock.lang.TempDir
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+class GroovyGraphQLApiVisitorSpec extends AbstractBeanDefinitionSpec {
+
+    @TempDir
+    Path schemaDir
+
+    void setup() {
+        System.setProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION, schemaDir.toString())
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books: [Book!]! }
+            type Book { title: String! summary: String! }
+            ''')
+    }
+
+    void cleanup() {
+        System.clearProperty(GraphQLApiVisitor.SCHEMA_DIR_OPTION)
+        System.clearProperty(SchemaFiles.MODE_OPTION)
+    }
+
+    void "the Groovydoc of a code-first module describes its schema only when the compiler keeps it: #groovydoc"() {
+        given:
+        System.setProperty(SchemaFiles.MODE_OPTION, SchemaFiles.CODE_FIRST)
+
+        when: "the resolver is compiled to a directory, where the generated schema is written"
+        Path classes = Files.createDirectory(schemaDir.resolve("classes"))
+        CompilerConfiguration configuration = new CompilerConfiguration()
+        configuration.targetDirectory = classes.toFile()
+        if (groovydoc) {
+            configuration.optimizationOptions.put(CompilerConfiguration.GROOVYDOC, true)
+        }
+        CompilationUnit unit = new CompilationUnit(configuration, null, new GroovyClassLoader(getClass().classLoader))
+        unit.addSource("GroovyApi.groovy", '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            /**
+             * A published book.
+             */
+            @Introspected
+            class Book {
+                /** The title of the book. */
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                /**
+                 * Lists the books, at most {@code first}.
+                 *
+                 * @param first the number of books
+                 */
+                @Query
+                List<Book> books(Integer first) { [] }
+            }
+            ''')
+        unit.compile()
+        Path file = Files.walk(classes).toList().find { it.toString().endsWith("schema.graphqls") && it.toString().contains("generated") }
+        String sdl = Files.readString(file)
+
+        then:
+        sdl.contains('''type Query {
+  """Lists the books, at most `first`."""
+  books("the number of books" first: Int): [Book]
+}''') == groovydoc
+        sdl.contains('''"""A published book."""
+type Book {
+  """The title of the book."""
+  title: String
+}''') == groovydoc
+        !groovydoc == !sdl.contains('"')
+
+        where:
+        groovydoc << [false, true]
+    }
+
+    void "the @param tags of the Groovydoc of a Groovy record describe the fields of its components, as of a Java record"() {
+        given:
+        System.setProperty(SchemaFiles.MODE_OPTION, SchemaFiles.CODE_FIRST)
+
+        when:
+        String sdl = generatedSchema('''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            /**
+             * A published book.
+             *
+             * @param title the title of the book
+             * @param pages the number of pages
+             */
+            @Introspected
+            record Book(String title, Integer pages) {}
+
+            /**
+             * A filter of books.
+             *
+             * @param prefix the start of the titles
+             */
+            @Introspected
+            record BookFilter(String prefix) {}
+
+            /**
+             * A magazine, whose comment is not that of its first component.
+             *
+             * @deprecated a reason of the record, not of its component
+             */
+            @Introspected
+            record Magazine(@Deprecated String issue) {}
+
+            /**
+             * A shelf, a class whose properties have comments of their own.
+             */
+            @Introspected
+            class Shelf {
+                String name
+
+                /** The number of books on the shelf. */
+                Integer size
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<Book> books(BookFilter filter) { [] }
+
+                @Query
+                Magazine magazine() { null }
+
+                @Query
+                Shelf shelf() { null }
+            }
+            ''')
+
+        then: "the comment of a record, which Groovy gives to the field of its first component too, describes the record alone"
+        sdl.contains('''"""A published book."""
+type Book {
+  """the title of the book"""
+  title: String
+  """the number of pages"""
+  pages: Int
+}''')
+        sdl.contains('''"""A filter of books."""
+input BookFilterInput {
+  "the start of the titles" prefix: String
+}''')
+        sdl.contains('''type Magazine {
+  issue: String @deprecated
+}''')
+
+        and: "a property of a Groovy class is described by its own comment alone"
+        sdl.contains('''"""A shelf, a class whose properties have comments of their own."""
+type Shelf {
+  name: String
+  """The number of books on the shelf."""
+  size: Int
+}''')
+    }
+
+    /**
+     * @return the schema that the processor generates for the Groovy source, compiled with its Groovydoc
+     */
+    String generatedSchema(String source) {
+        Path classes = Files.createDirectory(schemaDir.resolve("classes"))
+        CompilerConfiguration configuration = new CompilerConfiguration()
+        configuration.targetDirectory = classes.toFile()
+        configuration.optimizationOptions.put(CompilerConfiguration.GROOVYDOC, true)
+        CompilationUnit unit = new CompilationUnit(configuration, null, new GroovyClassLoader(getClass().classLoader))
+        unit.addSource("GroovyApi.groovy", source)
+        unit.compile()
+        Path file = Files.walk(classes).toList().find { it.toString().endsWith("schema.graphqls") && it.toString().contains("generated") }
+        return Files.readString(file)
+    }
+
+    void "Groovy resolvers are bound to the schema"() {
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<Book> books() { [] }
+
+                @Field
+                String summary(@Source Book book) { book.title }
+            }
+            ''')
+
+        then:
+        definition.getExecutableMethods().find { it.methodName == "summary" }.stringValue(Field, "type").get() == "Book"
+    }
+
+    void "a Kotlin input class from a library that a Groovy resolver takes is registered for reflection on its constructors"() {
+        given:
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { shelf(filter: KotlinShelfInput): String }
+            input KotlinShelfInput { prefix: String }
+            ''')
+
+        when: "the resolver is compiled to a directory, where the generated files are written"
+        Path classes = Files.createDirectory(schemaDir.resolve("classes"))
+        CompilerConfiguration configuration = new CompilerConfiguration()
+        configuration.targetDirectory = classes.toFile()
+        CompilationUnit unit = new CompilationUnit(configuration, null, new GroovyClassLoader(getClass().classLoader))
+        unit.addSource("GroovyApi.groovy", '''
+            package test
+
+            import io.micronaut.graphql.annotation.*
+            import io.micronaut.graphql.processor.library.KotlinShelf
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                String shelf(KotlinShelf filter) { filter.prefix }
+            }
+            ''')
+        unit.compile()
+        Path file = Files.walk(classes).toList().find { it.toString().endsWith("reflect-config.json") }
+        String config = file != null ? Files.readString(file) : null
+
+        then: "the runtime looks up the synthetic constructor of a Kotlin class that applies its default arguments"
+        config != null
+        List<Map<String, Object>> entries = JsonMapper.createDefault().readValue(config, Argument.listOf(Argument.mapOf(String, Object)))
+        def entry = entries.find { it.name == "io.micronaut.graphql.processor.library.KotlinShelf" }
+        entry.allDeclaredConstructors == true
+        entry.queryAllDeclaredConstructors == true
+    }
+
+    void "a Groovy module counts the resolvers of a library on its classpath"() {
+        given: "a field that only the test library resolves"
+        Files.writeString(schemaDir.resolve("schema.graphqls"), '''
+            type Query { books: [Book!]! libraryBook: Book }
+            type Book { title: String! }
+            ''')
+
+        when:
+        BeanDefinition<?> definition = buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                List<Book> books() { [] }
+            }
+            ''')
+
+        then: "the library's class describes its resolvers"
+        definition != null
+    }
+
+    void "a Groovy resolver that does not match the schema fails the compilation"() {
+        when:
+        buildBeanDefinition('test.GroovyApi', '''
+            package test
+
+            import io.micronaut.core.annotation.Introspected
+            import io.micronaut.graphql.annotation.*
+
+            @Introspected
+            class Book {
+                String title
+            }
+
+            @GraphQLApi
+            class GroovyApi {
+                @Query
+                Book books() { null }
+            }
+            ''')
+
+        then:
+        def e = thrown(Throwable)
+        e.message.contains("The field Query.books is a list in the schema, but test.Book is not a collection")
+    }
+}

@@ -1,10 +1,42 @@
 This section documents breaking changes between Micronaut GraphQL versions:
 
+=== Micronaut GraphQL 6.0.0
+
+- The module's classes have moved from the `io.micronaut.configuration.graphql` package to `io.micronaut.graphql`, and its subpackages with them, for example `io.micronaut.configuration.graphql.ws` to `io.micronaut.graphql.ws`. Update imports and any logger names. Configuration properties are unchanged.
+- HTTP responses follow the GraphQL over HTTP specification. See <<http-requests, HTTP Requests>>.
+** The default response media type is `application/graphql-response+json`. A client that prefers `application/json` in its `Accept` header still gets it on a success. A client that accepts neither gets `406 Not Acceptable`.
+** A request that fails before it is executed has a 4xx status instead of `200`: `400` when the document does not parse, and `422` when it fails validation, its variables cannot be coerced, or a parameter is missing or of the wrong type. Set `graphql.http.legacy-status-codes` to `true` to answer them with `200` and `application/json` as before, see <<http-status-codes, Status codes>>.
+** A request without a `query` is rejected with `422 Unprocessable Entity` instead of being executed as an empty document. With `graphql.http.legacy-status-codes` a `POST` without a `query` is answered with `200` and the error, as before.
+** Every error response to a request to the GraphQL endpoint has a GraphQL-shaped body, `{"errors":[...]}`, with the `application/graphql-response+json` media type, instead of the Micronaut error body. This includes the errors Micronaut answers itself on the endpoint's path, such as `413` for a body over `micronaut.server.max-request-size`, `405` for another method, or an `HttpStatusException` thrown by a filter. Error responses of other routes are unchanged.
+** A `POST` request for a subscription is rejected. Use <<graphql-ws, graphql-ws>>.
+** Batched requests, multipart requests and `application/graphql` requests are off by default, since the specification does not define them. Set `graphql.http.batching.enabled`, `graphql.http.multipart.enabled` or `graphql.http.legacy-content-types` to `true` to accept them. See <<http-legacy-requests, Requests outside the specification>>.
+- Requests are executed by the new api:graphql.GraphQLExecutor[], for HTTP and graphql-ws alike, and can be intercepted with api:graphql.GraphQLInterceptor[] beans. See <<execution, Interceptors, Errors and Limits>>. `GraphQLInvocation`, `DefaultGraphQLInvocation`, `GraphQLInvocationData`, `GraphQLExecutionResultHandler` and `DefaultGraphQLExecutionResultHandler` have been removed: replace a custom invocation or result handler with an interceptor. A `GraphQLExecutionInputCustomizer` still runs, after the interceptors.
+- The message of an exception thrown by a data fetcher is no longer reported to the client, unless the exception implements `GraphQLError`, a api:graphql.GraphQLExceptionResolver[] handles it, or its type is listed in `graphql.execution.errors.show-messages-for`. It is reported as `Internal server error` and logged.
+- Operations deeper than 15 or more complex than 500, counting one for each field, or longer than 100000 characters, are rejected before they execute, where before they had no limit, and a result reports at most 100 errors. Raise `graphql.execution.limits.max-depth`, `graphql.execution.limits.max-complexity`, `graphql.execution.limits.max-document-length` and `graphql.execution.limits.max-errors` if the application sends larger operations, or set them to `0` to disable them. See <<limits, Timeouts and limits>>.
+- The `GraphQL` bean is given a cache of parsed documents, unless it has a `PreparsedDocumentProvider` of its own. Set `graphql.execution.document-cache.enabled` to `false` to turn it off. Documents longer than 65536 characters (`graphql.execution.document-cache.maximum-document-length`) are not cached, and are parsed and validated on every request.
+- The `GraphQL` bean is given an instrumentation that refuses operation types a request does not allow, such as a mutation sent with `GET`. An instrumentation the bean already has is kept and runs after it.
+- The `GraphQLController` constructor now takes a `GraphQLExecutor`, and its handler methods return a `CompletionStage` of the response, with a `byte[]` body. The deprecated constructor without a `GraphQLHttpConfiguration` argument has been removed.
+- The `GraphQLWsHandler` constructor now takes a `GraphQLExecutor` instead of a `GraphQLInvocation`.
+- `graphql.graphiql.version` and `graphql.graphiql.explorer-plugin-version` may contain only letters, digits, `.`, `+`, `-` and `_`, starting with a letter or digit. A version that uses other characters, such as the range `^3.0.0`, `~3.0` or `>=3`, is rejected, and the GraphiQL page fails to render with a `ConfigurationException` that names the property. Replace it with an exact version, such as `3.0.6`, a tag, such as `latest`, or a partial version, such as `3` or `3.x`, which npm resolves to the latest matching release.
+- A custom GraphiQL template with a `${...}` placeholder that no parameter resolves still fails to render, as before, but now with an error that names the placeholder. Set the missing value with `graphql.graphiql.template-parameters`, or remove the placeholder from the template.
+
+=== Micronaut GraphQL 5.2.0
+
+The HTTP endpoint no longer executes requests that a page on another origin can send with the user's cookies, and the graphql-ws handler now follows the protocol more closely. See <<http-requests, HTTP Requests>>.
+
+- A `GET` request for a mutation or subscription is rejected with `405 Method Not Allowed` and an `Allow: POST` header instead of being executed. Send mutations with `POST`.
+- A `POST` request whose content type is not `application/json` or `application/graphql` is rejected with `415 Unsupported Media Type`. Previously a `POST` with the document in the `query` query parameter was executed whatever its content type, or without one, and other requests were rejected with `422 Unprocessable Entity`.
+- A `multipart/form-data` request must include a `GraphQL-Require-Preflight`, `Apollo-Require-Preflight` or `X-Apollo-Operation-Name` header, or it is rejected with `400 Bad Request`. Set `graphql.http.multipart.require-preflight-header` to `false` to restore the previous behavior.
+- A batched request with more than 10 operations is rejected with `400 Bad Request`. Set `graphql.http.batching.max-size` to change the limit.
+- graphql-ws: a result that has data and field errors is sent as a `next` message containing both, instead of an `error` message that dropped the data and ended the operation.
+- graphql-ws: operation ids are scoped to their connection, so two connections can use the same id. A `complete` message from the client cancels the operation at once, and closing a connection cancels its operations.
+- The `GraphQLController` constructor without a `GraphQLHttpConfiguration` argument is deprecated.
+
 === Micronaut GraphQL 5.0.0
 
 - The Apollo Websocket protocol (subscriptions-transport-ws) classes and configuration deprecated previously have all been removed. Refer to the version 4.0.0 breaking changes notes for details.
 
-- The Controller class api:configuration.graphql.GraphiQLController[] was previously instantiated with the deprecated `GraphQLApolloWsConfiguration` type. That is changed to `GraphQLConfiguration`.
+- The Controller class api:graphql.GraphiQLController[] was previously instantiated with the deprecated `GraphQLApolloWsConfiguration` type. That is changed to `GraphQLConfiguration`.
 
 === Micronaut GraphQL 4.0.0
 
