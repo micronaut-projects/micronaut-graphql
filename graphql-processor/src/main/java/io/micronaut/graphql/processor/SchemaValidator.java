@@ -551,8 +551,9 @@ final class SchemaValidator {
         for (FieldDefinition field : fields(typeName).values()) {
             String coordinate = typeName + "." + field.getName();
             PropertyElement property = properties.get(field.getName());
-            if (property != null && JavaTypes.hasAccessAnnotation(property)) {
-                checkPropertyAccess(property, field, coordinate, introspection);
+            String accessProblem = property == null ? null : accessProblem(property, coordinate, introspection);
+            if (accessProblem != null) {
+                problems.fail(accessProblem, property, field);
             }
             if (resolvedFields.contains(coordinate)) {
                 continue;
@@ -597,22 +598,24 @@ final class SchemaValidator {
     }
 
     /**
-     * Checks that the access annotation of a property is one that the default property fetcher
-     * checks when it reads the property for a field.
+     * @return why the default property fetcher does not check the access annotation of a property when
+     * it reads the property for a field, or {@code null} if it does, or the property has none
      */
-    private void checkPropertyAccess(PropertyElement property, FieldDefinition field, String coordinate,
-                                     TypeIntrospection type) {
+    private @Nullable String accessProblem(PropertyElement property, String coordinate, TypeIntrospection type) {
+        String missing = AccessAnnotations.missingOnAccessor(property, coordinate, context);
+        if (missing == null && !JavaTypes.hasAccessAnnotation(property)) {
+            return null;
+        }
         String what = "The property " + property.getName() + " of " + type.name();
-        String problem = resolvedFields.contains(coordinate)
-                ? what + " has an access annotation, which has no effect, as a @Field method resolves the field " + coordinate
-                        + ". Annotate the method instead"
-                : type.uncheckedAccess(what, property.getName());
-        if (problem == null) {
-            problem = AccessAnnotations.problem(what, AccessAnnotations.deciding(property));
+        if (resolvedFields.contains(coordinate)) {
+            return what + " has an access annotation, which has no effect, as a @Field method resolves the field " + coordinate
+                    + ". Annotate the method instead";
         }
-        if (problem != null) {
-            problems.fail(problem, property, field);
+        if (missing != null) {
+            return missing;
         }
+        String unchecked = type.uncheckedAccess(what, property.getName());
+        return unchecked != null ? unchecked : AccessAnnotations.problem(what, AccessAnnotations.deciding(property));
     }
 
     /**

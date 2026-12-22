@@ -256,8 +256,9 @@ class InputAccessSpec extends AbstractTypeElementSpec {
 
         expect:
         [schemaFirst(SHARED_SDL, source), codeFirst(source)].each {
-            assert it.errors.size() == 1
-            assert it.errors[0].contains("The constructor parameter balance of test.Account has an access annotation, which has no effect on the input field AccountInput.balance")
+            assert it.errors.size() == 2
+            assert it.errors.any { it.contains("The constructor parameter balance of test.Account has an access annotation, which has no effect on the input field AccountInput.balance") }
+            assert it.errors.any { it.contains("The component balance of test.Account has an access annotation that the accessor does not have, so it has no effect on the field Account.balance") }
         }
     }
 

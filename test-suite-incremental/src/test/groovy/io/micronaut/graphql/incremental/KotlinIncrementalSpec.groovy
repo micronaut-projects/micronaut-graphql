@@ -405,6 +405,32 @@ class KotlinIncrementalSpec extends AbstractSampleSpec {
         tool << ["ksp", "kapt"]
     }
 
+    void "with #tool, an access annotation of a constructor property that its getter does not have is reported: #reported"() {
+        given: "KSP gives the property the annotation, and the stubs of kapt only the parameter of the constructor"
+        sample(tool)
+        file("src/main/kotlin/app/Book.kt", """
+            package app
+
+            @jakarta.annotation.security.RolesAllowed("ADMIN")
+            annotation class AdminOnly
+
+            @io.micronaut.core.annotation.Introspected
+            data class Book(@AdminOnly val title: String)
+            """)
+
+        when:
+        def result = reported ? fail("compileKotlin") : build("compileKotlin")
+        report(result)
+
+        then:
+        result.output.contains("The property title of app.Book has an access annotation that the getter does not have") == reported
+
+        where:
+        tool   | reported
+        "ksp"  | false
+        "kapt" | true
+    }
+
     void "with KSP, the parameters of a Java library compiled without their names cannot name an argument"() {
         given: "a library compiled without -parameters: kapt, unlike KSP, reads the names from its debug information"
         sample("ksp", true)

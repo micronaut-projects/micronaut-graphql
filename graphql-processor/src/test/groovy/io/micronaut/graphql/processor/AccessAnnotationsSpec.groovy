@@ -17,8 +17,10 @@ package io.micronaut.graphql.processor
 
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.annotation.processing.test.JavaParser
+import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.graphql.annotation.GraphQLAccessChecked
 import io.micronaut.inject.BeanDefinition
+import jakarta.annotation.security.RolesAllowed
 
 /**
  * The access annotations of resolver methods and of the types they return, and those that they
@@ -44,6 +46,12 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
 
         @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.FIELD) @Secured("USER")
         @interface UserField {}
+
+        @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.METHOD) @RolesAllowed("ADMIN")
+        @interface AdminMethod {}
+
+        @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.PARAMETER) @RolesAllowed("ADMIN")
+        @interface AdminParameter {}
         '''
 
     static final String RESOLVER = 'public @Query @Nullable String audit() { return null; }'
@@ -155,6 +163,115 @@ class AccessAnnotationsSpec extends AbstractTypeElementSpec {
         "@RolesAllowed on a property that inherits @Secured" | 'interface Owned { @Secured("USER") String getId(); } @Introspected class Account implements Owned { @RolesAllowed("ADMIN") public String getId() { return ""; } }'
         "@RolesAllowed on a record's accessor that inherits @Secured" | 'interface Owned { @Secured("USER") String id(); } @Introspected record Account(String id) implements Owned { @RolesAllowed("ADMIN") public String id() { return id; } }'
         "@RolesAllowed on a property of a type with @Secured" | '@Introspected @Secured("USER") class Account { @RolesAllowed("ADMIN") public String getId() { return ""; } }'
+    }
+
+    void "an access annotation of a record component that the accessor does not have fails the build: #description"() {
+        when:
+        build('@GraphQLApi class Api { @Query @Nullable Account account() { return null; } } ' + source)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The component id of test.Account has an access annotation that the accessor does not have, so it has no effect on the field Account.id."
+                + " Put an access annotation on the accessor method id()")
+
+        where:
+        description                              | source
+        "@RolesAllowed"                          | '@Introspected record Account(@RolesAllowed("ADMIN") String id) { public String id() { return id; } }'
+        "@Secured"                               | '@Introspected record Account(@Secured("isAuthenticated()") String id) { public String id() { return id; } }'
+        "@DenyAll by its qualified name"         | '@Introspected record Account(@jakarta.annotation.security.DenyAll String id) { public String id() { return id; } }'
+        "an annotation that applies to methods"  | '@Introspected record Account(@AdminMethod String id) { public String id() { return id; } }'
+        "one that the record declares"           | '@Introspected record Account(@Own String id) { public String id() { return id; } @Target(ElementType.METHOD) @RolesAllowed("ADMIN") @interface Own {} }'
+        "one of two components"                  | '@Introspected record Account(@PermitAll String name, @RolesAllowed("ADMIN") String id) { public String name() { return name; } public String id() { return id; } }'
+        "@Secured with a constant"               | '@Introspected record Account(@Secured(io.micronaut.security.rules.SecurityRule.DENY_ALL) String id) { public String id() { return id; } }'
+        "an array, in an unusual layout"         | '@Introspected record Account(@AdminMethod @Deprecated String... id) { public String\n id (/* none */) [] { return id; } }'
+        "one that applies to parameters only"    | '@Introspected record Account(@AdminParameter String id) { }'
+        "the accessor of an interface has one"   | 'interface Owned { @Secured("USER") String id(); } @Introspected record Account(@RolesAllowed("ADMIN") String id) implements Owned { public String id() { return id; } }'
+    }
+
+    void "a record component whose access annotation applies, restricts nothing, or has another in its place compiles: #description"() {
+        when:
+        BeanIntrospection<?> introspection = buildBeanIntrospection("test.Account", TYPES + source
+                + ' @GraphQLApi class Api { @Query @Nullable Account account() { return null; } }')
+
+        then:
+        introspection.getRequiredProperty("id", String).hasStereotype(RolesAllowed) == restricted
+
+        where:
+        description                               | restricted | source
+        "with a generated accessor"               | true       | '@Introspected record Account(@RolesAllowed("ADMIN") String id) { String upper() { return id().toUpperCase(); } }'
+        "one that applies to any element"         | true       | '@Introspected record Account(@AdminOnly String id) { public String id() { return id; } }'
+        "one that applies to fields only"         | true       | '@Introspected record Account(@UserRolesField String id) { public String id() { return id; } } @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.FIELD) @RolesAllowed("USER") @interface UserRolesField {}'
+        "one on the accessor too"                 | true       | '@Introspected record Account(@RolesAllowed("ADMIN") String id) { @RolesAllowed("USER") public String id() { return id; } }'
+        "@PermitAll on the accessor"              | false      | '@Introspected record Account(@RolesAllowed("ADMIN") String id) { @PermitAll public String id() { return id; } }'
+        "@PermitAll"                              | false      | '@Introspected record Account(@PermitAll String id) { public String id() { return id; } }'
+        "@Secured that permits everyone"          | false      | '@Introspected record Account(@Secured("isAnonymous()") String id) { public String id() { return id; } }'
+        "@Secured with a constant that does"      | false      | '@Introspected record Account(@Secured(io.micronaut.security.rules.SecurityRule.IS_ANONYMOUS) String id) { public String id() { return id; } }'
+        "another annotation of the same name"     | false      | '@Introspected record Account(@RolesAllowed String id) { public String id() { return id; } @Target(ElementType.METHOD) @interface RolesAllowed {} }'
+        "a method with parameters"                | true       | '@Introspected record Account(@RolesAllowed("ADMIN") String id) { public String id(String prefix) { return prefix + id(); } }'
+    }
+
+    void "an access annotation of a component of a nested record that the accessor does not have fails the build"() {
+        when:
+        build('''
+            @GraphQLApi class Api {
+                @Query @Nullable Account account() { return null; }
+                @Introspected record Account(@Own String id) { public String id() { return id; } }
+                @Target(ElementType.METHOD) @RolesAllowed("ADMIN") @interface Own {}
+            }
+            record Account(String id) { public String id() { return id; } }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('The component id of test.Api$Account has an access annotation that the accessor does not have')
+    }
+
+    void "an access annotation of a record component whose field a resolver method resolves fails the build"() {
+        when:
+        build('''
+            @GraphQLApi class Api {
+                @Query @Nullable Account account() { return null; }
+                @Field @Nullable String id(@Source Account account) { return null; }
+            }
+            @Introspected record Account(@RolesAllowed("ADMIN") String id) { public String id() { return id; } }
+            ''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The property id of test.Account has an access annotation, which has no effect, as a @Field method resolves the field Account.id."
+                + " Annotate the method instead")
+        !e.message.contains("accessor")
+    }
+
+    void "an access annotation of a Kotlin property that the getter of its stub does not have fails the build: #description"() {
+        when: "kapt gives a stub with it on the parameter of the constructor, or on a method of its own"
+        build('@GraphQLApi class Api { @Query @Nullable Account account() { return null; } } ' + source)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The property $property of test.Account has an access annotation that the getter does not have, so it has no effect on the field Account.$property."
+                + " Put an access annotation on the getter, as @get:RolesAllowed")
+
+        where:
+        description                 | property  | source
+        "of a Boolean property"     | "isId"    | '@Introspected @kotlin.Metadata class Account { private final boolean isId; Account(@AdminOnly boolean isId) { this.isId = isId; } public boolean isId() { return isId; } }'
+        "of the constructor"        | "id"      | '@Introspected @kotlin.Metadata class Account { private final String id; Account(@AdminOnly String id) { this.id = id; } public String getId() { return id; } }'
+        "of the property"           | "id"      | '@Introspected @kotlin.Metadata class Account { public String getId() { return ""; } @AdminOnly @Deprecated public static void getId$annotations() { } }'
+    }
+
+    void "an access annotation of a Kotlin property that its getter has, that restricts nothing, or that no stub tells compiles: #description"() {
+        when:
+        BeanDefinition<?> definition = build("@GraphQLApi class Api { @Query $type account() { return null; } } $source")
+
+        then:
+        definition.executableMethods.size() == 1
+
+        where:
+        description                 | type                                                              | source
+        "of a library"              | "io.micronaut.graphql.processor.library.@Nullable KotlinAccount"  | ""
+        "on the getter"             | "@Nullable Account"                                               | '@Introspected @kotlin.Metadata class Account { private final String id; Account(@AdminOnly String id) { this.id = id; } @RolesAllowed("USER") public String getId() { return id; } }'
+        "@PermitAll"                | "@Nullable Account"                                               | '@Introspected @kotlin.Metadata class Account { public String getId() { return ""; } @PermitAll @Deprecated public static void getId$annotations() { } }'
+        "in Java"                   | "@Nullable Account"                                               | '@Introspected class Account { private final String id; Account(@AdminOnly String id) { this.id = id; } public String getId() { return id; } }'
     }
 
     private BeanDefinition<?> build(String source) {

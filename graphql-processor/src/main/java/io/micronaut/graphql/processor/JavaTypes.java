@@ -73,6 +73,11 @@ final class JavaTypes {
      */
     static final String ROLES_ALLOWED = "jakarta.annotation.security.RolesAllowed";
 
+    /**
+     * The Jakarta access annotation that permits everyone.
+     */
+    static final String PERMIT_ALL = "jakarta.annotation.security.PermitAll";
+
     private static final String DENY_ALL = "jakarta.annotation.security.DenyAll";
 
     private static final String HTTP_REQUEST = "io.micronaut.http.HttpRequest";
@@ -97,7 +102,7 @@ final class JavaTypes {
     static final List<String> ACCESS_ANNOTATIONS = List.of(
             SECURED,
             ROLES_ALLOWED,
-            "jakarta.annotation.security.PermitAll",
+            PERMIT_ALL,
             DENY_ALL);
 
     /**
