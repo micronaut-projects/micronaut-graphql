@@ -134,7 +134,7 @@ class IncrementalCompletionSpec extends Specification {
         body.endsWith(end)
 
         where:
-        [[what, selection], [accept, end], error] << [EXECUTED, STREAMS, ERRORS].combinations() + [WRITTEN, STREAMS, ERRORS.take(1)].combinations()
+        [[what, selection], [accept, end], error] << [EXECUTED + WRITTEN, STREAMS, ERRORS].combinations()
     }
 
     void "an operation of a graphql-ws connection ends though a deferred #what throws a #error.class.simpleName"() {
@@ -161,7 +161,7 @@ class IncrementalCompletionSpec extends Specification {
         wsClient?.close()
 
         where:
-        [[what, selection], error] << [EXECUTED, ERRORS].combinations() + [WRITTEN, ERRORS.take(1)].combinations()
+        [[what, selection], error] << [EXECUTED + WRITTEN, ERRORS].combinations()
     }
 
     void "a subscription over #transport ends though its source throws a #error.class.simpleName"() {

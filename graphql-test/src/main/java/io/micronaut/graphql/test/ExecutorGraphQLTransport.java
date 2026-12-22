@@ -23,6 +23,7 @@ import io.micronaut.graphql.GraphQLConfiguration;
 import io.micronaut.graphql.GraphQLExecutor;
 import io.micronaut.graphql.GraphQLRequest;
 import io.micronaut.graphql.IncrementalResults;
+import io.micronaut.graphql.StreamErrors;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
@@ -118,7 +119,7 @@ final class ExecutorGraphQLTransport implements GraphQLTransport {
         }
         return result.getData() instanceof Publisher<?> events
             // each event of a subscription is an execution result
-            ? Flux.from(events).map(event -> ((ExecutionResult) event).toSpecification())
+            ? Flux.from(events).map(event -> StreamErrors.signalled(() -> ((ExecutionResult) event).toSpecification()))
             : Flux.just(result.toSpecification());
     }
 

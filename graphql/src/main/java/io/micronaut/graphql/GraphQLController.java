@@ -505,23 +505,21 @@ public class GraphQLController {
      * body, and the close delimiter ends the response. Each part is sent with the whole delimiter
      * line that follows it, {@code \r\n---\r\n}, or the close delimiter line after the last,
      * {@code \r\n-----\r\n}, as Apollo Server writes them, so that a client, even one that reads
-     * line by line, can read a part as soon as it arrives.
+     * line by line, can read a part as soon as it arrives. Each part is encoded in the context that is
+     * current now, that of the request, on whatever thread gives its result.
      */
     private MutableHttpResponse<?> multipart(MutableHttpResponse<byte[]> httpResponse, int status, ExecutionResult result) {
         AtomicBoolean first = new AtomicBoolean(true);
         // whether the last part sent was followed by a delimiter that opens another
         AtomicBoolean open = new AtomicBoolean();
         AtomicBoolean closed = new AtomicBoolean();
+        PropagatedContext context = PropagatedContext.getOrEmpty();
         Flux<byte[]> parts = GraphQLStreamWriter.results(result)
                 // encoded before the errors are handled, so that a result that cannot be written as
                 // JSON also ends the stream with an error part and the close delimiter
-                .map(part -> new EncodedPart(graphQLJsonSerializer.serializeToBytes(part), Boolean.TRUE.equals(part.get(HAS_NEXT))))
-                .onErrorResume(e -> {
-                    LOG.error("Error streaming GraphQL results: {}", e.getMessage(), e);
-                    Map<String, Object> error = new LinkedHashMap<>(GraphQLHttpStatusMapper.errors(statusMapper.defaultErrorMessage()));
-                    error.put(HAS_NEXT, false);
-                    return Mono.just(new EncodedPart(graphQLJsonSerializer.serializeToBytes(error), false));
-                })
+                .map(part -> StreamErrors.signalled(context,
+                        () -> new EncodedPart(graphQLJsonSerializer.serializeToBytes(part), Boolean.TRUE.equals(part.get(HAS_NEXT)))))
+                .onErrorResume(e -> Mono.just(StreamErrors.signalled(context, () -> failedPart(e))))
                 .map(part -> {
                     open.set(part.hasNext());
                     byte[] tail = part.hasNext() ? DELIMITER : CLOSE_DELIMITER;
@@ -532,7 +530,8 @@ public class GraphQLController {
                 })
                 // a stream that ends after a part that announced another is closed with an empty last part
                 .concatWith(Mono.fromSupplier(() -> open.get() && closed.compareAndSet(false, true)
-                        ? concat(NEXT_PART, graphQLJsonSerializer.serializeToBytes(Map.of(HAS_NEXT, false)), CLOSE_DELIMITER)
+                        ? concat(NEXT_PART, StreamErrors.signalled(context, () -> graphQLJsonSerializer.serializeToBytes(Map.of(HAS_NEXT, false))),
+                                CLOSE_DELIMITER)
                         : null));
         @SuppressWarnings({"unchecked", "rawtypes"})
         MutableHttpResponse<Object> response = (MutableHttpResponse) GraphQLMediaTypeNegotiator.varyByAccept(
@@ -542,6 +541,13 @@ public class GraphQLController {
                 .header(HttpHeaders.CONTENT_TYPE, MULTIPART_MIXED_RESPONSE)
                 .header(HttpHeaders.CACHE_CONTROL, "no-cache")
                 .body(parts);
+    }
+
+    private EncodedPart failedPart(Throwable e) {
+        LOG.error("Error streaming GraphQL results: {}", e.getMessage(), e);
+        Map<String, Object> error = new LinkedHashMap<>(GraphQLHttpStatusMapper.errors(statusMapper.defaultErrorMessage()));
+        error.put(HAS_NEXT, false);
+        return new EncodedPart(graphQLJsonSerializer.serializeToBytes(error), false);
     }
 
     private static byte[] concat(byte[] head, byte[] body, byte[] tail) {

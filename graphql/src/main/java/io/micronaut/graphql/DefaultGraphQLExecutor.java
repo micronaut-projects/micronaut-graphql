@@ -837,7 +837,10 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                                      @Nullable FetchEnvironments environments, Runnable release,
                                      @Nullable PendingPayloads pending, @Nullable OwnThreads threads,
                                      AtomicReference<@Nullable Runnable> discardOut) {
-        Flux<DelayedIncrementalPartialResult> source = Flux.from(incremental.getIncrementalItemPublisher());
+        // the deferred fragments are fetched, and their errors mapped, in the context of the request,
+        // whichever thread subscribes to the payloads, asks for more, cancels them or gives them
+        PropagatedContext context = PropagatedContext.getOrEmpty();
+        Flux<DelayedIncrementalPartialResult> source = ContextFlux.inCurrent(incremental.getIncrementalItemPublisher());
         DeferredFragments fragments = executionInput.getGraphQLContext().get(DeferredFragments.KEY);
         // the deadline of payloads that no one has subscribed to yet, which the sweeper keeps
         AtomicReference<TimeoutSweeper.@Nullable Entry> unsubscribed = new AtomicReference<>();
@@ -873,7 +876,7 @@ public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
                             endOnShutdown.run();
                         },
                         () -> shutDown(fragments))
-                .map(payload -> errorMapper.mapErrors(payload, environments))
+                .map(payload -> StreamErrors.signalled(context, () -> errorMapper.mapErrors(payload, environments)))
                 .doOnSubscribe(subscription -> subscribed.set(true))
                 .doOnCancel(() -> {
                     cancelled.set(true);

@@ -93,6 +93,14 @@ class GraphQLRequestContextSpec extends Specification {
 
     static final String SPEC = "GraphQLRequestContextSpec"
     static final String FIELDS = "{ fetched resolved inline reactive published intercepted }"
+    static final String DEFERRED = "{ fetched ... @defer { deferred: fetched failing writtenLater } }"
+    static final String DEFERRED_PENDING = "{ fetched ... @defer { pending } }"
+    static final Map<String, Object> INCREMENTAL = ["graphql.execution.incremental.enabled": true]
+    /**
+     * What a client that gets the results of an operation that defers fragments accepts.
+     */
+    static final List<String> INCREMENTAL_ACCEPT = ["multipart/mixed, application/json", "text/event-stream", "application/json, text/event-stream;q=0.5"]
+    static volatile CompletableFuture<Boolean> PENDING = new CompletableFuture<>()
     static volatile CompletableFuture<String> CANCELLED = new CompletableFuture<>()
     static final List<String> CHECKED = new CopyOnWriteArrayList<>()
 
@@ -100,6 +108,7 @@ class GraphQLRequestContextSpec extends Specification {
     EmbeddedServer server
 
     def setup() {
+        PENDING = new CompletableFuture<>()
         CANCELLED = new CompletableFuture<>()
         CHECKED.clear()
     }
@@ -467,6 +476,114 @@ class GraphQLRequestContextSpec extends Specification {
         "an event"              | "subscription { ticks }" | [:]                               | 2     | [ticks: [at: "/graphql-ws"]]
     }
 
+    void "a deferred fragment is fetched, mapped and written in the context of the request, for a client that accepts #accept, with #properties"() {
+        given:
+        startWithoutReactorHooks(INCREMENTAL + ["context.serializer": true] + properties)
+
+        when:
+        String response = eventStream(DEFERRED, accept)
+
+        then:
+        response.contains('"deferred":"/graphql?n=1"')
+        response.contains('"writtenLater":{"at":"/graphql?n=1"}')
+        response.contains('"message":"/graphql?n=1"')
+        server.applicationContext.getBean(RecordingSerializer).seen as Set == ["/graphql?n=1"] as Set
+
+        where:
+        [accept, properties] << [INCREMENTAL_ACCEPT, [
+                [:], ["graphql.execution.timeout": "30s"], ["context.interceptor": "result"]
+        ]].combinations()
+    }
+
+    void "a deferred fragment of a graphql-ws operation is fetched, mapped and written in the context of the request that opened the connection, with #properties"() {
+        given:
+        startWithoutReactorHooks(INCREMENTAL + properties)
+
+        when:
+        def payloads = webSocket("/graphql-ws") { it.execute(DEFERRED) }*.payload
+
+        then:
+        payloads*.data == [[fetched: "/graphql-ws"], null]
+        payloads[1].incremental*.data == [[deferred: "/graphql-ws", failing: null, writtenLater: [at: "/graphql-ws"]]]
+        payloads[1].incremental*.errors*.message == [["/graphql-ws"]]
+
+        where:
+        properties << [[:], ["graphql.execution.timeout": "30s"], ["context.interceptor": "result"]]
+    }
+
+    void "the pending value of a deferred fragment is cancelled in the context of the request at the deadline, for a client that accepts #accept"() {
+        given:
+        startWithoutReactorHooks(INCREMENTAL + ["graphql.execution.timeout": "300ms"])
+
+        when:
+        String response = eventStream(DEFERRED_PENDING, accept)
+
+        then:
+        response.contains("The operation did not complete within")
+        CANCELLED.get(10, TimeUnit.SECONDS) == "/graphql?n=1"
+
+        where:
+        accept << INCREMENTAL_ACCEPT
+    }
+
+    void "the pending value of a deferred fragment is cancelled in the context of the request when the client leaves, which accepts #accept"() {
+        given:
+        startWithoutReactorHooks(INCREMENTAL)
+
+        when:
+        connect().withCloseable { it.leave("/graphql?n=1", json(DEFERRED_PENDING), accept) }
+
+        then:
+        CANCELLED.get(10, TimeUnit.SECONDS) == "/graphql?n=1"
+
+        where:
+        accept << INCREMENTAL_ACCEPT
+    }
+
+    void "the pending value of an operation that defers fragments is cancelled in the context of its request when #description"() {
+        given:
+        startWithoutReactorHooks(INCREMENTAL + properties)
+        def executor = server.applicationContext.getBean(GraphQLExecutor) as DefaultGraphQLExecutor
+        GraphQLRequest request = GraphQLRequest.builder("{ pending ... @defer { fetched } }").incrementalDelivery(true).build()
+
+        when:
+        CompletableFuture<ExecutionResult> result = ServerRequestContext.with(HttpRequest.GET("/graphql?n=1"), {
+            executor.execute(request).toCompletableFuture()
+        } as Supplier<CompletableFuture<ExecutionResult>>)
+        PENDING.get(10, TimeUnit.SECONDS)
+        Thread.start { end.call(executor, result) }
+
+        then:
+        CANCELLED.get(10, TimeUnit.SECONDS) == "/graphql?n=1"
+
+        where:
+        description              | properties                           | end
+        "the caller cancels it"  | [:]                                    | { closing, waiting -> waiting.cancel(false) }
+        "the deadline passes"    | ["graphql.execution.timeout": "300ms"] | { closing, waiting -> }
+        "the executor is closed" | ["graphql.execution.timeout": "30s"]   | { closing, waiting -> closing.close() }
+    }
+
+    void "an observer is told in the context of the request that the payloads of an operation ended with #outcome"() {
+        given:
+        startWithoutReactorHooks(INCREMENTAL + ["context.observer": true] + properties)
+
+        when:
+        if (left) {
+            connect().withCloseable { it.leave("/graphql?n=1", json(document), "multipart/mixed") }
+        } else {
+            eventStream(document, "multipart/mixed")
+        }
+
+        then:
+        server.applicationContext.getBean(RecordingObserver).ended.get(10, TimeUnit.SECONDS) == [outcome, "/graphql?n=1"]
+
+        where:
+        outcome                         | document                            | left  | properties
+        GraphQLRequestOutcome.SUCCESS   | "{ fetched ... @defer { later } }"  | false | [:]
+        GraphQLRequestOutcome.TIMEOUT   | DEFERRED_PENDING                    | false | ["graphql.execution.timeout": "300ms"]
+        GraphQLRequestOutcome.CANCELLED | DEFERRED_PENDING                    | true  | [:]
+    }
+
     void "a graphql-ws connection interceptor runs in the context of the request that opened the connection after one that waits for another thread"() {
         given:
         startWithoutReactorHooks(["context.connection": true])
@@ -559,6 +676,7 @@ class GraphQLRequestContextSpec extends Specification {
     static <T> CompletableFuture<T> pendingUntilCancelled() {
         CompletableFuture<T> pending = new CompletableFuture<>()
         pending.whenComplete { value, error -> CANCELLED.complete(currentRequest()) }
+        PENDING.complete(true)
         return pending
     }
 
@@ -736,6 +854,7 @@ class GraphQLRequestContextSpec extends Specification {
                     account: Account
                     checked(value: Any): String
                     written: Any
+                    writtenLater: Any
                 }
                 type Parent { loaded: String }
                 type Account { owner: String }
@@ -841,6 +960,7 @@ class GraphQLRequestContextSpec extends Specification {
                     .dataFetcher("account", { env -> onAnotherThread { new Account() } } as DataFetcher)
                     .dataFetcher("checked", { env -> "checked" } as DataFetcher)
                     .dataFetcher("written", { env -> new Written() } as DataFetcher)
+                    .dataFetcher("writtenLater", { env -> onAnotherThread { new Written() } } as DataFetcher)
                     .dataFetcher("parent", { env -> onAnotherThread { [:] } } as DataFetcher))
                     .type(TypeRuntimeWiring.newTypeWiring("Parent")
                             .dataFetcher("loaded", { DataFetchingEnvironment env -> env.getDataLoader("request").load("loaded") } as DataFetcher))

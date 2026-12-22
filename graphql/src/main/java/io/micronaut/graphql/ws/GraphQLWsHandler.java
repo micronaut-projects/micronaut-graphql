@@ -524,7 +524,7 @@ public class GraphQLWsHandler {
      */
     private static Flux<Message> messages(String id, ExecutionResult executionResult, PropagatedContext context) {
         if (executionResult instanceof IncrementalExecutionResult incremental) {
-            return IncrementalResults.stream(incremental, initial -> toMessage(id, initial),
+            return IncrementalResults.stream(incremental, context, initial -> toMessage(id, initial),
                 payload -> new NextMessage(id, payload.toSpecification()));
         }
         return results(executionResult).map(result -> StreamErrors.signalled(context, () -> toMessage(id, result)));
