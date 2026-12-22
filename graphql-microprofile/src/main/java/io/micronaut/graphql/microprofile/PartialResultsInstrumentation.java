@@ -24,6 +24,8 @@ import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.graphql.OperationPropagatedContext;
 import io.micronaut.graphql.StreamErrors;
 import io.micronaut.graphql.binding.BatchPartialResults;
 import jakarta.inject.Singleton;
@@ -102,9 +104,17 @@ final class PartialResultsInstrumentation implements Instrumentation, BatchParti
     }
 
     /**
+     * Reads the partial results of an exception in the context of the operation, which the thread that
+     * fails the field need not have: a subclass of {@link GraphQLException} may look them up only now.
+     *
      * @return the partial results of an exception, with its error, or {@code null} if it has none
      */
     private @Nullable DataFetcherResult<Object> partialResults(Throwable exception, DataFetchingEnvironment environment) {
+        return OperationPropagatedContext.call(environment.getGraphQlContext().<PropagatedContext>get(PropagatedContext.class),
+            () -> readPartialResults(exception, environment));
+    }
+
+    private @Nullable DataFetcherResult<Object> readPartialResults(Throwable exception, DataFetchingEnvironment environment) {
         Object partialResults = read(exception);
         if (partialResults == null) {
             return null;

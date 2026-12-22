@@ -17,6 +17,7 @@ package io.micronaut.graphql;
 
 import graphql.ExecutionResult;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
@@ -87,17 +88,20 @@ final class GraphQLStreamWriter {
         return comparison == 0 ? EventStreamPreference.EQUAL : EventStreamPreference.NONE;
     }
 
+    /**
+     * @param result    the result of an operation, called in the context of its request, in which
+     *                  each of its events is written, on whatever thread gives it
+     * @param keepAlive the time between two comments that keep the stream alive, if any are sent
+     * @return the events of the stream
+     */
     Flux<Event<String>> events(ExecutionResult result, @Nullable Duration keepAlive) {
+        PropagatedContext context = PropagatedContext.getOrEmpty();
         Flux<ExecutionResult> results = result.getData() instanceof Publisher<?> publisher
                 ? Flux.from(publisher).map(ExecutionResult.class::cast)
                 : Flux.just(result);
         Flux<Event<String>> events = results
-                .map(next -> StreamErrors.signalled(() -> next(graphQLJsonSerializer.serialize(next.toSpecification()))))
-                .onErrorResume(e -> {
-                    LOG.error("Error streaming GraphQL results: {}", e.getMessage(), e);
-                    return Mono.just(StreamErrors.signalled(() -> next(graphQLJsonSerializer.serialize(
-                            GraphQLHttpStatusMapper.errors(executionConfiguration.getErrors().getDefaultMessage())))));
-                })
+                .map(next -> StreamErrors.signalled(context, () -> next(graphQLJsonSerializer.serialize(next.toSpecification()))))
+                .onErrorResume(e -> Mono.just(StreamErrors.signalled(context, () -> failed(e))))
                 // the empty data field of a complete event is written as "data:", without which a
                 // client would not dispatch the event
                 .concatWith(Mono.fromSupplier(() -> Event.of("").name("complete")));
@@ -114,6 +118,12 @@ final class GraphQLStreamWriter {
                             .map(tick -> keepAliveComment())
                             .takeUntilOther(done.asMono()));
         });
+    }
+
+    private Event<String> failed(Throwable e) {
+        LOG.error("Error streaming GraphQL results: {}", e.getMessage(), e);
+        return next(graphQLJsonSerializer.serialize(
+                GraphQLHttpStatusMapper.errors(executionConfiguration.getErrors().getDefaultMessage())));
     }
 
     private static Event<String> next(String json) {

@@ -31,7 +31,8 @@ import java.util.Collection;
  *
  * <p>The roles are found on the thread that needs them, which may be an event loop thread, once
  * for the fields of a query or mutation, and for a subscription when it starts and before each of
- * its events: an implementation must not block.</p>
+ * its events: an implementation must not block. It is called in the propagated context of the
+ * request, whatever that thread is.</p>
  *
  * @since 6.0.0
  */
