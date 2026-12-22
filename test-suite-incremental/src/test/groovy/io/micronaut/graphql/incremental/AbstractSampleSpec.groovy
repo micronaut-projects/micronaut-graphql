@@ -106,10 +106,11 @@ abstract class AbstractSampleSpec extends Specification {
     }
 
     GradleRunner runner(String... arguments) {
+        // a sample is built right after an edit, before the file events that Gradle otherwise relies on arrive
         return GradleRunner.create()
                 .withProjectDir(projectDir.toFile())
                 .withTestKitDir(new File(System.getProperty("sample.testkit.dir")))
-                .withArguments(arguments.toList() + ["--stacktrace"])
+                .withArguments(arguments.toList() + ["--stacktrace", "--no-watch-fs"])
     }
 
     /**
