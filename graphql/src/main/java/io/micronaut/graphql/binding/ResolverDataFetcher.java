@@ -79,7 +79,7 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         Argument<?>[] arguments = method.method().getArguments();
         this.binders = new ParameterBinder[arguments.length];
         for (int i = 0; i < arguments.length; i++) {
-            binders[i] = binder(arguments[i], converter, sourceArgument);
+            binders[i] = binder(arguments[i], converter, sourceArgument, method.method().getDeclaringType());
         }
     }
 
@@ -121,7 +121,7 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         return FormattedValues.format(result, annotationMetadata, formatter);
     }
 
-    private static ParameterBinder binder(Argument<?> argument, InputConverter converter, boolean sourceArgument) {
+    private static ParameterBinder binder(Argument<?> argument, InputConverter converter, boolean sourceArgument, Class<?> owner) {
         AnnotationMetadata annotationMetadata = argument.getAnnotationMetadata();
         Class<?> type = argument.getType();
         if (annotationMetadata.hasAnnotation(Source.class) && !sourceArgument) {
@@ -149,10 +149,11 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         String name = annotationMetadata.stringValue(io.micronaut.graphql.annotation.Argument.class)
                 .filter(s -> !s.isEmpty())
                 .orElseGet(() -> InputConverter.graphQLName(annotationMetadata, argument.getName()));
-        // a nullable argument with a default value sent as an explicit null: a primitive, which
-        // cannot be null, and an argument with the @DefaultValue of MicroProfile GraphQL take the
-        // default value; any other argument is null, as GraphQL sends it
-        boolean nullTakesDefault = type.isPrimitive() || annotationMetadata.hasAnnotation(MICROPROFILE_DEFAULT_VALUE);
+        // a nullable argument with a default value sent as an explicit null: a primitive and a Kotlin
+        // type that is not nullable, which cannot be null, and an argument with the @DefaultValue of
+        // MicroProfile GraphQL take the default value; any other argument is null, as GraphQL sends it
+        boolean nullTakesDefault = type.isPrimitive() || annotationMetadata.hasAnnotation(MICROPROFILE_DEFAULT_VALUE)
+                || InputConverter.nullTakesDefault(owner, argument);
         return environment -> {
             GraphQLArgument definition = environment.getFieldDefinition().getArgument(name);
             boolean present = environment.containsArgument(name);
