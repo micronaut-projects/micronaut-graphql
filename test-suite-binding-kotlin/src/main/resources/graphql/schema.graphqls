@@ -5,6 +5,7 @@ type Query {
     lazyGreeting(name: String!): String!
     filtered(filter: ShelfFilter!): String!
     stamped(stamp: StampInput!, place: String = "the desk"): String!
+    postmarks(letters: [LetterInput!]!): [String!]!
     shelf: [Book!]!
     slowGreeting: String!
     search(filter: SearchFilter!): TaggedItem!
@@ -99,6 +100,13 @@ input StampInput {
     text: String = "Paid"
     ink: String = "black"
     note: String
+}
+
+scalar Postmark
+
+input LetterInput {
+    sent: Postmark = "departed"
+    received: Postmark = "arrived"
 }
 
 input ShelfFilter {
