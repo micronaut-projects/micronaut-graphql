@@ -847,6 +847,38 @@ class WebSocketGraphQLClientTransportSpec extends Specification {
         endpoint.send("{}").isCompletedExceptionally()
     }
 
+    @Unroll
+    void "a message that is not one of the protocol ends the subscriptions with an error that describes it: #message"() {
+        given:
+        def transport = transport()
+        def errors = new CopyOnWriteArrayList<Throwable>()
+        subscriptions << transport.executeSubscription(request("a"), [:]).subscribe({ }, { errors << it })
+        endpoints[0].acknowledge()
+
+        when:
+        endpoints[0].listener.onMessage(message)
+
+        then:
+        errors*.message == ["The GraphQL service sent " + error]
+        causes(errors[0]).every { !it.message.contains("sample") }
+        endpoints[0].closedWith.code == 4400
+        endpoints[0].closedWith.reason == reason
+
+        cleanup:
+        transport.close()
+
+        where:
+        message                                         | reason               | error
+        'sample'                                        | "Invalid message"    | "a message that is not JSON"
+        '{"type":"next","id":"1","payload":sample}'     | "Invalid message"    | "a message that is not JSON"
+        '{"type":"next","id":"1","payload":{"a":"sample' | "Invalid message"    | "a message that is not JSON"
+        ''                                              | "Invalid message"    | "a message that is not JSON"
+        '{"type":"sample","id":"1","payload":"sample"}' | "Unexpected message" | "an unexpected message: its type is not one of the graphql-transport-ws protocol"
+        '{"id":"1","payload":"sample"}'                 | "Unexpected message" | "an unexpected message: its type is not one of the graphql-transport-ws protocol"
+        '["sample"]'                                    | "Unexpected message" | "an unexpected message: its type is not one of the graphql-transport-ws protocol"
+        'null'                                          | "Unexpected message" | "an unexpected message: its type is not one of the graphql-transport-ws protocol"
+    }
+
     void "a service that closes the connection without a status ends its subscriptions"() {
         given: "a service that acknowledges the connection, then closes it with an empty close frame"
         ServerSocket service = new ServerSocket(0)
