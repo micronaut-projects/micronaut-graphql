@@ -240,7 +240,7 @@ class InputConverterSpec extends Specification {
 
     void "a value that cannot be converted gives the client the place and the expected type: #location"() {
         when:
-        converter.convertArgument("input", true, value, target, null)
+        converter.convertArgument("input", true, value, target, null, null)
 
         then:
         def e = thrown(GraphqlErrorException)
@@ -268,7 +268,7 @@ class InputConverterSpec extends Specification {
 
     void "a number that its Java type cannot hold is refused: #value for #target"() {
         when:
-        converter.convertArgument("input", true, value, target, null)
+        converter.convertArgument("input", true, value, target, null, null)
 
         then:
         def e = thrown(GraphqlErrorException)
@@ -323,7 +323,7 @@ class InputConverterSpec extends Specification {
     void "a BigInteger has no more digits than the limit, and a number that has is refused at once: #value"() {
         when:
         long start = System.nanoTime()
-        converter.convertArgument("input", true, value, Argument.of(BigInteger), null)
+        converter.convertArgument("input", true, value, Argument.of(BigInteger), null, null)
 
         then:
         def e = thrown(GraphqlErrorException)
