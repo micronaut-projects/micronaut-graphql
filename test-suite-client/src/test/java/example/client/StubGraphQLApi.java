@@ -62,6 +62,10 @@ public class StubGraphQLApi {
             return graphql(HttpStatus.OK, "{\"data\":{\"addBook\":{\"id\":\"3\",\"title\":" + write(input.get("title"))
                 + ",\"tags\":" + write(input.get("tags")) + "}}}");
         }
+        if (query.contains("updateBook")) {
+            // the JSON of the patch, as a text
+            return graphql(HttpStatus.OK, "{\"data\":{\"updateBook\":" + write(write(variables.get("patch"))) + "}}");
+        }
         if (query.contains("fail")) {
             return graphql(HttpStatus.OK, "{\"errors\":[{\"message\":\"Boom\",\"path\":[\"fail\"]}],\"data\":{\"fail\":null}}");
         }

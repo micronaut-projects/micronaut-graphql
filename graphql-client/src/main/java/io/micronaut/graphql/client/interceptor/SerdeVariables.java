@@ -36,7 +36,8 @@ import java.util.TimeZone;
  * the properties that are null, empty strings or empty collections, so that an input meant to
  * clear a list, or set a field to null, would send nothing: the requests are written with a
  * mapper that includes every property, as the application gave it. A property's own inclusion,
- * such as {@code @JsonInclude(NON_NULL)}, still applies. By default, it also writes the bytes of a
+ * such as {@code @JsonInclude(NON_NULL)}, still applies, and the {@link OperationVariablesSerializer}
+ * leaves out the omitted values. By default, it also writes the bytes of a
  * {@code byte[]} as numbers, which a scalar of a service hardly takes: they are sent as Base64.
  *
  * @since 6.0.0

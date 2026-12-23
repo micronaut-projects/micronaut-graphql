@@ -28,8 +28,9 @@ import java.io.IOException;
 
 /**
  * Micronaut Serialization serializer for {@link InputValue}: omitted values are reported as
- * empty/absent so enclosing properties are skipped, explicit {@code null} values are encoded as
- * JSON {@code null}, and present non-null values delegate to the inner type's serializer.
+ * empty/absent so enclosing properties are skipped, or left out by an {@link InputValueEncoder},
+ * explicit {@code null} values are encoded as JSON {@code null}, and present non-null values
+ * delegate to the inner type's serializer.
  */
 @Internal
 @Singleton
@@ -39,10 +40,9 @@ final class InputValueSerializer implements Serializer<InputValue<@Nullable Obje
     @Override
     public Serializer<InputValue<@Nullable Object>> createSpecific(EncoderContext context,
                                                                    Argument<? extends InputValue<@Nullable Object>> type) throws SerdeException {
-        Argument<?> valueType = type.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
-        if (valueType.getType() == Object.class) {
-            return this;
-        }
+        // the serializer of an Object finds that of the class of each value
+        Argument<?> valueType = type.getFirstTypeVariable().filter(argument -> argument.getType() != Object.class)
+            .orElse(Argument.OBJECT_ARGUMENT);
         Serializer<?> innerSerializer = context.findSerializer(valueType).createSpecific(context, castArgument(valueType));
         return new SpecificSerializer(valueType, innerSerializer);
     }
@@ -52,19 +52,7 @@ final class InputValueSerializer implements Serializer<InputValue<@Nullable Obje
                           EncoderContext context,
                           Argument<? extends InputValue<@Nullable Object>> type,
                           InputValue<@Nullable Object> value) throws IOException {
-        if (value.isOmitted() || value.isNull()) {
-            encoder.encodeNull();
-            return;
-        }
-        Object inner = value.get();
-        if (inner == null) {
-            encoder.encodeNull();
-            return;
-        }
-        Argument<?> valueType = type.getFirstTypeVariable()
-            .filter(arg -> arg.getType() != Object.class)
-            .orElseGet(() -> Argument.of(inner.getClass()));
-        serializeWith(encoder, context, valueType, context.findSerializer(valueType).createSpecific(context, castArgument(valueType)), inner);
+        createSpecific(context, type).serialize(encoder, context, type, value);
     }
 
     @Override
@@ -111,16 +99,14 @@ final class InputValueSerializer implements Serializer<InputValue<@Nullable Obje
                               EncoderContext context,
                               Argument<? extends InputValue<@Nullable Object>> type,
                               InputValue<@Nullable Object> value) throws IOException {
-            if (value.isOmitted() || value.isNull()) {
+            Object inner = value.orElse(null);
+            if (inner != null) {
+                serializeWith(encoder, context, valueType, innerSerializer, inner);
+            } else if (value.isOmitted() && encoder instanceof InputValueEncoder inputValueEncoder) {
+                inputValueEncoder.encodeOmitted();
+            } else {
                 encoder.encodeNull();
-                return;
             }
-            Object inner = value.get();
-            if (inner == null) {
-                encoder.encodeNull();
-                return;
-            }
-            serializeWith(encoder, context, valueType, innerSerializer, inner);
         }
 
         @Override

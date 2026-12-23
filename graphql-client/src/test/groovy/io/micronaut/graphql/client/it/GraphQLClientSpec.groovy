@@ -18,6 +18,7 @@ package io.micronaut.graphql.client.it
 import io.micronaut.context.ApplicationContext
 import io.micronaut.core.type.Argument
 import io.micronaut.core.order.Ordered
+import io.micronaut.graphql.InputValue
 import io.micronaut.graphql.client.GraphQLClientException
 import io.micronaut.graphql.client.GraphQLClientHeaderProvider
 import io.micronaut.graphql.client.GraphQLResponse
@@ -146,11 +147,71 @@ class GraphQLClientSpec extends Specification {
         variables == [kind: "variables", by: [id: "1"], page: [after: null]]
     }
 
+    void "an omitted input value is left out of the variables, and an explicit null is sent, with #method"() {
+        given:
+        CannedClient canned = server.applicationContext.getBean(CannedClient)
+
+        when: "every variable is omitted"
+        Map<String, Object> variables = send(canned, InputValue.omitted(), InputValue.omitted(), InputValue.omitted())
+
+        then:
+        variables == [kind: "variables"]
+
+        when: "every variable is null"
+        variables = send(canned, InputValue.nullValue(), InputValue.nullValue(), InputValue.nullValue())
+
+        then: "the null replaces the default value of the count"
+        variables.keySet() == ["kind", "title", "count", "input"] as Set
+        variables == [kind: "variables", title: null, count: null, input: null]
+
+        when: "every variable has a value"
+        variables = send(canned, InputValue.of("Matter"), InputValue.of(3), InputValue.of(
+            new CannedClient.BookPatch(InputValue.of("Matter"), InputValue.omitted(), InputValue.nullValue(), [], null)))
+
+        then:
+        variables == [kind: "variables", title: "Matter", count: 3, input: [title: "Matter", author: null, chapters: [], note: null]]
+        variables.input.keySet() == ["title", "author", "chapters", "note"] as Set
+
+        where:
+        method | send
+        "POST" | { CannedClient c, title, count, input -> c.inputValues("variables", title, count, input) }
+        "GET"  | { CannedClient c, title, count, input -> c.inputValuesViaGet("variables", title, count, input) }
+    }
+
+    void "an omitted input value of an input object is left out, at any depth"() {
+        given:
+        CannedClient canned = server.applicationContext.getBean(CannedClient)
+        def omitted = new CannedClient.AuthorPatch(InputValue.omitted(), InputValue.omitted())
+
+        expect: "with nothing to write, the object is empty"
+        canned.patch("variables", new CannedClient.BookPatch(InputValue.omitted(), InputValue.omitted(), InputValue.of(omitted), [omitted], "")) ==
+            [kind: "variables", input: [author: [:], chapters: [[:]], note: ""]]
+
+        and: "what follows an omitted value is written"
+        canned.patch("variables", new CannedClient.BookPatch(InputValue.omitted(), InputValue.of(["sf", null]),
+            InputValue.of(new CannedClient.AuthorPatch(InputValue.omitted(), InputValue.of(1954))),
+            [new CannedClient.AuthorPatch(InputValue.of(""), InputValue.omitted()), omitted], null)) ==
+            [kind: "variables", input: [tags: ["sf", null], author: [born: 1954], chapters: [[name: ""], [:]], note: null]]
+
+        and: "an empty list is a value"
+        canned.patch("variables", new CannedClient.BookPatch(InputValue.omitted(), InputValue.of([]), InputValue.omitted(), [], "n")) ==
+            [kind: "variables", input: [tags: [], chapters: [], note: "n"]]
+    }
+
     void "a null argument leaves out a variable with a default value"() {
         expect: "the default genre, FICTION, applies"
         client.search(null, null)*.title() == ["Excession"]
         client.search(null, Genre.HISTORY)*.title() == ["SPQR"]
         client.search("Exc", Genre.HISTORY).isEmpty()
+    }
+
+    void "a subscription over a WebSocket leaves out the input values that are omitted"() {
+        given:
+        def input = new CannedClient.BookPatch(InputValue.omitted(), InputValue.nullValue(), InputValue.omitted(), [], null)
+
+        expect:
+        server.applicationContext.getBean(CannedClient.WebSocket).patches("variables", InputValue.omitted(), input)
+            .blockFirst(Duration.ofSeconds(10)) == [kind: "variables", input: [tags: null, chapters: [], note: null]]
     }
 
     void "a mutation sends an input object"() {

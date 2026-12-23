@@ -25,8 +25,8 @@ import java.util.Objects;
  *
  * <p>A mutation that updates only the fields a client sends declares them as
  * {@code InputValue<T>}: an omitted field leaves the value unchanged, while {@code null}
- * clears it. Declarative clients and generated inputs use the same type to distinguish omitting
- * a variable or input field from sending an explicit {@code null}.</p>
+ * clears it. A declarative client takes the same type, as a parameter or as a property of an input
+ * object, to leave out a variable or an input field, or to send an explicit {@code null}.</p>
  *
  * @param <T> the type of the value
  * @since 6.0.0

@@ -99,7 +99,7 @@ public class CannedWebSocket {
         }
     }
 
-    private String reply(JsonNode message, String type, WebSocketSession session) {
+    private String reply(JsonNode message, String type, WebSocketSession session) throws IOException {
         if (type.equals("connection_init")) {
             return "{\"type\":\"connection_ack\"}";
         } else if (!type.equals("subscribe")) {
@@ -113,6 +113,9 @@ public class CannedWebSocket {
             case "error-without-message" -> "{\"type\":\"error\",\"id\":\"" + id + "\",\"payload\":[{\"path\":[\"value\"]}]}";
             case "error" -> "{\"type\":\"error\",\"id\":\"" + id + "\",\"payload\":[{\"message\":\"Not valid\"}]}";
             case "data-not-an-object" -> "{\"type\":\"next\",\"id\":\"" + id + "\",\"payload\":{\"data\":\"text\"}}";
+            // the variables as they were sent
+            case "variables" -> "{\"type\":\"next\",\"id\":\"" + id + "\",\"payload\":{\"data\":{\"value\":"
+                + jsonMapper.writeValueAsString(message.get("payload").get("variables")) + "}}}";
             case "multiplex-a" -> "{\"type\":\"next\",\"id\":\"" + id + "\",\"payload\":{\"data\":{\"value\":\"a-" + id + "\"}}}";
             case "multiplex-b" -> "{\"type\":\"next\",\"id\":\"" + id + "\",\"payload\":{\"data\":{\"value\":\"b-" + id + "\"}}}";
             case "reconnect" -> {

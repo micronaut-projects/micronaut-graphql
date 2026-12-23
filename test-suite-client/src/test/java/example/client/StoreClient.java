@@ -15,9 +15,11 @@
  */
 package example.client;
 
+import io.micronaut.graphql.InputValue;
 import io.micronaut.graphql.client.GraphQLResponse;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.annotation.GraphQLOperation;
+import io.micronaut.serde.annotation.Serdeable;
 import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Flux;
 
@@ -36,11 +38,24 @@ public interface StoreClient {
     @GraphQLOperation("mutation ($input: BookInput!) { addBook(input: $input) { id title tags } }")
     Book addBook(BookInput input);
 
+    @GraphQLOperation("mutation ($id: ID!, $patch: BookPatch!) { updateBook(id: $id, patch: $patch) }")
+    String updateBook(String id, BookPatch patch);
+
     @GraphQLOperation("{ fail }")
     @Nullable String fail();
 
     @GraphQLOperation("subscription ($count: Int!) { ticks(count: $count) }")
     Flux<Integer> ticks(int count);
+
+    /**
+     * The fields of a book to change.
+     *
+     * @param title    the title
+     * @param subtitle the subtitle
+     */
+    @Serdeable
+    record BookPatch(InputValue<String> title, InputValue<String> subtitle) {
+    }
 
     /**
      * Its subscriptions run over server-sent events.

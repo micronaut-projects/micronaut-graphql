@@ -7,5 +7,7 @@ application {
 }
 
 dependencies {
+    testAnnotationProcessor(projects.micronautGraphqlProcessor)
+    testImplementation(projects.micronautGraphqlClient)
     testImplementation(mn.micronaut.jackson.databind)
 }

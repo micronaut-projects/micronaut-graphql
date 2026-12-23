@@ -211,8 +211,9 @@ final class ClientOperationChecker {
             nullable = true;
         }
         String what = "The variable $" + definition.getName();
-        // a null argument of a variable with a default value is left out, so that the default applies
-        boolean defaulted = definition.getDefaultValue() != null;
+        // a null argument of a variable with a default value is left out, so that the default applies,
+        // but the null of an InputValue is sent
+        boolean defaulted = definition.getDefaultValue() != null && !JavaTypes.isNamed(parameter.getGenericType(), JavaTypes.INPUT_VALUE);
         if (schema == null) {
             if (ScalarTypes.UPLOAD.equals(TypeInfo.typeInfo(definition.getType()).getName())) {
                 failUpload(what);
@@ -261,7 +262,8 @@ final class ClientOperationChecker {
     }
 
     /**
-     * An optional is written as its value, or null when it is empty, and a type with a
+     * An optional is written as its value, or null when it is empty, an {@code InputValue} as its
+     * value, which may be null, and a type with a
      * {@code @JsonValue} member as the value of that member, which may be null.
      */
     private static Written written(ClassElement type, boolean nullable, String what) {
@@ -476,6 +478,10 @@ final class ClientOperationChecker {
      * inclusion or that of its class, rather than write a null
      */
     private static boolean isLeftOutWithoutValue(PropertyElement property, ClassElement propertyType, ClassElement owner) {
+        if (JavaTypes.isNamed(propertyType, JavaTypes.INPUT_VALUE)) {
+            // left out when it is omitted, whatever the inclusion
+            return true;
+        }
         String inclusion = property.stringValue(JSON_INCLUDE).or(() -> owner.stringValue(JSON_INCLUDE)).orElse("ALWAYS");
         return !propertyType.isPrimitive()
             // NON_NULL writes an empty Optional, which is not null, as null
@@ -701,7 +707,7 @@ final class ClientOperationChecker {
             return null;
         }
         return switch (type.getName()) {
-            case JavaTypes.OPTIONAL -> JavaTypes.elementType(type);
+            case JavaTypes.OPTIONAL, JavaTypes.INPUT_VALUE -> JavaTypes.elementType(type);
             case "java.util.OptionalInt" -> PrimitiveElement.INT;
             case "java.util.OptionalLong" -> PrimitiveElement.LONG;
             case "java.util.OptionalDouble" -> PrimitiveElement.DOUBLE;

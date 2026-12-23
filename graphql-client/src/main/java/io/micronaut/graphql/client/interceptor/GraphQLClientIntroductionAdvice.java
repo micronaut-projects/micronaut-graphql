@@ -28,6 +28,7 @@ import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.type.Argument;
+import io.micronaut.graphql.InputValue;
 import io.micronaut.graphql.client.GraphQLClientConfiguration;
 import io.micronaut.graphql.client.GraphQLClientException;
 import io.micronaut.graphql.client.GraphQLClientHeaderProvider;
@@ -367,7 +368,9 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     }
 
     private static @Nullable Object unwrapOptional(@Nullable Object value) {
-        if (value instanceof Optional<?> optional) {
+        if (value instanceof InputValue<?> input) {
+            return input.orElse(null);
+        } else if (value instanceof Optional<?> optional) {
             return optional.orElse(null);
         } else if (value instanceof OptionalInt optional) {
             return optional.isPresent() ? optional.getAsInt() : null;
@@ -381,11 +384,18 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
 
     private static Map<String, @Nullable Object> variables(Operation operation, @Nullable Object[] arguments) {
         String[] names = operation.variables();
-        Map<String, @Nullable Object> variables = new LinkedHashMap<>();
+        Map<String, @Nullable Object> variables = new OperationVariables();
         // a suspend function has a continuation as its last argument, which binds no variable
         for (int i = 0; i < names.length && i < arguments.length; i++) {
             String name = names[i];
             if (name.isEmpty()) {
+                continue;
+            }
+            if (arguments[i] instanceof InputValue<?> input) {
+                if (input.isPresent()) {
+                    // not unwrapped, so that a null or an empty value is sent whatever the inclusion of the JSON mapper
+                    variables.put(name, input);
+                }
                 continue;
             }
             Object value = unwrapOptional(arguments[i]);
