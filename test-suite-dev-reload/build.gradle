@@ -11,6 +11,7 @@ dependencies {
     testImplementation(platform(mn.micronaut.core.bom))
     testImplementation(projects.micronautGraphql)
     testImplementation(projects.micronautGraphqlAnnotations)
+    testImplementation(projects.micronautGraphqlClient)
     testImplementation(mn.micronaut.http.server.netty)
     testImplementation(mnSerde.micronaut.serde.jackson)
     // the development runtime: the development-only router, and the reload harness

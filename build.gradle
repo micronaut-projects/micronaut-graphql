@@ -45,7 +45,7 @@ coveringSuites.each { suite ->
         suite.pluginManager.apply("jacoco")
         def test = suite.tasks.named("test", Test) {
             jacoco {
-                includes = ["io.micronaut.graphql.*"]
+                includes = ["io.micronaut.graphql.*", "io.micronaut.dev.graphql.*"]
                 // as the build plugin has it for the published modules
                 enabled = providers.gradleProperty("micronaut.jacoco.enabled")
                         .orElse(providers.environmentVariable("GITHUB_ACTIONS"))

@@ -79,6 +79,8 @@ tasks.named("compileJava") {
 
 Use `compileGroovy` for Groovy sources or `kaptKotlin` for Kotlin kapt.
 
+In <<devmode, development mode>>, a changed schema or document in the resources of the application is compiled without this.
+
 Java, kapt and KSP read the option only from the compiler's processor options, so a system property of the build, which another compilation in the same JVM may have set, does not change the directory. The Groovy compiler has no processor options: pass `-Dmicronaut.graphql.client.dir=...` in the JVM arguments of its compiler daemon (`groovyOptions.forkOptions.jvmArgs`).
 
 == Documents and variables

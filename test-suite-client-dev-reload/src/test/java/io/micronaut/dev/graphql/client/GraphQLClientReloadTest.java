@@ -1,0 +1,278 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.dev.graphql.client;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.sun.net.httpserver.HttpServer;
+import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.env.DevelopmentMode;
+import io.micronaut.dev.tck.ReloadHarness;
+import io.micronaut.dev.tck.ReloadTck;
+import io.netty.util.internal.PlatformDependent;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Runs an application with a declarative GraphQL client through the development runtime. The annotation processor
+ * compiles the documents of the client into its classes, so a changed document has the sources compiled again, which
+ * starts a new generation that sends it. The service is a stub, which answers with the document that it was sent.
+ */
+class GraphQLClientReloadTest {
+
+    private static final String RELOADER = "io.micronaut.dev.graphql.client.DevelopmentGraphQLClientReloader";
+
+    private static final String BOOK = """
+        package example;
+
+        @io.micronaut.serde.annotation.Serdeable
+        public record Book(String title) {
+        }
+        """;
+
+    private static final String CLIENT = """
+        package example;
+
+        import io.micronaut.graphql.client.annotation.GraphQLClient;
+        import io.micronaut.graphql.client.annotation.GraphQLOperation;
+
+        @GraphQLClient(value = "%s", schema = "%s")
+        public interface BookClient {
+            @GraphQLOperation(documentName = "book")
+            Book book();
+        }
+        """;
+
+    /**
+     * Calls the client, as the bean of a JDK type, which the test can look up in every generation.
+     */
+    private static final String CALLER = """
+        package example;
+
+        @jakarta.inject.Singleton
+        public class Caller implements java.util.function.Supplier<String> {
+            private final BookClient client;
+
+            public Caller(BookClient client) {
+                this.client = client;
+            }
+
+            @Override
+            public String get() {
+                return client.book().title();
+            }
+        }
+        """;
+
+    private static final String SCHEMA = "type Query { book: Book } type Book { title: String subtitle: String }";
+
+    private static final String SCHEMA_FILE = "graphql-client/schema.graphqls";
+
+    private static final String DOCUMENT_FILE = "graphql-client/book.graphql";
+
+    private static final String DOCUMENT = "{ book { title } }";
+
+    private static final String CHANGED_DOCUMENT = "{ book { title: subtitle } }";
+
+    private static final Duration RELOAD_TIMEOUT = Duration.ofSeconds(30);
+
+    @TempDir
+    Path project;
+
+    private HttpServer service;
+
+    @BeforeAll
+    static void initializeNetty() {
+        // loaded here, Netty does not keep the classes of the first generation: see GraphQLReloadTest
+        PlatformDependent.hasUnsafe();
+    }
+
+    @BeforeEach
+    void startService() throws IOException {
+        service = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        service.createContext("/graphql", exchange -> {
+            String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            String title = request.contains("title: subtitle") ? "changed" : "first";
+            byte[] response = ("{\"data\":{\"book\":{\"title\":\"" + title + "\"}}}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            try (var body = exchange.getResponseBody()) {
+                body.write(response);
+            }
+        });
+        service.start();
+    }
+
+    @AfterEach
+    void stopService() {
+        service.stop(0);
+    }
+
+    @Test
+    void aChangedDocumentIsCompiledIntoTheClientAndRestartsTheApplication() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            startClient(harness, "schema.graphqls");
+            assertEquals("first", title(harness));
+
+            // the document alone: no source changed, so only the reloader has the development runtime compile
+            int generation = harness.generation();
+            harness.resource(DOCUMENT_FILE, CHANGED_DOCUMENT);
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+            assertEquals("changed", title(harness));
+
+            // saved with a source, which the runtime compiles alone and restarts for, the document is compiled after it
+            generation = harness.generation();
+            harness.resource(DOCUMENT_FILE, DOCUMENT);
+            harness.source("example.Caller", CALLER.replace(".title()", ".title() + \"!\""));
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 2, RELOAD_TIMEOUT);
+            assertEquals("first!", title(harness));
+
+            ReloadTck.assertRetiredGenerationsCollected(harness);
+        }
+    }
+
+    @Test
+    void aSchemaTheDocumentIsNotValidAgainstIsReportedUntilItIsFixed() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            startClient(harness, "schema.graphqls");
+            assertEquals("first", title(harness));
+
+            int generation = harness.generation();
+            harness.resource(SCHEMA_FILE, "type Query { book: Book } type Book { name: String }");
+            harness.reload();
+            await("The document does not compile", () -> harness.runtime().lastFailure().isPresent());
+            assertTrue(harness.runtime().lastFailure().orElseThrow().describe().contains("is not valid against the schema of the service"));
+
+            // the harness would fail this reload, for the last failure
+            Path schema = Files.writeString(project.resolve("src/main/resources").resolve(SCHEMA_FILE), SCHEMA);
+            harness.runtime().changed(Set.of(schema), Set.of());
+            await("The document compiles again", () -> harness.runtime().lastFailure().isEmpty());
+            assertEquals(generation, harness.generation());
+            assertEquals("first", title(harness));
+        }
+    }
+
+    @Test
+    void theDirectoryOfTheCompilerOptionAndASchemaOutsideItAreFollowed() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.client.dir=src/main/resources/clients/books");
+            harness.resource("clients/books/book.graphql", DOCUMENT);
+            harness.resource("services/books.graphqls", SCHEMA);
+            startSources(harness, "../../services/books.graphqls");
+            assertEquals("first", title(harness));
+
+            int generation = harness.generation();
+            harness.resource("clients/books/book.graphql", CHANGED_DOCUMENT);
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+            assertEquals("changed", title(harness));
+
+            harness.resource("services/books.graphqls", "type Query { book: Book } type Book { title: String }");
+            harness.reload();
+            await("The document does not compile", () -> harness.runtime().lastFailure().isPresent());
+        }
+    }
+
+    @Test
+    void theDeveloperIsToldToCompileTheModuleWhenTheDevelopmentRuntimeDoesNot() throws Exception {
+        Logger logger = (Logger) LoggerFactory.getLogger(RELOADER);
+        // written by the thread that compiles the files, and read by the test
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.list = new CopyOnWriteArrayList<>();
+        appender.start();
+        logger.addAppender(appender);
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            // the processor reads the files from another directory than the one the runtime watches, as when the build
+            // tool compiles the module: compiling the sources again changes no class
+            Path compiled = Files.createDirectories(project.resolve("compiled/graphql-client"));
+            Files.writeString(compiled.resolve("schema.graphqls"), SCHEMA);
+            Files.writeString(compiled.resolve("book.graphql"), DOCUMENT);
+            harness.manifest("compile.java.options", "-Amicronaut.graphql.client.dir=" + compiled);
+            startClient(harness, "schema.graphqls");
+            assertEquals("first", title(harness));
+
+            int generation = harness.generation();
+            harness.resource(DOCUMENT_FILE, CHANGED_DOCUMENT);
+            harness.reload();
+            await("The reloader warns that the module must be compiled", () -> appender.list.stream().anyMatch(event ->
+                event.getLevel() == Level.WARN && event.getFormattedMessage().contains("Compile the module with the build tool")));
+            assertEquals(generation, harness.generation());
+            assertEquals("first", title(harness));
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    void theReloaderExistsInTheDevelopmentRuntimeOnly() throws Exception {
+        for (boolean developmentMode : new boolean[] {false, true}) {
+            try (ApplicationContext context = ApplicationContext.run(Map.of(DevelopmentMode.PROPERTY, developmentMode))) {
+                assertFalse(context.containsBean(Class.forName(RELOADER)));
+            }
+        }
+    }
+
+    private void startClient(ReloadHarness harness, String schema) {
+        harness.resource(SCHEMA_FILE, SCHEMA);
+        harness.resource(DOCUMENT_FILE, DOCUMENT);
+        startSources(harness, schema);
+    }
+
+    private void startSources(ReloadHarness harness, String schema) {
+        harness.property("micronaut.server.port", "-1");
+        harness.source("example.Book", BOOK);
+        harness.source("example.BookClient", CLIENT.formatted("http://localhost:" + service.getAddress().getPort(), schema));
+        harness.source("example.Caller", CALLER);
+        harness.start();
+    }
+
+    private static String title(ReloadHarness harness) {
+        return (String) harness.context().getBean(Supplier.class).get();
+    }
+
+    private static void await(String what, BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + RELOAD_TIMEOUT.toNanos();
+        while (!condition.getAsBoolean()) {
+            assertTrue(System.nanoTime() < deadline, what + " within " + RELOAD_TIMEOUT);
+            Thread.sleep(20);
+        }
+    }
+}

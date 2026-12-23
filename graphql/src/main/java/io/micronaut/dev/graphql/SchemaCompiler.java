@@ -25,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * Has the development runtime compile the application again for a changed SDL file that the annotation processor
@@ -42,7 +43,6 @@ final class SchemaCompiler {
 
     private static final Logger LOG = LoggerFactory.getLogger(SchemaCompiler.class);
 
-    private final BeanContext beanContext;
     private final DevRuntime runtime;
     /**
      * Whether a compilation is asked for that has not started, which takes every file changed until it does.
@@ -50,34 +50,30 @@ final class SchemaCompiler {
     private final AtomicBoolean requested = new AtomicBoolean();
 
     /**
-     * @param beanContext The context, which a restart stops
      * @param runtime The development runtime
      */
-    SchemaCompiler(BeanContext beanContext, DevRuntime runtime) {
-        this.beanContext = beanContext;
+    SchemaCompiler(DevRuntime runtime) {
         this.runtime = runtime;
     }
 
     /**
-     * Compiles every source once the runtime applied the change it is applying now, unless that restarted the
-     * application, as when a source was saved together with the SDL file. The runtime restarts the application when a
-     * class changed, and reports a compilation that failed, such as for an SDL file that is not valid. It waits for the
-     * runtime on a thread of its own: a watch runs on the thread that applies the changes.
+     * Compiles every source once the runtime applied the change it is applying now, even when that restarted the
+     * application: a source saved together with the SDL file is compiled alone, unless it is one that the SDL file is
+     * compiled with. The runtime restarts the application when a class changed, and reports a compilation that failed,
+     * such as for an SDL file that is not valid. It waits for the runtime on a thread of its own: a watch runs on the
+     * thread that applies the changes.
      *
-     * @param notRestarted Run when the sources compiled and the application was not restarted
+     * @param compiled Given the context that runs once the sources compiled
      */
-    void compile(Runnable notRestarted) {
+    void compile(Consumer<BeanContext> compiled) {
         if (!requested.compareAndSet(false, true)) {
             return;
         }
         runtime.whenReady().thenRunAsync(() -> {
             requested.set(false);
-            if (!beanContext.isRunning()) {
-                return;
-            }
             runtime.reload();
-            if (beanContext.isRunning() && runtime.lastFailure().isEmpty()) {
-                notRestarted.run();
+            if (runtime.lastFailure().isEmpty()) {
+                runtime.context().filter(BeanContext::isRunning).ifPresent(compiled);
             }
         }, task -> Thread.ofVirtual().name("graphql-schema-compiler").start(task)).exceptionally(e -> {
             LOG.warn("Could not compile the changed GraphQL schema files: {}", e.getMessage(), e);

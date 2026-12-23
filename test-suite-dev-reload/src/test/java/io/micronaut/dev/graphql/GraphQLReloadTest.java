@@ -408,6 +408,23 @@ class GraphQLReloadTest {
     }
 
     @Test
+    void aSchemaFileSavedWithAClassThatIsNoResolverIsCompiledAfterTheRestart() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.source("example.Other", "package example; public class Other { }");
+            startBooks(harness);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\"}}}", query(harness, "{ book { title } }"));
+
+            // the runtime compiles the class alone, not the resolvers that the schema file is compiled with, and restarts
+            int generation = harness.generation();
+            harness.resource(SCHEMA_FILE, BOOK_SCHEMA_WITH_PAGES);
+            harness.source("example.Other", "package example; public class Other { public int value; }");
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 2, RELOAD_TIMEOUT);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
+        }
+    }
+
+    @Test
     void aSchemaFileThatDoesNotCompileIsReportedUntilItIsFixed() throws Exception {
         try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
             startBooks(harness);
@@ -458,6 +475,35 @@ class GraphQLReloadTest {
             harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
             assertEquals("{\"data\":{\"book\":{\"title\":\"two\"}}}", query(harness, "{ book { title } }"));
             assertTrue(post(harness, "/graphql", "{ book { pages } }").body().contains("FieldUndefined"));
+        }
+    }
+
+    @Test
+    void aSchemaFileThatAClientIsValidatedAgainstTooRestartsTheApplicationOnce() throws Exception {
+        try (ReloadHarness harness = ReloadHarness.inDirectory(project)) {
+            harness.source("example.TitleClient", """
+                package example;
+
+                import io.micronaut.graphql.client.annotation.GraphQLClient;
+                import io.micronaut.graphql.client.annotation.GraphQLOperation;
+
+                @GraphQLClient(value = "http://localhost", schema = "../graphql/schema.graphqls")
+                public interface TitleClient {
+                    @GraphQLOperation("{ book { title } }")
+                    io.micronaut.json.tree.JsonNode book();
+                }
+                """);
+            startBooks(harness);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\"}}}", query(harness, "{ book { title } }"));
+
+            // the reloader of the server and that of the client both have the development runtime compile
+            int generation = harness.generation();
+            harness.resource(SCHEMA_FILE, BOOK_SCHEMA_WITH_PAGES);
+            harness.reload();
+            harness.runtime().awaitGeneration(generation + 1, RELOAD_TIMEOUT);
+            assertEquals("{\"data\":{\"book\":{\"title\":\"one\",\"pages\":42}}}", query(harness, "{ book { title pages } }"));
+            harness.runtime().whenReady().get(RELOAD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertEquals(generation + 1, harness.generation());
         }
     }
 

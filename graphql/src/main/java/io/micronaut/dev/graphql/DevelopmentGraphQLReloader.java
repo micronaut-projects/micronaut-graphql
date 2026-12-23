@@ -246,11 +246,11 @@ final class DevelopmentGraphQLReloader {
             recreateOrWarn(false, "the schema files " + files + CHANGED);
         }
         if (schemaCompiler == null) {
-            warnIfStale(compiled);
+            warnIfStale(beanContext, compiled);
         } else {
             // even for a file with the content it was compiled with: undoing an edit that did not compile clears the failure
             LOG.info("Compiling the application again for the GraphQL schema files {}, which are compiled into its classes", compiled);
-            schemaCompiler.compile(() -> warnIfStale(compiled));
+            schemaCompiler.compile(context -> warnIfStale(context, compiled));
         }
     }
 
@@ -260,8 +260,8 @@ final class DevelopmentGraphQLReloader {
             .anyMatch(root -> schema.contains(root.relativize(file).toString().replace(File.separatorChar, '/')));
     }
 
-    private void warnIfStale(List<Path> compiled) {
-        if (CompiledSchema.of(beanContext).filter(CompiledSchema::isStale).isPresent()) {
+    private static void warnIfStale(BeanContext context, List<Path> compiled) {
+        if (CompiledSchema.of(context).filter(CompiledSchema::isStale).isPresent()) {
             LOG.warn("The GraphQL schema files {} are compiled into the application by the annotation processor, and the development"
                 + " runtime did not compile their module: the application keeps serving the schema it was compiled with. Compile the"
                 + " module with the build tool, with its schema directory declared as an input of the compilation", compiled);

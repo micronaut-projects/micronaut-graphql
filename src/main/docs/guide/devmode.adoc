@@ -4,11 +4,17 @@ In development mode (`./gradlew mnDev` or `mvn mn:dev`), a change to the schema,
 
 The annotation processor compiles the SDL files of a module that has `@GraphQLApi` classes into the classes it generates, as <<recompiling-sdl, Recompiling when an SDL file changes>> describes, so a change to one of them has no effect until the module is compiled again. In development mode:
 
-* When an SDL file of the module's schema directory is changed, added or deleted, the development runtime compiles the sources again, and restarts the application with the new schema. Saved together with a source file, the SDL file is compiled with it, and the application restarts once.
+* When an SDL file of the module's schema directory is changed, added or deleted, the development runtime compiles the sources again, and restarts the application with the new schema. The runtime compiles a source file saved together with the SDL file first: when that is not a `@GraphQLApi` class, the application restarts for it, and again for the schema.
 * When the SDL file does not compile, for example because no resolver method resolves a field it adds, the development runtime reports the error with its file and line, and answers requests with it, as for a source file, until the file is fixed.
 * When the development runtime does not compile the module of the file, such as another module of the build or one that the build tool compiles, a warning says so, and the application keeps serving the schema it was compiled with. Compile the module with the build tool, with its schema directory declared as an input of the compilation. Until then, a change of the configuration under `graphql` does not recreate the `GraphQL` bean either, unless `graphql.schema.check-files` is `false`.
 
-A code-first schema is derived from the classes, so a change to it is a change of a class, which restarts the application.
+A code-first schema is derived from the classes, so a change to it is a change of a class, which restarts the application. When a code-first module gets its first SDL file, it is compiled as well, and defines the schema from then on.
+
+== Documents of the declarative client
+
+The annotation processor also compiles the documents of <<client, declarative clients>> into the application, and validates them against the schema of the service. In development mode, when an application has a `@GraphQLClient` interface and one of its `.graphql` or `.gql` documents or its schema changes, the development runtime compiles the sources again. It restarts the application when a client changed, and reports a document that is not valid as it does an SDL file. This does not need the server module, `micronaut-graphql`.
+
+The files are those in the `graphql-client` directory of a resource root that the development runtime watches, or in the directory that the `micronaut.graphql.client.dir` compiler option names, and the schema that a client names outside it. A file outside the watched resource roots is not noticed: save a source file of the client, or ask the development runtime for a reload, after changing it. When the development runtime does not compile the module of a changed document, a warning says so, and the client keeps sending the document it was compiled with.
 
 == Schemas the application parses
 

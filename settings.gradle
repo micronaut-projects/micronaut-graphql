@@ -104,6 +104,7 @@ include 'test-suite-incremental'
 include 'test-suite-http-conformance'
 include 'test-suite-client'
 include 'test-suite-dev-reload'
+include 'test-suite-client-dev-reload'
 
 dependencyResolutionManagement {
     repositories {

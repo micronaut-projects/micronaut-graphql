@@ -1,0 +1,35 @@
+plugins {
+    id 'java-library'
+    id 'jacoco'
+    id 'io.micronaut.build.internal.graphql-base'
+}
+
+// The development mode of an application that only calls a GraphQL service: the server module, micronaut-graphql, must
+// never be on its classpath, as in test-suite-client.
+dependencies {
+    testAnnotationProcessor(platform(mn.micronaut.core.bom))
+    testAnnotationProcessor(mn.micronaut.inject.java)
+
+    testImplementation(platform(mn.micronaut.core.bom))
+    testImplementation(projects.micronautGraphqlClient)
+    testImplementation(mn.micronaut.http.client)
+    testImplementation(mn.micronaut.http.server.netty)
+    testImplementation(mnSerde.micronaut.serde.jackson)
+    // the development runtime, and the reload harness
+    testImplementation(mn.micronaut.dev)
+    testImplementation(mn.micronaut.dev.tck)
+    // the reload harness compiles the application under test with the processors on the test classpath
+    testImplementation(mn.micronaut.inject.java)
+    testImplementation(projects.micronautGraphqlProcessor)
+    testImplementation(mnSerde.micronaut.serde.processor)
+    testImplementation(platform(mnTest.micronaut.test.bom))
+    testImplementation(mnTest.junit.jupiter.api)
+    testRuntimeOnly(mnTest.junit.jupiter.engine)
+    testRuntimeOnly('org.junit.platform:junit-platform-launcher')
+    // the reloader's warnings are read through a logback appender
+    testImplementation(mnLogging.logback.classic)
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}
