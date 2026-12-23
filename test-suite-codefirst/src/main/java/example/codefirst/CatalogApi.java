@@ -109,6 +109,7 @@ public class CatalogApi {
      * Declares the lists as kapt writes those of Kotlin, whose elements are wildcards.
      */
     @Query
+    @SuppressWarnings("java:S1452") // the wildcards are what the test is about
     public @NonNull CompletionStage<? extends @NonNull List<? extends @NonNull Book>> filtered(
             @NonNull List<? extends @NonNull BookFilter> filters, @NonNull Optional<? extends Genre> except) {
         return CompletableFuture.completedFuture(books.stream()
