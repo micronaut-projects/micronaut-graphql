@@ -697,11 +697,12 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
             if (connectionClosed.get()) {
                 return;
             }
-            JsonNode message;
+            @Nullable JsonNode message;
             try {
                 message = jsonMapper.readValue(text, MESSAGE);
             } catch (IOException | RuntimeException e) {
-                refuse(new IllegalStateException("The GraphQL service sent a message that is not JSON: " + text, e), INVALID_MESSAGE);
+                // describes the message, rather than quoting it as the error of the parser does
+                refuse(new IllegalStateException("The GraphQL service sent a message that is not JSON"), INVALID_MESSAGE);
                 return;
             }
             if (acknowledged.get()) {
@@ -721,8 +722,8 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                         completeOperation(this, id);
                     }
                 }
-                default -> refuse(new IllegalStateException("The GraphQL service sent an unexpected message: " + text),
-                    "Unexpected message");
+                default -> refuse(new IllegalStateException("The GraphQL service sent an unexpected message: its type is not one"
+                    + " of the " + PROTOCOL + " protocol"), "Unexpected message");
             }
         }
 
@@ -773,8 +774,8 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 + " " + reason.getReason()), reason, reconnectable);
         }
 
-        private static String messageType(JsonNode message) {
-            JsonNode type = message.isObject() ? message.get("type") : null;
+        private static String messageType(@Nullable JsonNode message) {
+            JsonNode type = message != null && message.isObject() ? message.get("type") : null;
             return type != null && type.isString() ? type.getStringValue() : "";
         }
 
