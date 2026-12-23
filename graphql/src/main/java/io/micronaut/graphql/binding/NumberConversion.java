@@ -77,6 +77,7 @@ final class NumberConversion {
      * @return the exact {@link BigInteger} of a decimal number, which the conversion service gives
      * for a {@code double} by way of a {@code long}, or any other number as it is
      */
+    @SuppressWarnings("java:S2111") // the exact value of the double, not the shortest decimal that reads as it
     private static Number wholeNumber(Number number) {
         if (number instanceof Double || number instanceof Float) {
             return wholeNumber(new BigDecimal(number.doubleValue()));
@@ -91,6 +92,7 @@ final class NumberConversion {
         return number;
     }
 
+    @SuppressWarnings("java:S2111") // the exact value: -2^63 is a long, and its shortest decimal is not
     private static Number inRange(Number number, Class<?> type) {
         long value = switch (number) {
             case BigInteger integer -> integer.longValueExact();
