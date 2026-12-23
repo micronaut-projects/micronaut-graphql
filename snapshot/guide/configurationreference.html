@@ -109,15 +109,15 @@
 <td class="tableblock halign-left valign-top"></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.version</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">java.lang.String</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL version</p></td>
-<td class="tableblock halign-left valign-top"></td>
-</tr>
-<tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.explorer-plugin-version</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">java.lang.String</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">the GraphIQL Explorer plugin version</p></td>
+<td class="tableblock halign-left valign-top"></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.page-title</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">java.lang.String</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL page title</p></td>
 <td class="tableblock halign-left valign-top"></td>
 </tr>
 <tr>
@@ -127,21 +127,21 @@
 <td class="tableblock halign-left valign-top"></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.template-path</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">java.lang.String</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL template path</p></td>
-<td class="tableblock halign-left valign-top"></td>
-</tr>
-<tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.template-parameters</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">java.util.Map</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL template parameters</p></td>
 <td class="tableblock halign-left valign-top"></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.page-title</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.template-path</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">java.lang.String</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL page title</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL template path</p></td>
+<td class="tableblock halign-left valign-top"></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.version</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">java.lang.String</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL version</p></td>
 <td class="tableblock halign-left valign-top"></td>
 </tr>
 </tbody>
@@ -166,6 +166,12 @@
 </thead>
 <tbody>
 <tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphql-ws.connection-init-wait-timeout</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">java.time.Duration</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Sets the connection initialisation wait timeout.</p></td>
+<td class="tableblock halign-left valign-top"></td>
+</tr>
+<tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphql-ws.enabled</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">boolean</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Sets whether GraphQL websocket is enabled.</p></td>
@@ -175,12 +181,6 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphql-ws.path</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">java.lang.String</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Sets the GraphQL websocket path.</p></td>
-<td class="tableblock halign-left valign-top"></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphql-ws.connection-init-wait-timeout</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">java.time.Duration</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Sets the connection initialisation wait timeout.</p></td>
 <td class="tableblock halign-left valign-top"></td>
 </tr>
 </tbody>
@@ -244,17 +244,6 @@
 <td class="tableblock halign-left valign-top"></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.http.multipart.require-preflight-header</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">boolean</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Sets whether a multipart request must carry one of the preflight headers, with a
- non-empty value. {@code multipart/form-data} is a content type that a browser sends
- cross-origin without a CORS preflight, so without this check a page on another origin
- can submit a mutation with the user&#8217;s cookies. A browser sends a custom header only
- after a preflight that the server&#8217;s CORS configuration allowed.
- Default true.</p></td>
-<td class="tableblock halign-left valign-top"></td>
-</tr>
-<tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.http.multipart.preflight-headers</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">java.util.List</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Sets the headers, any one of which satisfies the preflight requirement. Default
@@ -265,6 +254,17 @@
  cross-origin request without a CORS preflight cannot be known in general, and such a
  header would let a cross-origin form post through. Names are matched without regard to
  case or surrounding whitespace and stored in their canonical form.&lt;/p&gt;</p></td>
+<td class="tableblock halign-left valign-top"></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.http.multipart.require-preflight-header</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">boolean</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Sets whether a multipart request must carry one of the preflight headers, with a
+ non-empty value. {@code multipart/form-data} is a content type that a browser sends
+ cross-origin without a CORS preflight, so without this check a page on another origin
+ can submit a mutation with the user&#8217;s cookies. A browser sends a custom header only
+ after a preflight that the server&#8217;s CORS configuration allowed.
+ Default true.</p></td>
 <td class="tableblock halign-left valign-top"></td>
 </tr>
 </tbody>

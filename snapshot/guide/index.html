@@ -56,9 +56,11 @@
                                 
                                 <div class="toc-item" style="margin-left:0"><a href="#configuration"><strong>5</strong><span>Configuration</span></a></div>
                                 
-                                <div class="toc-item" style="margin-left:0"><a href="#graphqlGuides"><strong>6</strong><span>Guides</span></a></div>
+                                <div class="toc-item" style="margin-left:0"><a href="#devmode"><strong>6</strong><span>Development Mode</span></a></div>
                                 
-                                <div class="toc-item" style="margin-left:0"><a href="#repository"><strong>7</strong><span>Repository</span></a></div>
+                                <div class="toc-item" style="margin-left:0"><a href="#graphqlGuides"><strong>7</strong><span>Guides</span></a></div>
+                                
+                                <div class="toc-item" style="margin-left:0"><a href="#repository"><strong>8</strong><span>Repository</span></a></div>
                                 
                             </div>
                         </div>
@@ -113,9 +115,11 @@
         
         <div class="toc-item" style="margin-left:10px" id="toc-item-jackson"><a href="#jackson"><strong>5.7</strong><span>Notes on using Jackson serialization</span></a></div>
         
-        <div class="toc-item" style="margin-left:0px" id="toc-item-graphqlGuides"><a href="#graphqlGuides"><strong>6</strong><span>Guides</span></a></div>
+        <div class="toc-item" style="margin-left:0px" id="toc-item-devmode"><a href="#devmode"><strong>6</strong><span>Development Mode</span></a></div>
         
-        <div class="toc-item" style="margin-left:0px" id="toc-item-repository"><a href="#repository"><strong>7</strong><span>Repository</span></a></div>
+        <div class="toc-item" style="margin-left:0px" id="toc-item-graphqlGuides"><a href="#graphqlGuides"><strong>7</strong><span>Guides</span></a></div>
+        
+        <div class="toc-item" style="margin-left:0px" id="toc-item-repository"><a href="#repository"><strong>8</strong><span>Repository</span></a></div>
         
         </div>
     </div>
@@ -1539,15 +1543,15 @@ An example using subscriptions with kafka can be found here, <a href="https://gi
 <td class="tableblock halign-left valign-top"></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.version</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">java.lang.String</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL version</p></td>
-<td class="tableblock halign-left valign-top"></td>
-</tr>
-<tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.explorer-plugin-version</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">java.lang.String</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">the GraphIQL Explorer plugin version</p></td>
+<td class="tableblock halign-left valign-top"></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.page-title</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">java.lang.String</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL page title</p></td>
 <td class="tableblock halign-left valign-top"></td>
 </tr>
 <tr>
@@ -1557,21 +1561,21 @@ An example using subscriptions with kafka can be found here, <a href="https://gi
 <td class="tableblock halign-left valign-top"></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.template-path</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">java.lang.String</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL template path</p></td>
-<td class="tableblock halign-left valign-top"></td>
-</tr>
-<tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.template-parameters</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">java.util.Map</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL template parameters</p></td>
 <td class="tableblock halign-left valign-top"></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.page-title</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.template-path</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">java.lang.String</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL page title</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL template path</p></td>
+<td class="tableblock halign-left valign-top"></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>graphql.graphiql.version</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">java.lang.String</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">the GraphiQL version</p></td>
 <td class="tableblock halign-left valign-top"></td>
 </tr>
 </tbody>
@@ -1652,7 +1656,51 @@ serialization-inclusion = "ALWAYS"</code></pre>
 </div>
 </div>
 
-<h1 id="graphqlGuides"><a class="anchor" href="#graphqlGuides"></a>6 Guides</h1>
+<h1 id="devmode"><a class="anchor" href="#devmode"></a>6 Development Mode</h1>
+
+<div class='contribute-btn'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/devmode.adoc"'>
+        <i class='fa fa-pencil-square-o'></i> Improve this doc
+    </button>
+</div>
+
+
+<div class="paragraph">
+<p>In development mode (<code>./gradlew mnDev</code> or <code>mvn mn:dev</code>), the <code>GraphQL</code> bean follows the changes of what it is built from without a restart where it can. A development-only bean, which does not exist outside development mode, recreates the <code>GraphQL</code> bean and the singletons it is built from that the context holds: <code>TypeDefinitionRegistry</code>, <code>RuntimeWiring</code>, <code>GraphQLSchema</code> and <code>GraphQLCodeRegistry</code>. The beans that received one of them are created again too. This happens when:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>A schema file (<code>.graphqls</code>, <code>.graphql</code> or <code>.gqls</code>) changes under <code>src/main/resources</code> or another resource root the development runtime watches.</p>
+</li>
+<li>
+<p>A <code>DataFetcher</code>, <code>RuntimeWiring</code>, <code>TypeDefinitionRegistry</code>, <code>GraphQLSchema</code> or <code>GraphQLCodeRegistry</code> bean is added or removed without a restart. The <code>GraphQL</code> bean and schema beans are built again from the data fetchers defined then; a data fetcher already created is reused, not created again.</p>
+</li>
+<li>
+<p>A class change applied in place retires a classloader. The data fetchers the application holds are then created again explicitly too, as they would otherwise run classes of the retired classloader.</p>
+</li>
+<li>
+<p>The configuration under <code>graphql</code> changes, which an application&#8217;s <code>GraphQL</code> factory may read. The application restarts instead for a change of <code>graphql.enabled</code>, <code>graphql.graphiql.enabled</code>, <code>graphql.graphql-ws.enabled</code> or <code>graphql.graphql-ws.path</code>, which adds, removes or moves a route only a new application context has.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>The GraphQL endpoints follow their configuration without a restart too. A change under <code>graphql.graphiql</code>, such as <code>graphql.graphiql.page-title</code>, recreates the GraphiQL controller, which renders its page once. A change of <code>graphql.path</code> or <code>graphql.graphiql.path</code> recreates the GraphQL and GraphiQL controllers the application created. The development router builds its route table again when a controller is destroyed, so the next request is routed at the current paths to the new controllers, and the GraphQL over WebSocket connections stay open. A path changed before either controller was created restarts the application, as the routes are still at the old paths.</p>
+</div>
+<div class="paragraph">
+<p>A <code>GraphQL</code> bean or schema bean that the application registered at runtime, with <code>registerSingleton</code>, cannot be created again: its definition only hands back the instance it was given. For a configuration change the application restarts instead. For a schema file, bean or class change, which cannot ask for a restart, a warning is logged and the bean keeps serving what it was built from until you restart the application.</p>
+</div>
+<div class="paragraph">
+<p>A change of an application class otherwise restarts the application, which builds a new <code>GraphQL</code> bean.</p>
+</div>
+<div class="paragraph">
+<p>Each GraphQL operation looks the <code>GraphQL</code> bean up when it runs. After the bean is recreated in place, the next HTTP request and the next operation on an open GraphQL over WebSocket connection run on the new bean, while a subscription already running keeps the publisher it was given. A restart closes the WebSocket connections, and clients such as GraphiQL connect again.</p>
+</div>
+<div class="paragraph">
+<p>Nothing of GraphQL is kept across a restart: the module holds no expensive resource, such as a connection or a thread pool, that would be worth retaining.</p>
+</div>
+
+<h1 id="graphqlGuides"><a class="anchor" href="#graphqlGuides"></a>7 Guides</h1>
 
 <div class='contribute-btn'>
     <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/graphqlGuides.adoc"'>
@@ -1668,7 +1716,7 @@ serialization-inclusion = "ALWAYS"</code></pre>
 <p><a href="https://guides.micronaut.io/latest/tag-graphql.html" class="bare">https://guides.micronaut.io/latest/tag-graphql.html</a></p>
 </div>
 
-<h1 id="repository"><a class="anchor" href="#repository"></a>7 Repository</h1>
+<h1 id="repository"><a class="anchor" href="#repository"></a>8 Repository</h1>
 
 <div class='contribute-btn'>
     <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/micronaut-graphql/edit/5.2.x/src/main/docs/guide/repository.adoc"'>
