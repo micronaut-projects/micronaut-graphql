@@ -71,6 +71,7 @@ import java.util.function.Supplier;
  * @since 6.0.0
  */
 @Singleton
+@RequiresGraphQL
 @SuppressWarnings("deprecation")
 public class DefaultGraphQLExecutor implements GraphQLExecutor, AutoCloseable {
 

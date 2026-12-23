@@ -40,6 +40,7 @@ import java.io.InputStream;
  */
 @Internal
 @Singleton
+@RequiresGraphQL
 @Consumes(GraphQLMediaType.APPLICATION_GRAPHQL_RESPONSE_JSON)
 final class GraphQLResponseBodyReader<T> implements MessageBodyReader<T> {
 

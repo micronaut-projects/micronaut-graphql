@@ -31,6 +31,7 @@ import java.util.List;
  * @since 6.0.0
  */
 @ConfigurationProperties(GraphQLHttpConfiguration.PREFIX)
+@RequiresGraphQL
 public class GraphQLHttpConfiguration {
 
     /**
@@ -248,6 +249,7 @@ public class GraphQLHttpConfiguration {
      * @since 6.0.0
      */
     @ConfigurationProperties(SseConfiguration.PREFIX)
+    @RequiresGraphQL
     public static class SseConfiguration implements Toggleable {
 
         /**
@@ -313,6 +315,7 @@ public class GraphQLHttpConfiguration {
      * Configuration of requests whose JSON body is an array of operations.
      */
     @ConfigurationProperties(BatchingConfiguration.PREFIX)
+    @RequiresGraphQL
     public static class BatchingConfiguration implements Toggleable {
 
         /**
@@ -379,6 +382,7 @@ public class GraphQLHttpConfiguration {
      * request specification.
      */
     @ConfigurationProperties(MultipartConfiguration.PREFIX)
+    @RequiresGraphQL
     public static class MultipartConfiguration implements Toggleable {
 
         /**

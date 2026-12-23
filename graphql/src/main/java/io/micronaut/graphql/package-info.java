@@ -16,13 +16,14 @@
 /**
  * Micronaut GraphQL integration.
  *
+ * <p>This package has no conditions of its own: those of a package also apply to its subpackages, in
+ * every module, and the client works without a {@code GraphQL} bean. Each bean of the server is
+ * annotated with {@link io.micronaut.graphql.RequiresGraphQL} instead, or its subpackage is.</p>
+ *
  * @author Marcel Overdijk
  * @since 1.0
  */
 @NullMarked
-@Configuration
-@RequiresGraphQL
 package io.micronaut.graphql;
 
-import io.micronaut.context.annotation.Configuration;
 import org.jspecify.annotations.NullMarked;

@@ -23,12 +23,11 @@
  */
 @Configuration
 @NullMarked
-@Requires(property = GraphQLConfiguration.ENABLED_CONFIG, notEquals = StringUtils.FALSE)
+@RequiresGraphQL
 @Requires(condition = PersistedDocumentsCondition.class)
 package io.micronaut.graphql.persisted;
 
 import io.micronaut.context.annotation.Configuration;
 import io.micronaut.context.annotation.Requires;
-import io.micronaut.core.util.StringUtils;
-import io.micronaut.graphql.GraphQLConfiguration;
+import io.micronaut.graphql.RequiresGraphQL;
 import org.jspecify.annotations.NullMarked;
