@@ -325,7 +325,7 @@ final class SchemaValidator {
             nullable = nullable || JavaTypes.isNullableType(type);
         }
         if (binding.batched()) {
-            type = batchedValue(type);
+            type = JavaTypes.batchedValue(type);
             // the value of each parent, as in Map<Book, @Nullable Author> or List<@Nullable Author>
             nullable = nullable || JavaTypes.isNullableType(type);
         }
@@ -337,18 +337,6 @@ final class SchemaValidator {
             return;
         }
         checkOutput(field.getType(), type, nullable, new Usage(annotated, field, THE_FIELD + coordinate));
-    }
-
-    /**
-     * @param type the result of a batched method, a map or a list
-     * @return the type of the value that it has for each parent
-     */
-    private static ClassElement batchedValue(ClassElement type) {
-        if (!JavaTypes.isMap(type)) {
-            return JavaTypes.elementType(type);
-        }
-        List<ClassElement> arguments = JavaTypes.typeArguments(type);
-        return arguments.size() > 1 ? arguments.get(1) : ClassElement.of(Object.class);
     }
 
     private void checkRootFields() {
@@ -670,7 +658,8 @@ final class SchemaValidator {
     /**
      * @return whether an argument or input field that a client omits has a value that is not null:
      * that of the schema, or that of a Kotlin constructor, which the runtime calls with its default
-     * arguments, unlike a resolver method
+     * arguments, unlike a resolver method. A Kotlin type that is not nullable has that value for an
+     * explicit null too
      */
     private boolean hasDefault(Usage usage) {
         if (usage.nested()) {

@@ -310,6 +310,45 @@ enum Genre {
         "a bound that is a custom scalar"           | "@Query List<? extends Point> points(List<? extends Point> of) { return null; }"                | "points(of: [Point]): [Point]\n"
     }
 
+    void "the values of a batched map are those of the Map that its class is: #result"() {
+        when:
+        String sdl = generate("""
+            package test;
+
+            import io.micronaut.core.annotation.Introspected;
+            import io.micronaut.graphql.annotation.*;
+            import java.util.HashMap;
+            import java.util.List;
+            import java.util.Map;
+
+            @Introspected
+            record Book(String title) {}
+
+            class Titles extends HashMap<Book, String> {}
+
+            class ByValue<V, K> extends HashMap<K, V> {}
+
+            class Lists<E> extends ByValue<List<E>, Book> {}
+
+            @GraphQLApi
+            class Api {
+                @Query Book book() { return null; }
+
+                @Field @Batched $result other(@Source List<Book> books) { return null; }
+            }
+            """)
+
+        then:
+        sdl.contains("other: $type\n")
+
+        where:
+        result                                              | type
+        "Titles"                                            | "String"
+        "ByValue<Integer, Book>"                            | "Int"
+        "Lists<String>"                                     | "[String]"
+        "java.util.concurrent.CompletionStage<Titles>"      | "String"
+    }
+
     void "a wildcard that no upper bound tells the type of fails the build: #members"() {
         when:
         generate(wildcards(members))
