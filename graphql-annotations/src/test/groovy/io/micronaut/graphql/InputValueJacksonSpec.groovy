@@ -69,6 +69,45 @@ class InputValueJacksonSpec extends Specification {
         context.close()
     }
 
+    void "a property is read once, as its getter may give a value only the first time, with the inclusion #inclusion"() {
+        given:
+        ApplicationContext context = ApplicationContext.run("jackson.serialization-inclusion": inclusion)
+        JsonMapper mapper = context.getBean(JsonMapper)
+
+        expect:
+        mapper.writeValueAsString(new Draining(InputValue.of("a"))) == '{"title":"a"}'
+        mapper.writeValueAsString(new Draining(InputValue.nullValue())) == '{"title":null}'
+        mapper.writeValueAsString(new Draining(InputValue.omitted())) == '{}'
+
+        and: "no InputValue is a null like any other"
+        mapper.writeValueAsString(new Draining(null)) == none
+
+        cleanup:
+        context.close()
+
+        where:
+        inclusion                      || none
+        JsonInclude.Include.ALWAYS     || '{"title":null}'
+        JsonInclude.Include.NON_NULL   || '{}'
+        JsonInclude.Include.NON_ABSENT || '{}'
+        JsonInclude.Include.NON_EMPTY  || '{}'
+    }
+
+    @Introspected
+    static class Draining {
+        private InputValue<String> pending
+
+        Draining(InputValue<String> pending) {
+            this.pending = pending
+        }
+
+        InputValue<String> getTitle() {
+            InputValue<String> value = pending
+            pending = null
+            return value
+        }
+    }
+
     @Introspected
     static record Patch(InputValue<String> omitted, InputValue<String> cleared, InputValue<String> title, InputValue<List<String>> tags) {
     }

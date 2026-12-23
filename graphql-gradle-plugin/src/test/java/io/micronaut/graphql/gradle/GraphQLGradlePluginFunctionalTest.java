@@ -325,6 +325,23 @@ class GraphQLGradlePluginFunctionalTest {
         assertEquals(TaskOutcome.FAILED, result.task(":graphqlValidate").getOutcome());
         assertEquals(TaskOutcome.FAILED, result.task(":graphqlGenerateClient").getOutcome());
         assertEquals(2, result.getOutput().split("> [^\n]*\n[^\n]*No GraphQL schema files found in \\[[^\n]*wether.graphqls\\]", -1).length - 1, result.getOutput());
+
+        // next to a file that exists, which has all the operation needs
+        write("remote/books.graphqls", SCHEMA);
+        write("build.gradle", BUILD + """
+
+            graphql {
+                client {
+                    schemaFiles.setFrom(file('remote/books.graphqls'), file('remote/wether.graphqls'))
+                }
+            }
+            """);
+
+        result = runAndFail("--continue", "graphqlValidate", "graphqlGenerateClient");
+
+        assertEquals(TaskOutcome.FAILED, result.task(":graphqlValidate").getOutcome());
+        assertEquals(TaskOutcome.FAILED, result.task(":graphqlGenerateClient").getOutcome());
+        assertEquals(2, result.getOutput().split("> [^\n]*\n[^\n]*No GraphQL schema files found in \\[[^\n,]*wether.graphqls\\]", -1).length - 1, result.getOutput());
     }
 
     @Test

@@ -52,6 +52,34 @@ class GraphQLValidatorTest {
     }
 
     @Test
+    void eachSchemaSourceNeedsAnSdlFile() {
+        Fixtures.write(dir, "schema/schema.graphqls", Fixtures.SCHEMA);
+        Fixtures.write(dir, "remote/weather.graphqls", "type Query { weather(city: String!): Float }");
+        Fixtures.write(dir, "docs/readme.txt", "no SDL");
+        Fixtures.write(dir, "ops/weather.graphql", "query Weather { weather(city: \"Paris\") }");
+        Path schema = dir.resolve("schema");
+        Path remote = dir.resolve("remote/weather.graphqls");
+        Path mistyped = dir.resolve("remote/wether-types.graphqls");
+        Path docs = dir.resolve("docs");
+        List<Path> ops = List.of(dir.resolve("ops"));
+
+        // the client schema: a mistyped file, or a directory without SDL files, next to a valid file
+        GraphQLValidator.Result result = GraphQLValidator.validate(List.of(schema), List.of(remote, mistyped, docs), ops, dir);
+        assertEquals(List.of("No GraphQL schema files found in [" + mistyped + ", " + docs + "]"),
+            result.problems().stream().map(Problem::format).toList());
+
+        // also when the files that exist are those of the schema
+        result = GraphQLValidator.validate(List.of(remote), List.of(remote, mistyped), ops, dir);
+        assertEquals(List.of("No GraphQL schema files found in [" + mistyped + "]"),
+            result.problems().stream().map(Problem::format).toList());
+
+        // reported once when both have the same sources, as in a Gradle build by default
+        result = GraphQLValidator.validate(List.of(remote, mistyped), List.of(remote, mistyped), ops, dir);
+        assertEquals(List.of("No GraphQL schema files found in [" + mistyped + "]"),
+            result.problems().stream().map(Problem::format).toList());
+    }
+
+    @Test
     void schemaSplitAcrossFilesWithExtensions() {
         Fixtures.write(dir, "schema/a.graphqls", "type Query { hello: String }");
         Fixtures.write(dir, "schema/b.graphqls", "extend type Query { bye: String }");

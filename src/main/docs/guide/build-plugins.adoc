@@ -83,7 +83,7 @@ graphql {
 }
 ----
 
-`schemaFiles` and `operationFiles` are file collections: `from(...)` adds files to the defaults and `setFrom(...)` replaces them.
+`schemaFiles` and `operationFiles` are file collections: `from(...)` adds files to the defaults and `setFrom(...)` replaces them. When the schema has files, each file and directory given to it must exist and have SDL: a mistyped path fails the tasks that read the schema, rather than leaving its types out.
 
 === Code-first schemas
 
@@ -242,7 +242,7 @@ The parameters mirror the Gradle extension, with Maven paths:
 |all
 
 |`clientSchemaFiles`
-|none: SDL files or directories of the schema of the API that the client operations call, when it is not the schema of the application. The operations are then validated against it, and the client generated from it. The goals fail when it has no SDL file
+|none: SDL files or directories of the schema of the API that the client operations call, when it is not the schema of the application. The operations are then validated against it, and the client generated from it. The goals fail when one of them does not exist or has no SDL file
 |`validate`, `generate-client`
 
 |`codeFirst` (`graphql.codeFirst`)

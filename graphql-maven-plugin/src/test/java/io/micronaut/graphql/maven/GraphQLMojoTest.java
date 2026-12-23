@@ -105,15 +105,19 @@ class GraphQLMojoTest {
     @Test
     void aConfiguredClientSchemaThatDoesNotExistFails() throws Exception {
         write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
-        List<File> missing = List.of(dir.resolve("remote/wether.graphqls").toFile());
-        ValidateMojo validate = validate();
-        validate.clientSchemaFiles = missing;
-        GenerateClientMojo generate = generateClient();
-        generate.clientSchemaFiles = missing;
+        File missing = dir.resolve("remote/wether.graphqls").toFile();
+        File existing = dir.resolve("src/main/resources/graphql/schema.graphqls").toFile();
 
-        for (AbstractGraphQLMojo mojo : List.of(validate, generate)) {
-            MojoFailureException e = assertThrows(MojoFailureException.class, mojo::execute);
-            assertTrue(e.getMessage().contains("No GraphQL schema files found in [" + missing.get(0) + "]"), e.getMessage());
+        // alone, and next to a file that has all the operation needs
+        for (List<File> files : List.of(List.of(missing), List.of(existing, missing))) {
+            ValidateMojo validate = validate();
+            validate.clientSchemaFiles = files;
+            GenerateClientMojo generate = generateClient();
+            generate.clientSchemaFiles = files;
+            for (AbstractGraphQLMojo mojo : List.of(validate, generate)) {
+                MojoFailureException e = assertThrows(MojoFailureException.class, mojo::execute);
+                assertTrue(e.getMessage().contains("No GraphQL schema files found in [" + missing + "]"), e.getMessage());
+            }
         }
     }
 

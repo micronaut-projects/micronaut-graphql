@@ -173,6 +173,11 @@ public class CannedApi {
             case "defer-sse-without-complete" -> events(
                 "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
                     + "event: next\ndata: {\"incremental\":[{\"data\":{\"detail\":\"Deferred\"},\"path\":[]}],\"hasNext\":false}\n\n");
+            // a stream that ends properly, though its last payload announced another
+            case "defer-sse-incomplete" -> events(
+                "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
+                    + "event: complete\ndata:\n\n");
+            case "defer-sse-empty" -> events("event: complete\ndata:\n\n");
             case "defer-sse-error" -> events(
                 "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
                     + "event: next\ndata: {\"incremental\":[{\"data\":null,\"path\":[],\"errors\":[{\"message\":\"late\"}]}],\"hasNext\":false}\n\n"
@@ -200,6 +205,14 @@ public class CannedApi {
                         + "{\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\r\n"
                         + "--graphql\r\nContent-Type: application/json\r\n\r\n"
                         + "{\"incremental\":[{\"data\":{\"detail\":")
+                .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
+            // a response that ends with its closing delimiter, though its last payload announced another
+            case "defer-multipart-incomplete" -> HttpResponse.ok(
+                    "--graphql\r\nContent-Type: application/json\r\n\r\n"
+                        + "{\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\r\n"
+                        + "--graphql--\r\n")
+                .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
+            case "defer-multipart-empty" -> HttpResponse.ok("--graphql--\r\n")
                 .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
             case "defer-multipart-split" -> {
                 // a boundary, a line break and a two-byte character each split between two chunks

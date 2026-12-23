@@ -60,7 +60,9 @@ final class InputValueSerializerModifier extends ValueSerializerModifier {
     }
 
     /**
-     * Writes a property unless its value is omitted.
+     * Writes a property unless its value is omitted. It reads the property once, as a getter may
+     * give a value only the first time, so it does not leave the writing to the superclass, which
+     * reads it as well.
      */
     private static final class PropertyWriter extends BeanPropertyWriter {
 
@@ -81,10 +83,28 @@ final class InputValueSerializerModifier extends ValueSerializerModifier {
 
         @Override
         public void serializeAsProperty(Object bean, JsonGenerator generator, SerializationContext context) throws Exception {
-            if (get(bean) instanceof InputValue<?> value && value.isOmitted()) {
-                return;
+            if (get(bean) instanceof InputValue<?> value) {
+                if (!value.isOmitted() && (_suppressableValue == null || !_suppressableValue.equals(value))) {
+                    generator.writeName(_name);
+                    write(value, generator, context);
+                }
+            } else if (_nullSerializer != null
+                    && (_suppressableValue == null || !context.includeFilterSuppressNulls(_suppressableValue))) {
+                generator.writeName(_name);
+                _nullSerializer.serialize(null, generator, context);
             }
-            super.serializeAsProperty(bean, generator, context);
+        }
+
+        private void write(InputValue<?> value, JsonGenerator generator, SerializationContext context) {
+            ValueSerializer<Object> serializer = _serializer == null ? _dynamicSerializers.serializerFor(InputValue.class) : _serializer;
+            if (serializer == null) {
+                serializer = _findAndAddDynamic(_dynamicSerializers, InputValue.class, context);
+            }
+            if (_typeSerializer == null) {
+                serializer.serialize(value, generator, context);
+            } else {
+                serializer.serializeWithType(value, generator, context, _typeSerializer);
+            }
         }
     }
 

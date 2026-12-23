@@ -1520,6 +1520,70 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         "{ shelf { ... @defer { books { id tags } } } }"                                      || true  | false
     }
 
+    void "a deferred field may be non-null in what is given after the last payload, unless an error may take its place: #method"() {
+        given:
+        Files.writeString(clientDir.resolve("defer-results.graphqls"), SCHEMA + "\ndirective @defer(if: Boolean = true, label: String) on FRAGMENT_SPREAD | INLINE_FRAGMENT\n")
+
+        when:
+        def failure = null
+        try {
+            buildBeanDefinition('test.DeferResultsClient$Intercepted', """
+                package test;
+
+                import io.micronaut.graphql.client.GraphQLResponse;
+                import io.micronaut.graphql.client.annotation.*;
+                import io.micronaut.serde.annotation.Serdeable;
+                import org.jspecify.annotations.NonNull;
+                import org.jspecify.annotations.Nullable;
+                import reactor.core.publisher.Flux;
+                import reactor.core.publisher.Mono;
+
+                @Serdeable
+                record DeferredYear(String id, int year) {}
+
+                @Serdeable
+                record DeferredWriter(String id, @NonNull Author author) {}
+
+                @Serdeable
+                record Author(@NonNull String name) {}
+
+                @GraphQLClient(value = "https://example.com", schema = "defer-results.graphqls")
+                interface DeferResultsClient {
+                    ${method}
+                }
+                """)
+        } catch (RuntimeException e) {
+            failure = e.message
+        }
+
+        then:
+        problem == null ? failure == null : failure?.contains(problem)
+
+        where:
+        method                                                                   || problem
+        BOOK_YEAR + "@Nullable DeferredYear book();"                             || null
+        BOOK_YEAR + "java.util.concurrent.CompletionStage<DeferredYear> book();" || null
+        BOOK_YEAR + "Mono<DeferredYear> book();"                                 || null
+        BOOK_YEAR + "java.util.Optional<DeferredYear> book();"                   || null
+        BOOK_AUTHOR + "@Nullable DeferredWriter book();"                         || null
+        BOOKS_YEAR + "java.util.List<DeferredYear> books();"                     || null
+        // the elements of the list are given once the last payload has arrived
+        BOOKS_YEAR + "Flux<DeferredYear> books();"                               || null
+        // the snapshots before it lack the field
+        BOOK_YEAR + "Flux<DeferredYear> book();"                                 || "The field Book.year may be left out of the response"
+        BOOKS_YEAR + "Flux<java.util.List<DeferredYear>> books();"               || "The field Book.year may be left out of the response"
+        // a response has what arrived next to the errors of what did not
+        BOOK_YEAR + "GraphQLResponse<DeferredYear> book();"                      || "The field Book.year may be left out of the response"
+        BOOK_YEAR + "Mono<GraphQLResponse<DeferredYear>> book();"                || "The field Book.year may be left out of the response"
+        BOOKS_YEAR + "Flux<GraphQLResponse<java.util.List<DeferredYear>>> books();" || "The field Book.year may be left out of the response"
+        // a condition that is not of the delivery stays one
+        '@GraphQLOperation("query ($y: Boolean!) { book(id: 1) { id ... @defer { year @include(if: $y) } } }") @Nullable DeferredYear book(boolean y);' || "The field Book.year may be left out of the response"
+    }
+
+    static final String BOOK_YEAR = '@GraphQLOperation("{ book(id: 1) { id ... @defer { year } } }") '
+    static final String BOOK_AUTHOR = '@GraphQLOperation("{ book(id: 1) { id ... @defer { author { ... @defer { name } } } } }") '
+    static final String BOOKS_YEAR = '@GraphQLOperation("{ books { id ... @defer { year } } }") '
+
     void "a field of a fragment deferred in a deferred fragment is not there when the outer one arrives"() {
         given:
         Files.writeString(clientDir.resolve("nested-defer.graphqls"), SCHEMA + "\ndirective @defer(if: Boolean = true, label: String) on FRAGMENT_SPREAD | INLINE_FRAGMENT\n")

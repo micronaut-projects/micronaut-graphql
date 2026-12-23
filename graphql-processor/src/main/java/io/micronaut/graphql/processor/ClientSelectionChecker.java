@@ -78,6 +78,9 @@ final class ClientSelectionChecker {
     private final Map<String, FragmentDefinition> fragments;
     private final Set<String> reportedCycles = new HashSet<>();
     private boolean elements;
+    // whether what the method gives may lack a deferred field: a value given before the last payload
+    // does, and a response may have the error of the field in its place
+    private boolean deferredMayBeMissing = true;
 
     ClientSelectionChecker(ClientOperationChecker parent,
                            @Nullable GraphQLSchema schema,
@@ -101,12 +104,19 @@ final class ClientSelectionChecker {
 
     String @Nullable [] checkResult() {
         Returned returned = returned();
+        if (returned != null) {
+            deferredMayBeMissing = returned.deferredMayBeMissing();
+        }
         Selected selected = returned == null ? null : select();
         if (selected == null) {
             return null;
         }
         elements = returned.mayGiveElements() && !JavaTypes.isCollection(returned.type())
             && (selected.type() == null || GraphQLTypeUtil.unwrapNonNull(selected.type()) instanceof GraphQLList);
+        if (elements) {
+            // the client gives the elements that have deferred fields once the last payload has arrived
+            deferredMayBeMissing = false;
+        }
         if (returned.isVoid() || schema == null || selected.type() == null) {
             return selected.path();
         }
@@ -159,7 +169,7 @@ final class ClientSelectionChecker {
         }
         boolean optional = JavaTypes.isNamed(type, JavaTypes.OPTIONAL);
         return new Returned(optional ? JavaTypes.elementType(type) : type, nonNull && !response && !optional, isVoid,
-            multi && !subscription && !response && !isVoid);
+            multi && !subscription && !response && !isVoid, multi || response);
     }
 
     private @Nullable Selected select() {
@@ -528,7 +538,7 @@ final class ClientSelectionChecker {
         return definition == null ? null : definition.getType();
     }
 
-    private static Set<Condition> withDirectives(Set<Condition> conditions, graphql.language.Selection<?> selection) {
+    private Set<Condition> withDirectives(Set<Condition> conditions, graphql.language.Selection<?> selection) {
         if (!(selection instanceof DirectivesContainer<?> container)) {
             return conditions;
         }
@@ -546,7 +556,7 @@ final class ClientSelectionChecker {
     /**
      * @return the condition under which a directive leaves a selection in the response, or null if it always does
      */
-    private static @Nullable Condition condition(Directive directive, graphql.language.Selection<?> selection) {
+    private @Nullable Condition condition(Directive directive, graphql.language.Selection<?> selection) {
         Argument argument = directive.getArgument("if");
         Value<?> value = argument == null ? null : argument.getValue();
         return switch (directive.getName()) {
@@ -554,7 +564,7 @@ final class ClientSelectionChecker {
             case "skip" -> condition(directive, value, false);
             // each deferred fragment arrives on its own, so each is a condition of its own: a
             // fragment deferred in another one is not there when the outer one arrives
-            case "defer" -> value instanceof BooleanValue constant && !constant.isValue() ? null
+            case "defer" -> !deferredMayBeMissing || value instanceof BooleanValue constant && !constant.isValue() ? null
                 : new Atom("@defer " + location(selection));
             default -> null;
         };
@@ -699,12 +709,14 @@ final class ClientSelectionChecker {
     /**
      * What the method returns.
      *
-     * @param type            the type of the value, without the publisher, response or optional that gives it
-     * @param nonNull         whether it is declared non-null
-     * @param isVoid          whether there is no value
-     * @param mayGiveElements whether a publisher may give the elements of a list
+     * @param type                 the type of the value, without the publisher, response or optional that gives it
+     * @param nonNull              whether it is declared non-null
+     * @param isVoid               whether there is no value
+     * @param mayGiveElements      whether a publisher may give the elements of a list
+     * @param deferredMayBeMissing whether a value may lack a deferred field, as others follow it or it comes with errors
      */
-    private record Returned(ClassElement type, boolean nonNull, boolean isVoid, boolean mayGiveElements) {
+    private record Returned(ClassElement type, boolean nonNull, boolean isVoid, boolean mayGiveElements,
+                            boolean deferredMayBeMissing) {
     }
 
     private record Selected(String[] path, @Nullable GraphQLOutputType type, Selections selections, boolean nullable,

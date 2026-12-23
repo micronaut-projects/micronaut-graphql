@@ -928,6 +928,38 @@ class GraphQLClientSpec extends Specification {
         signals[1].throwable.cause instanceof io.micronaut.http.form.MalformedMultipartException
     }
 
+    void "an incremental response that ends properly although its last payload announced another fails: #kind"() {
+        given:
+        CannedClient canned = server.applicationContext.getBean(CannedClient)
+        String message = "The incremental GraphQL response ended before its last payload, the one with a hasNext of false"
+
+        when: "the method gives the snapshots, the first of which arrived"
+        List<reactor.core.publisher.Signal<CannedClient.DeferredBook>> signals = canned.deferred(kind)
+            .materialize()
+            .collectList()
+            .block(Duration.ofSeconds(10))
+
+        then:
+        signals.size() == snapshots + 1
+        signals.take(snapshots).every { it.get() == new CannedClient.DeferredBook("1", "Initial", null) }
+        signals.last().throwable instanceof IllegalStateException
+        signals.last().throwable.message == message
+
+        when: "the method returns one value, which lacks what is missing"
+        canned.deferredBlocking(kind)
+
+        then:
+        IllegalStateException e = thrown()
+        e.message == message
+
+        where:
+        kind                         || snapshots
+        "defer-multipart-incomplete" || 1
+        "defer-multipart-empty"      || 0
+        "defer-sse-incomplete"       || 1
+        "defer-sse-empty"            || 0
+    }
+
     void "a deferred fragment that takes longer than the read timeout of the client fails with that timeout, after the first result: #kind"() {
         given:
         EmbeddedServer impatient = ApplicationContext.run(EmbeddedServer, ["micronaut.http.client.read-timeout": "1s"])
