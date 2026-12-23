@@ -15,7 +15,9 @@
  */
 package io.micronaut.graphql.binding;
 
+import graphql.GraphQLContext;
 import graphql.GraphqlErrorException;
+import graphql.execution.ValuesResolver;
 import graphql.schema.GraphQLInputObjectField;
 import graphql.schema.GraphQLInputObjectType;
 import graphql.schema.GraphQLInputType;
@@ -51,6 +53,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -389,9 +392,9 @@ final class InputConverter {
         for (int i = 0; i < argCount; i++) {
             ConstructorArgPlan argPlan = plan.constructorArguments[i];
             Argument<?> argType = resolveArgument(argPlan.argument, typeVariables);
-            if (argPlan.isPresent(values)) {
-                arguments[i] = field(argPlan.graphQLName, values.get(argPlan.graphQLName), argType,
-                        fieldType(objectType, argPlan.graphQLName), depth);
+            Object value = nullOrDefault(values.get(argPlan.graphQLName), objectType, argPlan.graphQLName, argPlan.nullTakesDefault);
+            if (argPlan.isPresent(values) && (value != null || !argPlan.nullTakesDefault)) {
+                arguments[i] = field(argPlan.graphQLName, value, argType, fieldType(objectType, argPlan.graphQLName), depth);
             } else {
                 arguments[i] = omittedConstructorValue(argType);
                 KotlinDefaultConstructor.omit(masks, i);
@@ -402,13 +405,41 @@ final class InputConverter {
         for (PropertyPlan<T> propPlan : plan.writableProperties) {
             Argument<?> propType = resolveArgument(propPlan.argument, typeVariables);
             if (values.containsKey(propPlan.graphQLName)) {
-                propPlan.property.set(bean, field(propPlan.graphQLName, values.get(propPlan.graphQLName), propType,
+                Object value = nullOrDefault(values.get(propPlan.graphQLName), objectType, propPlan.graphQLName, propPlan.nullTakesDefault);
+                propPlan.property.set(bean, field(propPlan.graphQLName, value, propType,
                         fieldType(objectType, propPlan.graphQLName), depth));
             } else if (InputValue.class.equals(propPlan.property.getType())) {
                 propPlan.property.set(bean, InputValue.omitted());
             }
         }
         return bean;
+    }
+
+    /**
+     * @param owner    the class that declares a parameter or a property
+     * @param argument the parameter or property
+     * @return whether an explicit null takes the default value, as if it was omitted: for a Kotlin
+     * type that is not nullable, which refuses a null, unless the type tells a null itself
+     */
+    static boolean nullTakesDefault(Class<?> owner, Argument<?> argument) {
+        return argument.isNonNull() && !isWrapper(argument.getType()) && KotlinClasses.isKotlin(owner);
+    }
+
+    /**
+     * @return the value of an input field, or its default value in the schema for an explicit null
+     * that takes it
+     */
+    private static @Nullable Object nullOrDefault(@Nullable Object value, @Nullable GraphQLInputObjectType objectType, String name,
+                                                  boolean nullTakesDefault) {
+        if (value != null || objectType == null || !nullTakesDefault) {
+            return value;
+        }
+        GraphQLInputObjectField field = objectType.getField(name);
+        if (field == null || !field.hasSetDefaultValue()) {
+            return null;
+        }
+        return ValuesResolver.valueToInternalValue(field.getInputFieldDefaultValue(), field.getType(), GraphQLContext.getDefault(),
+                Locale.getDefault());
     }
 
     private static @Nullable GraphQLInputType fieldType(@Nullable GraphQLInputObjectType objectType, String name) {
@@ -583,14 +614,14 @@ final class InputConverter {
         }
     }
 
-    private record ConstructorArgPlan(Argument<?> argument, String graphQLName, boolean ignored) {
+    private record ConstructorArgPlan(Argument<?> argument, String graphQLName, boolean ignored, boolean nullTakesDefault) {
 
         private boolean isPresent(Map<?, ?> values) {
             return !ignored && values.containsKey(graphQLName);
         }
     }
 
-    private record PropertyPlan<T>(BeanProperty<T, Object> property, Argument<?> argument, String graphQLName) {
+    private record PropertyPlan<T>(BeanProperty<T, Object> property, Argument<?> argument, String graphQLName, boolean nullTakesDefault) {
     }
 
     private static final class InputPlan<T> {
@@ -619,16 +650,19 @@ final class InputConverter {
             for (int i = 0; i < rawArgs.length; i++) {
                 Argument<?> arg = rawArgs[i];
                 constructed.add(arg.getName());
-                boolean ignored = introspection.getProperty(arg.getName())
-                        .map(property -> property.hasAnnotation(GraphQLIgnore.class))
-                        .orElse(false);
-                ctorPlans[i] = new ConstructorArgPlan(arg, graphQLName(arg.getAnnotationMetadata(), arg.getName()), ignored);
+                BeanProperty<T, Object> argProperty = introspection.getProperty(arg.getName()).orElse(null);
+                boolean ignored = argProperty != null && argProperty.hasAnnotation(GraphQLIgnore.class);
+                // KSP gives a parameter with a default argument as nullable, but not its property
+                boolean nullTakesDefault = nullTakesDefault(type, arg)
+                        || argProperty != null && nullTakesDefault(type, argProperty.asArgument());
+                ctorPlans[i] = new ConstructorArgPlan(arg, graphQLName(arg.getAnnotationMetadata(), arg.getName()), ignored, nullTakesDefault);
             }
             List<PropertyPlan<T>> props = new ArrayList<>();
             for (BeanProperty<T, Object> property : introspection.getBeanProperties()) {
                 if (!property.isReadOnly() && !constructed.contains(property.getName()) && !property.hasAnnotation(GraphQLIgnore.class)) {
                     props.add(new PropertyPlan<>(property, property.asArgument(),
-                            graphQLName(property.getAnnotationMetadata(), property.getName())));
+                            graphQLName(property.getAnnotationMetadata(), property.getName()),
+                            nullTakesDefault(type, property.asArgument())));
                 }
             }
             return new InputPlan<>(introspection, ctorPlans, List.copyOf(props), KotlinDefaultConstructor.find(type, rawArgs));

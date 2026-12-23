@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding;
 
 import graphql.GraphQLContext;
+import graphql.execution.ValuesResolver;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.DataFetchingFieldSelectionSet;
@@ -61,7 +62,7 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         Argument<?>[] arguments = method.method().getArguments();
         this.binders = new ParameterBinder[arguments.length];
         for (int i = 0; i < arguments.length; i++) {
-            binders[i] = binder(arguments[i], converter);
+            binders[i] = binder(arguments[i], converter, InputConverter.nullTakesDefault(method.method().getDeclaringType(), arguments[i]));
         }
     }
 
@@ -84,7 +85,10 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
         return method.invoke(arguments, adapter, environment.getGraphQlContext().get(PropagatedContext.class));
     }
 
-    private static ParameterBinder binder(Argument<?> argument, InputConverter converter) {
+    /**
+     * @param nullTakesDefault see {@link InputConverter#nullTakesDefault}
+     */
+    private static ParameterBinder binder(Argument<?> argument, InputConverter converter, boolean nullTakesDefault) {
         AnnotationMetadata annotationMetadata = argument.getAnnotationMetadata();
         Class<?> type = argument.getType();
         if (annotationMetadata.hasAnnotation(Source.class)) {
@@ -110,7 +114,12 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                 .orElseGet(() -> InputConverter.graphQLName(annotationMetadata, argument.getName()));
         return environment -> {
             GraphQLArgument definition = environment.getFieldDefinition().getArgument(name);
-            return converter.convertArgument(name, environment.containsArgument(name), environment.getArgument(name), argument,
+            Object value = environment.getArgument(name);
+            if (value == null && nullTakesDefault && definition != null && definition.hasSetDefaultValue()) {
+                value = ValuesResolver.valueToInternalValue(definition.getArgumentDefaultValue(), definition.getType(),
+                        environment.getGraphQlContext(), environment.getLocale());
+            }
+            return converter.convertArgument(name, environment.containsArgument(name), value, argument,
                     definition == null ? null : definition.getType());
         };
     }
