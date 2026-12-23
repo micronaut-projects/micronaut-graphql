@@ -164,7 +164,8 @@ final class ResolverDataFetcher implements DataFetcher<Object> {
                         definition.getType(), environment.getGraphQlContext(), environment.getLocale());
                 present = true;
             }
-            return converter.convertArgument(name, present, value, argument, definition == null ? null : definition.getType());
+            return converter.convertArgument(name, present, value, argument,
+                    definition == null ? null : definition.getType(), environment);
         };
     }
 
