@@ -103,12 +103,28 @@ snippet::io.micronaut.graphql.docs.LibraryClient[project-base="docs-examples/cli
 
 Passing `null` sends `null` as the variable value, unless the operation defines a GraphQL default value — in which case the variable is omitted so the server applies its default. `Optional`, `OptionalInt`, `OptionalLong`, and `OptionalDouble` parameters follow the same rule when empty.
 
+To choose on each call whether a variable or an input field is sent, declare the parameter, or the property of the input object, as an api:graphql.InputValue[]:
+
+[source,java]
+----
+@Serdeable
+public record BookPatch(InputValue<String> title, InputValue<String> subtitle) {
+}
+
+client.updateBook("1", new BookPatch(InputValue.of("Matter"), InputValue.omitted())); // <1>
+client.updateBook("1", new BookPatch(InputValue.omitted(), InputValue.nullValue())); // <2>
+----
+<1> Sends `{"title": "Matter"}`, which leaves the subtitle as it is.
+<2> Sends `{"subtitle": null}`, which clears the subtitle.
+
+An explicit `null` is sent even for a variable with a default value, and an omitted value is always left out, whatever the inclusion described below. The variable or input field has to be nullable in the schema: an `InputValue` for a non-null one fails compilation.
+
 Variables are sent exactly as given. With Micronaut Serialization, whose default inclusion (`NON_EMPTY`) would leave out the properties of an input object that are null, empty strings, or empty collections, the client writes its requests with every property included, so an input meant to clear a list or set a field to `null` sends `[]` or `null`; an empty `Optional` property is sent as `null`. An inclusion declared on a property itself or on its class, such as `@JsonInclude(NON_NULL)`, still applies. With Jackson Databind, the inclusion configured with `jackson.serialization-inclusion` applies.
 
 Two kinds of input fields need such an inclusion:
 
-* An input type marked `@oneOf` takes exactly one field, and rejects the others even when they are `null`. Annotate its class with `@JsonInclude(NON_NULL)`, or with `@JsonInclude(NON_ABSENT)` when it has `Optional` properties. With Micronaut Serialization, a class that would write a `null` or several fields for a `@oneOf` input fails compilation.
-* A nullable input field with a default value, such as `limit: Int = 10`, gets the default only when it is left out: an explicit `null` replaces the default. Annotate the property with `@JsonInclude(NON_NULL)` to get the default for a `null`.
+* An input type marked `@oneOf` takes exactly one field, and rejects the others even when they are `null`. Annotate its class with `@JsonInclude(NON_NULL)`, or with `@JsonInclude(NON_ABSENT)` when it has `Optional` properties, or declare its properties as `InputValue`. With Micronaut Serialization, a class that would write a `null` or several fields for a `@oneOf` input fails compilation.
+* A nullable input field with a default value, such as `limit: Int = 10`, gets the default only when it is left out: an explicit `null` replaces the default. Annotate the property with `@JsonInclude(NON_NULL)` to get the default for a `null`, or declare it as an `InputValue` and omit it.
 
 The records of the <<build-plugins, build plugins>> declare both when they are generated with `serdeable` enabled.
 

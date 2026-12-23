@@ -16,6 +16,7 @@
 package io.micronaut.graphql.client.it;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.micronaut.graphql.InputValue;
 import io.micronaut.graphql.client.GraphQLResponse;
 import io.micronaut.graphql.client.annotation.GraphQLClient;
 import io.micronaut.graphql.client.annotation.GraphQLOperation;
@@ -103,6 +104,15 @@ public interface CannedClient {
     @GraphQLOperation("query ($kind: String!, $by: BookBy, $page: Page) { value }")
     @Nullable Map<String, Object> omittedNulls(String kind, BookBy by, Page page);
 
+    @GraphQLOperation("query ($kind: String!, $title: String, $count: Int = 10, $input: BookPatch) { value }")
+    Map<String, Object> inputValues(String kind, InputValue<String> title, InputValue<Integer> count, InputValue<BookPatch> input);
+
+    @GraphQLOperation(value = "query ($kind: String!, $title: String, $count: Int = 10, $input: BookPatch) { value }", useGet = true)
+    Map<String, Object> inputValuesViaGet(String kind, InputValue<String> title, InputValue<Integer> count, InputValue<BookPatch> input);
+
+    @GraphQLOperation("query ($kind: String!, $input: BookPatch) { value }")
+    Map<String, Object> patch(String kind, BookPatch input);
+
     /**
      * An input object that takes one field, as a {@code @oneOf} one does.
      *
@@ -122,6 +132,31 @@ public interface CannedClient {
      */
     @Serdeable
     record Page(@JsonInclude(JsonInclude.Include.NON_NULL) @Nullable Integer limit, @Nullable String after) {
+    }
+
+    /**
+     * An input object that tells the fields to leave as they are from those to clear.
+     *
+     * @param title    the title
+     * @param tags     a list
+     * @param author   an input object, with such fields too
+     * @param chapters a list of such input objects
+     * @param note     a value that is always written, null included
+     */
+    @Serdeable
+    record BookPatch(InputValue<String> title, InputValue<List<String>> tags, InputValue<AuthorPatch> author,
+                     List<AuthorPatch> chapters, @Nullable String note) {
+    }
+
+    /**
+     * An input object whose properties declare to write each value.
+     *
+     * @param name the name
+     * @param born the year of birth
+     */
+    @Serdeable
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    record AuthorPatch(InputValue<String> name, InputValue<Integer> born) {
     }
 
     /**
@@ -184,5 +219,8 @@ public interface CannedClient {
 
         @GraphQLOperation("subscription ($kind: String!) { value }")
         Flux<GraphQLResponse<String>> responses(String kind);
+
+        @GraphQLOperation("subscription ($kind: String!, $title: String, $input: BookPatch) { value }")
+        Flux<Map<String, Object>> patches(String kind, InputValue<String> title, BookPatch input);
     }
 }

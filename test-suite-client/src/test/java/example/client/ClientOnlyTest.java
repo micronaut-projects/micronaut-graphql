@@ -16,6 +16,7 @@
 package example.client;
 
 import io.micronaut.core.reflect.ClassUtils;
+import io.micronaut.graphql.InputValue;
 import io.micronaut.graphql.client.GraphQLClientException;
 import io.micronaut.graphql.client.GraphQLResponse;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
@@ -68,6 +69,12 @@ class ClientOnlyTest {
     @Test
     void aMutationSendsAnInputObject() {
         assertEquals(new Book("3", "Matter", List.of("culture")), client.addBook(new BookInput("Matter", List.of("culture"), null)));
+    }
+
+    @Test
+    void anOmittedInputFieldIsLeftOut() {
+        assertEquals("{}", client.updateBook("1", new StoreClient.BookPatch(InputValue.omitted(), InputValue.omitted())));
+        assertEquals("{\"title\":\"Matter\"}", client.updateBook("1", new StoreClient.BookPatch(InputValue.of("Matter"), InputValue.omitted())));
     }
 
     @Test

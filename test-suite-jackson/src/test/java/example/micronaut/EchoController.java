@@ -1,0 +1,23 @@
+package example.micronaut;
+
+import io.micronaut.http.annotation.Body;
+import io.micronaut.http.annotation.Controller;
+import io.micronaut.http.annotation.Post;
+
+import java.util.Map;
+
+/**
+ * Answers a GraphQL request with the JSON text of its variables, as they were sent.
+ */
+@Controller("/echo")
+class EchoController {
+
+    private static final String VARIABLES = "\"variables\":";
+
+    @Post
+    Map<String, Object> echo(@Body String request) {
+        int start = request.indexOf(VARIABLES);
+        String variables = start < 0 ? "none" : request.substring(start + VARIABLES.length(), request.length() - 1);
+        return Map.of("data", Map.of("value", variables));
+    }
+}
