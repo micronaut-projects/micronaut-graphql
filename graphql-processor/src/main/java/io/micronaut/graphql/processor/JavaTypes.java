@@ -455,20 +455,58 @@ final class JavaTypes {
         }
         for (String supertype : ELEMENT_SUPERTYPES) {
             if (type.isAssignable(supertype)) {
-                ClassElement element = type.getTypeArguments(supertype).values().stream().findFirst().orElse(null);
-                // a type parameter of the type, such as the T of interface Events<M, T> extends
-                // Publisher<T>, is a placeholder resolved to the type argument it is given
-                if (element instanceof GenericPlaceholderElement placeholder) {
-                    element = placeholder.getResolved().orElse(null);
-                }
-                // the type it is given, Object or a wildcard included, as for a Publisher<Object>; a
-                // type variable that nothing resolves leaves the type's own type argument
-                if (element != null && (wildcard(element) != null || !element.isTypeVariable() && !element.isGenericPlaceholder())) {
+                ClassElement element = supertypeArgument(type, supertype, 0);
+                if (element != null) {
                     return element;
                 }
             }
         }
         return own;
+    }
+
+    /**
+     * @return the type argument of a supertype of the type, Object or a wildcard included, as for a
+     * {@code Publisher<Object>}, or {@code null} for a type variable that nothing resolves
+     */
+    private static @Nullable ClassElement supertypeArgument(ClassElement type, String supertype, int index) {
+        List<ClassElement> arguments = new ArrayList<>(type.getTypeArguments(supertype).values());
+        ClassElement argument = index < arguments.size() ? arguments.get(index) : null;
+        // a type parameter of the type, such as the T of interface Events<M, T> extends
+        // Publisher<T>, is a placeholder resolved to the type argument it is given
+        if (argument instanceof GenericPlaceholderElement placeholder) {
+            argument = placeholder.getResolved().orElse(null);
+        }
+        return argument != null && (wildcard(argument) != null || !argument.isTypeVariable() && !argument.isGenericPlaceholder())
+                ? argument : null;
+    }
+
+    /**
+     * @param type a map
+     * @return the type of its keys, see {@link #mapArgument}
+     */
+    static ClassElement mapKey(ClassElement type) {
+        return mapArgument(type, 0);
+    }
+
+    /**
+     * @param type the result of a batched method, a map or a list
+     * @return the type of the value that it has for each object
+     */
+    static ClassElement batchedValue(ClassElement type) {
+        return isMap(type) ? mapArgument(type, 1) : elementType(type);
+    }
+
+    /**
+     * @return the type of the keys or values of a map, as the {@code Map} that it is declares them,
+     * since a subtype such as {@code class Titles extends HashMap<Book, String>} has no type
+     * arguments of its own, and another can have them in another order
+     */
+    private static ClassElement mapArgument(ClassElement type, int index) {
+        List<ClassElement> own = typeArguments(type);
+        // the maps of the JDK that have two type arguments give them as those of the Map
+        boolean givesOwn = type.getName().startsWith("java.") && own.size() == 2;
+        ClassElement argument = givesOwn ? own.get(index) : supertypeArgument(type, "java.util.Map", index);
+        return argument != null ? argument : ClassElement.of(Object.class);
     }
 
     /**

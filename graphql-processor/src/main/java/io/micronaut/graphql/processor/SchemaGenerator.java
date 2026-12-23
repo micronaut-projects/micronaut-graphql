@@ -79,6 +79,7 @@ final class SchemaGenerator {
     static final String PAGE_INFO = "io.micronaut.graphql.pagination.PageInfo";
 
     private static final String PAGE_INFO_TYPE = "PageInfo";
+    private static final String HAS_THE_TYPE = " has the type ";
     private static final String NO_INPUT_TYPE = ", which has no GraphQL input type. Use a class or record";
 
     /**
@@ -408,20 +409,9 @@ final class SchemaGenerator {
             result = ResultType.ofWrapped(GraphQLApiVisitor.unwrapSingle(result.type()), result.nonNull());
         }
         if (binding.batched()) {
-            result = ResultType.ofWrapped(batchedValue(result.type()), nullMarked);
+            result = ResultType.ofWrapped(JavaTypes.batchedValue(result.type()), nullMarked);
         }
         return result;
-    }
-
-    /**
-     * @return the type of the value of one object in the map or list that a batched method returns
-     */
-    private static ClassElement batchedValue(ClassElement type) {
-        if (!JavaTypes.isMap(type)) {
-            return JavaTypes.elementType(type);
-        }
-        List<ClassElement> arguments = JavaTypes.typeArguments(type);
-        return arguments.size() > 1 ? arguments.get(1) : ClassElement.of(Object.class);
     }
 
     /**
@@ -880,7 +870,7 @@ final class SchemaGenerator {
             return null;
         }
         if (JavaTypes.isUnbounded(use.type())) {
-            failUntyped(what, use.type(), " has the type " + type.getName() + NO_INPUT_TYPE, at);
+            failUntyped(what, use.type(), HAS_THE_TYPE + type.getName() + NO_INPUT_TYPE, at);
             return null;
         }
         String scalar = ScalarTypes.scalarName(type);
@@ -993,7 +983,7 @@ final class SchemaGenerator {
      * @param problem what is wrong with the type, which follows its name
      */
     private void failType(String what, ClassElement type, String problem, Element at) {
-        fail(what + " has the type " + type.getName() + problem, at);
+        fail(what + HAS_THE_TYPE + type.getName() + problem, at);
     }
 
     /**
@@ -1004,7 +994,7 @@ final class SchemaGenerator {
      */
     private void failUntyped(String what, ClassElement declared, String problem, Element at) {
         WildcardElement wildcard = JavaTypes.wildcard(declared);
-        fail(what + (wildcard == null ? problem : " has the type " + JavaTypes.describeWildcard(wildcard)
+        fail(what + (wildcard == null ? problem : HAS_THE_TYPE + JavaTypes.describeWildcard(wildcard)
                 + ", which stands for any value. Declare " + JavaTypes.insteadOf(wildcard)), at);
     }
 

@@ -196,26 +196,49 @@ final class JavacComments {
         }
         String key = elements.getBinaryName(owner) + "#" + element.getKind() + " " + element.getSimpleName();
         if (element instanceof ExecutableElement method) {
-            StringJoiner parameters = new StringJoiner(",", "(", ")");
-            for (VariableElement parameter : method.getParameters()) {
-                parameters.add(typeName(parameter.asType()));
-            }
-            key += parameters;
+            String parameters = parameters(method, false);
+            key += isAmbiguous(method, owner, parameters) ? parameters(method, true) : parameters;
         }
         return key;
     }
 
     /**
-     * @return the simple name of the erasure of a type, without its type annotations: a type that
-     * another processor generates is not resolved yet when the source is read, but its simple name
-     * is that of the class file
+     * @return whether another method of the class has the same name and parameters of the same simple
+     * names, such as an {@code a.Filter} and a {@code b.Filter}
      */
-    private String typeName(TypeMirror type) {
+    private boolean isAmbiguous(ExecutableElement method, TypeElement owner, String parameters) {
+        for (Element other : owner.getEnclosedElements()) {
+            if (other != method && other instanceof ExecutableElement overload
+                    && overload.getSimpleName().equals(method.getSimpleName())
+                    && parameters(overload, false).equals(parameters)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String parameters(ExecutableElement method, boolean qualified) {
+        StringJoiner parameters = new StringJoiner(",", "(", ")");
+        for (VariableElement parameter : method.getParameters()) {
+            parameters.add(typeName(parameter.asType(), qualified));
+        }
+        return parameters.toString();
+    }
+
+    /**
+     * @return the name of the erasure of a type, without its type annotations. The simple name,
+     * unless it is ambiguous: a type that another processor generates is not resolved yet when the
+     * source is read, but its simple name is that of the class file
+     */
+    private String typeName(TypeMirror type, boolean qualified) {
         TypeMirror erased = types.erasure(type);
         if (erased.getKind() == TypeKind.ARRAY) {
-            return typeName(((ArrayType) erased).getComponentType()) + "[]";
+            return typeName(((ArrayType) erased).getComponentType(), qualified) + "[]";
         }
         if (erased instanceof DeclaredType declared) {
+            if (qualified && declared.asElement() instanceof TypeElement element) {
+                return element.getQualifiedName().toString();
+            }
             String name = declared.asElement().getSimpleName().toString();
             return name.substring(name.lastIndexOf('.') + 1);
         }

@@ -218,6 +218,55 @@ type Book {
         exists(COMMENTS + "app.BookApi.txt")
     }
 
+    void "overloads whose parameters have types of one simple name keep their own descriptions, or none"() {
+        given:
+        ["a", "b", "c"].each {
+            file("src/main/java/app/$it/Filter.java", """
+                package app.$it;
+
+                @io.micronaut.core.annotation.Introspected
+                @io.micronaut.graphql.annotation.GraphQLName("Filter${it.toUpperCase()}")
+                public record Filter(String name) {}
+                """)
+        }
+        file("src/main/java/app/FilterApi.java", """
+            package app;
+
+            import io.micronaut.graphql.annotation.*;
+
+            @GraphQLApi
+            public class FilterApi {
+                /** Finds by the first filter. */
+                @Query("first")
+                public String find(app.a.Filter filter) { return ""; }
+
+                /** Finds by the second filter. */
+                @Query("second")
+                public String find(app.b.Filter filter) { return ""; }
+
+                @Query("third")
+                public String find(app.c.Filter filter) { return ""; }
+            }
+            """)
+        build("compileJava")
+        String full = generatedSchema()
+
+        when:
+        file("src/main/java/app/Unrelated.java", "package app; public class Unrelated { public String hello() { return \"hi\"; } }")
+        def result = build("compileJava", "--info")
+        report(result)
+
+        then:
+        isIncremental(result)
+        full.contains('''  """Finds by the first filter."""
+  first(filter: FilterA): String
+  """Finds by the second filter."""
+  second(filter: FilterB): String
+''')
+        full.contains("\n  third(filter: FilterC): String\n")
+        generatedSchema() == full
+    }
+
     /**
      * The directory of the files that keep the comments of the classes of the sample.
      */

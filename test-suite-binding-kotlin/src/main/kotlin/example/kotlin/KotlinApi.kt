@@ -24,6 +24,7 @@ import io.micronaut.graphql.annotation.Mutation
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Source
 import io.micronaut.graphql.annotation.Subscription
+import io.micronaut.graphql.binding.InputValue
 import io.micronaut.http.context.ServerRequestContext
 import io.micronaut.runtime.Micronaut
 import kotlinx.coroutines.CompletableDeferred
@@ -47,6 +48,14 @@ data class Book(val title: String, val subtitle: String?)
 
 @Introspected
 data class ShelfFilter(val prefix: String, val suffix: String? = " (default)", val limit: Int? = 10, val unit: String = "x")
+
+/**
+ * Properties that cannot be null, and that the schema gives a default value.
+ */
+@Introspected
+data class StampInput(val text: String, val note: InputValue<String>) {
+    var ink: String = "none"
+}
 
 /**
  * An enum that the module uses only as the type argument of a class of its own.
@@ -110,6 +119,9 @@ open class KotlinApi {
 
     @Query
     open fun filtered(filter: ShelfFilter): String = "${filter.prefix}${filter.suffix ?: " (null)"} ${filter.unit}${filter.limit}"
+
+    @Query
+    open fun stamped(stamp: StampInput, place: String): String = "${stamp.text} in ${stamp.ink} at $place" + if (stamp.note.isOmitted) "" else ", note ${stamp.note.get()}"
 
     @Query
     open fun opposite(marked: Marked<Mark>): Marked<Mark> =

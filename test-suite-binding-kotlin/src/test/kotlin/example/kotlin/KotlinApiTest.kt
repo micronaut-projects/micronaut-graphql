@@ -201,6 +201,28 @@ class KotlinApiTest {
     }
 
     @Test
+    fun anExplicitNullForAPropertyThatCannotBeNullTakesItsKotlinDefault() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ omitted: filtered(filter: {prefix: \"Dune\"}) sent: filtered(filter: {prefix: \"Dune\", suffix: null, unit: null}) }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(mapOf("omitted" to "Dune (default) x10", "sent" to "Dune (null) x10"), response["data"])
+    }
+
+    @Test
+    fun anExplicitNullForATypeThatCannotBeNullTakesTheDefaultValueOfTheSchema() {
+        val response = client.toBlocking().retrieve(
+            HttpRequest.POST("/graphql", mapOf("query" to "{ omitted: stamped(stamp: {}) sent: stamped(stamp: {text: null, ink: null, note: null}, place: null) }")),
+            Argument.mapOf(String::class.java, Any::class.java)
+        )
+
+        assertEquals(null, response["errors"])
+        assertEquals(mapOf("omitted" to "Paid in black at the desk", "sent" to "Paid in black at the desk, note null"), response["data"])
+    }
+
+    @Test
     fun flowResolvesASubscription() {
         val result = executor.execute(GraphQLRequest.builder("subscription { ticks(count: 3) }").build())
             .toCompletableFuture().join()

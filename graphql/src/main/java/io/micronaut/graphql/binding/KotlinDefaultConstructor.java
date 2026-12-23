@@ -44,11 +44,13 @@ final class KotlinDefaultConstructor<T> {
      * @param parameters the parameters of its constructor
      * @param <T>        the class
      * @return the synthetic constructor that applies the defaults of the parameters, or
-     * {@code null} if there is none, as the class is not a Kotlin class or no parameter has a default
+     * {@code null} if there is none, as the class is not a Kotlin class or no parameter has a default.
+     * The constructors of any other class are not looked up, as nothing registers them for a native
+     * image, which can fail for such a lookup
      */
     @SuppressWarnings("unchecked")
     static <T> @Nullable KotlinDefaultConstructor<T> find(Class<T> type, Argument<?>[] parameters) {
-        if (parameters.length == 0) {
+        if (parameters.length == 0 || !KotlinClasses.isKotlin(type)) {
             return null;
         }
         int maskCount = ((parameters.length - 1) / Integer.SIZE) + 1;
