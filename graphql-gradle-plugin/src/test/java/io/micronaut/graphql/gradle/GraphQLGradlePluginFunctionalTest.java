@@ -375,6 +375,42 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void movingTheLastSdlFileOutOfASchemaDirectoryFails() throws IOException {
+        write("build.gradle", BUILD + "\ngraphql { schemaFiles.setFrom(file('api/books'), file('api/more')) }\n");
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        write("graphql/schema-baseline.graphqls", SCHEMA);
+        write("api/books/books.graphqls", SCHEMA);
+        write("api/more/more.graphqls", "extend type Query { more: String }");
+        String[] tasks = {"--continue", "graphqlValidate", "graphqlDiff", "graphqlGenerateClient"};
+        run(tasks);
+        assertEquals(3, run(tasks).getTasks().stream().filter(task -> task.getOutcome() == TaskOutcome.UP_TO_DATE).count());
+
+        // the name and the content of each file, and the directories, stay as they were
+        Files.move(projectDir.resolve("api/more/more.graphqls"), projectDir.resolve("api/books/more.graphqls"));
+        BuildResult result = runAndFail(tasks);
+
+        for (String task : List.of(":graphqlValidate", ":graphqlDiff", ":graphqlGenerateClient")) {
+            assertEquals(TaskOutcome.FAILED, result.task(task).getOutcome(), task);
+        }
+        assertTrue(result.getOutput().contains("No GraphQL schema files found in [" + projectDir.toRealPath().resolve("api/more") + "]"), result.getOutput());
+    }
+
+    @Test
+    void schemaFilesOutsideTheProjectDoNotTieTheBuildCacheToADirectory() throws IOException {
+        String configuration = BUILD + "\ngraphql { schemaFiles.setFrom(file('../api')) }\n";
+        for (String checkout : List.of("one", "two")) {
+            write(checkout + "/api/books.graphqls", SCHEMA);
+            write(checkout + "/app/build.gradle", configuration);
+            write(checkout + "/app/settings.gradle", "rootProject.name = 'test'\nbuildCache { local { directory = file('../../build-cache') } }\n");
+        }
+
+        assertEquals(TaskOutcome.SUCCESS, runner("--build-cache", "graphqlValidate").withProjectDir(projectDir.resolve("one/app").toFile())
+            .build().task(":graphqlValidate").getOutcome());
+        assertEquals(TaskOutcome.FROM_CACHE, runner("--build-cache", "graphqlValidate").withProjectDir(projectDir.resolve("two/app").toFile())
+            .build().task(":graphqlValidate").getOutcome());
+    }
+
+    @Test
     void generatedClientRecordsCompileWithTheProject() {
         write("build.gradle", BUILD + """
 
