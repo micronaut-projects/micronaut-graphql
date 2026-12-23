@@ -258,12 +258,12 @@ type Book {
 
         then:
         isIncremental(result)
-        full.contains('''  """Finds by the first filter."""
-  first(filter: FilterA): String
-  """Finds by the second filter."""
-  second(filter: FilterB): String
+        full.contains('''  "Finds by the first filter."
+  first(filter: FilterAInput): String
+  "Finds by the second filter."
+  second(filter: FilterBInput): String
 ''')
-        full.contains("\n  third(filter: FilterC): String\n")
+        full.contains("\n  third(filter: FilterCInput): String\n")
         generatedSchema() == full
     }
 
