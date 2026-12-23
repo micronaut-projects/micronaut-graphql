@@ -953,11 +953,19 @@ class GraphQLClientSpec extends Specification {
         e.message == message
 
         where:
-        kind                         || snapshots
-        "defer-multipart-incomplete" || 1
-        "defer-multipart-empty"      || 0
-        "defer-sse-incomplete"       || 1
-        "defer-sse-empty"            || 0
+        kind                          || snapshots
+        "defer-multipart-incomplete"  || 1
+        "defer-multipart-unannounced" || 2
+        "defer-multipart-empty"       || 0
+        "defer-sse-incomplete"        || 1
+        "defer-sse-unannounced"       || 2
+        "defer-sse-empty"             || 0
+    }
+
+    void "a response to an operation with @defer that is not delivered incrementally needs no hasNext"() {
+        expect:
+        server.applicationContext.getBean(CannedClient).deferredBlocking("defer-multipart-whole") ==
+            new CannedClient.DeferredBook("1", "Initial", "Whole")
     }
 
     void "a deferred fragment that takes longer than the read timeout of the client fails with that timeout, after the first result: #kind"() {

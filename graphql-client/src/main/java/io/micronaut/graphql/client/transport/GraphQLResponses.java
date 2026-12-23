@@ -125,14 +125,6 @@ public final class GraphQLResponses {
     }
 
     /**
-     * @param payload a payload of incremental delivery
-     * @return whether another follows: not after a response that is not delivered incrementally
-     */
-    static boolean isFollowed(JsonNode payload) {
-        return isIncrementalResponse(payload) && !isLast(payload);
-    }
-
-    /**
      * The body of a response with an error status is taken for a GraphQL response only if it is
      * the response to a request with errors: a non-empty list of errors, each with a message, and
      * data, if any, that is an object or null.
