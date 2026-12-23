@@ -17,6 +17,7 @@ package example.kotlin
 
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.bind.annotation.Bindable
+import io.micronaut.graphql.InputValue
 import io.micronaut.graphql.annotation.Batched
 import io.micronaut.graphql.annotation.Field
 import io.micronaut.graphql.annotation.GraphQLApi
@@ -28,7 +29,6 @@ import io.micronaut.graphql.annotation.Mutation
 import io.micronaut.graphql.annotation.Query
 import io.micronaut.graphql.annotation.Source
 import io.micronaut.graphql.annotation.Subscription
-import io.micronaut.graphql.binding.InputValue
 import io.micronaut.http.context.ServerRequestContext
 import io.micronaut.runtime.Micronaut
 import jakarta.validation.Valid

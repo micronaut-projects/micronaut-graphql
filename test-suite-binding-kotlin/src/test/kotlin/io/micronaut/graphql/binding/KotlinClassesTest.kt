@@ -16,6 +16,7 @@
 package io.micronaut.graphql.binding
 
 import example.kotlin.ShelfFilter
+import io.micronaut.graphql.InputValue
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
