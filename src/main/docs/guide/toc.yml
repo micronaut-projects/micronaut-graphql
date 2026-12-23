@@ -21,5 +21,6 @@ graphiql: Configuring GraphiQL
 jackson: Notes on using Jackson serialization
 testing: Testing
 build-plugins: Build Plugins
+devmode: Development Mode
 graphqlGuides: Guides
 repository: Repository

@@ -73,6 +73,23 @@ final class SchemaFilesCheck {
      * @throws ConfigurationException if an SDL file is not the one a module was compiled with
      */
     static void check(ClassLoader classLoader, List<GraphQLModules> modules) {
+        List<String> problems = problems(classLoader, modules);
+        if (!problems.isEmpty()) {
+            throw new ConfigurationException("The GraphQL schema files on the classpath are not those that the application was"
+                    + " compiled with, whose schema it would build: " + String.join("; ", problems) + ". Recompile the module (the"
+                    + " annotation processor reads the SDL files, which are no sources: declare the schema directory as an input"
+                    + " of the compilation, as the guide shows), or set " + GraphQLSchemaConfiguration.CHECK_FILES_CONFIG
+                    + " to false to build the schema it was compiled with regardless");
+        }
+    }
+
+    /**
+     * @param classLoader the class loader
+     * @param modules     the modules on the classpath
+     * @return what differs between the SDL files on the classpath and those that the modules were
+     * compiled with, empty if nothing does
+     */
+    static List<String> problems(ClassLoader classLoader, List<GraphQLModules> modules) {
         Map<String, Set<String>> hashes = new LinkedHashMap<>();
         Map<String, Set<String>> owners = new LinkedHashMap<>();
         for (GraphQLModules module : modules) {
@@ -92,13 +109,7 @@ final class SchemaFilesCheck {
             added.addAll(addedFiles(classLoader, module, hashes.keySet()));
         }
         problems.addAll(added);
-        if (!problems.isEmpty()) {
-            throw new ConfigurationException("The GraphQL schema files on the classpath are not those that the application was"
-                    + " compiled with, whose schema it would build: " + String.join("; ", problems) + ". Recompile the module (the"
-                    + " annotation processor reads the SDL files, which are no sources: declare the schema directory as an input"
-                    + " of the compilation, as the guide shows), or set " + GraphQLSchemaConfiguration.CHECK_FILES_CONFIG
-                    + " to false to build the schema it was compiled with regardless");
-        }
+        return problems;
     }
 
     private static List<String> changedFiles(Map<String, Set<String>> hashes, Map<String, Set<String>> owners, Map<String, List<URL>> resources) {

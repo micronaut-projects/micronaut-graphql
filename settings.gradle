@@ -103,6 +103,7 @@ include 'test-suite-binding-ksp'
 include 'test-suite-incremental'
 include 'test-suite-http-conformance'
 include 'test-suite-client'
+include 'test-suite-dev-reload'
 
 dependencyResolutionManagement {
     repositories {

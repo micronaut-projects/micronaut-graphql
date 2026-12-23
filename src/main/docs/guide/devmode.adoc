@@ -1,0 +1,39 @@
+In development mode (`./gradlew mnDev` or `mvn mn:dev`), a change to the schema, to what resolves it or to the configuration of GraphQL reaches the running application without starting it again by hand. A development-only bean, which does not exist outside development mode, applies the change in place where it can, and otherwise has the application restarted.
+
+== Schemas compiled from annotated resolvers
+
+The annotation processor compiles the SDL files of a module that has `@GraphQLApi` classes into the classes it generates, as <<recompiling-sdl, Recompiling when an SDL file changes>> describes, so a change to one of them has no effect until the module is compiled again. In development mode:
+
+* When an SDL file of the module's schema directory is changed, added or deleted, the development runtime compiles the sources again, and restarts the application with the new schema. Saved together with a source file, the SDL file is compiled with it, and the application restarts once.
+* When the SDL file does not compile, for example because no resolver method resolves a field it adds, the development runtime reports the error with its file and line, and answers requests with it, as for a source file, until the file is fixed.
+* When the development runtime does not compile the module of the file, such as another module of the build or one that the build tool compiles, a warning says so, and the application keeps serving the schema it was compiled with. Compile the module with the build tool, with its schema directory declared as an input of the compilation. Until then, a change of the configuration under `graphql` does not recreate the `GraphQL` bean either, unless `graphql.schema.check-files` is `false`.
+
+A code-first schema is derived from the classes, so a change to it is a change of a class, which restarts the application.
+
+== Schemas the application parses
+
+When the application defines its own `GraphQL` bean, or names the files with `graphql.schema.locations`, the files are read when the `GraphQL` bean is created, and that bean is recreated without a restart. So are the singletons it is built from that the context holds, `TypeDefinitionRegistry`, `RuntimeWiring`, `GraphQLSchema` and `GraphQLCodeRegistry`, and the beans that received one of them. This happens when a schema file (`.graphqls`, `.graphql` or `.gqls`) changes under `src/main/resources` or another resource root the development runtime watches.
+
+A `GraphQL` bean or schema bean that the application registered at runtime, with `registerSingleton`, cannot be created again: its definition only hands back the instance it was given. For a configuration change the application restarts instead. For a schema file, bean or class change, which cannot ask for a restart, a warning is logged and the bean keeps serving what it was built from until you restart the application.
+
+== Beans and classes
+
+A change of an application class restarts the application, which builds a new `GraphQL` bean. Without a restart, the `GraphQL` bean is also recreated when:
+
+* A `@GraphQLApi` bean, or a bean of a type the schema is built from, is added or removed: `DataFetcher`, `TypeDefinitionRegistryConfigurer`, `RuntimeWiringConfigurer`, `GraphQLScalarProvider`, `GraphQLFieldDecorator`, `ExecutableSchemaFactory`, or one of the schema types above. The beans of those types already created are reused.
+* A class change applied in place retires a classloader. The `@GraphQLApi` beans, data fetchers and configurers the application holds are then created again too, as they would otherwise run classes of the retired classloader.
+
+== Configuration
+
+A change of the configuration under `graphql` recreates the `GraphQL` bean, except for what only a new application context applies, for which the application restarts:
+
+* `graphql.enabled`, `graphql.graphiql.enabled` and `graphql.schema.printer.enabled`, which add or remove an endpoint.
+* The configuration under `graphql.execution`, `graphql.persisted-documents`, `graphql.graphql-ws`, `graphql.metrics` and `graphql.tracing`, which the beans that serve the requests read when they are created.
+
+A change under `graphql.graphiql`, such as `graphql.graphiql.page-title`, recreates the GraphiQL controller, which renders its page once. A change of `graphql.path` or `graphql.graphiql.path` recreates the controllers of the GraphQL, schema and GraphiQL endpoints that the application created. The development router builds its route table again when a controller is destroyed, so the next request is routed at the current paths to the new controllers, and the GraphQL over WebSocket connections stay open. A path changed before any of these controllers was created restarts the application, as the routes are still at the old paths.
+
+== Requests and connections
+
+In development mode each GraphQL operation looks the `GraphQL` bean up when it runs. After the bean is recreated in place, the next HTTP request and the next operation on an open GraphQL over WebSocket connection run on the new bean, while a subscription already running keeps the publisher it was given. A restart closes the WebSocket connections, and clients such as GraphiQL connect again.
+
+Nothing of GraphQL is kept across a restart: the module holds no expensive resource, such as a connection or a thread pool, that would be worth retaining.
