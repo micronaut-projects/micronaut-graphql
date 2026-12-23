@@ -8,6 +8,11 @@ configurations.configureEach {
     }
 }
 
+dependencies {
+    // the development reloader of micronaut-graphql is exercised through the development runtime, by this suite
+    jacocoAggregation(projects.testSuiteDevReload)
+}
+
 project(":test-suite-graal") {
     if (System.getenv("SONAR_TOKEN") != null) {
         sonar {
