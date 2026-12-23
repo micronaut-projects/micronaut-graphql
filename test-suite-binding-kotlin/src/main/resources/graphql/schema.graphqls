@@ -4,6 +4,7 @@ type Query {
     deferredGreeting(name: String!): String!
     lazyGreeting(name: String!): String!
     filtered(filter: ShelfFilter!): String!
+    stamped(stamp: StampInput!, place: String = "the desk"): String!
     shelf: [Book!]!
     slowGreeting: String!
     search(filter: SearchFilter!): TaggedItem!
@@ -92,6 +93,12 @@ enum DraftState {
 enum Shade {
     LIGHT
     DARK
+}
+
+input StampInput {
+    text: String = "Paid"
+    ink: String = "black"
+    note: String
 }
 
 input ShelfFilter {

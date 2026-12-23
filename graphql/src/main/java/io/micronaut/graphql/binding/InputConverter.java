@@ -503,8 +503,9 @@ final class InputConverter {
             ConstructorArgPlan argPlan = plan.constructorArguments[i];
             Argument<?> argType = resolveArgument(argPlan.argument, typeVariables);
             String name = argPlan.inputField(bound);
-            if (name != null && values.containsKey(name)) {
-                Object value = nullOrDefault(values.get(name), objectType, name, argType, argPlan.argument.getAnnotationMetadata());
+            Object value = name == null ? null : nullOrDefault(values.get(name), objectType, name, argType,
+                    argPlan.argument.getAnnotationMetadata(), argPlan.nullTakesDefault);
+            if (name != null && values.containsKey(name) && (value != null || !argPlan.nullTakesDefault)) {
                 arguments[i] = field(name, value, argType, fieldType(objectType, name), depth);
             } else {
                 arguments[i] = omittedConstructorValue(argType);
@@ -517,7 +518,8 @@ final class InputConverter {
             String name = propPlan.inputField(bound);
             if (name != null && values.containsKey(name)) {
                 Argument<?> propType = resolveArgument(propPlan.argument, typeVariables);
-                Object value = nullOrDefault(values.get(name), objectType, name, propType, propPlan.property.getAnnotationMetadata());
+                Object value = nullOrDefault(values.get(name), objectType, name, propType,
+                        propPlan.property.getAnnotationMetadata(), propPlan.nullTakesDefault);
                 propPlan.property.set(bean, field(name, value, propType, fieldType(objectType, name), depth));
             } else if (name != null && InputValue.class.equals(propPlan.property.getType())) {
                 // an omitted field is told apart from an explicit null, as for a constructor parameter
@@ -528,15 +530,26 @@ final class InputConverter {
     }
 
     /**
-     * The value of an input field, which may have been sent as an explicit null: a primitive,
-     * which cannot be null, and a field with the {@code @DefaultValue} of MicroProfile GraphQL then
-     * take the default value of the field, as an argument does; any other field is null, as
-     * GraphQL sends it, even one whose default value {@code @Bindable(defaultValue = ...)} gives,
-     * which GraphQL Java gives an omitted field only.
+     * @param owner    the class that declares a parameter or a property
+     * @param argument the parameter or property
+     * @return whether an explicit null takes the default value, as if it was omitted: for a Kotlin
+     * type that is not nullable, which refuses a null, unless the type tells a null itself
+     */
+    static boolean nullTakesDefault(Class<?> owner, Argument<?> argument) {
+        return argument.isNonNull() && !isWrapper(argument.getType()) && KotlinClasses.isKotlin(owner);
+    }
+
+    /**
+     * The value of an input field, which may have been sent as an explicit null: a primitive and a
+     * Kotlin type that is not nullable, which cannot be null, and a field with the
+     * {@code @DefaultValue} of MicroProfile GraphQL then take the default value of the field, as an
+     * argument does; any other field is null, as GraphQL sends it, even one whose default value
+     * {@code @Bindable(defaultValue = ...)} gives, which GraphQL Java gives an omitted field only.
      */
     private static @Nullable Object nullOrDefault(@Nullable Object value, @Nullable GraphQLInputObjectType objectType, String name,
-                                                  Argument<?> target, AnnotationMetadata annotationMetadata) {
-        if (value != null || objectType == null || !target.isPrimitive() && !hasMicroProfileDefault(annotationMetadata)) {
+                                                  Argument<?> target, AnnotationMetadata annotationMetadata, boolean nullTakesDefault) {
+        if (value != null || objectType == null
+                || !nullTakesDefault && !target.isPrimitive() && !hasMicroProfileDefault(annotationMetadata)) {
             return value;
         }
         GraphQLInputObjectField field = objectType.getField(name);
@@ -820,7 +833,7 @@ final class InputConverter {
         }
     }
 
-    private record ConstructorArgPlan(Argument<?> argument, String graphQLName, boolean ignored) {
+    private record ConstructorArgPlan(Argument<?> argument, String graphQLName, boolean ignored, boolean nullTakesDefault) {
 
         /**
          * @param bound the input field of each constructor parameter or property the processor bound, by its Java name
@@ -834,7 +847,7 @@ final class InputConverter {
         }
     }
 
-    private record PropertyPlan<T>(BeanProperty<T, Object> property, Argument<?> argument, String graphQLName) {
+    private record PropertyPlan<T>(BeanProperty<T, Object> property, Argument<?> argument, String graphQLName, boolean nullTakesDefault) {
 
         /**
          * @param bound the input field of each constructor parameter or property the processor bound, by its Java name
@@ -871,16 +884,19 @@ final class InputConverter {
             for (int i = 0; i < rawArgs.length; i++) {
                 Argument<?> arg = rawArgs[i];
                 constructed.add(arg.getName());
-                boolean ignored = introspection.getProperty(arg.getName())
-                        .map(property -> isIgnored(property.getAnnotationMetadata()))
-                        .orElse(false);
-                ctorPlans[i] = new ConstructorArgPlan(arg, constructorInputName(introspection, arg), ignored);
+                BeanProperty<T, Object> argProperty = introspection.getProperty(arg.getName()).orElse(null);
+                boolean ignored = argProperty != null && isIgnored(argProperty.getAnnotationMetadata());
+                // KSP gives a parameter with a default argument as nullable, but not its property
+                boolean nullTakesDefault = nullTakesDefault(type, arg)
+                        || argProperty != null && nullTakesDefault(type, argProperty.asArgument());
+                ctorPlans[i] = new ConstructorArgPlan(arg, constructorInputName(introspection, arg), ignored, nullTakesDefault);
             }
             List<PropertyPlan<T>> props = new ArrayList<>();
             for (BeanProperty<T, Object> property : introspection.getBeanProperties()) {
                 if (!property.isReadOnly() && !constructed.contains(property.getName()) && !isIgnored(property.getAnnotationMetadata())) {
                     props.add(new PropertyPlan<>(property, property.asArgument(),
-                            inputName(property.getAnnotationMetadata(), property.getName())));
+                            inputName(property.getAnnotationMetadata(), property.getName()),
+                            nullTakesDefault(type, property.asArgument())));
                 }
             }
             return new InputPlan<>(introspection, ctorPlans, List.copyOf(props), KotlinDefaultConstructor.find(type, rawArgs));

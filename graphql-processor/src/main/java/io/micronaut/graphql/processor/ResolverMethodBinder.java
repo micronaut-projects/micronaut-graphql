@@ -346,8 +346,7 @@ final class ResolverMethodBinder {
                     + " the order of the source objects", source);
             return false;
         }
-        List<ClassElement> entries = JavaTypes.typeArguments(result);
-        ClassElement key = JavaTypes.isMap(result) && !entries.isEmpty() ? entries.get(0) : null;
+        ClassElement key = JavaTypes.isMap(result) ? JavaTypes.mapKey(result) : null;
         // the values are looked up by each object, so a map keyed by anything else finds none of them
         if (key != null && !JavaTypes.isUntyped(key) && !JavaTypes.isUntyped(sourceType)
                 && !sourceType.isAssignable(key.getName())) {
