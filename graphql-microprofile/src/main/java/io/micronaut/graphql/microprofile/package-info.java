@@ -21,7 +21,11 @@
  *
  * @since 6.0.0
  */
+@Configuration
 @NullMarked
+@RequiresGraphQL
 package io.micronaut.graphql.microprofile;
 
+import io.micronaut.context.annotation.Configuration;
+import io.micronaut.graphql.RequiresGraphQL;
 import org.jspecify.annotations.NullMarked;

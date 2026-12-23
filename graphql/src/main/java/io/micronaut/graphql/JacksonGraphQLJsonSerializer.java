@@ -30,6 +30,7 @@ import java.util.Objects;
  * @since 1.0
  */
 @Singleton
+@RequiresGraphQL
 public class JacksonGraphQLJsonSerializer implements GraphQLJsonSerializer {
 
     private final JsonMapper jsonMapper;

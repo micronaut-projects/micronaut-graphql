@@ -20,7 +20,7 @@ dependency:micronaut-serde-processor[groupId="io.micronaut.serde", scope="annota
 
 Subscriptions over `graphql-transport-ws` need the Netty HTTP client, `micronaut-http-client`, which brings `micronaut-websocket`.
 
-The client does not need the GraphQL server module, `micronaut-graphql`: it reads `application/graphql-response+json` and `application/json` responses itself, so an application that only calls a GraphQL service needs no more than the dependencies above.
+The client does not need the GraphQL server module, `micronaut-graphql`: it reads `application/graphql-response+json` and `application/json` responses itself, so an application that only calls a GraphQL service needs no more than the dependencies above. It also works in an application that has the server module but no `GraphQL` bean, or that sets `graphql.enabled` to `false`.
 
 Declare a client interface with operations:
 

@@ -91,6 +91,7 @@ import static io.micronaut.http.MediaType.TEXT_EVENT_STREAM;
  * @since 1.0
  */
 @Controller("${" + GraphQLConfiguration.PATH_CONFIG + ":" + GraphQLConfiguration.DEFAULT_PATH + "}")
+@RequiresGraphQL
 public class GraphQLController {
 
     private static final Set<OperationDefinition.Operation> GET_OPERATIONS = EnumSet.of(OperationDefinition.Operation.QUERY);

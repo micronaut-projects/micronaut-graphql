@@ -51,6 +51,7 @@ import java.util.StringJoiner;
  * @since 6.0.0
  */
 @Singleton
+@RequiresGraphQL
 @Requires(classes = ConstraintViolationException.class)
 final class ConstraintViolationExceptionResolver implements GraphQLExceptionResolver {
 
