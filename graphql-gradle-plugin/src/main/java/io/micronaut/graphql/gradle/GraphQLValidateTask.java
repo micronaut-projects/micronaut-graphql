@@ -62,12 +62,12 @@ public abstract class GraphQLValidateTask extends AbstractGraphQLTask {
     public abstract ConfigurableFileCollection getClientSchemaFiles();
 
     /**
-     * @return the paths of {@link #getClientSchemaFiles()} that are not files, for the reason that
-     * {@link #getSchemaPathsOtherThanFiles()} gives
+     * @return the paths of {@link #getClientSchemaFiles()}, for the reason that {@link #getSchemaLocations()}
+     * gives
      */
     @Input
-    public Provider<List<String>> getClientSchemaPathsOtherThanFiles() {
-        return pathsOtherThanFiles(getClientSchemaFiles(), getBaseDirectory());
+    public Provider<List<String>> getClientSchemaLocations() {
+        return locations(getClientSchemaFiles(), getBaseDirectory());
     }
 
     /**

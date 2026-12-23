@@ -28,6 +28,8 @@ import org.gradle.api.tasks.PathSensitive;
 import org.gradle.api.tasks.PathSensitivity;
 import org.gradle.api.tasks.TaskAction;
 
+import java.nio.file.Path;
+
 
 /**
  * Compares the schema with the baseline and fails on breaking changes, writing a text and a JSON report.
@@ -59,7 +61,11 @@ public abstract class GraphQLDiffTask extends AbstractGraphQLTask {
      */
     @Input
     public Provider<String> getBaselinePath() {
-        return getBaselineFile().zip(getBaseDirectory(), (file, base) -> relativePath(file.getAsFile(), base));
+        return getBaselineFile().zip(getBaseDirectory(), (file, base) -> {
+            Path path = file.getAsFile().toPath().toAbsolutePath().normalize();
+            Path baseDirectory = base.getAsFile().toPath().toAbsolutePath().normalize();
+            return (path.startsWith(baseDirectory) ? baseDirectory.relativize(path) : path).toString().replace('\\', '/');
+        });
     }
 
     /**

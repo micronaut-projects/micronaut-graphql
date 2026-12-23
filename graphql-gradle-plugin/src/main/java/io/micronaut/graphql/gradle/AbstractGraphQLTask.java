@@ -35,9 +35,10 @@ import org.gradle.workers.WorkerExecutor;
 
 import javax.inject.Inject;
 
-import java.io.File;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
+import java.util.stream.Stream;
 
 /**
  * The base of the tasks that read a GraphQL schema. They run the generator in a worker whose class loader
@@ -57,16 +58,17 @@ public abstract class AbstractGraphQLTask extends DefaultTask {
     public abstract ConfigurableFileCollection getSchemaFiles();
 
     /**
-     * The tasks fail when one of these paths has no SDL file. Gradle does not see one that is added to
-     * {@link #getSchemaFiles()}, whose empty directories and missing files do not count, and would take a
-     * task that passed before for up to date.
+     * The tasks fail when a path given as a schema file has no SDL file. Gradle, which compares the files of
+     * {@link #getSchemaFiles()} by their path in the directory given, does not see that a directory is empty,
+     * that a file is missing, or that a file moved from one directory to another, and would take a task that
+     * passed before for up to date.
      *
-     * @return the paths of {@link #getSchemaFiles()} that are not files: directories, and paths that do not
-     * exist, relative to the base directory when they are inside it, else absolute
+     * @return the paths of {@link #getSchemaFiles()}, whether they exist or not, and of the files in its
+     * directories, relative to the base directory
      */
     @Input
-    public Provider<List<String>> getSchemaPathsOtherThanFiles() {
-        return pathsOtherThanFiles(getSchemaFiles(), getBaseDirectory());
+    public Provider<List<String>> getSchemaLocations() {
+        return locations(getSchemaFiles(), getBaseDirectory());
     }
 
     /**
@@ -97,25 +99,26 @@ public abstract class AbstractGraphQLTask extends DefaultTask {
     /**
      * @param files         a file collection
      * @param baseDirectory the base directory
-     * @return the paths of the collection that are not files, as {@link #relativePath(File, Directory)} gives them
+     * @return the paths of the collection and of the files in its directories, relative to the base directory
+     * also when they are outside it, so that builds in other directories can share their outputs
      */
-    static Provider<List<String>> pathsOtherThanFiles(FileCollection files, Provider<Directory> baseDirectory) {
-        return files.getElements().zip(baseDirectory, (elements, base) -> elements.stream()
-            .map(FileSystemLocation::getAsFile)
-            .filter(file -> !file.isFile())
-            .map(file -> relativePath(file, base))
-            .sorted()
-            .toList());
+    static Provider<List<String>> locations(FileCollection files, Provider<Directory> baseDirectory) {
+        return files.getElements()
+            .zip(files.getAsFileTree().getElements(), (given, contained) -> Stream.concat(given.stream(), contained.stream()).toList())
+            .zip(baseDirectory, (locations, base) -> {
+                Path basePath = path(base);
+                return locations.stream()
+                    .map(AbstractGraphQLTask::path)
+                    // a path on another drive is not relative to the base directory
+                    .map(path -> Objects.equals(path.getRoot(), basePath.getRoot()) ? basePath.relativize(path) : path)
+                    .map(path -> path.toString().replace('\\', '/'))
+                    .distinct()
+                    .sorted()
+                    .toList();
+            });
     }
 
-    /**
-     * @param file          a file
-     * @param baseDirectory the base directory
-     * @return the path of the file, relative to the base directory when it is inside it, else absolute
-     */
-    static String relativePath(File file, Directory baseDirectory) {
-        Path path = file.toPath().toAbsolutePath().normalize();
-        Path base = baseDirectory.getAsFile().toPath().toAbsolutePath().normalize();
-        return (path.startsWith(base) ? base.relativize(path) : path).toString().replace('\\', '/');
+    private static Path path(FileSystemLocation location) {
+        return location.getAsFile().toPath().toAbsolutePath().normalize();
     }
 }
