@@ -80,6 +80,21 @@ public final class SourceFiles {
     }
 
     /**
+     * Finds the files and directories that {@link #expand(Collection, Collection)} gives no file for: the
+     * paths that do not exist, and the directories without a file that has one of the extensions.
+     *
+     * @param sources    the files and directories
+     * @param extensions the extensions of the files to collect from directories
+     * @return the files and directories without a file, as given
+     */
+    static List<Path> withoutFiles(Collection<Path> sources, Collection<String> extensions) {
+        return sources.stream()
+            .filter(source -> expand(List.of(source), extensions).isEmpty())
+            .distinct()
+            .toList();
+    }
+
+    /**
      * Computes the path shown for a file in problems and reports: relative to the base directory when the
      * file is inside it, with forward slashes.
      *

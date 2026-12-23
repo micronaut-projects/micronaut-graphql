@@ -59,6 +59,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -312,23 +313,38 @@ public final class HttpGraphQLClientTransport {
         if (response.getStatus().getCode() < 300 && contentType.isPresent()) {
             MediaType mediaType = contentType.get();
             if (MediaType.TEXT_EVENT_STREAM_TYPE.matches(mediaType)) {
-                return events(body)
+                return complete(events(body)
                     .map(data -> read(data, true))
                     // the last payload ends the response, also of a server that sends no complete event
-                    .takeUntil(GraphQLResponses::isLast)
+                    .takeUntil(GraphQLResponses::isLast))
                     .map(chunk -> merge(chunk, accumulated))
                     .doFinally(signal -> bodyResponse.close());
             }
             if (MULTIPART_MIXED.matches(mediaType)) {
                 String boundary = mediaType.getParameters().get("boundary").orElse("");
                 if (!boundary.isEmpty()) {
-                    return parts(body, boundary)
-                        .map(payload -> merge(read(payload, true), accumulated))
+                    return complete(parts(body, boundary)
+                        .map(payload -> read(payload, true)))
+                        .map(chunk -> merge(chunk, accumulated))
                         .doFinally(signal -> bodyResponse.close());
                 }
             }
         }
         return singleJsonResult(response, bodyResponse, body, response.getStatus().getCode() < 300);
+    }
+
+    /**
+     * Fails a response that ends, even properly, before its last payload, as fields or items are
+     * missing from what its payloads gave.
+     */
+    private static Flux<JsonNode> complete(Flux<JsonNode> payloads) {
+        return Flux.defer(() -> {
+            AtomicBoolean followed = new AtomicBoolean(true);
+            return payloads
+                .doOnNext(payload -> followed.set(GraphQLResponses.isFollowed(payload)))
+                .concatWith(Mono.defer(() -> followed.get() ? Mono.error(new IllegalStateException(
+                    "The incremental GraphQL response ended before its last payload, the one with a hasNext of false")) : Mono.empty()));
+        });
     }
 
     /**

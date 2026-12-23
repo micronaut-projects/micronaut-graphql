@@ -51,7 +51,9 @@ public final class SchemaLoader {
     }
 
     /**
-     * Loads a schema from SDL files and the SDL files of directories.
+     * Loads a schema from SDL files and the SDL files of directories. A file that does not exist and a
+     * directory without SDL files are a problem, next to other files as well: a schema that lacks the
+     * definitions of a mistyped path may be valid.
      *
      * @param sources the files and directories
      * @param baseDir the directory to show paths relative to, or {@code null} for absolute paths
@@ -60,8 +62,11 @@ public final class SchemaLoader {
     public static Result load(Collection<Path> sources, @Nullable Path baseDir) {
         List<Path> files = SourceFiles.expand(sources, SourceFiles.SCHEMA_EXTENSIONS);
         List<Problem> problems = new ArrayList<>();
+        List<Path> withoutFiles = SourceFiles.withoutFiles(sources, SourceFiles.SCHEMA_EXTENSIONS);
+        if (files.isEmpty() || !withoutFiles.isEmpty()) {
+            problems.add(new Problem(null, 0, 0, "No GraphQL schema files found in " + withoutFiles));
+        }
         if (files.isEmpty()) {
-            problems.add(new Problem(null, 0, 0, "No GraphQL schema files found in " + sources));
             return new Result(null, files, problems);
         }
         TypeDefinitionRegistry registry = new TypeDefinitionRegistry();

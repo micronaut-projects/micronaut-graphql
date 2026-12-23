@@ -61,6 +61,20 @@ class ClientGeneratorTest {
     Path dir;
 
     @Test
+    void eachSchemaSourceNeedsAnSdlFile() {
+        Path schema = Fixtures.write(dir, "api/schema.graphqls", "type Query { hello: String }");
+        Path operations = Fixtures.write(dir, "ops/hello.graphql", "query Hello { hello }");
+        Path mistyped = dir.resolve("api/typs.graphqls");
+
+        GraphQLSourceException e = assertThrows(GraphQLSourceException.class, () -> ClientGenerator.generate(new ClientGeneratorConfig(
+            List.of(schema, mistyped), List.of(operations), dir.resolve("out"), "example.client", false, Map.of(), dir,
+            NullabilityMode.JSPECIFY, false, ClientGeneratorConfig.DEFAULT_STYLE)));
+
+        assertTrue(e.getMessage().contains("No GraphQL schema files found in [" + mistyped + "]"), e.getMessage());
+        assertFalse(Files.exists(dir.resolve("out")));
+    }
+
+    @Test
     void generatesCompilableRecords() throws Exception {
         ClientGenerator.Result result = generate(true, Map.of("Date", "java.time.LocalDate"));
 
