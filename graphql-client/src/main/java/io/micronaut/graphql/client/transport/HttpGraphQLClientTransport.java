@@ -335,15 +335,22 @@ public final class HttpGraphQLClientTransport {
 
     /**
      * Fails a response that ends, even properly, before its last payload, as fields or items are
-     * missing from what its payloads gave.
+     * missing from what its payloads gave. Once one is delivered incrementally, only a payload that
+     * says that no other follows is the last; before, a response is whole as it is.
      */
     private static Flux<JsonNode> complete(Flux<JsonNode> payloads) {
         return Flux.defer(() -> {
-            AtomicBoolean followed = new AtomicBoolean(true);
+            AtomicBoolean incremental = new AtomicBoolean();
+            AtomicBoolean complete = new AtomicBoolean();
             return payloads
-                .doOnNext(payload -> followed.set(GraphQLResponses.isFollowed(payload)))
-                .concatWith(Mono.defer(() -> followed.get() ? Mono.error(new IllegalStateException(
-                    "The incremental GraphQL response ended before its last payload, the one with a hasNext of false")) : Mono.empty()));
+                .doOnNext(payload -> {
+                    if (GraphQLResponses.isIncrementalResponse(payload)) {
+                        incremental.set(true);
+                    }
+                    complete.set(!incremental.get() || GraphQLResponses.isLast(payload));
+                })
+                .concatWith(Mono.defer(() -> complete.get() ? Mono.empty() : Mono.error(new IllegalStateException(
+                    "The incremental GraphQL response ended before its last payload, the one with a hasNext of false"))));
         });
     }
 

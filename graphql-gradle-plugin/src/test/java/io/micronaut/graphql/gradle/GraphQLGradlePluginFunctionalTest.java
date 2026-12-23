@@ -345,6 +345,36 @@ class GraphQLGradlePluginFunctionalTest {
     }
 
     @Test
+    void aSchemaPathWithoutSdlFilesThatIsAddedAfterASuccessfulBuildFails() throws IOException {
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        write("api/books.graphqls", SCHEMA);
+        write("graphql/schema-baseline.graphqls", SCHEMA);
+        Files.createDirectories(projectDir.resolve("api/empty"));
+        String configuration = BUILD + "\ngraphql { schemaFiles.setFrom(%s) }\n";
+        String[] tasks = {"--continue", "graphqlValidate", "graphqlDiff", "graphqlGenerateClient"};
+
+        // a directory without SDL files, and a mistyped file
+        for (String added : List.of("api/empty", "api/wether.graphqls")) {
+            write("build.gradle", configuration.formatted("file('api/books.graphqls')"));
+            run(tasks);
+            assertEquals(3, run(tasks).getTasks().stream().filter(task -> task.getOutcome() == TaskOutcome.UP_TO_DATE).count());
+
+            write("build.gradle", configuration.formatted("file('api/books.graphqls'), file('" + added + "')"));
+            BuildResult result = runAndFail(tasks);
+
+            for (String task : List.of(":graphqlValidate", ":graphqlDiff", ":graphqlGenerateClient")) {
+                assertEquals(TaskOutcome.FAILED, result.task(task).getOutcome(), added + " " + task);
+            }
+            assertTrue(result.getOutput().contains("No GraphQL schema files found in [" + projectDir.toRealPath().resolve(added) + "]"), result.getOutput());
+        }
+
+        // the directory gets a file
+        write("build.gradle", configuration.formatted("file('api/books.graphqls'), file('api/empty')"));
+        write("api/empty/more.graphqls", "extend type Query { more: String }");
+        run("graphqlValidate", "graphqlGenerateClient");
+    }
+
+    @Test
     void generatedClientRecordsCompileWithTheProject() {
         write("build.gradle", BUILD + """
 

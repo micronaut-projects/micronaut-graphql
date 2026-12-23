@@ -177,6 +177,11 @@ public class CannedApi {
             case "defer-sse-incomplete" -> events(
                 "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
                     + "event: complete\ndata:\n\n");
+            // the last payload does not say whether another follows, as the one before it did
+            case "defer-sse-unannounced" -> events(
+                "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
+                    + "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"}}\n\n"
+                    + "event: complete\ndata:\n\n");
             case "defer-sse-empty" -> events("event: complete\ndata:\n\n");
             case "defer-sse-error" -> events(
                 "event: next\ndata: {\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\n\n"
@@ -210,6 +215,19 @@ public class CannedApi {
             case "defer-multipart-incomplete" -> HttpResponse.ok(
                     "--graphql\r\nContent-Type: application/json\r\n\r\n"
                         + "{\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\r\n"
+                        + "--graphql--\r\n")
+                .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
+            case "defer-multipart-unannounced" -> HttpResponse.ok(
+                    "--graphql\r\nContent-Type: application/json\r\n\r\n"
+                        + "{\"data\":{\"id\":\"1\",\"title\":\"Initial\"},\"hasNext\":true}\r\n"
+                        + "--graphql\r\nContent-Type: application/json\r\n\r\n"
+                        + "{\"data\":{\"id\":\"1\",\"title\":\"Initial\"}}\r\n"
+                        + "--graphql--\r\n")
+                .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
+            // a response that is not delivered incrementally, in one part
+            case "defer-multipart-whole" -> HttpResponse.ok(
+                    "--graphql\r\nContent-Type: application/json\r\n\r\n"
+                        + "{\"data\":{\"id\":\"1\",\"title\":\"Initial\",\"detail\":\"Whole\"}}\r\n"
                         + "--graphql--\r\n")
                 .contentType(MediaType.of("multipart/mixed;boundary=graphql"));
             case "defer-multipart-empty" -> HttpResponse.ok("--graphql--\r\n")

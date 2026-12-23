@@ -18,8 +18,10 @@ package io.micronaut.graphql.gradle;
 import io.micronaut.graphql.gradle.worker.ValidateAction;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.RegularFileProperty;
+import org.gradle.api.provider.Provider;
 import org.gradle.api.tasks.CacheableTask;
 import org.gradle.api.tasks.IgnoreEmptyDirectories;
+import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.InputFiles;
 import org.gradle.api.tasks.OutputFile;
 import org.gradle.api.tasks.PathSensitive;
@@ -27,6 +29,7 @@ import org.gradle.api.tasks.PathSensitivity;
 import org.gradle.api.tasks.SkipWhenEmpty;
 import org.gradle.api.tasks.TaskAction;
 
+import java.util.List;
 
 /**
  * Validates the SDL files of the schema, and the client operations against the client schema (or the schema
@@ -57,6 +60,15 @@ public abstract class GraphQLValidateTask extends AbstractGraphQLTask {
     @PathSensitive(PathSensitivity.RELATIVE)
     @IgnoreEmptyDirectories
     public abstract ConfigurableFileCollection getClientSchemaFiles();
+
+    /**
+     * @return the paths of {@link #getClientSchemaFiles()} that are not files, for the reason that
+     * {@link #getSchemaPathsOtherThanFiles()} gives
+     */
+    @Input
+    public Provider<List<String>> getClientSchemaPathsOtherThanFiles() {
+        return pathsOtherThanFiles(getClientSchemaFiles(), getBaseDirectory());
+    }
 
     /**
      * @return the client operation documents to validate against the schema
