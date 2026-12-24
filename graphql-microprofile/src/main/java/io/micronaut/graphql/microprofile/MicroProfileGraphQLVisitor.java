@@ -41,6 +41,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -316,7 +317,7 @@ public final class MicroProfileGraphQLVisitor implements TypeElementVisitor<Obje
                 continue;
             }
             if (name.length() > prefix.length() && name.startsWith(prefix) && Character.isUpperCase(name.charAt(prefix.length()))) {
-                return NameUtils.decapitalize(name.substring(prefix.length()));
+                return Objects.requireNonNull(NameUtils.decapitalize(name.substring(prefix.length())));
             }
         }
         return name;

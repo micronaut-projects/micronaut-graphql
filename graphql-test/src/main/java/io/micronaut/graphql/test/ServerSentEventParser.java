@@ -70,7 +70,7 @@ final class ServerSentEventParser {
     private void line(String text, List<ServerSentEvent> events) {
         if (firstLine) {
             firstLine = false;
-            if (text.startsWith("﻿")) {
+            if (text.startsWith("\uFEFF")) {
                 text = text.substring(1);
             }
         }

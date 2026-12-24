@@ -507,7 +507,7 @@ final class InputConverter {
         Map<String, Argument<?>> typeVariables = target.getTypeVariables();
         int argCount = plan.constructorArguments.length;
         Object[] arguments = new Object[argCount];
-        int[] masks = plan.kotlinDefaultConstructor == null ? null : plan.kotlinDefaultConstructor.newMasks();
+        int[] masks = plan.newMasks();
 
         for (int i = 0; i < argCount; i++) {
             ConstructorArgPlan argPlan = plan.constructorArguments[i];
@@ -912,6 +912,10 @@ final class InputConverter {
                 }
             }
             return new InputPlan<>(introspection, ctorPlans, List.copyOf(props), KotlinDefaultConstructor.find(type, rawArgs));
+        }
+
+        private int @Nullable [] newMasks() {
+            return kotlinDefaultConstructor == null ? null : kotlinDefaultConstructor.newMasks();
         }
 
         private T instantiate(Object[] arguments, int @Nullable [] masks) {

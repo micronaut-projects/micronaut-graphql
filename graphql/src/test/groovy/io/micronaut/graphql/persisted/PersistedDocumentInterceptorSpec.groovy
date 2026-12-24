@@ -470,6 +470,38 @@ class PersistedDocumentInterceptorSpec extends Specification {
         proceeded*.document == [HELLO]
     }
 
+    void "a store may give a stage that cannot be converted to a CompletableFuture"() {
+        given:
+        def missing = new UnconvertibleStage<String>()
+        def lookup = new UnconvertibleStage<String>()
+        def interceptor = interceptor([{ String id -> missing } as PersistedDocumentStore, { String id -> lookup } as PersistedDocumentStore])
+
+        when:
+        def result = interceptor.intercept(GraphQLRequest.builder("").documentId("hello").build(), chain).toCompletableFuture()
+        missing.complete(null)
+        lookup.complete(HELLO)
+        execution.complete(ExecutionResult.newExecutionResult().data([hello: "world"]).build())
+
+        then:
+        result.get(5, TimeUnit.SECONDS).data == [hello: "world"]
+        proceeded*.document == [HELLO]
+    }
+
+    void "cancelling a request whose store gives a stage that cannot be converted executes nothing"() {
+        given:
+        def lookup = new UnconvertibleStage<String>()
+        def interceptor = interceptor([{ String id -> lookup } as PersistedDocumentStore])
+
+        when:
+        def result = interceptor.intercept(GraphQLRequest.builder("").documentId("hello").build(), chain).toCompletableFuture()
+        result.cancel(false)
+        lookup.complete(HELLO)
+
+        then:
+        result.cancelled
+        proceeded.isEmpty()
+    }
+
     void "when only trusted documents may be executed, a store's document under the hash must be the document that is sent"() {
         given:
         def configuration = new PersistedDocumentsConfiguration(trustedOnly: true)
@@ -497,6 +529,13 @@ class PersistedDocumentInterceptorSpec extends Specification {
                 .build()
         GraphQL graphQL = GraphQL.newGraphQL(new SchemaGenerator().makeExecutableSchema(registry, wiring)).build()
         return { -> graphQL } as BeanProvider<GraphQL>
+    }
+
+    static final class UnconvertibleStage<T> extends CompletableFuture<T> {
+        @Override
+        CompletableFuture<T> toCompletableFuture() {
+            throw new UnsupportedOperationException("not a CompletableFuture")
+        }
     }
 
     static final class FailingContextElement implements io.micronaut.core.propagation.ThreadPropagatedContextElement<String> {
