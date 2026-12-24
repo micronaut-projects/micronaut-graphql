@@ -857,26 +857,12 @@ final class SchemaValidator {
             }
         }
         if (!ObjectTypes.isClosed(type)) {
-            warnUnlisted(type, unmapped, usage);
             unmapped.forEach(this::addUntyped);
         } else if (valid && !unmapped.isEmpty() && JavaTypes.graphQLName(type).equals(typeName)) {
             // a sealed type with another name can stand for some of the values of the field's type
             problems.fail(usage, ofAbstract(abstractType) + ", but no permitted subtype of " + type.getName() + " maps to "
                     + String.join(" or ", unmapped) + ", which its values can be. Permit a class for each, or remove it from the "
                     + kind(abstractType));
-        }
-    }
-
-    /**
-     * Groovy shows the processor a class of the same compilation only by its name, so one that
-     * {@code @GraphQLName} renames to a possible type is not found, and so not checked.
-     */
-    private void warnUnlisted(ClassElement type, Set<String> unmapped, Usage usage) {
-        if (context.getLanguage() == VisitorContext.Language.GROOVY && !type.isSealed() && (type.isInterface() || type.isAbstract())
-                && !unmapped.isEmpty()) {
-            outputs.warnings().add(new Warning("No class that is a " + type.getName() + " was found for " + String.join(", ", unmapped)
-                    + ", so the fields of its values are not checked. Groovy does not show the processor a class of the same"
-                    + " compilation that @GraphQLName renames: name the class after the type, or seal " + type.getName(), usage.at()));
         }
     }
 
