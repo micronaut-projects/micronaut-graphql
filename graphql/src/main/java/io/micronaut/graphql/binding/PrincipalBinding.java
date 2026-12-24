@@ -88,6 +88,7 @@ final class PrincipalBinding {
      * @param context the GraphQL context of the operation
      * @return the HTTP request, if any
      */
+    @SuppressWarnings("java:S1452") // the type of the body is not known
     static @Nullable HttpRequest<?> httpRequest(GraphQLContext context) {
         HttpRequest<?> httpRequest = context.get(HttpRequest.class);
         if (httpRequest == null) {

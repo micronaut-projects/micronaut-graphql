@@ -60,7 +60,7 @@ class GraphQLTracingInstrumentationSpec extends Specification {
         given: "two events of a subscription, which fetch the same field at the same path"
         PropagatedContextConfiguration.set(mode)
         def state = instrumentation.createState(null)
-        instrumentation.beginExecution(null, state)
+        instrumentation.beginExecution(executionParameters(), state)
         def first = parameters()
         def second = parameters()
         def current = { Span.current().spanContext.spanId } as DataFetcher<String>
@@ -131,7 +131,7 @@ class GraphQLTracingInstrumentationSpec extends Specification {
     void "DataFetcherResult with errors marks the field span as ERROR"() {
         given:
         def state = instrumentation.createState(null)
-        def execContext = instrumentation.beginExecution(null, state)
+        def execContext = instrumentation.beginExecution(executionParameters(), state)
         def params = parameters()
 
         when:
@@ -268,8 +268,8 @@ class GraphQLTracingInstrumentationSpec extends Specification {
         return OpenTelemetrySdk.builder().setTracerProvider(tracerProvider).build()
     }
 
-    private static InstrumentationExecutionParameters executionParameters(Object observation) {
-        def input = ExecutionInput.newExecutionInput("{ ticks }").graphQLContext([(observation.getClass()): observation]).build()
+    private static InstrumentationExecutionParameters executionParameters(Object... observations) {
+        def input = ExecutionInput.newExecutionInput("{ ticks }").graphQLContext(observations.collectEntries { [(it.getClass()): it] }).build()
         return new InstrumentationExecutionParameters(input, null)
     }
 
