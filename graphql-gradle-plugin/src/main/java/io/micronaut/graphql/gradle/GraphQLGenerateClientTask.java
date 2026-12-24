@@ -98,11 +98,47 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
     public abstract DirectoryProperty getOutputDirectory();
 
     /**
+     * What the output directory overlaps, which the task refuses. The location of the output is no part of
+     * the key of the build cache, from which Gradle would restore the sources into any directory without
+     * running the task. A build that fails is not cached, so that the task always runs when there is an overlap.
+     *
+     * @return why the task cannot write to {@link #getOutputDirectory()}, or an empty string
+     */
+    @Input
+    public String getOutputDirectoryOverlap() {
+        Path output = path(getOutputDirectory().get());
+        Path base = path(getBaseDirectory().get());
+        if (base.startsWith(output)) {
+            return overlap(output, "be or contain the project directory", base);
+        }
+        Path src = base.resolve("src");
+        if (overlaps(output, src)) {
+            return overlap(output, "overlap the source directory", src);
+        }
+        for (File file : getSchemaFiles().getFiles()) {
+            Path path = file.toPath().toAbsolutePath().normalize();
+            if (overlaps(output, path)) {
+                return overlap(output, "overlap schema input", path);
+            }
+        }
+        for (File file : getOperationFiles().getFiles()) {
+            Path path = file.toPath().toAbsolutePath().normalize();
+            if (overlaps(output, path)) {
+                return overlap(output, "overlap operation input", path);
+            }
+        }
+        return "";
+    }
+
+    /**
      * Generates the sources.
      */
     @TaskAction
     public void generate() {
-        validateOutputDirectory();
+        String overlap = getOutputDirectoryOverlap();
+        if (!overlap.isEmpty()) {
+            throw new GradleException(overlap);
+        }
         workQueue().submit(GenerateClientAction.class, parameters -> {
             parameters.getSchemaFiles().from(getSchemaFiles());
             parameters.getOperationFiles().from(getOperationFiles());
@@ -117,32 +153,8 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
         });
     }
 
-    private void validateOutputDirectory() {
-        Path output = getOutputDirectory().get().getAsFile().toPath().toAbsolutePath().normalize();
-        Path base = getBaseDirectory().get().getAsFile().toPath().toAbsolutePath().normalize();
-        if (base.startsWith(output)) {
-            throw new GradleException("GraphQL client outputDirectory (" + output
-                + ") must not be or contain the project directory (" + base + ")");
-        }
-        Path src = base.resolve("src").normalize();
-        if (overlaps(output, src)) {
-            throw new GradleException("GraphQL client outputDirectory (" + output
-                + ") must not overlap the source directory (" + src + ")");
-        }
-        for (File file : getSchemaFiles().getFiles()) {
-            Path path = file.toPath().toAbsolutePath().normalize();
-            if (overlaps(output, path)) {
-                throw new GradleException("GraphQL client outputDirectory (" + output
-                    + ") must not overlap schema input (" + path + ")");
-            }
-        }
-        for (File file : getOperationFiles().getFiles()) {
-            Path path = file.toPath().toAbsolutePath().normalize();
-            if (overlaps(output, path)) {
-                throw new GradleException("GraphQL client outputDirectory (" + output
-                    + ") must not overlap operation input (" + path + ")");
-            }
-        }
+    private static String overlap(Path output, String what, Path path) {
+        return "GraphQL client outputDirectory (" + output + ") must not " + what + " (" + path + ")";
     }
 
     private static boolean overlaps(Path a, Path b) {
