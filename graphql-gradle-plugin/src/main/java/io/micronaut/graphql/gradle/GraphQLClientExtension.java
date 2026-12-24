@@ -40,7 +40,7 @@ public abstract class GraphQLClientExtension {
 
     /**
      * @return whether to annotate the generated types with {@code @Serdeable}, by default {@code false};
-     * the project then needs {@code micronaut-serde-api} on its compile classpath
+     * the project then needs {@code micronaut-serde-jackson} on its compile classpath
      */
     public abstract Property<Boolean> getSerdeable();
 
