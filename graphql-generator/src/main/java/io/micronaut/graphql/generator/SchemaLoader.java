@@ -115,10 +115,11 @@ public final class SchemaLoader {
      */
     public static GraphQLSchema loadOrFail(Collection<Path> sources, @Nullable Path baseDir) {
         Result result = load(sources, baseDir);
-        if (result.schema() == null) {
+        GraphQLSchema schema = result.schema();
+        if (schema == null) {
             throw new GraphQLSourceException("Invalid GraphQL schema:", result.problems());
         }
-        return result.schema();
+        return schema;
     }
 
     /**

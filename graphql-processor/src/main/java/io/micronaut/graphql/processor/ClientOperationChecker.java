@@ -60,6 +60,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -125,7 +126,7 @@ final class ClientOperationChecker {
             selectionChecker.checkFragmentCycles();
         }
         Variables variables = checkVariables();
-        String[] path = selectionChecker.checkResult();
+        List<String> path = selectionChecker.checkResult();
         if (failed || path == null) {
             return null;
         }
@@ -157,7 +158,7 @@ final class ClientOperationChecker {
                     + definition.getName() + "\")");
             }
         }
-        return new Variables(names, defaulted.toArray(String[]::new), headerParameters);
+        return new Variables(List.of(names), defaulted, List.of(headerParameters));
     }
 
     /**
@@ -505,8 +506,9 @@ final class ClientOperationChecker {
             // not generic, such as an enum, which a copy would not keep as one
             return propertyType;
         }
-        return propertyType.foldBoundGenericTypes(t -> t instanceof GenericPlaceholderElement placeholder
-            ? substituted(placeholder, arguments) : t);
+        // what the function returns for the type itself, which is never null
+        return Objects.requireNonNull(propertyType.foldBoundGenericTypes(t -> t instanceof GenericPlaceholderElement placeholder
+            ? substituted(placeholder, arguments) : t));
     }
 
     /**
@@ -796,7 +798,7 @@ final class ClientOperationChecker {
      * @param path             the response keys of the value the method returns
      * @param elements         whether the method returns a publisher of list elements
      */
-    record Result(String[] variables, String[] defaulted, String[] headerParameters, String[] path, boolean elements) {
+    record Result(List<String> variables, List<String> defaulted, List<String> headerParameters, List<String> path, boolean elements) {
     }
 
     /**
@@ -827,7 +829,7 @@ final class ClientOperationChecker {
     private record Written(ClassElement type, boolean nullable, String what) {
     }
 
-    private record Variables(String[] names, String[] defaulted, String[] headerParameters) {
+    private record Variables(List<String> names, List<String> defaulted, List<String> headerParameters) {
     }
 
     /**

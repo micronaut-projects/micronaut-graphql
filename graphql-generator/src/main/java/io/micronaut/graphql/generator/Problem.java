@@ -41,7 +41,7 @@ public record Problem(@Nullable String file, int line, int column, String messag
      * @return the problems
      */
     public static List<Problem> of(GraphQLError error, @Nullable String defaultFile) {
-        String message = error.getMessage() == null ? error.toString() : error.getMessage();
+        String message = error.getMessage();
         List<SourceLocation> locations = error.getLocations();
         if (locations == null || locations.isEmpty()) {
             return List.of(new Problem(defaultFile, 0, 0, message));

@@ -60,6 +60,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
@@ -284,9 +285,9 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     private static Map<String, String> resolveCallHeaders(Operation operation, @Nullable Object[] arguments) {
         Map<String, String> resolved = headers();
         operation.headers().forEach((name, value) -> putHeader(resolved, name, value));
-        String[] headerParams = operation.headerParameters();
-        for (int i = 0; i < headerParams.length && i < arguments.length; i++) {
-            String headerName = headerParams[i];
+        List<String> headerParams = operation.headerParameters();
+        for (int i = 0; i < headerParams.size() && i < arguments.length; i++) {
+            String headerName = headerParams.get(i);
             if (headerName.isEmpty()) {
                 continue;
             }
@@ -347,16 +348,16 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             operationName,
             type,
             "subscription".equals(type),
-            metadata.stringValues(PreparedOperation.class, "variables"),
+            List.of(metadata.stringValues(PreparedOperation.class, "variables")),
             Set.of(metadata.stringValues(PreparedOperation.class, "defaulted")),
-            metadata.stringValues(PreparedOperation.class, "path"),
+            List.of(metadata.stringValues(PreparedOperation.class, "path")),
             metadata.booleanValue(PreparedOperation.class, "elements").orElse(false),
             metadata.stringValue(PreparedOperation.class, "sha256").orElse(""),
             metadata.booleanValue(PreparedOperation.class, "useGet").orElse(false),
             metadata.booleanValue(PreparedOperation.class, "defer").orElse(false),
             metadata.booleanValue(PreparedOperation.class, "streamsElements").orElse(false),
             Map.copyOf(headers),
-            metadata.stringValues(PreparedOperation.class, "headerParameters"),
+            List.of(metadata.stringValues(PreparedOperation.class, "headerParameters")),
             transports.computeIfAbsent(endpoint, this::transports));
     }
 
@@ -383,11 +384,11 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     }
 
     private static Map<String, @Nullable Object> variables(Operation operation, @Nullable Object[] arguments) {
-        String[] names = operation.variables();
+        List<String> names = operation.variables();
         Map<String, @Nullable Object> variables = new OperationVariables();
         // a suspend function has a continuation as its last argument, which binds no variable
-        for (int i = 0; i < names.length && i < arguments.length; i++) {
-            String name = names[i];
+        for (int i = 0; i < names.size() && i < arguments.length; i++) {
+            String name = names.get(i);
             if (name.isEmpty()) {
                 continue;
             }
@@ -463,7 +464,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
             return List.of(new GraphQLResponse<>(value, errors, extensions(response.get(EXTENSIONS))));
         }
         if (!errors.isEmpty()) {
-            throw new GraphQLClientException(operation.name(), errors, data == null || !data.isObject() ? null : readTree(data, MAP));
+            throw new GraphQLClientException(operation.name(), errors, data == null || !data.isObject() ? null : readMap(data));
         }
         if (type.isVoid() || type.getType() == Void.class) {
             return List.of();
@@ -492,7 +493,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         return elements;
     }
 
-    private static @Nullable JsonNode select(@Nullable JsonNode data, String[] path) {
+    private static @Nullable JsonNode select(@Nullable JsonNode data, List<String> path) {
         JsonNode value = data;
         for (String key : path) {
             if (value == null || !value.isObject()) {
@@ -528,7 +529,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
      * @return the message, which leaves out the value, the service's data
      */
     private static String unreadable(Operation operation, Argument<?> type) {
-        return "The value at " + (operation.path().length == 0 ? "data" : String.join(".", operation.path()))
+        return "The value at " + (operation.path().isEmpty() ? "data" : String.join(".", operation.path()))
             + " of the response of the GraphQL operation of " + operation.name() + " cannot be converted to "
             + type.getTypeString(false);
     }
@@ -537,7 +538,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         if (extensions == null || !extensions.isObject()) {
             return Map.of();
         }
-        return readTree(extensions, MAP);
+        return readMap(extensions);
     }
 
     private List<GraphQLResponseError> errors(@Nullable JsonNode errors) {
@@ -558,7 +559,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         JsonNode extensions = error.get(EXTENSIONS);
         return new GraphQLResponseError(message != null && message.isString() ? message.getStringValue() : String.valueOf(message),
             locations(error.get("locations")), path(error.get("path")),
-            extensions == null || !extensions.isObject() ? new HashMap<>() : readTree(extensions, MAP));
+            extensions == null || !extensions.isObject() ? new HashMap<>() : readMap(extensions));
     }
 
     private static List<GraphQLResponseError.Location> locations(@Nullable JsonNode locations) {
@@ -586,9 +587,9 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         return list;
     }
 
-    private <T> T readTree(JsonNode node, Argument<T> type) {
+    private Map<String, Object> readMap(JsonNode object) {
         try {
-            return jsonMapper.readValueFromTree(node, type);
+            return Objects.requireNonNull(jsonMapper.readValueFromTree(object, MAP));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -634,16 +635,16 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
                              @Nullable String operationName,
                              String type,
                              boolean subscription,
-                             String[] variables,
+                             List<String> variables,
                              Set<String> defaulted,
-                             String[] path,
+                             List<String> path,
                              boolean elements,
                              String sha256,
                              boolean useGet,
                              boolean defer,
                              boolean streamsElements,
                              Map<String, String> headers,
-                             String[] headerParameters,
+                             List<String> headerParameters,
                              Transports transports) {
 
         /**
@@ -657,6 +658,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     /**
      * The transports of a service.
      */
+    @SuppressWarnings("java:S3077") // volatile publishes the references; what they refer to is safe to share, or has its own lock
     private final class Transports implements AutoCloseable {
 
         private final Endpoint endpoint;

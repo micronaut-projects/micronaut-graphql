@@ -173,7 +173,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 .contextWrite(context);
             return keys.get().flatMapMany(key -> Flux.<JsonNode>create(sink -> {
                 String opId = String.valueOf(operationIds.getAndIncrement());
-                ActiveSubscription subscription = new ActiveSubscription(opId, request, sink, keys, key);
+                ActiveSubscription subscription = new ActiveSubscription(opId, request, sink, keys);
                 operations.put(opId, subscription);
                 sink.onDispose(() -> cancelOperation(opId));
                 attach(subscription, key, null);
@@ -245,7 +245,6 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
                 subscription.fail(new IllegalStateException("The GraphQL WebSocket transport has been closed"));
                 return;
             }
-            subscription.key = key;
             connection = connections.get(key);
             opens = connection == null || connection.isClosed();
             if (opens) {
@@ -259,7 +258,8 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
             }
         }
         if (connection == null) {
-            Throwable dropped = from == null ? null : from.dropped;
+            // only a subscription that leaves a connection is refused one, see open(...)
+            Throwable dropped = from.dropped;
             subscription.fail(dropped != null ? dropped
                 : new IllegalStateException("The GraphQL WebSocket connection closed, and no reconnect attempt is left"));
         } else if (opens) {
@@ -424,8 +424,9 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
      */
     static long reconnectDelayMillis(Duration initial, int attempt, double random) {
         long first = initial.toMillis();
-        long delay = Math.max(first, (long) Math.min(MAX_RECONNECT_DELAY_MILLIS, first * Math.pow(2, attempt - 1)));
-        return delay / 2 + Math.round((delay - delay / 2) * random);
+        long delay = Math.max(first, (long) Math.min(MAX_RECONNECT_DELAY_MILLIS, first * Math.pow(2, attempt - 1.0)));
+        long half = delay / 2;
+        return half + Math.round((delay - half) * random);
     }
 
     /**
@@ -487,6 +488,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
     private record ConnectionKey(Map<String, String> headers, Map<String, Object> params) {
     }
 
+    @SuppressWarnings("java:S3077") // volatile publishes the references; what they refer to is safe to share, or has its own lock
     private static final class ActiveSubscription {
 
         final String id;
@@ -495,8 +497,6 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         final AtomicBoolean done = new AtomicBoolean();
         // resolves the headers and the payload of its connection again, in its context
         final Supplier<Mono<ConnectionKey>> keys;
-        // the headers and the payload it resolved last
-        volatile ConnectionKey key;
         volatile @Nullable SessionConnection connection;
         // resolves its headers and payload again, to reconnect it
         volatile @Nullable Disposable resolution;
@@ -510,12 +510,11 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         @Nullable SessionConnection sentOn;
 
         ActiveSubscription(String id, GraphQLClientRequest request, FluxSink<JsonNode> sink,
-                           Supplier<Mono<ConnectionKey>> keys, ConnectionKey key) {
+                           Supplier<Mono<ConnectionKey>> keys) {
             this.id = id;
             this.request = request;
             this.sink = sink;
             this.keys = keys;
-            this.key = key;
         }
 
         void fail(Throwable error) {
@@ -552,6 +551,7 @@ public final class WebSocketGraphQLClientTransport implements AutoCloseable {
         }
     }
 
+    @SuppressWarnings("java:S3077") // volatile publishes the references; what they refer to is safe to share, or has its own lock
     private final class SessionConnection implements GraphQLWsClientEndpoint.Listener {
 
         private final ConnectionKey key;

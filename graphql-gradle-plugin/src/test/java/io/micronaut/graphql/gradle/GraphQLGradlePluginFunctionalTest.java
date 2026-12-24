@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -499,6 +500,67 @@ class GraphQLGradlePluginFunctionalTest {
         result = runAndFail("graphqlGenerateClient");
         assertEquals(TaskOutcome.FAILED, result.task(":graphqlGenerateClient").getOutcome());
         assertTrue(result.getOutput().contains("must not overlap"), result.getOutput());
+    }
+
+    @Test
+    void rejectsAnOverlappingOutputDirectoryWhenTheBuildCacheHasTheOutput() {
+        write("settings.gradle", "rootProject.name = 'test'\nbuildCache { local { directory = new File(rootDir, 'build-cache') } }\n");
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("operations/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        String build = BUILD + "\ngraphql { operationFiles.setFrom(file('operations')); client { packageName = 'example.client'%s } }\n";
+        write("build.gradle", build.formatted(""));
+        assertEquals(TaskOutcome.SUCCESS, run("--build-cache", "graphqlGenerateClient").task(":graphqlGenerateClient").getOutcome());
+
+        // the sources are the same in any directory, so that a cached output fits each of them
+        write("build.gradle", build.formatted("; outputDirectory = layout.projectDirectory.dir('generated')"));
+        assertEquals(TaskOutcome.FROM_CACHE, run("--build-cache", "graphqlGenerateClient").task(":graphqlGenerateClient").getOutcome());
+
+        Map.of("src/generated", "must not overlap the source directory", "operations/generated", "must not overlap operation input")
+            .forEach((directory, message) -> {
+                write("build.gradle", build.formatted("; outputDirectory = layout.projectDirectory.dir('" + directory + "')"));
+                BuildResult result = runAndFail("--build-cache", "graphqlGenerateClient");
+                assertEquals(TaskOutcome.FAILED, result.task(":graphqlGenerateClient").getOutcome());
+                assertTrue(result.getOutput().contains(message), result.getOutput());
+                assertFalse(Files.exists(projectDir.resolve(directory + "/example")));
+            });
+    }
+
+    @Test
+    void rejectsAnOutputDirectoryThatOverlapsTheSourcesThroughASymbolicLink() throws IOException {
+        write("sources/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("sources/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        Files.createDirectories(projectDir.resolve("sources/generated"));
+        Files.createSymbolicLink(projectDir.resolve("src"), projectDir.resolve("sources"));
+        Files.createSymbolicLink(projectDir.resolve("link"), projectDir.resolve("src/generated"));
+
+        // the second does not exist yet
+        assertOutputDirectoriesOverlapTheSources("sources/generated", "sources/other/java", "link");
+    }
+
+    @Test
+    void rejectsAnOutputDirectoryThatOverlapsALinkedDirectoryOfTheSources() throws IOException {
+        write("src/main/resources/graphql/schema.graphqls", SCHEMA);
+        write("src/main/graphql/book.graphql", "query GetBook($id: ID!) { book(id: $id) { id title } }");
+        Files.createDirectories(projectDir.resolve("shared/generated"));
+        Files.createSymbolicLink(projectDir.resolve("src/main/java"), projectDir.resolve("shared"));
+        Files.createSymbolicLink(projectDir.resolve("link"), projectDir.resolve("src/main/java/generated"));
+        // a package, whose link is not looked for: only the path through src is refused
+        Files.createDirectories(projectDir.resolve("src/main/kotlin/example"));
+        Files.createSymbolicLink(projectDir.resolve("src/main/kotlin/example/shared"), Files.createDirectories(projectDir.resolve("package")));
+
+        assertOutputDirectoriesOverlapTheSources("src/main/java/generated", "src/main/java/other", "shared/generated", "link",
+            "src/main/kotlin/example/shared/generated");
+    }
+
+    private void assertOutputDirectoriesOverlapTheSources(String... directories) {
+        for (String directory : directories) {
+            write("build.gradle", BUILD + "\ngraphql { client { packageName = 'example.client'; outputDirectory = layout.projectDirectory.dir('"
+                + directory + "') } }\n");
+            BuildResult result = runAndFail("graphqlGenerateClient");
+            assertEquals(TaskOutcome.FAILED, result.task(":graphqlGenerateClient").getOutcome());
+            assertTrue(result.getOutput().contains("must not overlap the source directory"), result.getOutput());
+            assertFalse(Files.exists(projectDir.resolve(directory + "/example")));
+        }
     }
 
     @Test
