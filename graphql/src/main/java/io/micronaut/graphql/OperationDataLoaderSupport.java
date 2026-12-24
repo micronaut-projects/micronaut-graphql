@@ -55,6 +55,7 @@ final class OperationDataLoaderSupport {
     /**
      * The bean definition of the registry provider, or {@link #CALLER_PROVIDER} for a provider that has none.
      */
+    @SuppressWarnings("java:S3077") // volatile publishes the reference, and what it refers to is safe to share
     private volatile @Nullable Object dataLoaderRegistryDefinition;
 
     OperationDataLoaderSupport(BeanContext beanContext,
