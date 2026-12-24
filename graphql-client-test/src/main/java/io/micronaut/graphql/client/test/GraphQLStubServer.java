@@ -42,7 +42,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -293,12 +292,10 @@ public final class GraphQLStubServer implements AutoCloseable {
      * The body of a response with data, which must be an object or null.
      */
     private String data(String json) {
-        // a parser may ignore what follows a value, so an end that the data cannot guess must follow it
-        String end = UUID.randomUUID().toString();
         try {
-            JsonNode array = jsonMapper.readValue("[" + json + ",\"" + end + "\"]", TREE);
-            if (array.size() == 2 && array.get(1).isString() && end.equals(array.get(1).getStringValue())
-                && (array.get(0).isObject() || array.get(0).isNull())) {
+            // in an array, as a parser may ignore what follows a value
+            JsonNode array = jsonMapper.readValue("[" + json + ",0]", TREE);
+            if (array.size() == 2 && (array.get(0).isObject() || array.get(0).isNull())) {
                 // the text, not the parsed node, which would not keep every number
                 return "{\"data\":" + json + "}";
             }
