@@ -54,4 +54,36 @@ class GraphQLClientAttributesSpec extends Specification {
         "mutation"     | { AttributeClient c -> c.addBook() }          | "mutation AddBook"
         "subscription" | { AttributeClient c -> c.ticks().blockLast() } | "subscription Ticks"
     }
+
+    void "a filter reads them on the hash alone and on its retry with the document"() {
+        given:
+        ApplicationContext persisting = ApplicationContext.run([
+            'spec.name'                                : 'GraphQLClientAttributesSpec',
+            'micronaut.http.services.attributes.url'   : server.URL.toString(),
+            'graphql.client.automatic-persisted-queries': true])
+        AttributeFilter filter = persisting.getBean(AttributeFilter)
+
+        when:
+        persisting.getBean(CannedAttributeClient).persisted("method")
+
+        then:
+        server.applicationContext.getBean(CannedApi).apqLog == ["POST hash only", "POST with document"]
+        filter.seen == ["query Retried", "query Retried"]
+
+        cleanup:
+        persisting?.close()
+    }
+
+    void "a filter reads them on an operation with @defer"() {
+        given:
+        AttributeFilter filter = context.getBean(AttributeFilter)
+        filter.seen.clear()
+
+        when:
+        CannedClient.DeferredBook book = context.getBean(CannedAttributeClient).deferred("defer-multipart")
+
+        then:
+        book.detail() == "Multipart"
+        filter.seen == ["query Deferred"]
+    }
 }
