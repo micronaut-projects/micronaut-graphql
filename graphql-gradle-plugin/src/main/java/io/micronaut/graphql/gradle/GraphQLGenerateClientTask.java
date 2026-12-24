@@ -35,6 +35,9 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * Generates Java sources for the client operations into an owned output directory: a record per operation
@@ -109,28 +112,18 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
      */
     @Input
     public String getOutputDirectoryOverlap() {
-        Path output = realPath(getOutputDirectory().get().getAsFile());
-        Path base = realPath(getBaseDirectory().get().getAsFile());
-        if (base.startsWith(output)) {
+        File output = getOutputDirectory().get().getAsFile();
+        File base = getBaseDirectory().get().getAsFile();
+        if (contains(output, base)) {
             return overlap(output, "be or contain the project directory", base);
         }
-        Path src = realPath(base.resolve("src").toFile());
-        if (overlaps(output, src)) {
-            return overlap(output, "overlap the source directory", src);
-        }
-        for (File file : getSchemaFiles().getFiles()) {
-            Path path = realPath(file);
-            if (overlaps(output, path)) {
-                return overlap(output, "overlap schema input", path);
-            }
-        }
-        for (File file : getOperationFiles().getFiles()) {
-            Path path = realPath(file);
-            if (overlaps(output, path)) {
-                return overlap(output, "overlap operation input", path);
-            }
-        }
-        return "";
+        return Stream.of(
+                overlaps(output, sourceDirectories(new File(base, "src")), "overlap the source directory"),
+                overlaps(output, getSchemaFiles().getFiles().stream(), "overlap schema input"),
+                overlaps(output, getOperationFiles().getFiles().stream(), "overlap operation input"))
+            .flatMap(Function.identity())
+            .findFirst()
+            .orElse("");
     }
 
     /**
@@ -156,16 +149,46 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
         });
     }
 
-    private static String overlap(Path output, String what, Path path) {
-        return "GraphQL client outputDirectory (" + output + ") must not " + what + " (" + path + ")";
+    private static Stream<String> overlaps(File output, Stream<File> files, String what) {
+        return files
+            .filter(file -> contains(output, file) || contains(file, output))
+            .map(file -> overlap(output, what, file));
+    }
+
+    private static String overlap(File output, String what, File file) {
+        return "GraphQL client outputDirectory (" + output + ") must not " + what + " (" + file + ")";
     }
 
     /**
-     * @return the path of the file that this one is, whatever symbolic links lead to it; what does not exist
-     * yet is taken as it is
+     * @return the directory, and those of the source sets and their languages in it, such as
+     * {@code src/main/java}, as each may be a symbolic link to a directory elsewhere
+     */
+    private static Stream<File> sourceDirectories(File src) {
+        return Stream.concat(Stream.of(src), directories(src).flatMap(set -> Stream.concat(Stream.of(set), directories(set))));
+    }
+
+    private static Stream<File> directories(File parent) {
+        File[] directories = parent.listFiles(File::isDirectory);
+        return directories == null ? Stream.empty() : Arrays.stream(directories);
+    }
+
+    /**
+     * @return whether the directory is or contains the file, by the paths given or by those that they lead to
+     * through symbolic links
+     */
+    private static boolean contains(File directory, File file) {
+        return path(file).startsWith(path(directory)) || realPath(file).startsWith(realPath(directory));
+    }
+
+    private static Path path(File file) {
+        return file.toPath().toAbsolutePath().normalize();
+    }
+
+    /**
+     * @return the path without symbolic links; what does not exist yet is taken as it is
      */
     private static Path realPath(File file) {
-        Path path = file.toPath().toAbsolutePath().normalize();
+        Path path = path(file);
         Path existing = path;
         while (existing != null && !Files.exists(existing)) {
             existing = existing.getParent();
@@ -178,9 +201,5 @@ public abstract class GraphQLGenerateClientTask extends AbstractGraphQLTask {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-    }
-
-    private static boolean overlaps(Path a, Path b) {
-        return a.startsWith(b) || b.startsWith(a);
     }
 }
