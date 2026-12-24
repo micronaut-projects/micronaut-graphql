@@ -76,6 +76,14 @@ class GraphQLClientBindingSpec extends Specification {
         thrown(ReadTimeoutException)
     }
 
+    void "a @Client beside @GraphQLClient keeps the configuration class of @GraphQLClient"() {
+        when:
+        context.getBean(ImpatientPlaintextClient).seen()
+
+        then:
+        thrown(ReadTimeoutException)
+    }
+
     void "a filter bound to a client applies to its subscriptions over server-sent events"() {
         expect:
         context.getBean(BoundSseClient).seen().collectList().block(Duration.ofSeconds(10)) == ["first"]

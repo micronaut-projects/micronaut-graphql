@@ -216,6 +216,40 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         ""                       | '@Client("other")'
     }
 
+    void "the configuration of @GraphQLClient or of a @Client beside it configures the client: #onGraphQLClient #onInterface #onMethod"() {
+        when:
+        BeanDefinition<?> definition = buildClient("@GraphQLClient(value = \"library\", schema = \"\" $onGraphQLClient) $onInterface", onMethod)
+
+        then:
+        definition.getRequiredMethod("books").stringValue(Client, "configuration").get() == "test.ConfigA"
+
+        where:
+        onGraphQLClient              | onInterface                              | onMethod
+        ", configuration = ConfigA.class" | ""                                  | ""
+        ""                           | "@Client(configuration = ConfigA.class)" | ""
+        ""                           | ""                                       | "@Client(configuration = ConfigA.class)"
+        ", configuration = ConfigA.class" | "@Client(path = \"/api\")"          | ""
+        ", configuration = ConfigA.class" | ""                                  | "@Client(path = \"/api\")"
+        ", configuration = ConfigA.class" | "@Client(\"library\")"              | ""
+        ", configuration = ConfigA.class" | ""                                  | "@Client(\"library\")"
+        ", configuration = ConfigA.class" | "@Client(configuration = ConfigA.class)" | ""
+        ", configuration = ConfigA.class" | ""                                  | "@Client(configuration = ConfigA.class)"
+    }
+
+    void "a @Client beside @GraphQLClient with another configuration class fails the build: #onInterface #onMethod"() {
+        when:
+        buildClient('@GraphQLClient(value = "library", schema = "", configuration = ConfigA.class) ' + onInterface, onMethod)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@GraphQLClient configures the HTTP client with test.ConfigA, but the @Client beside it with test.ConfigB")
+
+        where:
+        onInterface                              | onMethod
+        "@Client(configuration = ConfigB.class)" | ""
+        ""                                       | "@Client(configuration = ConfigB.class)"
+    }
+
     private BeanDefinition<?> buildClient(String onInterface, String onMethod) {
         buildBeanDefinition('test.HttpLibraryClient$Intercepted', """
             package test;
@@ -223,6 +257,12 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
             import io.micronaut.graphql.client.annotation.*;
             import io.micronaut.http.client.HttpVersionSelection;
             import io.micronaut.http.client.annotation.Client;
+
+            class ConfigA extends io.micronaut.http.client.DefaultHttpClientConfiguration {
+            }
+
+            class ConfigB extends ConfigA {
+            }
 
             $onInterface
             interface HttpLibraryClient {
