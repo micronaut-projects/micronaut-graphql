@@ -171,7 +171,9 @@ final class GraphQLApiFactory {
         }
         wireScalars(registry, effectiveScalars(configuration.getScalars(), scalarProviders), scalarProviders, wiring);
         RuntimeWiring runtimeWiring = buildWiring(wiring, defaultDataFetcher);
-        checkRenamedScalars(registry, runtimeWiring, configuration.getScalars().getAliases());
+        if (schemaFactory == null) {
+            checkRenamedScalars(registry, runtimeWiring, configuration.getScalars().getAliases());
+        }
         if (configuration.isCheckUnwiredDirectives() && schemaFactory == null) {
             SchemaDirectiveCheck.check(registry, runtimeWiring, configuration.getInertDirectives());
         }

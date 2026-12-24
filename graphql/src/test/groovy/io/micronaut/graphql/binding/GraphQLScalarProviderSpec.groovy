@@ -28,7 +28,9 @@ import graphql.schema.CoercingParseLiteralException
 import graphql.schema.CoercingParseValueException
 import graphql.schema.CoercingSerializeException
 import graphql.schema.GraphQLScalarType
+import graphql.schema.GraphQLSchema
 import graphql.schema.idl.RuntimeWiring
+import graphql.schema.idl.SchemaGenerator
 import graphql.schema.idl.SchemaParser
 import graphql.schema.idl.TypeDefinitionRegistry
 import io.micronaut.context.ApplicationContext
@@ -183,6 +185,27 @@ class GraphQLScalarProviderSpec extends Specification {
         thrown(ConfigurationException)
     }
 
+    void "a custom ExecutableSchemaFactory may provide the scalar that an alias renamed"() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+            "spec.name": SPEC + "Factory",
+            "graphql.schema.scalars.aliases.Date": "LocalDate"
+        ])
+
+        when:
+        def result = context.getBean(GraphQLExecutor)
+            .execute(GraphQLRequest.builder("{ day }").build())
+            .toCompletableFuture()
+            .join()
+
+        then:
+        result.errors.isEmpty()
+        result.getData() == [day: "FACTORY:monday"]
+
+        cleanup:
+        context.close()
+    }
+
     static GraphQLScalarType scalar(String name, String prefix) {
         return GraphQLScalarType.newScalar()
             .name(name)
@@ -266,6 +289,35 @@ class GraphQLScalarProviderSpec extends Specification {
         @Query
         String tag() {
             return "world"
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "GraphQLScalarProviderSpecFactory")
+    static class FactorySchema implements TypeDefinitionRegistryConfigurer, ExecutableSchemaFactory {
+        @Override
+        void configure(TypeDefinitionRegistry registry) {
+            registry.merge(new SchemaParser().parse("""
+                scalar Date
+                type Query {
+                    day: Date!
+                }
+            """))
+        }
+
+        @Override
+        GraphQLSchema build(TypeDefinitionRegistry registry, RuntimeWiring wiring) {
+            new SchemaGenerator().makeExecutableSchema(registry,
+                RuntimeWiring.newRuntimeWiring(wiring).scalar(scalar("Date", "FACTORY")).build())
+        }
+    }
+
+    @GraphQLApi
+    @Requires(property = "spec.name", value = "GraphQLScalarProviderSpecFactory")
+    static class FactoryApi {
+        @Query
+        String day() {
+            return "monday"
         }
     }
 
