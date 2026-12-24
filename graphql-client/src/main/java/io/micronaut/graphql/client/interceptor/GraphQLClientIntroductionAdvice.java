@@ -29,6 +29,7 @@ import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.graphql.InputValue;
+import io.micronaut.graphql.client.GraphQLClientAttributes;
 import io.micronaut.graphql.client.GraphQLClientConfiguration;
 import io.micronaut.graphql.client.GraphQLClientException;
 import io.micronaut.graphql.client.GraphQLClientHeaderProvider;
@@ -210,7 +211,14 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         }
         return resolveAllHeaders(clientId, callHeaders)
             .flatMapMany(resolvedHeaders -> {
-                Consumer<MutableHttpRequest<?>> customizer = httpReq -> resolvedHeaders.forEach(httpReq::header);
+                Consumer<MutableHttpRequest<?>> customizer = httpReq -> {
+                    resolvedHeaders.forEach(httpReq::header);
+                    httpReq.setAttribute(GraphQLClientAttributes.OPERATION_TYPE, operation.type());
+                    String name = operation.declaredName();
+                    if (name != null) {
+                        httpReq.setAttribute(GraphQLClientAttributes.OPERATION_NAME, name);
+                    }
+                };
                 if (operation.subscription()) {
                     return operation.transports().subscribeOverHttp(request, customizer);
                 }
@@ -366,6 +374,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
                 .orElse(GraphQLClient.SubscriptionTransport.WEBSOCKET));
         String operationName = metadata.stringValue(PreparedOperation.class, "operationName").filter(s -> !s.isEmpty()).orElse(null);
         String type = metadata.stringValue(PreparedOperation.class, "type").orElse("query");
+        String declaredName = metadata.stringValue(PreparedOperation.class, "name").filter(s -> !s.isEmpty()).orElse(null);
         Map<String, String> headers = headers();
         for (String entry : metadata.stringValues(PreparedOperation.class, "headers")) {
             int sep = entry.indexOf('\0');
@@ -376,6 +385,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         return new Operation(describe(context),
             metadata.stringValue(PreparedOperation.class, "document").orElseThrow(),
             operationName,
+            declaredName,
             type,
             "subscription".equals(type),
             List.of(metadata.stringValues(PreparedOperation.class, "variables")),
@@ -661,7 +671,8 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
      *
      * @param name             method name for error messages
      * @param document         GraphQL document text
-     * @param operationName    operation name, or null
+     * @param operationName    operation name to send, or null
+     * @param declaredName     name of the operation in its document, or null if it is anonymous
      * @param type             operation type ({@code query}, {@code mutation}, {@code subscription})
      * @param subscription     whether the operation is a subscription
      * @param variables        variable names per parameter index
@@ -679,6 +690,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
     private record Operation(String name,
                              String document,
                              @Nullable String operationName,
+                             @Nullable String declaredName,
                              String type,
                              boolean subscription,
                              List<String> variables,

@@ -333,6 +333,9 @@ public final class GraphQLClientVisitor implements TypeElementVisitor<Object, Ob
             if (sentName != null) {
                 builder.member("operationName", sentName);
             }
+            if (operation.getName() != null) {
+                builder.member("name", operation.getName());
+            }
             builder.member("type", operation.getOperation().name().toLowerCase(Locale.ROOT));
             builder.member("variables", result.variables().toArray(String[]::new));
             builder.member("defaulted", result.defaulted().toArray(String[]::new));

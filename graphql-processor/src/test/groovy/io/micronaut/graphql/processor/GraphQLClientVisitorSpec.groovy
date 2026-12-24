@@ -175,6 +175,7 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
         then:
         prepared(definition, "book").stringValue(PreparedOperation, "operationName").get() == "BookById"
+        prepared(definition, "book").stringValue(PreparedOperation, "name").get() == "BookById"
         prepared(definition, "book").stringValue(PreparedOperation, "document").get().contains("fragment BookFields")
     }
 

@@ -58,6 +58,16 @@ class LibraryClientTest {
         assertEquals(before + 1, branchFilter.requests.get())
     }
 
+    @Inject
+    lateinit var operationFilter: OperationFilter
+
+    @Test
+    fun filterReadsTheOperation() {
+        operationFilter.operations.clear()
+        branchClient.books()
+        assertEquals(listOf("query anonymous"), operationFilter.operations)
+    }
+
     @Test
     fun bookById() {
         assertEquals("Excession", client.bookById("1")?.title)

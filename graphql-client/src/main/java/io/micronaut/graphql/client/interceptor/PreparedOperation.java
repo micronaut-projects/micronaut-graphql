@@ -48,6 +48,11 @@ public @interface PreparedOperation {
     String operationName() default "";
 
     /**
+     * @return the name of the operation that runs, whether it is sent or not, or empty when it is anonymous
+     */
+    String name() default "";
+
+    /**
      * @return {@code query}, {@code mutation} or {@code subscription}
      */
     String type();
