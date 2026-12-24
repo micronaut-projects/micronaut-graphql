@@ -48,9 +48,11 @@ public @interface PreparedOperation {
     String operationName() default "";
 
     /**
-     * @return whether the name is sent, as it is when the document has several operations
+     * @return whether the name is sent, as it is when the document has several operations. The
+     * processor always sets it. Without it, a name is sent, which a document of one operation
+     * allows and one of several needs.
      */
-    boolean sendOperationName() default false;
+    boolean sendOperationName() default true;
 
     /**
      * @return {@code query}, {@code mutation} or {@code subscription}

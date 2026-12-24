@@ -385,7 +385,7 @@ public final class GraphQLClientIntroductionAdvice implements MethodInterceptor<
         return new Operation(describe(context),
             metadata.stringValue(PreparedOperation.class, "document").orElseThrow(),
             operationName,
-            metadata.booleanValue(PreparedOperation.class, "sendOperationName").orElse(false),
+            metadata.booleanValue(PreparedOperation.class, "sendOperationName").orElse(true),
             type,
             "subscription".equals(type),
             List.of(metadata.stringValues(PreparedOperation.class, "variables")),

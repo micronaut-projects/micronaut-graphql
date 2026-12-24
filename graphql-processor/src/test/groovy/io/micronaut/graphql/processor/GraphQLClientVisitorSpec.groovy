@@ -174,6 +174,9 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
 
             @GraphQLOperation("query Only { books { title } }")
             java.util.List<Title> only();
+
+            @GraphQLOperation("{ books { title } }")
+            java.util.List<Title> anonymous();
             ''')
 
         then:
@@ -181,6 +184,7 @@ class GraphQLClientVisitorSpec extends AbstractTypeElementSpec {
         prepared(definition, "book").booleanValue(PreparedOperation, "sendOperationName").get()
         prepared(definition, "only").stringValue(PreparedOperation, "operationName").get() == "Only"
         !prepared(definition, "only").booleanValue(PreparedOperation, "sendOperationName").get()
+        !prepared(definition, "anonymous").booleanValue(PreparedOperation, "sendOperationName").get()
         prepared(definition, "book").stringValue(PreparedOperation, "document").get().contains("fragment BookFields")
     }
 
