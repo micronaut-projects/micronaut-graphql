@@ -16,19 +16,9 @@
 package io.micronaut.graphql.processor;
 
 import io.micronaut.annotation.processing.visitor.JavaNativeElement;
-import io.micronaut.annotation.processing.visitor.JavaVisitorContext;
-import io.micronaut.inject.ast.ClassElement;
-import io.micronaut.inject.ast.ElementQuery;
-import io.micronaut.inject.ast.MethodElement;
-import io.micronaut.inject.visitor.VisitorContext;
 
 import javax.lang.model.element.AnnotationMirror;
-import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.TypeElement;
-import javax.lang.model.type.DeclaredType;
-import javax.lang.model.type.ExecutableType;
-import javax.lang.model.util.Types;
-import java.util.stream.Stream;
 
 /**
  * Recognizes a Kotlin class in the stubs that kapt compiles with javac. Micronaut keeps no
@@ -58,35 +48,5 @@ final class KaptStubs {
             }
         }
         return false;
-    }
-
-    /**
-     * Kotlin writes {@code List<? extends T>} for a parameter of an interface, and
-     * {@code List<String>} for that of a class that gives {@code T} a final type, so javac takes
-     * the latter method for no override. This finds what it implements: a method that Kotlin marks
-     * as an override has the erasure of no other method of the interfaces of its class.
-     *
-     * @param method  a method
-     * @param context the context of the Java visitor
-     * @return the methods of interfaces that a method of a stub of kapt implements, and that javac
-     * does not tell of
-     */
-    static Stream<MethodElement> implemented(MethodElement method, VisitorContext context) {
-        ClassElement type = method.getDeclaringType();
-        if (!(method.getNativeType() instanceof JavaNativeElement stub) || !(stub.element() instanceof ExecutableElement own)
-                || own.getAnnotation(Override.class) == null || !isKotlin(type.getNativeType())) {
-            return Stream.empty();
-        }
-        Types types = ((JavaVisitorContext) context).getTypes();
-        DeclaredType declaring = (DeclaredType) own.getEnclosingElement().asType();
-        ExecutableType erasure = (ExecutableType) types.erasure(own.asType());
-        ElementQuery<MethodElement> sameName = ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance().named(method.getName());
-        return JavaTypes.hierarchy(type).stream()
-                .filter(ClassElement::isInterface)
-                .flatMap(contract -> contract.getEnclosedElements(sameName).stream())
-                .filter(candidate -> !method.getOverriddenMethods().contains(candidate)
-                        && candidate.getNativeType() instanceof JavaNativeElement inherited
-                        && types.isSubsignature(erasure, (ExecutableType) types.erasure(
-                                types.asMemberOf(declaring, (ExecutableElement) inherited.element()))));
     }
 }

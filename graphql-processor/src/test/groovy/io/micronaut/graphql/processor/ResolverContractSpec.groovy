@@ -94,7 +94,7 @@ class ResolverContractSpec extends AbstractTypeElementSpec {
                 alias: 'default', own: 'own', inherited: 'inherited']
     }
 
-    // the cases for which Kotlin writes a wildcard into the interface only: see ContractApi of the Kotlin suites
+    // javac sees what these implement in Java, and not in the stubs of kapt: see KotlinHiddenContractSpec
     void "a contract with a type variable in a type argument binds, and an overload takes nothing"() {
         expect:
         execute('''

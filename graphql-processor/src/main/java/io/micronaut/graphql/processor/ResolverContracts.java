@@ -75,9 +75,8 @@ final class ResolverContracts {
         if (isAnnotated(method)) {
             return;
         }
-        List<MethodElement> overridden = overridden(method, context);
-        List<MethodElement> contracts = contracts(overridden);
-        if (contracts.isEmpty() || isInherited(method, overridden)) {
+        List<MethodElement> contracts = contracts(method);
+        if (contracts.isEmpty() || isInherited(method)) {
             return;
         }
         if (contracts.size() > 1) {
@@ -95,6 +94,41 @@ final class ResolverContracts {
     }
 
     /**
+     * Fails a Kotlin class of kapt for which javac matches no method to an abstract resolver method
+     * of a contract, as for a {@code List<T>} parameter, a primitive type argument or a value class:
+     * the class would not take the annotations, nor inherit access rules.
+     *
+     * @param type    a {@link GraphQLApi} class
+     * @param context the visitor context
+     */
+    static void checkHidden(ClassElement type, VisitorContext context) {
+        if (context.getLanguage() != VisitorContext.Language.JAVA || !KaptStubs.isKotlin(type.getNativeType())
+                || type.isAbstract() || type.isInterface()) {
+            return;
+        }
+        JavaTypes.hierarchy(type).stream()
+                .filter(ClassElement::isInterface)
+                .flatMap(contract -> contract.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyAbstract()).stream())
+                .filter(contract -> isContract(contract) && isHidden(type, contract))
+                .forEach(contract -> context.fail("kapt hides whether " + type.getName() + " implements " + contract.getName() + " of "
+                        + contract.getDeclaringType().getName() + ": use KSP or repeat its annotations", type));
+    }
+
+    /**
+     * @return whether no method of the class is matched to the contract method, though one with its
+     * name and number of parameters, and no annotations of its own, may implement it, or there is
+     * none of the name, as kapt leaves out a method that has a mangled name
+     */
+    private static boolean isHidden(ClassElement type, MethodElement contract) {
+        List<MethodElement> namesakes = type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyConcrete().named(contract.getName()));
+        List<MethodElement> candidates = namesakes.stream()
+                .filter(method -> method.getParameters().length == contract.getParameters().length)
+                .toList();
+        return namesakes.stream().noneMatch(method -> method.overrides(contract))
+                && (namesakes.isEmpty() || !candidates.isEmpty() && candidates.stream().noneMatch(ResolverContracts::isAnnotated));
+    }
+
+    /**
      * Warns of a method with annotations of this library, none of which makes it a resolver, where
      * a contract declares one: the method of the class, or one of an interface that overrides the
      * contract.
@@ -103,14 +137,13 @@ final class ResolverContracts {
      * @param context the visitor context
      */
     static void warn(MethodElement method, VisitorContext context) {
-        List<MethodElement> overridden = overridden(method, context);
-        List<MethodElement> contracts = contracts(overridden);
-        if (contracts.isEmpty() || isInherited(method, overridden)) {
+        List<MethodElement> contracts = contracts(method);
+        if (contracts.isEmpty() || isInherited(method)) {
             return;
         }
         MethodElement contract = contracts.get(0);
         String type = contract.getDeclaringType().getName();
-        Stream.concat(Stream.of(method), overridden.stream()
+        Stream.concat(Stream.of(method), method.getOverriddenMethods().stream()
                         .filter(other -> other.getDeclaringType().isInterface() && other.getDeclaringType().isAssignable(type)))
                 .filter(other -> isAnnotated(other) && KINDS.stream().noneMatch(other::hasStereotype))
                 .findFirst()
@@ -156,22 +189,11 @@ final class ResolverContracts {
     }
 
     /**
-     * @return the methods that the method overrides, with those that javac does not tell of in a
-     * stub of kapt
-     */
-    static List<MethodElement> overridden(MethodElement method, VisitorContext context) {
-        Stream<MethodElement> overridden = method.getOverriddenMethods().stream();
-        return context.getLanguage() == VisitorContext.Language.JAVA
-                ? Stream.concat(overridden, KaptStubs.implemented(method, context)).toList()
-                : overridden.toList();
-    }
-
-    /**
-     * @return the methods of interfaces, of those that a method overrides, that declare a resolver
+     * @return the methods of interfaces that the method implements and that declare a resolver
      * method, without those that another one of them overrides
      */
-    private static List<MethodElement> contracts(List<MethodElement> overridden) {
-        List<MethodElement> declaring = overridden.stream().filter(ResolverContracts::isContract).toList();
+    private static List<MethodElement> contracts(MethodElement method) {
+        List<MethodElement> declaring = method.getOverriddenMethods().stream().filter(ResolverContracts::isContract).toList();
         return declaring.stream().filter(contract -> declaring.stream().noneMatch(other -> {
             String type = contract.getDeclaringType().getName();
             return !other.getDeclaringType().getName().equals(type) && other.getDeclaringType().isAssignable(type);
@@ -188,8 +210,8 @@ final class ResolverContracts {
     /**
      * @return whether a superclass of the bean that is a {@link GraphQLApi} class has the method
      */
-    private static boolean isInherited(MethodElement method, List<MethodElement> overridden) {
-        List<String> declaring = Stream.concat(Stream.of(method), overridden.stream())
+    private static boolean isInherited(MethodElement method) {
+        List<String> declaring = Stream.concat(Stream.of(method), method.getOverriddenMethods().stream())
                 .map(declared -> declared.getDeclaringType().getName()).toList();
         for (ClassElement type = method.getOwningType().getSuperType().orElse(null); type != null; type = type.getSuperType().orElse(null)) {
             if (type.hasStereotype(GraphQLApi.class) && declaring.stream().anyMatch(type::isAssignable)) {

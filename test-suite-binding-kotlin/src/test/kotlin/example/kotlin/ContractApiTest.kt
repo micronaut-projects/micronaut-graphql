@@ -40,19 +40,4 @@ class ContractApiTest {
         )
         assertEquals(mapOf("addVolume" to mapOf("title" to "new")), run("""mutation { addVolume(title: "new") { title } }"""))
     }
-
-    @Test
-    fun aContractWithATypeVariableInATypeArgumentBinds() {
-        assertEquals(
-            mapOf(
-                "volumeList" to "a, b",
-                "volumeSet" to "c",
-                "volumeNested" to "d, null",
-                "volumeLabels" to "labels=null",
-                "volumeShelves" to "shelves=null"
-            ),
-            run("""{ volumeList(ids: ["a", "b"]) volumeSet(ids: ["c"]) volumeNested(ids: [["d", null]])
-                     volumeLabels volumeShelves }""")
-        )
-    }
 }

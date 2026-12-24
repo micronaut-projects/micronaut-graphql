@@ -173,6 +173,7 @@ public final class GraphQLApiVisitor implements TypeElementVisitor<GraphQLApi, O
         if (file != null) {
             kspFiles.put(element.getName(), file);
         }
+        ResolverContracts.checkHidden(element, context);
     }
 
     @Override

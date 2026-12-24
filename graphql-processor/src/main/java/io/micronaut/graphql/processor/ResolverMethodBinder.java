@@ -189,7 +189,7 @@ final class ResolverMethodBinder {
                     + " which cannot be combined. Use one of them", method);
             return false;
         }
-        String notInherited = AccessAnnotations.notInherited(method, context);
+        String notInherited = AccessAnnotations.notInherited(method);
         if (notInherited != null) {
             reporter.fail(notInherited, method);
             return false;
