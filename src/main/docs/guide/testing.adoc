@@ -71,6 +71,8 @@ snippet::io.micronaut.graphql.docs.LibraryClientStubTest[project-base="docs-exam
 <3> The answer to the operation named `BookById`: the `data` of its response, as JSON.
 <4> The requests that the stub received, with their method, path, headers, document, operation name, document identifier, variables and extensions.
 
+The `headers()` of a request are a `Map<String, List<String>>` whose names match in any case, so compare a header with a list, such as `List.of("Bearer token")`.
+
 A request is answered by the name of its operation: the `operationName` it gives, or else the name of the only operation of its document. An anonymous operation, such as `{ books { id } }`, cannot be stubbed, so name the operations that a test stubs. A request that matches no stub is answered with a GraphQL error that names the stubbed operations. The last stub of a name replaces those before it. A request that names a persisted document by a `documentId` is answered by its `operationName`, and matches no stub without one.
 
 A client method that returns the value of the field throws for a response with errors. One that returns `GraphQLResponse<T>` does not, so the answer to an unmatched request reaches the test as a response: assert its `errors()` too.
@@ -99,5 +101,5 @@ A client method that returns the value of the field throws for a response with e
 
 With `graphql.client.automatic-persisted-queries`, the client first sends the hash of the document of a query or a mutation alone. The stub answers `PersistedQueryNotFound`, and the client sends the document, so `requests()` has both requests.
 
-The stub has no WebSocket, and cannot test a subscription of a client that uses one, which is the default. Declare the client that subscribes with `subscriptionTransport = SSE` to test it with the stub. The stub does not validate documents, variables or data against a schema. The processor validates the documents of a client when it compiles, if it has the schema.
+The stub has no WebSocket, and cannot test a subscription of a client that uses one, which is the default. A client whose subscriptions use WebSocket needs a second client for the stub, declared with `subscriptionTransport = SSE` and the same documents. The stub does not validate documents, variables or data against a schema. The processor validates the documents of a client when it compiles, if it has the schema.
 
